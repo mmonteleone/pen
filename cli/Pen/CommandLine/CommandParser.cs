@@ -247,6 +247,10 @@ internal static class CommandParser
             return new PsInvocation();
         if (parsed == tree.Home)
             return new HomeInvocation();
+        if (parsed == tree.Worktree)
+            throw CreateUsageError("pen worktree: missing the subcommand (list)", tree.Worktree);
+        if (parsed == tree.WorktreeList)
+            return new WorktreeListInvocation();
         if (parsed == tree.Tools)
             return new ToolsInvocation();
         if (parsed == tree.Init)
@@ -299,8 +303,21 @@ internal static class CommandParser
     private static Option FindOption(IEnumerable<Option> options, Token token) =>
         options.Single(option => option.Name == token.Value || option.Aliases.Contains(token.Value));
 
-    /// <summary>Formats the parsed subcommand's name as it was given (ls for pen ls).</summary>
-    private static string FormatName(ParseResult result) => result.CommandResult.IdentifierToken.Value;
+    /// <summary>
+    /// Formats the parsed subcommand's name as it was given (ls for pen ls), after its parent's (worktree list).
+    /// </summary>
+    private static string FormatName(ParseResult result) => FormatName(result.CommandResult);
+
+    private static string FormatName(CommandResult command) =>
+        command.Parent is CommandResult { Command: not RootCommand } parent
+            ? $"{FormatName(parent)} {command.IdentifierToken.Value}"
+            : command.IdentifierToken.Value;
+
+    /// <summary>Formats a subcommand's full name: its parent's, then its own (worktree list).</summary>
+    private static string FormatPath(SclCommand command) =>
+        command.Parents.OfType<SclCommand>().FirstOrDefault() is { } parent and not RootCommand
+            ? $"{FormatPath(parent)} {command.Name}"
+            : command.Name;
 
     /// <summary>
     /// Creates the error for an invalid command line: the message, then the help of <paramref name="command"/> to run
@@ -308,7 +325,7 @@ internal static class CommandParser
     /// </summary>
     private static PenException CreateUsageError(string message, SclCommand command)
     {
-        var help = command is RootCommand ? "pen --help" : $"pen {command.Name} --help";
+        var help = command is RootCommand ? "pen --help" : $"pen {FormatPath(command)} --help";
         return new($"{message}\nRun '{help}' for usage.", exitCode: 2);
     }
 }

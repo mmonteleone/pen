@@ -74,6 +74,14 @@ pen claude
 
 Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, though Pen copies in what another checkout of the repo approved when a worktree asks for exactly that, and asks about the rest (see [approving project settings](#approving-project-settings)). Each also has its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
 
+Run `pen worktree list` in the main checkout or any worktree to list the repo's checkouts. It reads `.git/worktrees` as files and never runs Git, so it's safe while sessions run, and it works even when your config has errors. It prints one line per checkout, the main checkout first and then the linked worktrees by path, with three tab-separated fields:
+
+- the path
+- the branch, or `(detached)` for a commit, or `(unknown)` when `HEAD` can't be read
+- `running` when a session runs there under a live `pen` (an open session whose `pen` died, as `pen ps` shows, isn't counted), `idle` when none does, `prunable` when the worktree's directory is gone (run `git worktree prune` once sessions end), or `unreadable` when its entry in `.git/worktrees` can't be read, in which case the entry's own path is shown
+
+A session can rewrite the entries of worktrees created after it started, so treat what they show as the agent's word. Control characters are shown escaped (`\t`, `\n`, `\x1b`), so a path or branch can't add a field or a line. Past 1000 entries it stops with a note on stderr and still exits 0. Pen exits with 1 when it can't list `.git/worktrees`, after printing the main checkout. It refuses outside a repo and in a worktree of a bare repo. To run a program named `worktree` in the sandbox, use `pen run worktree`.
+
 ### Submodules
 
 Initialize submodules on the host with `git submodule update --init --recursive` before starting Pen. Agents can work and commit inside an initialized submodule. If Pen refuses a submodule with its own `.git` directory, run `git submodule absorbgitdirs` on the host. Pen supplies only the selected GitHub owner's token, so private submodules under another owner need their own access.
@@ -386,6 +394,7 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen ps`, `pen ls` | List sessions, ports, tools and egress mode across projects |
 | `pen home` | Print the path of this repo's [sandbox home](#sandbox-home) on the host and warn about Git repos in it |
+| `pen worktree list` | List this repo's main checkout and [worktrees](#worktrees), with each one's branch and whether a session runs there |
 | `pen tools` | List available tools, agents and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |

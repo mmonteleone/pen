@@ -55,9 +55,9 @@ internal static class Program
     /// <summary>Runs the command <paramref name="args"/> ask for.</summary>
     /// <remarks>
     /// Each step needs more than the one before, and each command runs as soon as it has what it needs: help and
-    /// listings need only the embedded recipes (no host, config or project), pen ps, pen home (which resolves the
-    /// project's directory but reads no config) and pen clean --stale the host, pen upgrade, pen allow
-    /// &lt;domain…&gt; and pen deny &lt;domain…&gt; the user config, the rest the project.
+    /// listings need only the embedded recipes (no host, config or project), pen ps, pen home and pen worktree list
+    /// (which resolve the project's directory but read no config) and pen clean --stale the host, pen upgrade, pen
+    /// allow &lt;domain…&gt; and pen deny &lt;domain…&gt; the user config, the rest the project.
     /// Of the project commands, only a session, the pen allow and pen deny listings and pen trust load the project
     /// config; pen upgrade, pen allow &lt;domain…&gt; and pen deny &lt;domain…&gt; read it tolerantly or only to
     /// apply to running sessions.
@@ -88,6 +88,8 @@ internal static class Program
                 return new PsCommand(host, clock).Run();
             case HomeInvocation:
                 return new HomeCommand(host, Project.Resolve(startDir.Get(), host)).Run();
+            case WorktreeListInvocation:
+                return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run();
             case CleanStaleInvocation:
                 return new CleanStaleCommand(host, ReadAnswersFromStdin()).Run();
         }

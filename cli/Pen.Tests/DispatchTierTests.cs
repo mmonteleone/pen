@@ -5,7 +5,8 @@ namespace Pen.Tests;
 
 /// <summary>
 /// What each command sets up before it runs, through the built pen in a child process: help, version and the
-/// listings need no host, pen ps and pen home no user config, and pen sign and pen clean never read .pen/config.toml.
+/// listings need no host, pen ps, pen home and pen worktree list no user config, and pen sign and pen clean never
+/// read .pen/config.toml.
 /// </summary>
 public class DispatchTierTests
 {
@@ -169,6 +170,31 @@ public class DispatchTierTests
         Assert.Empty(result.Stdout);
         Assert.Equal($"pen: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
             result.Stderr);
+    }
+
+    [Fact]
+    public void WorktreeList_WithBrokenUserAndProjectConfigs_ListsFromALinkedWorktree_RunningNoGit()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        var feature = Path.Combine(t.Path, "feature");
+        Git.Run(project, "worktree", "add", "-q", "-b", "feature", feature);
+        Directory.CreateDirectory(Path.Combine(feature, ".pen"));
+        File.WriteAllText(Path.Combine(feature, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, feature, "worktree", "list");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal($"{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
+        Assert.Empty(result.Stderr);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
+        Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))
+            .Select(Path.GetFileName));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
     }
 
     /// <summary>Puts a git first on pen's PATH that only records that it ran.</summary>

@@ -134,6 +134,13 @@ internal sealed class CommandTree
 
         Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
 
+        Worktree = AddCommand("worktree", "manage this repo's worktrees from the host: pen worktree list",
+            WorktreeDetails);
+        // Never invoked: the parser refuses pen worktree without a subcommand, with Pen's own message.
+        Worktree.SetAction(_ => 0);
+        WorktreeList = AddCommand(Worktree, "list",
+            "list the main checkout and linked worktrees, with their branches and sessions", WorktreeListDetails);
+
         Sign = AddCommand("sign", "on the host: re-sign unpushed commits with your key", SignDetails);
         SignBase = new Argument<string?>("base")
         {
@@ -217,6 +224,12 @@ internal sealed class CommandTree
     /// <summary>Gets pen home: printing this repo's sandbox home on the host.</summary>
     public SclCommand Home { get; }
 
+    /// <summary>Gets pen worktree, which only groups its subcommands.</summary>
+    public SclCommand Worktree { get; }
+
+    /// <summary>Gets pen worktree list: listing this repo's checkouts without running Git.</summary>
+    public SclCommand WorktreeList { get; }
+
     public SclCommand Sign { get; }
 
     /// <summary>Gets pen sign's base: none or one.</summary>
@@ -257,10 +270,13 @@ internal sealed class CommandTree
     /// <summary>Checks whether <paramref name="action"/> shows Pen's version.</summary>
     public static bool IsVersion(CommandLineAction? action) => action is VersionAction;
 
-    private SclCommand AddCommand(string name, string description, string details)
+    private SclCommand AddCommand(string name, string description, string details) =>
+        AddCommand(Root, name, description, details);
+
+    private SclCommand AddCommand(SclCommand parent, string name, string description, string details)
     {
         var command = new SclCommand(name, description);
-        Root.Subcommands.Add(command);
+        parent.Subcommands.Add(command);
         _details[command] = details;
         return command;
     }
@@ -659,6 +675,37 @@ internal sealed class CommandTree
         The agent wrote everything there, so treat it as untrusted: keep host git, IDEs
         and Git-aware shell prompts out of it. To run a program named home in the
         sandbox, use pen run home.
+
+        """;
+
+    private const string WorktreeDetails = """
+        pen worktree list
+
+        Works on this repo's linked worktrees from the host. It reads Git's files
+        instead of running Git, so it's safe while sessions run. To run a program
+        named worktree in the sandbox, use pen run worktree.
+
+        """;
+
+    private const string WorktreeListDetails = """
+        Prints a line for each checkout of this repo, the main checkout first, then its
+        linked worktrees by path. Each line has the path, the branch ((detached) for a
+        commit, (unknown) when HEAD can't be read) and the state, separated by tabs:
+
+          running     a session runs there, under a live pen (an open session
+                      whose pen died, as pen ps shows, doesn't count)
+          idle        no session runs there
+          prunable    its directory is gone; git worktree prune, between sessions,
+                      removes the entry
+          unreadable  its entry in .git/worktrees can't be read, so the entry's own
+                      path is shown
+
+        It works the same from the main checkout or any of its worktrees, and reads
+        .git/worktrees as files, never running Git, so it's safe while sessions run.
+        A session can rewrite the entries of worktrees made after it started, so treat
+        what's shown as the agent's word. Control characters are shown escaped (\t,
+        \n, \x1b), so a path or branch can't add a field or a line. Past 1000 entries
+        it stops with a note on stderr and still exits 0.
 
         """;
 

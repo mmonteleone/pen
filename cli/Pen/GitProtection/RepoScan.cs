@@ -365,7 +365,7 @@ internal static class RepoScan
     /// worktree by that path (<see cref="IsWorktreeInside"/>), the file is refused.
     /// </para>
     /// </remarks>
-    private static string? ReadPathFile(string path, string prefix)
+    internal static string? ReadPathFile(string path, string prefix)
     {
         if (!File.Exists(path) || PathChecks.IsLink(path))
             return null;

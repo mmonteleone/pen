@@ -103,6 +103,31 @@ public class CliTests
         Assert.Equal(["home", "--help"], R("run", "home", "--help").Command);
         Assert.Equal(["home"], R("--docker", "run", "home").Command);
         Assert.Equal(["HOME"], R("HOME").Command);
+        Assert.IsType<WorktreeListInvocation>(P("worktree", "list"));
+        Assert.Equal(["worktree", "list"], R("run", "worktree", "list").Command);
+        Assert.Equal(["worktree"], R("run", "worktree").Command);
+        Assert.Equal(["worktree", "--help"], R("run", "worktree", "--help").Command);
+        Assert.Equal(["worktree", "add", "x"], R("-d", "run", "worktree", "add", "x").Command);
+        Assert.Equal(["list"], R("list").Command);
+        Assert.Equal(["Worktree", "list"], R("Worktree", "list").Command);
+    }
+
+    [Fact]
+    public void WorktreeNeedsASubcommand_AndListTakesNothingElse()
+    {
+        Assert.Equal("pen worktree: missing the subcommand (list)\nRun 'pen worktree --help' for usage.",
+            Refused("worktree").Message);
+        Assert.Equal("pen worktree: unexpected argument \"add\"\nRun 'pen worktree --help' for usage.",
+            Refused("worktree", "add").Message);
+        Assert.Equal(
+            "pen worktree list: unexpected argument \"--all\"\nRun 'pen worktree list --help' for usage.",
+            Refused("worktree", "list", "--all").Message);
+        Assert.Equal(
+            "--port goes only with a command to run, not pen worktree list\nRun 'pen --help' for usage.",
+            Refused("--port", "3000", "worktree", "list").Message);
+        Assert.StartsWith("--docker goes only with a command to run, not pen worktree\n",
+            Refused("-d", "worktree").Message);
+        Assert.Equal(2, Refused("worktree", "list", "x").ExitCode);
     }
 
     [Fact]
@@ -144,6 +169,7 @@ public class CliTests
     [InlineData(typeof(PsInvocation), "ps")]
     [InlineData(typeof(PsInvocation), "ls")]
     [InlineData(typeof(HomeInvocation), "home")]
+    [InlineData(typeof(WorktreeListInvocation), "worktree", "list")]
     [InlineData(typeof(ToolsInvocation), "tools")]
     [InlineData(typeof(InitInvocation), "init")]
     public void SubcommandsAreRecognized(Type kind, params string[] args)
@@ -253,6 +279,8 @@ public class CliTests
     [InlineData("pen ps", "ps", "ps", "-a")]
     [InlineData("pen ps", "ps", "ps", "all")]
     [InlineData("pen home", "home", "home", "x")]
+    [InlineData("pen worktree", "worktree", "worktree", "x")]
+    [InlineData("pen worktree list", "worktree list", "worktree", "list", "x")]
     [InlineData("pen init", "init", "init", "--force")]
     [InlineData("pen upgrade", "upgrade", "upgrade", "--clean")]
     [InlineData("pen upgrade", "upgrade", "upgrade", "--no-cache", "--cleen")]
@@ -335,6 +363,9 @@ public class CliTests
     [InlineData("ps", "ps", "--help")]
     [InlineData("ps", "ls", "--help")]
     [InlineData("home", "home", "-h")]
+    [InlineData("worktree", "worktree", "--help")]
+    [InlineData("worktree list", "worktree", "list", "-h")]
+    [InlineData("worktree list", "-h", "worktree", "list")]
     [InlineData("init", "init", "-h")]
     [InlineData("clean", "clean", "--stale", "--help")]
     [InlineData("trust", "trust", "--yes", "--list", "--help")]
@@ -428,6 +459,7 @@ public class CliTests
             ["trust"] = ".pen/ can be written by an agent",
             ["ps"] = "Lists the running sessions of every project",
             ["home"] = "use pen run home",
+            ["worktree"] = "use pen run worktree",
             ["sign"] = "Re-creates the commits in <base>..HEAD",
             ["clean"] = "projects still in use are listed and left alone",
         };
@@ -451,13 +483,17 @@ public class CliTests
         Assert.Contains("ports = [<n>, …]", Render("run", "--help"));
         Assert.Contains("-g, --global", Render("allow", "--help"));
         Assert.Contains("-g, --global", Render("deny", "--help"));
+        Assert.Contains("\n  list  list the main checkout and linked worktrees", Render("worktree", "--help"));
+        Assert.Contains("never running Git, so it's safe while sessions run", Render("worktree", "list", "--help"));
     }
 
     [Fact]
     public void RenderedHelpFitsEightyColumns()
     {
-        string[] names = ["run", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "sign", "clean"];
-        foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"]))
+        string[] names =
+            ["run", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "worktree", "sign", "clean"];
+        foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"])
+            .Append(["worktree", "list", "--help"]))
         {
             foreach (var line in Render(args).Split('\n'))
                 Assert.True(line.TrimEnd().Length <= 80, line);
@@ -510,6 +546,10 @@ public class CliTests
     [InlineData("ls", "-a")]
     [InlineData("home", "x")]
     [InlineData("home", "--all")]
+    [InlineData("worktree")]
+    [InlineData("worktree", "x")]
+    [InlineData("worktree", "list", "x")]
+    [InlineData("worktree", "list", "--force")]
     [InlineData("init", "x")]
     [InlineData("tools", "x")]
     [InlineData("tools", "--all")]

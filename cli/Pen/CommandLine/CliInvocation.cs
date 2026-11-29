@@ -78,6 +78,9 @@ internal sealed record PsInvocation : CliInvocation;
 /// <summary>pen home: prints this repo's sandbox home on the host.</summary>
 internal sealed record HomeInvocation : CliInvocation;
 
+/// <summary>pen worktree list: lists this repo's main checkout and linked worktrees.</summary>
+internal sealed record WorktreeListInvocation : CliInvocation;
+
 /// <summary>pen tools: lists the agents and tools Pen can install.</summary>
 internal sealed record ToolsInvocation : CliInvocation;
 
