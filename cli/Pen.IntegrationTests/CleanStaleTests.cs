@@ -4,8 +4,9 @@ using System.Text;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>pen clean --stale: a deleted project's volumes, layers and runtime dir go, a live one's stay, and so do
-/// volumes it doesn't know; tools images on an old base go, by repository.</summary>
+/// <summary>pen clean --stale: a deleted project's volumes (a leftover home volume too), layers and runtime dir with
+/// its sandbox home go, a live one's stay, and so do volumes it doesn't know; tools images on an old base go, by
+/// repository.</summary>
 /// <remarks>
 /// It runs under the throwaway HOME, whose state holds only this class's projects: the user's own projects'
 /// volumes show up there as unknown, which pen clean --stale never removes.
@@ -14,7 +15,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
 {
     private string GoneKey => fixture.GoneKey;
 
-    [Fact(DisplayName = "both projects have volumes, and the one to delete a project layer")]
+    [Fact(DisplayName = "both projects have sandbox homes and volumes, and the one to delete a project layer")]
     public void BothProjectsHaveVolumes() => Assert.True(fixture.SetUpComplete);
 
     [Fact(DisplayName = "a stacked layer does inherit the label")]
@@ -54,8 +55,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     public void NoRemovesNothing() =>
         Assert.Multiple(
             () => AssertHas(fixture.AnsweredNo, "nothing removed"),
-            () => Assert.True(fixture.GoneVolumeAfterNo, "the home volume is gone"),
-            () => Assert.True(fixture.GoneRuntimeAfterNo, "the runtime dir is gone"));
+            () => Assert.True(fixture.GoneVolumeAfterNo, "the leftover home volume is gone"),
+            () => Assert.True(fixture.GoneRuntimeAfterNo, "the runtime dir or its sandbox home is gone"));
 
     [Fact(DisplayName = "a key whose project.lock a session holds is skipped")]
     public void LockedKeyIsSkipped() =>
@@ -64,8 +65,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
                 fixture.WhileLocked.Stderr.Contains($"skipping {GoneKey}", StringComparison.Ordinal)
                     && fixture.WhileLocked.ExitCode == 1,
                 fixture.WhileLocked.Describe()),
-            () => Assert.True(fixture.GoneVolumeAfterLocked, "the home volume is gone"),
-            () => Assert.True(fixture.GoneRuntimeAfterLocked, "the runtime dir is gone"));
+            () => Assert.True(fixture.GoneVolumeAfterLocked, "the leftover home volume is gone"),
+            () => Assert.True(fixture.GoneRuntimeAfterLocked, "the runtime dir or its sandbox home is gone"));
 
     [Fact(DisplayName = "answering yes removes the deleted project's volumes")]
     public void YesRemovesTheVolumes() =>
@@ -88,10 +89,14 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     [Fact(DisplayName = "...or a project named tools, by repository")]
     public void YesKeepsAProjectNamedTools() => Assert.True(fixture.NamedAfterYes);
 
-    [Fact(DisplayName = "...and its runtime dir")]
+    [Fact(DisplayName = "...and its runtime dir, sandbox home and all")]
     public void YesRemovesTheRuntimeDir() => Assert.False(fixture.GoneRuntimeAfterYes);
 
-    [Fact(DisplayName = "the live project keeps its volumes and runtime dir")]
+    [Fact(DisplayName = "...leaving what a symlink in that home pointed to")]
+    public void YesLeavesALinksTarget() =>
+        Assert.True(fixture.LinkTargetAfterYes == "outside", $"the link's target reads {fixture.LinkTargetAfterYes}");
+
+    [Fact(DisplayName = "the live project keeps its volumes, runtime dir and sandbox home")]
     public void LiveProjectKeepsItsState() => Assert.True(fixture.LiveKeptAfterYes);
 
     [Fact(DisplayName = "...as does every other volume (unknown to this HOME, so never removed)")]
@@ -198,6 +203,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
 
         internal bool GoneRuntimeAfterYes { get; private set; }
 
+        internal string? LinkTargetAfterYes { get; private set; }
+
         internal bool LiveKeptAfterYes { get; private set; }
 
         internal IReadOnlyList<string> OtherVolumesAfter { get; private set; } = [];
@@ -217,6 +224,12 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
 
         private string GoneRuntimeDir => Home.GetRuntimeDir(GoneKey);
 
+        private string GoneSandboxHome => Path.Combine(GoneRuntimeDir, "home");
+
+        /// <summary>Gets a file in the scratch dir, outside every sandbox home, that a link in the gone one
+        /// names.</summary>
+        private string Outside => Path.Combine(Scratch, "outside");
+
         protected override void Prepare()
         {
             Home.MakeToolFree();
@@ -225,12 +238,12 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
             AnsweredNo = Cli.WithStdin("n\n").Run("clean", "--stale");
             StaleAfterNo = HasImage(Stale);
             GoneVolumeAfterNo = HasVolume($"{GoneKey}_home");
-            GoneRuntimeAfterNo = Directory.Exists(GoneRuntimeDir);
+            GoneRuntimeAfterNo = File.Exists(Path.Combine(GoneSandboxHome, ".marker"));
 
             using (Locks.Hold(Path.Combine(GoneRuntimeDir, "project.lock"), exclusive: false))
                 WhileLocked = Cli.WithStdin("y\n").Run("clean", "--stale");
             GoneVolumeAfterLocked = HasVolume($"{GoneKey}_home");
-            GoneRuntimeAfterLocked = Directory.Exists(GoneRuntimeDir);
+            GoneRuntimeAfterLocked = File.Exists(Path.Combine(GoneSandboxHome, ".marker"));
 
             AnsweredYes = Cli.WithStdin("y\n").Run("clean", "--stale");
             GoneVolumesAfterYes = HasVolume($"{GoneKey}_home") || HasVolume($"{GoneKey}_nuget");
@@ -240,9 +253,11 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
             StackedAfterYes = HasImage(Stacked);
             NamedAfterYes = HasImage(Named);
             GoneRuntimeAfterYes = Path.Exists(GoneRuntimeDir);
+            LinkTargetAfterYes = File.Exists(Outside) ? File.ReadAllText(Outside) : null;
             var liveProjectDir = Path.Combine(Home.GetRuntimeDir(LiveKey), "project-dir");
-            LiveKeptAfterYes = HasVolume($"{LiveKey}_home") && File.Exists(liveProjectDir)
-                && new FileInfo(liveProjectDir).Length > 0;
+            LiveKeptAfterYes = HasVolume($"{LiveKey}_nuget") && File.Exists(liveProjectDir)
+                && new FileInfo(liveProjectDir).Length > 0
+                && File.Exists(Path.Combine(Home.GetRuntimeDir(LiveKey), "home", ".marker"));
             OtherVolumesAfter = ListOtherVolumes();
             Again = Cli.WithStdin("n\n").Run("clean", "--stale").RequireSuccess();
 
@@ -269,7 +284,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
         }
 
         /// <summary>Makes a project with a layer and a layer on a tools image, and a live project, each with a
-        /// session, then deletes the first.</summary>
+        /// session that leaves a marker in its sandbox home, then deletes the first. The first's home also gets a
+        /// symlink to a file outside it, and the first a leftover home volume, which nothing makes now.</summary>
         private void SetUpProjects()
         {
             var gone = CreateEmptyProject(".pen-integration-gone.");
@@ -280,18 +296,23 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
             File.WriteAllText(Path.Combine(gone.Dir, ".pen", "Dockerfile"), "FROM pen:latest\n");
             var inGone = Cli.WithWorkingDirectory(gone.Dir);
             inGone.Run("trust", "--yes").RequireSuccess();
-            inGone.Run("run", "true").RequireSuccess();
+            File.WriteAllText(Outside, "outside");
+            inGone.Run("run", "bash", "-c", $"touch ~/.marker && ln -s '{Outside}' ~/link-out").RequireSuccess();
             var shim = new DockerShim(Path.Combine(Scratch, "tools-shim"));
             var epoch = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
             var goneImage = shim.RunSessionImage(inGone, "--tool", $"pen-test:{epoch}");
             GoneToolsHash = goneImage[(goneImage.LastIndexOf(':') + 1)..];
-            Cli.WithWorkingDirectory(live.Dir).Run("run", "true").RequireSuccess();
+            Cli.WithWorkingDirectory(live.Dir).Run("run", "touch", "/home/agent/.marker").RequireSuccess();
             GoneDir = gone.Dir;
             LiveDir = live.Dir;
             GoneKey = gone.ResolveKey(Home.Path);
             LiveKey = live.ResolveKey(Home.Path);
+            Docker.Run("volume", "create", $"{GoneKey}_home").RequireSuccess();
 
-            SetUpComplete = HasVolume($"{GoneKey}_home") && HasVolume($"{LiveKey}_home")
+            SetUpComplete = HasVolume($"{GoneKey}_home") && HasVolume($"{GoneKey}_nuget")
+                && HasVolume($"{LiveKey}_nuget") && !HasVolume($"{LiveKey}_home")
+                && File.Exists(Path.Combine(GoneSandboxHome, ".marker"))
+                && File.Exists(Path.Combine(Home.GetRuntimeDir(LiveKey), "home", ".marker"))
                 && HasImage($"{GoneKey}:latest");
             OtherVolumesBefore = ListOtherVolumes();
             Files.DeleteTree(gone.Dir);

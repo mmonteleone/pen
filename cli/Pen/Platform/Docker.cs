@@ -22,6 +22,33 @@ internal static class Docker
             $"{removed.StandardError.Trim()} {remaining.StandardError.Trim()}").Trim());
     }
 
+    /// <summary>
+    /// Lists a project's agent and dind containers, running or not: the ones that can write to its sandbox home.
+    /// </summary>
+    /// <param name="projectKey">The project's key, which starts each of its containers' names.</param>
+    /// <returns>Their names, in ordinal order.</returns>
+    /// <exception cref="PenException">docker ps failed, so their absence can't be established.</exception>
+    /// <remarks>
+    /// Names are matched by the key and a dash, so a longer key that starts with this one's counts too, which only
+    /// refuses more.
+    /// </remarks>
+    public static IReadOnlyList<string> ListHomeWriters(string projectKey)
+    {
+        var containers = Proc.Capture("docker",
+            ["ps", "-a", "--filter", $"name=^/?{projectKey}-", "--format", "{{.Names}}"]);
+        if (containers.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker ps failed: is Docker running? {containers.StandardError.Trim()}");
+        return [.. containers.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(name => IsHomeWriter(projectKey, name))
+            .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>Whether <paramref name="name"/> is one of the project's agent or dind containers' names.</summary>
+    private static bool IsHomeWriter(string projectKey, string name) =>
+        name.StartsWith(projectKey + "-", StringComparison.Ordinal)
+            && (name.EndsWith("-agent", StringComparison.Ordinal) || name.EndsWith("-dind", StringComparison.Ordinal));
+
     /// <summary>Checks whether the daemon is rootless Docker, from <c>docker info</c>'s security options.</summary>
     /// <exception cref="PenException">docker info failed.</exception>
     /// <remarks>

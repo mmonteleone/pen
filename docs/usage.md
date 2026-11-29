@@ -5,7 +5,7 @@ Start here for day-to-day use. For installation, see the [README](../README.md#g
 - [Running a session](#running-a-session)
 - [Git in the sandbox](#git-in-the-sandbox)
 - [Network](#network)
-- [Configuration](#configuration): [logins](#logins-and-api-keys), [GitHub](#github), [agent settings](#agent-config-the-home-seed), [project settings](#project-settings), [file hiding](#hiding-files-from-the-agent)
+- [Configuration](#configuration): [logins](#logins-and-api-keys), [GitHub](#github), [agent settings](#agent-config-the-home-seed), [sandbox home](#sandbox-home), [project settings](#project-settings), [file hiding](#hiding-files-from-the-agent)
 - [Tools](#tools)
 - [Dev servers](#dev-servers)
 - [Docker-in-Docker](#docker-in-docker)
@@ -129,6 +129,7 @@ A domain allowed by name can still resolve to a private address. A project askin
 |---|---|
 | `~/.config/pen/config.toml` | Personal tools, network rules, hide patterns, GitHub tokens and environment variables |
 | `~/.config/pen/home/` | Shared agent settings, instructions and shell config |
+| `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history and caches |
 | `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
 
@@ -199,6 +200,12 @@ Use the seed's `.gitconfig` to set the identity for sandbox commits.
 - Removing a seed file leaves its last sandbox copy. To remove it entirely, delete that copy inside the sandbox too.
 - For Claude's `.claude.json`, which also holds login state, the seed supplies only the `mcpServers` map and leaves other fields alone.
 - Known agent credential files and `.docker/` are skipped.
+
+### Sandbox home
+
+Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
+
+You can read and copy files from it on the host, but the agent wrote all of it: [treat it as untrusted](limitations.md#the-sandbox-home), and keep host Git, IDEs and Git-aware shell prompts out of it. At session end Pen warns about Git repos it finds in the home's agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
 
 ### Project settings
 
@@ -336,7 +343,7 @@ Both commands show what they'll remove and ask before deleting project data or o
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's sandbox home, including agent logins and shell history, plus its NuGet cache and Docker-in-Docker data |
+| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus its NuGet cache and Docker-in-Docker data |
 | `pen clean --stale` | State and images left by moved or deleted projects, plus tool images built on an older base |
 
 `pen clean` keeps project files, personal config, project approvals and blocked-domain logs. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.

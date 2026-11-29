@@ -706,6 +706,31 @@ public class SessionEndTests
         Assert.True(File.Exists(session.PreviousProxyLog));
     }
 
+    /// <summary>
+    /// The end's tripwire names a repo the agent made in the sandbox home its record names, after the .git check, and
+    /// leaves it there: other sessions may be using the home.
+    /// </summary>
+    [Fact]
+    public void ARepoInTheSandboxHome_IsNamedAtTheEnd_AndLeftThere()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var home = t.Sub("state", "home");
+        var repo = Path.Combine(t.Sub("state", "home", ".claude", "plugins", "x"), ".git");
+        Directory.CreateDirectory(repo);
+        File.AppendAllText(session.EnvFile, $"PEN_HOME={home}\n");
+        var (docker, _) = FakeHost(t);
+        using var _ = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session));
+
+        Assert.Contains($"pen: WARNING: the sandbox home {home} has Git repos the agent may have made:\n"
+            + "  .claude/plugins/x/.git\n", output);
+        Assert.True(Directory.Exists(repo));
+        Assert.False(session.IsOpen());
+    }
+
     [Fact]
     public void TheEndListsDeniedHostsApart_WithNoPenAllowForThem()
     {

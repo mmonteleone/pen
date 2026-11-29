@@ -156,6 +156,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["NUGET_PACKAGES"] = host.NuGetPackages,
             ["PEN_IMAGE"] = prepared.Image,
             ["PEN_SEED"] = host.SeedDir,
+            ["PEN_HOME"] = host.GetSandboxHomeDir(project.Key),
         };
 
     /// <summary>

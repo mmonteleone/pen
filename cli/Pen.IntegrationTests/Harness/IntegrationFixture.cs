@@ -144,11 +144,29 @@ public class IntegrationFixture : IAsyncLifetime
         cleanup.Run(() => RemoveReplacedLayers(keys.Distinct()));
         if (_scratch is { } scratch)
         {
-            cleanup.Run(() => Files.DeleteTree(scratch.Path));
-            cleanup.Run(scratch.Dispose);
+            // The throwaway HOME's runtime dirs hold sandbox homes the agent wrote, so they go first with pen's
+            // TreeRemover. If one can't, the scratch dir is left for a look rather than removed the plain way.
+            cleanup.Run(() =>
+            {
+                RemoveRuntimeDirs(Home);
+                Files.DeleteTree(scratch.Path);
+                scratch.Dispose();
+            });
             _scratch = null;
         }
         return cleanup;
+    }
+
+    /// <summary>Removes each runtime dir in <paramref name="home"/>'s ~/.local/state/pen with TreeRemover.</summary>
+    /// <exception cref="InvalidOperationException">One couldn't be removed in full.</exception>
+    private static void RemoveRuntimeDirs(FakeHome home)
+    {
+        if (!Directory.Exists(home.StateRoot))
+            return;
+        var cleanup = new Cleanup();
+        foreach (var dir in Directory.EnumerateFileSystemEntries(home.StateRoot).Order(StringComparer.Ordinal))
+            cleanup.Run(() => Files.RemoveSessionTree(dir, home.StateRoot));
+        cleanup.ThrowIfFailed();
     }
 
     /// <summary>Removes the untagged project layers of the keys that weren't there when the fixture started.</summary>

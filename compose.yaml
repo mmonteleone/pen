@@ -10,6 +10,8 @@
 #   NUGET_PACKAGES  host NuGet cache path; the project's nuget volume mounts there
 #   PEN_IMAGE       image to run (default pen:latest; the tools image or project layer when there is one)
 #   PEN_SEED        host home seed (~/.config/pen/home), mounted read-only at /etc/pen/seed
+#   PEN_HOME        the project's sandbox home on the host (~/.local/state/pen/<key>/home),
+#                   mounted at /home/agent; the CLI creates it before `compose run`
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
 # overlays on the project mount; in docker sessions (--profile docker), dind's
@@ -53,8 +55,8 @@ services:
       - type: bind
         source: ${PROJECT_DIR}
         target: ${PROJECT_DIR}
-      - type: volume
-        source: home
+      - type: bind
+        source: ${PEN_HOME:?PEN_HOME is required}
         target: /home/agent
       - type: bind
         source: ${PEN_SEED:?PEN_SEED is required}
@@ -155,11 +157,8 @@ services:
 # "created for" another one. The CLI creates them (docker volume create is
 # idempotent) before `compose run`.
 volumes:
-  home:
-    name: ${PEN_PROJECT:?PEN_PROJECT is required}_home
-    external: true
   nuget:
-    name: ${PEN_PROJECT}_nuget
+    name: ${PEN_PROJECT:?PEN_PROJECT is required}_nuget
     external: true
   dind:
     name: ${PEN_PROJECT}_dind

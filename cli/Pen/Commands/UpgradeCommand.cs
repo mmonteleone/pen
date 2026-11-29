@@ -134,6 +134,7 @@ internal sealed class UpgradeCommand(
             ["PEN_GID"] = "1",
             ["NUGET_PACKAGES"] = "/nonexistent",
             ["PEN_SEED"] = "/nonexistent",
+            ["PEN_HOME"] = "/nonexistent",
         };
         var startInfo = Proc.CreateStartInfo("docker",
             ["compose", "--profile", "docker", "-f", "-", "-p", "pen-upgrade", "pull", "proxy", "dind"], env);

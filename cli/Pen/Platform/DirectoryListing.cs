@@ -19,14 +19,22 @@ internal static class DirectoryListing
     /// followed. A caller that needs it not to be a link checks that itself, as <c>MaskPlanner.List</c> does.
     /// </remarks>
     /// <returns>The entries, or null if the directory can't be listed.</returns>
-    public static IReadOnlyList<ListedEntry>? ReadOrNull(string dir)
+    public static IReadOnlyList<ListedEntry>? ReadOrNull(string dir) => ReadOrNull(dir, int.MaxValue);
+
+    /// <summary>
+    /// Lists at most <paramref name="maxEntries"/> of <paramref name="dir"/>'s entries, as
+    /// <see cref="ReadOrNull(string)"/> does.
+    /// </summary>
+    /// <remarks>It stops reading once it has that many, so a huge directory isn't read in full.</remarks>
+    /// <returns>The entries, in the order the listing gives them, or null if the directory can't be listed.</returns>
+    public static IReadOnlyList<ListedEntry>? ReadOrNull(string dir, int maxEntries)
     {
         try
         {
-            return new FileSystemEnumerable<ListedEntry>(dir,
+            return [.. new FileSystemEnumerable<ListedEntry>(dir,
                 (ref FileSystemEntry e) => new ListedEntry(
                     e.FileName.ToString(), e.IsDirectory, (e.Attributes & FileAttributes.ReparsePoint) != 0),
-                Options).ToList();
+                Options).Take(maxEntries)];
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

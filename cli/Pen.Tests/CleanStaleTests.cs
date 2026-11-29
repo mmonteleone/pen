@@ -174,7 +174,7 @@ public class CleanStaleTests
     }
 
     [Theory]
-    [InlineData("pen-foo-0123abcd_home", "pen-foo-0123abcd")]
+    [InlineData("pen-foo-0123abcd_home", "pen-foo-0123abcd")] // nothing makes one now, but a leftover one goes
     [InlineData("pen-foo-0123abcd_nuget", "pen-foo-0123abcd")]
     [InlineData("pen-a-b_c-0123abcd_dind", "pen-a-b_c-0123abcd")]
     [InlineData("pen-foo-0123abcd_cache", null)]
@@ -242,6 +242,77 @@ public class CleanStaleTests
         Assert.True(CleanStaleCommand.Remove(host, e));
         Assert.False(Directory.Exists(host.GetRuntimeDir(key)));
         Assert.Empty(CleanStaleCommand.Find(host, [], []));
+    }
+
+    [Fact]
+    public void RemovingAKeyRemovesItsSandboxHome_LeavingWhatALinkInItLeadsTo()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (_, key) = RecordMissing(t, host, "gone");
+        var home = host.GetSandboxHomeDir(key);
+        Directory.CreateDirectory(Path.Combine(home, ".claude"));
+        File.WriteAllText(Path.Combine(home, ".claude", "transcript.jsonl"), "{}");
+        var outside = t.Sub("outside");
+        File.WriteAllText(Path.Combine(outside, "keep"), "mine");
+        File.CreateSymbolicLink(Path.Combine(home, "out"), outside);
+        File.CreateSymbolicLink(Path.Combine(home, ".claude", "keep"), Path.Combine(outside, "keep"));
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var e = Only(CleanStaleCommand.Find(host, [], []), key);
+
+        Assert.True(CleanStaleCommand.Remove(host, e));
+
+        Assert.False(Path.Exists(host.GetRuntimeDir(key)));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(outside, "keep")));
+        Assert.Single(Calls(t, "ps -a"));
+    }
+
+    [Fact]
+    public void AKeyWithAnAgentContainerLeft_IsSkipped_BeforeAnythingGoes()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (_, key) = RecordMissing(t, host, "gone");
+        var home = host.GetSandboxHomeDir(key);
+        Directory.CreateDirectory(home);
+        File.WriteAllText(Path.Combine(home, ".bash_history"), "ls\n");
+        using var fake = new FakeDocker(t, $"""
+            case "$*" in "ps -a"*) printf '%s\n' {key}-s1-agent {key}-s1-proxy-1 ;; esac
+            exit 0
+
+            """);
+        var e = Only(CleanStaleCommand.Find(host, [$"{key}_nuget"], []), key);
+
+        var removed = true;
+        var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
+
+        Assert.False(removed);
+        Assert.Equal($"pen: skipping {key}: {key}-s1-agent can still write to its sandbox home: remove it with "
+            + $"docker rm -f {key}-s1-agent\n", stderr);
+        Assert.Empty(Calls(t, "volume rm"));
+        Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
+    }
+
+    [Fact]
+    public void AKeyWithAHome_IsSkipped_WhenDockerCantListContainers()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (_, key) = RecordMissing(t, host, "gone");
+        Directory.CreateDirectory(host.GetSandboxHomeDir(key));
+        using var fake = new FakeDocker(t, """
+            case "$1" in ps) echo "daemon down" >&2; exit 1 ;; esac
+            exit 0
+
+            """);
+        var e = Only(CleanStaleCommand.Find(host, [], []), key);
+
+        var removed = true;
+        var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
+
+        Assert.False(removed);
+        Assert.StartsWith($"pen: skipping {key}: docker ps failed", stderr);
+        Assert.True(Directory.Exists(host.GetSandboxHomeDir(key)));
     }
 
     [Theory]

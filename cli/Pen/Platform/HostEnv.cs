@@ -33,6 +33,15 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
 
     public string GetRuntimeDir(string projectKey) => System.IO.Path.Combine(StateRoot, projectKey);
 
+    /// <summary>
+    /// Gets a project's sandbox home on the host, &lt;runtime dir&gt;/home, which sessions mount at /home/agent.
+    /// </summary>
+    /// <remarks>
+    /// The agent writes everything in it, and other sessions of the project may be using it, so Pen only ever creates
+    /// it empty, scans it read-only and removes it with <see cref="TreeRemover"/>; it never writes into it.
+    /// </remarks>
+    public string GetSandboxHomeDir(string projectKey) => System.IO.Path.Combine(GetRuntimeDir(projectKey), "home");
+
     /// <summary>Gets an environment variable Pen was started with, or null if it isn't set.</summary>
     public string? GetVariable(string name) => Variables.GetValueOrDefault(name);
 

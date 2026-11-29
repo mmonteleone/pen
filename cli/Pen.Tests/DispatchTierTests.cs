@@ -83,7 +83,7 @@ public class DispatchTierTests
         Assert.True(sign.ExitCode == 0, sign.Stderr);
         Assert.EndsWith("pen: nothing to sign: no commits in HEAD..HEAD\n", sign.Stderr);
         Assert.True(clean.ExitCode == 0, clean.Stderr);
-        Assert.Matches("^pen: nothing to clean: pen-proj-[0-9a-f]+ has no volumes\n$", clean.Stderr);
+        Assert.Matches("^pen: nothing to clean: pen-proj-[0-9a-f]+ has no sandbox home or volumes\n$", clean.Stderr);
         Assert.True(stale.ExitCode == 0, stale.Stderr);
         Assert.EndsWith("pen: nothing stale to clean\n", stale.Stderr);
         foreach (var result in new[] { sign, clean, stale })

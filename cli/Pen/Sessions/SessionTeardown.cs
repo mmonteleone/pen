@@ -28,7 +28,7 @@ internal static class SessionTeardown
     /// <para>The agent container goes first (after a hangup compose may have left it running), and in a docker
     /// session dind with it, since containers inside dind can write to the project until it's gone. If that fails,
     /// the session's files are kept for a retry and this throws, before Git is checked. Then the .git check, then
-    /// the stack, then the session's files except the proxy logs.</para>
+    /// the sandbox home's repo tripwire, then the stack, then the session's files except the proxy logs.</para>
     /// <para>The caller holds the session's lock and releases it after. A check that can't finish doesn't stop
     /// any of this: it warns, and the session ends.</para>
     /// </remarks>
@@ -38,6 +38,7 @@ internal static class SessionTeardown
         RemoveWriters(session);
         // The .git check, now that the agent is gone and before anything runs git.
         var check = CheckGit(session, env);
+        WarnOfHomeRepos(env);
         // What the session ended up allowing and denying (pen allow may have changed it), so the blocked line doesn't
         // suggest a domain that's allowed by now, and says which hosts deny blocked.
         var egress = session.ReadEgress();
@@ -107,6 +108,32 @@ internal static class SessionTeardown
             return new(new(false, null), KeepFiles: true);
         }
         return new(new(true, null), KeepFiles: false);
+    }
+
+    /// <summary>
+    /// Warns of Git repos in the session's sandbox home, the PEN_HOME in <paramref name="env"/>
+    /// (<see cref="HomeRepoScan"/>).
+    /// </summary>
+    /// <remarks>
+    /// It only reads, and never runs git. A session whose record has no PEN_HOME has no home of its own to scan.
+    /// Other sessions may still be writing in the home, so this is a tripwire: what it finds is left where it is, and
+    /// a scan that fails only warns, so the session still ends.
+    /// </remarks>
+    private static void WarnOfHomeRepos(Dictionary<string, string> env)
+    {
+        if (!env.TryGetValue("PEN_HOME", out var home) || !Path.IsPathFullyQualified(home))
+            return;
+        IReadOnlyList<string> lines;
+        try
+        {
+            lines = HomeRepoScan.FormatWarning(home, HomeRepoScan.Scan(home));
+        }
+        catch (Exception error)
+        {
+            lines = [$"pen: the sandbox home's repo check couldn't finish: {Out.Describe(error)}"];
+        }
+        foreach (var line in lines)
+            Out.WriteRaw(line);
     }
 
     /// <summary>Stops the session's stack, then deletes its files unless <paramref name="keepFiles"/>.</summary>

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net.Sockets;
 
 namespace Pen.Tests;
@@ -10,7 +11,8 @@ namespace Pen.Tests;
 /// is reported rather than crashing. A root that would be resolved through a link
 /// at it, or that's too broad (near /, a home or an ancestor of one, however the
 /// home or the root is spelled), is refused before anything is changed, and so is
-/// every root while a home can't be looked up or looked at.
+/// every root while a home can't be looked up or looked at. So is a root that isn't
+/// strictly inside the base the caller names, by its text or its parent's real path.
 /// Every root and home here is inside the test's temp dir, and every link points
 /// inside it, except literal roots the text checks refuse before anything is read,
 /// a link to / under which nothing exists, and checks that only stat /dev or list
@@ -30,8 +32,9 @@ public class TreeRemoverTests
     /// <summary>A home for the removal that's inside the temp dir and holds none of the roots under test.</summary>
     private static string HomeIn(TempDir t) => Path.Combine(t.Path, "home");
 
+    /// <summary>Removes <paramref name="root"/> inside the temp dir, with <see cref="HomeIn"/> as the home.</summary>
     private static IReadOnlyList<TreeRemovalFailure> Remove(TempDir t, string root) =>
-        TreeRemover.Remove(root, HomeIn(t));
+        TreeRemover.Remove(root, t.Path, HomeIn(t));
 
     /// <summary>Fails instead of hanging the suite if removal opens a FIFO.</summary>
     private static IReadOnlyList<TreeRemovalFailure> RemoveWithin10s(TempDir t, string root)
@@ -358,7 +361,7 @@ public class TreeRemoverTests
         var rootStatus = Native.Stat(root, follow: false)!.Value;
 
         HashSet<(ulong Device, ulong Inode)> guarded = [(status.Device, status.Inode)];
-        var failure = Assert.Single(TreeRemover.RemoveWalk(root, guarded, rootStatus.Device));
+        var failure = Assert.Single(TreeRemover.RemoveWalkForTest(root, guarded, rootStatus.Device));
 
         Assert.Equal(guardedDir, failure.Path);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(guardedDir, "keep")));
@@ -380,7 +383,7 @@ public class TreeRemoverTests
         var rootStatus = Native.Stat(root, follow: false)!.Value;
 
         HashSet<(ulong Device, ulong Inode)> guarded = [];
-        var failure = Assert.Single(TreeRemover.RemoveWalk(root, guarded, rootStatus.Device + 1));
+        var failure = Assert.Single(TreeRemover.RemoveWalkForTest(root, guarded, rootStatus.Device + 1));
 
         Assert.Equal(root, failure.Path);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(root, "keep")));
@@ -427,11 +430,12 @@ public class TreeRemoverTests
         var root = Path.Combine(t.Path, relativeRoot);
 
         Assert.Empty(Remove(t, root));
-        Assert.Empty(TreeRemover.Remove(root, home));
-        Assert.Empty(TreeRemover.RemoveForTest(root, home, new AccountHomeLookup.None()));
+        Assert.Empty(TreeRemover.Remove(root, t.Path, home));
+        Assert.Empty(TreeRemover.RemoveForTest(root, t.Path, home, new AccountHomeLookup.None()));
         Assert.Empty(TreeRemover.RemoveForTest(
-            root, HomeIn(t), new AccountHomeLookup.Found(Path.Combine(t.Path, "missing-account-home"))));
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, Path.Combine(root, "me")));
+            root, t.Path, HomeIn(t), new AccountHomeLookup.Found(Path.Combine(t.Path, "missing-account-home"))));
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(root, t.Path, Path.Combine(root, "me")));
         Assert.Equal("root", error.ParamName);
         Assert.True(Directory.Exists(home));
         Assert.True(PathChecks.IsLink(Path.Combine(t.Path, "dangling")));
@@ -440,7 +444,8 @@ public class TreeRemoverTests
 
     /// <summary>
     /// Each of these is refused by its text alone, which is checked before anything is read or changed, so none of
-    /// them is ever looked at; the home is never reached either.
+    /// them is ever looked at; the home is never reached either. The root's own checks come before the containment
+    /// check, and are what refuse them.
     /// </summary>
     [Theory]
     [InlineData("")]
@@ -460,8 +465,10 @@ public class TreeRemoverTests
     [InlineData("/tmp/x")]
     public void ARelativeUnnormalizedSlashEndedOrTooShortRoot_IsRefused(string root)
     {
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, "/nonexistent/pen-test/home"));
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(root, "/nonexistent/pen-test", "/nonexistent/pen-test/home"));
         Assert.Equal("root", error.ParamName);
+        Assert.DoesNotContain("isn't inside", error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -471,14 +478,15 @@ public class TreeRemoverTests
         var root = t.Sub("tree");
         File.WriteAllText(Path.Combine(root, "keep"), "mine");
 
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, "relative/home"));
+        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, t.Path, "relative/home"));
         Assert.Equal("home", error.ParamName);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(root, "keep")));
     }
 
     /// <summary>
     /// The home, the home given with a trailing slash or a .., the home in another case (which macOS folds),
-    /// and the home's ancestors are all refused, and the home is left as it was.
+    /// and the home's ancestors are all refused, and the home is left as it was. The base is the temp dir's parent,
+    /// so the temp dir itself is inside it and the home guard is what refuses each one.
     /// </summary>
     [Theory]
     [InlineData("users/me", "")]
@@ -496,8 +504,10 @@ public class TreeRemoverTests
         File.WriteAllText(Path.Combine(home, "keep"), "mine");
         var root = relativeRoot.Length == 0 ? t.Path : Path.Combine(t.Path, relativeRoot);
 
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, home + homeSuffix));
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(root, Path.GetDirectoryName(t.Path)!, home + homeSuffix));
         Assert.Equal("root", error.ParamName);
+        Assert.DoesNotContain("isn't inside", error.Message, StringComparison.Ordinal);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
     }
 
@@ -510,7 +520,8 @@ public class TreeRemoverTests
         var via = Path.Combine(t.Path, "via");
         File.CreateSymbolicLink(via, Path.Combine(t.Path, "host"));
 
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(Path.Combine(via, "users"), home));
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(Path.Combine(via, "users"), t.Path, home));
         Assert.Equal("root", error.ParamName);
         Assert.True(PathChecks.IsLink(via));
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
@@ -525,7 +536,7 @@ public class TreeRemoverTests
         var homeLink = Path.Combine(t.Path, "home-link");
         File.CreateSymbolicLink(homeLink, home);
 
-        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(home, homeLink));
+        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(home, t.Path, homeLink));
         Assert.Equal("root", error.ParamName);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
     }
@@ -548,7 +559,7 @@ public class TreeRemoverTests
         var givenHome = link + "/../me";
 
         var error = Assert.Throws<ArgumentException>(
-            () => TreeRemover.Remove(Path.Combine(t.Path, relativeRoot), givenHome));
+            () => TreeRemover.Remove(Path.Combine(t.Path, relativeRoot), t.Path, givenHome));
         Assert.Equal("root", error.ParamName);
         Assert.True(PathChecks.IsLink(link));
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
@@ -569,7 +580,7 @@ public class TreeRemoverTests
         File.CreateSymbolicLink(homeLink, home);
 
         var error = Assert.Throws<ArgumentException>(
-            () => TreeRemover.Remove(Path.Combine(t.Path, relativeRoot), homeLink));
+            () => TreeRemover.Remove(Path.Combine(t.Path, relativeRoot), t.Path, homeLink));
         Assert.Equal("root", error.ParamName);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
     }
@@ -584,7 +595,7 @@ public class TreeRemoverTests
         var root = Path.Combine(t.Path, "to-home");
         File.CreateSymbolicLink(root, home);
 
-        AssertRemoved(TreeRemover.Remove(root, home), root);
+        AssertRemoved(TreeRemover.Remove(root, t.Path, home), root);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
     }
 
@@ -607,7 +618,7 @@ public class TreeRemoverTests
         File.CreateSymbolicLink(Path.Combine(t.Path, "via"), Path.Combine(t.Path, "host"));
 
         var error = Assert.Throws<ArgumentException>(() => TreeRemover.RemoveForTest(
-            Path.Combine(t.Path, relativeRoot), HomeIn(t),
+            Path.Combine(t.Path, relativeRoot), t.Path, HomeIn(t),
             new AccountHomeLookup.Found(Path.Combine(t.Path, relativeAccountHome))));
         Assert.Equal("root", error.ParamName);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(accountHome, "keep")));
@@ -625,7 +636,7 @@ public class TreeRemoverTests
         var root = t.Sub("tree");
         File.WriteAllText(Path.Combine(root, "keep"), "mine");
 
-        var failures = TreeRemover.RemoveForTest(root, HomeIn(t), new AccountHomeLookup.Failed("lookup broke"));
+        var failures = TreeRemover.RemoveForTest(root, t.Path, HomeIn(t), new AccountHomeLookup.Failed("lookup broke"));
 
         var failure = Assert.Single(failures);
         Assert.Equal(root, failure.Path);
@@ -641,7 +652,7 @@ public class TreeRemoverTests
         var root = t.Sub("tree");
         File.WriteAllText(Path.Combine(root, "file"), "x");
 
-        AssertRemoved(TreeRemover.RemoveForTest(root, HomeIn(t), new AccountHomeLookup.None()), root);
+        AssertRemoved(TreeRemover.RemoveForTest(root, t.Path, HomeIn(t), new AccountHomeLookup.None()), root);
     }
 
     /// <summary>The public overload guards what the user database's lookup finds, alongside the home given.</summary>
@@ -688,8 +699,8 @@ public class TreeRemoverTests
         try
         {
             var failures = asAccountHome
-                ? TreeRemover.RemoveForTest(root, HomeIn(t), new AccountHomeLookup.Found(home))
-                : TreeRemover.RemoveForTest(root, home, new AccountHomeLookup.None());
+                ? TreeRemover.RemoveForTest(root, t.Path, HomeIn(t), new AccountHomeLookup.Found(home))
+                : TreeRemover.RemoveForTest(root, t.Path, home, new AccountHomeLookup.None());
 
             var failure = Assert.Single(failures);
             Assert.Equal(root, failure.Path);
@@ -704,7 +715,8 @@ public class TreeRemoverTests
 
     /// <summary>
     /// A root whose text has enough components but whose parent resolves to / is too near / and is refused. Nothing
-    /// exists at the root, so nothing would be touched even if it weren't.
+    /// exists at the root, so nothing would be touched even if it weren't. The base is the link itself, so the
+    /// containment check passes and the breadth guard is what refuses it.
     /// </summary>
     [Fact]
     public void ARootWhoseParentResolvesToSlash_IsRefused()
@@ -716,8 +728,9 @@ public class TreeRemoverTests
         {
             var root = Path.Combine(toSlash, "pen-nonexistent-" + Guid.NewGuid().ToString("N"));
 
-            var error = Assert.Throws<ArgumentException>(() => Remove(t, root));
+            var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, toSlash, HomeIn(t)));
             Assert.Equal("root", error.ParamName);
+            Assert.Contains("too near /", error.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -786,7 +799,8 @@ public class TreeRemoverTests
         var root = t.Sub("tree");
         File.WriteAllText(Path.Combine(root, "file"), "x");
 
-        AssertRemoved(TreeRemover.RemoveForTest(root, HomeIn(t), new AccountHomeLookup.Found("tree")), root);
+        AssertRemoved(
+            TreeRemover.RemoveForTest(root, t.Path, HomeIn(t), new AccountHomeLookup.Found("tree")), root);
     }
 
     [Fact]
@@ -798,8 +812,149 @@ public class TreeRemoverTests
         var root = t.Sub("users", "me", ".local", "state", "pen", "key", "home");
         File.WriteAllText(Path.Combine(root, "file"), "x");
 
-        AssertRemoved(TreeRemover.Remove(root, home), root);
+        AssertRemoved(TreeRemover.Remove(root, t.Path, home), root);
         Assert.Equal("mine", File.ReadAllText(Path.Combine(home, "keep")));
+    }
+
+    /// <summary>
+    /// A root outside the base, the base itself, and a sibling whose name starts with the base's are each refused
+    /// by their text, before anything is read, and left as they were.
+    /// </summary>
+    [Theory]
+    [InlineData("other")]
+    [InlineData("state")]
+    [InlineData("state-x")]
+    [InlineData("state-x/tree")]
+    public void ARootNotStrictlyInsideTheBase_IsRefused_AndLeftAlone(string relativeRoot)
+    {
+        using var t = new TempDir();
+        var within = t.Sub("state");
+        var root = t.Sub(relativeRoot);
+        File.WriteAllText(Path.Combine(root, "keep"), "mine");
+
+        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, within, HomeIn(t)));
+
+        Assert.Equal("root", error.ParamName);
+        Assert.Contains("isn't inside", error.Message, StringComparison.Ordinal);
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(root, "keep")));
+    }
+
+    /// <summary>
+    /// A root whose text is inside the base but whose parent is a link leading out of it resolves outside, so it's
+    /// refused: the link and what's behind it are left as they were.
+    /// </summary>
+    [Theory]
+    [InlineData("tree")]
+    [InlineData("missing")]
+    public void ARootReachedThroughALinkLeadingOutOfTheBase_IsRefused(string name)
+    {
+        using var t = new TempDir();
+        var within = t.Sub("state");
+        var outside = t.Sub("outside");
+        File.WriteAllText(Path.Combine(t.Sub("outside", "tree"), "keep"), "mine");
+        var via = Path.Combine(within, "via");
+        File.CreateSymbolicLink(via, outside);
+
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(Path.Combine(via, name), within, HomeIn(t)));
+
+        Assert.Equal("root", error.ParamName);
+        Assert.Contains("isn't inside", error.Message, StringComparison.Ordinal);
+        Assert.True(PathChecks.IsLink(via));
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(outside, "tree", "keep")));
+    }
+
+    /// <summary>A link to a sibling whose name starts with the base's isn't inside the base.</summary>
+    [Fact]
+    public void ARootReachedThroughALinkToASiblingSharingTheBasesPrefix_IsRefused()
+    {
+        using var t = new TempDir();
+        var within = t.Sub("state");
+        var sibling = t.Sub("state-x");
+        File.WriteAllText(Path.Combine(t.Sub("state-x", "tree"), "keep"), "mine");
+        var via = Path.Combine(within, "via");
+        File.CreateSymbolicLink(via, sibling);
+
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(Path.Combine(via, "tree"), within, HomeIn(t)));
+
+        Assert.Contains("isn't inside", error.Message, StringComparison.Ordinal);
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(sibling, "tree", "keep")));
+    }
+
+    /// <summary>A link inside the base that leads elsewhere inside it is followed in the parent, and allowed.</summary>
+    [Fact]
+    public void ARootReachedThroughALinkLeadingElsewhereInTheBase_IsRemoved()
+    {
+        using var t = new TempDir();
+        var within = t.Sub("state");
+        var target = t.Sub("state", "real");
+        File.WriteAllText(Path.Combine(t.Sub("state", "real", "tree"), "file"), "x");
+        var via = Path.Combine(within, "via");
+        File.CreateSymbolicLink(via, target);
+
+        AssertRemoved(TreeRemover.Remove(Path.Combine(via, "tree"), within, HomeIn(t)), Path.Combine(target, "tree"));
+        Assert.True(PathChecks.IsLink(via));
+    }
+
+    /// <summary>
+    /// A base given through a link is allowed when the root's text starts with it, since the real paths nest. The
+    /// same root given by its real path doesn't start with the base's text, and is refused.
+    /// </summary>
+    [Fact]
+    public void ABaseGivenThroughALink_IsAllowed_WhenTheRealPathsNest()
+    {
+        using var t = new TempDir();
+        var realState = t.Sub("real-state");
+        File.WriteAllText(Path.Combine(t.Sub("real-state", "tree"), "file"), "x");
+        File.WriteAllText(Path.Combine(t.Sub("real-state", "kept"), "file"), "x");
+        var within = Path.Combine(t.Path, "state");
+        File.CreateSymbolicLink(within, realState);
+
+        AssertRemoved(TreeRemover.Remove(Path.Combine(within, "tree"), within, HomeIn(t)),
+            Path.Combine(realState, "tree"));
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(Path.Combine(realState, "kept"), within, HomeIn(t)));
+        Assert.Equal("root", error.ParamName);
+        Assert.True(PathChecks.IsLink(within));
+        Assert.True(File.Exists(Path.Combine(realState, "kept", "file")));
+    }
+
+    /// <summary>A refusal's reason reads as its message did, without the parameter's name .NET appends.</summary>
+    [Fact]
+    public void ARefusalsReason_LeavesOutTheParameter()
+    {
+        using var t = new TempDir();
+        var within = t.Sub("state");
+        var root = t.Sub("other");
+
+        var error = Assert.Throws<ArgumentException>(() => TreeRemover.Remove(root, within, HomeIn(t)));
+
+        Assert.Equal($"pen never removes {root}: it isn't inside {within}", TreeRemover.DescribeRefusal(error));
+        Assert.Equal("no parameter", TreeRemover.DescribeRefusal(new ArgumentException("no parameter")));
+    }
+
+    /// <summary>A base that isn't a normalized absolute path without a trailing slash, / too, is refused.</summary>
+    [Theory]
+    [InlineData("relative/state")]
+    [InlineData("{0}/state/")]
+    [InlineData("{0}/./state")]
+    [InlineData("{0}/state/sub/..")]
+    [InlineData("{0}//state")]
+    [InlineData("/")]
+    [InlineData("")]
+    public void AnUnnormalizedBase_IsRefused(string withinFormat)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("state", "tree");
+        File.WriteAllText(Path.Combine(root, "keep"), "mine");
+
+        var error = Assert.Throws<ArgumentException>(
+            () => TreeRemover.Remove(root, string.Format(CultureInfo.InvariantCulture, withinFormat, t.Path),
+                HomeIn(t)));
+
+        Assert.Equal("within", error.ParamName);
+        Assert.Equal("mine", File.ReadAllText(Path.Combine(root, "keep")));
     }
 
     /// <summary>

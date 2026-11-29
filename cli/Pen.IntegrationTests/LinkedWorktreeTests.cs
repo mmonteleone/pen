@@ -203,7 +203,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
         /// <summary>Gets the runtime dirs made for the worktree's own path, under either HOME.</summary>
         internal IReadOnlyList<string> WorktreeRuntimeDirs { get; private set; } = [];
 
-        /// <summary>Gets the home volumes made for a key of the worktree's own path.</summary>
+        /// <summary>Gets the NuGet volumes made for a key of the worktree's own path.</summary>
         internal IReadOnlyList<string> WorktreeVolumes { get; private set; } = [];
 
         internal bool WorktreeLockMade { get; private set; }
@@ -307,11 +307,12 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
                 .. new[] { IntegrationEnvironment.RealHome, Home.Path }
                     .SelectMany(home => _worktreeProject.FindRuntimeDirs(home)),
             ];
-            // Any key ending in the worktree's hash is checked, such as pen-wt21-<hash>_home.
+            // Any key ending in the worktree's hash is checked, such as pen-wt21-<hash>_nuget. A sandbox home of its
+            // own would be in one of the runtime dirs above.
             WorktreeVolumes =
             [
                 .. Docker.ReadLines("volume", "ls", "-q")
-                    .Where(volume => volume.EndsWith($"-{worktreeHash}_home", StringComparison.Ordinal)),
+                    .Where(volume => volume.EndsWith($"-{worktreeHash}_nuget", StringComparison.Ordinal)),
             ];
             WorktreeLockMade = Files.Exists(Path.Combine(RuntimeDir, $"worktree-{worktreeHash}.lock"));
             var projectDir = Path.Combine(RuntimeDir, "project-dir");

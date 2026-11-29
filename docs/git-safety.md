@@ -66,7 +66,7 @@ Branch and tag names can also create a Git directory layout under `.git/refs` or
 
 Two gaps remain:
 
-- **Symlinks outside the project and `.git`.** Pen doesn't check their targets for repos. On rootless Linux, for example, the agent can put a repo in a project volume under `~/.local/share/docker/volumes/<key>_*/_data` and link to it. Check where a symlink leads before running Git through it. `find . -type l -exec ls -l {} +` lists project symlinks.
+- **Repos outside the project and `.git`.** Pen doesn't check symlink targets for repos, and checks the sandbox home only as a tripwire. On every platform the agent can make a repo in the repo's sandbox home, `~/.local/state/pen/<key>/home`, which is a host directory: Git run there uses it with no symlink needed, and a project symlink can lead to it. (On rootless Linux the project's volumes under `~/.local/share/docker/volumes/<key>_*/_data` are host directories too.) Keep host Git out of the sandbox home, as [limitations](limitations.md#the-sandbox-home) explains, and check where a symlink leads before running Git through it. `find . -type l -exec ls -l {} +` lists project symlinks.
 - **Repo layouts in tracked files.** A branch can contain `foo/HEAD`, `foo/objects/`, `foo/refs/` and `foo/config`. Those files arrive only when checked out, and Git run in `foo` may use them as a bare repo. Set `safe.bareRepository = explicit` as described in [host precautions](#host-precautions).
 
 ### New submodule repositories and worktree config

@@ -25,10 +25,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <returns>The command's exit code, or 1 when the agent couldn't be started; a refusal throws.</returns>
     /// <remarks>
     /// The steps, in this order: ensure the runtime dir; take the project and worktree locks; end abandoned sessions;
-    /// prepare and approve; take the dind lock; choose the ports and create the volumes; hold the signals; warn and
-    /// claim the init hint; create and lock the session dir; write its files; run the agent; end. The project and
-    /// worktree locks, the dind lock, the signal handling and the session's lock are all held until the end
-    /// (teardown and the .git check) has finished, and released in reverse order.
+    /// prepare and approve; take the dind lock; choose the ports, create the volumes and the sandbox home; hold the
+    /// signals; warn and claim the init hint; create and lock the session dir; write its files; run the agent; end.
+    /// The project and worktree locks, the dind lock, the signal handling and the session's lock are all held until
+    /// the end (teardown and the .git check) has finished, and released in reverse order.
     /// </remarks>
     public int Run(SessionRequest request)
     {
@@ -52,6 +52,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // compose run fails the run.
         var forwarded = Port.Choose(request.Ports, Port.IsTakenOnHost, Out.WriteLine);
         CreateVolumes(request.Docker);
+        EnsureSandboxHome(context.Host, Project.Key);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
         using var signals = new SessionSignals();
@@ -108,10 +109,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         return dindLock;
     }
 
-    /// <summary>Creates the project's volumes the session uses: home and nuget, and dind with Docker.</summary>
+    /// <summary>Creates the project's volumes the session uses: nuget, and dind with Docker.</summary>
     private void CreateVolumes(bool docker)
     {
-        var volumes = new List<string> { "home", "nuget" };
+        var volumes = new List<string> { "nuget" };
         if (docker)
             volumes.Add("dind");
         foreach (var volume in volumes)
@@ -119,6 +120,35 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             var result = Proc.Capture("docker", ["volume", "create", $"{Project.Key}_{volume}"]);
             if (result.ExitStatus.ExitCode != 0)
                 throw new PenException($"can't create volume {Project.Key}_{volume}: {result.StandardError.Trim()}");
+        }
+    }
+
+    /// <summary>Creates the project's sandbox home, mode 700, unless something is there already.</summary>
+    /// <exception cref="PenException">What's there is a symlink, or isn't a directory.</exception>
+    /// <remarks>
+    /// Compose binds it at /home/agent, and a bind follows a symlink at its source, so a link there would hand the
+    /// agent whatever host dir it leads to. An existing home is left as it is: it's the agent's, and other sessions
+    /// may be using it, so Pen writes nothing into it. Only the host user writes the runtime dir that holds it, and
+    /// the caller holds project.lock, so pen clean can't remove it meanwhile.
+    /// </remarks>
+    internal static void EnsureSandboxHome(HostEnv host, string projectKey)
+    {
+        var home = host.GetSandboxHomeDir(projectKey);
+        if (!PathChecks.ExistsOrIsLink(home))
+        {
+            Directory.CreateDirectory(home,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        if (PathChecks.IsLink(home))
+        {
+            throw new PenException($"not starting: the sandbox home {Out.Field(host.Display(home))} is a " +
+                "symlink, and pen mounts only a real directory there: remove the link, and the next session " +
+                "creates an empty home");
+        }
+        if (!Directory.Exists(home))
+        {
+            throw new PenException($"not starting: the sandbox home {Out.Field(host.Display(home))} " +
+                "isn't a directory: move it aside, and the next session creates an empty home");
         }
     }
 

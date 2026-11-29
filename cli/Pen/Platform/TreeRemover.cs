@@ -5,6 +5,11 @@ namespace Pen.Platform;
 /// <summary>Removes a directory tree that may hold agent-written content, without following a symlink in it.</summary>
 /// <remarks>
 /// <para>
+/// Every caller names the directory it owns that the tree is in, and the root must be strictly inside it, by its
+/// text and by its parent's real path, or nothing is changed: a caller's bug can't reach outside what it owns. The
+/// breadth guard (not /, nor near it, nor a home or an ancestor of one, nor a mount point) holds as well.
+/// </para>
+/// <para>
 /// Precondition: nothing else writes in the tree while it runs. Callers must hold locks that exclude sessions there
 /// or, like a test harness, run only after those sessions have ended, so an entry can't turn into a symlink between
 /// being listed and being acted on. That's why it needs no openat walk like <see cref="Native.RemoveSymlink"/>'s.
@@ -20,11 +25,11 @@ namespace Pen.Platform;
 /// <para>
 /// Nothing is entered, opened or changed through a symlink. Links are followed only to read: for a symlink in the
 /// tree the listing also stats its target to report the directory flag, which is never used to enter it, and the
-/// breadth guard stats the homes and the root's parent, resolves the homes' and the root's parent's real paths
-/// (realpath) and checks the root's parent with access(2). The calls that would follow a symlink at the path they're
-/// given (getting and setting the mode, and listing) only ever get the root, once lstat has found a real directory
-/// there, or an entry the listing typed as a real directory. Neither ends in a slash, which would resolve a link at
-/// the end.
+/// guards stat the homes and the root's parent, resolve the real paths (realpath) of the homes, the base and the
+/// root's parent, and check the root's parent with access(2). The calls that would follow a symlink at the path
+/// they're given (getting and setting the mode, and listing) only ever get the root, once lstat has found a real
+/// directory there, or an entry the listing typed as a real directory. Neither ends in a slash, which would resolve
+/// a link at the end.
 /// </para>
 /// <para>
 /// Before it enters any directory, root included, it lstats it again. A directory with the identity (device and
@@ -55,11 +60,17 @@ internal static class TreeRemover
         ReturnSpecialDirectories = false,
     };
 
-    /// <summary>Removes <paramref name="root"/> and everything in it.</summary>
+    /// <summary>Removes <paramref name="root"/>, which must be strictly inside <paramref name="within"/>.</summary>
     /// <param name="root">
     /// An absolute path with at least three components, no trailing slash and no ., .. or empty component in it. Its
     /// ancestors are trusted and resolved as given; a symlink at the root itself is unlinked, never entered, and so is
     /// any other root that isn't a real directory.
+    /// </param>
+    /// <param name="within">
+    /// The directory the caller owns that holds the root, written the same way (and so never /). The root must start
+    /// with it and a slash, and the real path of the root's parent must be its real path or inside it; the root's own
+    /// name is never resolved. Either may name a directory that doesn't exist, which then resolves through its
+    /// deepest existing ancestor.
     /// </param>
     /// <param name="home">
     /// The host user's home directory (<see cref="HostEnv.Home"/>), which the root must not be or hold. The home the
@@ -73,31 +84,48 @@ internal static class TreeRemover
     /// nothing has been changed.
     /// </returns>
     /// <exception cref="ArgumentException">
-    /// <paramref name="root"/> isn't such a path, or is too broad: fewer than three components, by its text or by its
-    /// parent's real path; a home or one of its ancestors; or a directory where a file system is mounted. Or
-    /// <paramref name="home"/> isn't absolute. Nothing has been changed.
+    /// <paramref name="root"/> isn't such a path, isn't strictly inside <paramref name="within"/> (by its text or by
+    /// its parent's real path), or is too broad: fewer than three components, by its text or by its parent's real
+    /// path; a home or one of its ancestors; or a directory where a file system is mounted. Or
+    /// <paramref name="within"/> isn't such a path, or <paramref name="home"/> isn't absolute. Nothing has been
+    /// changed.
     /// </exception>
     /// <remarks>
-    /// The breadth guard is defense in depth against a caller's bug, not a substitute for the caller's own checks of
-    /// what it removes: anything below a home, or elsewhere with three components, passes it.
+    /// The containment and breadth guards are defense in depth against a caller's bug, not a substitute for the
+    /// caller's own checks of what it removes.
     /// </remarks>
-    public static IReadOnlyList<TreeRemovalFailure> Remove(string root, string home) =>
-        Remove(root, GuardHomes(home));
+    public static IReadOnlyList<TreeRemovalFailure> Remove(string root, string within, string home) =>
+        Remove(root, within, GuardHomes(home));
 
     /// <summary>Removes <paramref name="root"/> as the public overload does, with the account home given.</summary>
-    /// <param name="root">As for <see cref="Remove(string, string)"/>.</param>
-    /// <param name="home">As for <see cref="Remove(string, string)"/>.</param>
+    /// <param name="root">As for <see cref="Remove(string, string, string)"/>.</param>
+    /// <param name="within">As for <see cref="Remove(string, string, string)"/>.</param>
+    /// <param name="home">As for <see cref="Remove(string, string, string)"/>.</param>
     /// <param name="accountHome">
     /// What stands in for <see cref="Native.GetAccountHome"/>'s lookup, so a test's own home is the one at stake. A
     /// found home that isn't absolute is ignored.
     /// </param>
-    /// <returns>As for <see cref="Remove(string, string)"/>.</returns>
-    /// <exception cref="ArgumentException">As for <see cref="Remove(string, string)"/>.</exception>
+    /// <returns>As for <see cref="Remove(string, string, string)"/>.</returns>
+    /// <exception cref="ArgumentException">As for <see cref="Remove(string, string, string)"/>.</exception>
     internal static IReadOnlyList<TreeRemovalFailure> RemoveForTest(
-        string root, string home, AccountHomeLookup accountHome) =>
-        Remove(root, GuardHomes(home, accountHome));
+        string root, string within, string home, AccountHomeLookup accountHome) =>
+        Remove(root, within, GuardHomes(home, accountHome));
 
-    /// <summary>Lists the homes <see cref="Remove(string, string)"/> guards: the one given and the account's.</summary>
+    /// <summary>Gets why a removal was refused, as its message says, without the parameter's name.</summary>
+    /// <param name="refused">What <see cref="Remove(string, string, string)"/> threw.</param>
+    /// <remarks>
+    /// .NET appends the parameter's name to the message, and the AOT build (UseSystemResourceKeys) words that as a
+    /// resource key, so it's cut off by comparing with what it appends to an empty message.
+    /// </remarks>
+    internal static string DescribeRefusal(ArgumentException refused)
+    {
+        var appended = new ArgumentException("", refused.ParamName).Message;
+        return refused.Message.EndsWith(appended, StringComparison.Ordinal)
+            ? refused.Message[..^appended.Length]
+            : refused.Message;
+    }
+
+    /// <summary>Lists the homes the public overload guards: the one given and the account's.</summary>
     /// <exception cref="ArgumentException"><paramref name="home"/> isn't absolute.</exception>
     internal static GuardedHomes GuardHomes(string home) => GuardHomes(home, Native.GetAccountHome());
 
@@ -116,12 +144,14 @@ internal static class TreeRemover
         return new(homes, lookupFailure);
     }
 
-    /// <summary>Removes <paramref name="root"/>, guarding <paramref name="homes"/>.</summary>
-    private static IReadOnlyList<TreeRemovalFailure> Remove(string root, GuardedHomes homes)
+    /// <summary>Removes <paramref name="root"/> from inside <paramref name="within"/>, guarding the homes.</summary>
+    private static IReadOnlyList<TreeRemovalFailure> Remove(string root, string within, GuardedHomes homes)
     {
         RefuseByText(root, homes.Homes);
+        RefuseOutsideByText(root, within);
         // The root's own name isn't resolved, so a link there is never followed.
         var realParent = PathChecks.ResolveExisting(Path.GetDirectoryName(root)!);
+        RefuseOutsideByRealPath(root, realParent, within);
         RefuseTooNear(root, Path.Join(realParent, Path.GetFileName(root)));
         if (homes.LookupFailure is { } problem)
             return [new(root, new IOException($"pen can't check that this isn't the home directory: {problem}"))];
@@ -146,15 +176,28 @@ internal static class TreeRemover
         }
         if (RefuseMountPoint(root, found) is { } unverified)
             return [unverified];
-        return RemoveWalk(root, guarded, found.Device);
+        return RunWalk(root, guarded, found.Device);
     }
 
+    /// <summary>Walks <paramref name="root"/> as the removal does, without the root's own checks.</summary>
+    /// <remarks>
+    /// Only for tests of the walk: it skips the containment and breadth guards, so production code calls
+    /// <see cref="Remove(string, string, string)"/>.
+    /// </remarks>
+    /// <param name="root">A path lstat found to be a real directory, in a test's own temp dir.</param>
+    /// <param name="guarded">As for <see cref="RunWalk"/>.</param>
+    /// <param name="rootDevice">As for <see cref="RunWalk"/>.</param>
+    /// <returns>As for <see cref="RunWalk"/>.</returns>
+    internal static IReadOnlyList<TreeRemovalFailure> RemoveWalkForTest(
+        string root, IReadOnlySet<(ulong Device, ulong Inode)> guarded, ulong rootDevice) =>
+        RunWalk(root, guarded, rootDevice);
+
     /// <summary>Walks the real directory <paramref name="root"/>, entering only what passes the checks.</summary>
-    /// <param name="root">A path lstat found to be a real directory.</param>
+    /// <param name="root">A path lstat found to be a real directory, which the guards have passed.</param>
     /// <param name="guarded">The identities of the homes and their ancestors, which are never entered.</param>
     /// <param name="rootDevice">The device the root is on; a directory on another one is not entered.</param>
     /// <returns>What couldn't be removed and why, in the order found.</returns>
-    internal static IReadOnlyList<TreeRemovalFailure> RemoveWalk(
+    private static IReadOnlyList<TreeRemovalFailure> RunWalk(
         string root, IReadOnlySet<(ulong Device, ulong Inode)> guarded, ulong rootDevice)
     {
         var walk = new Walk(guarded, rootDevice);
@@ -196,6 +239,46 @@ internal static class TreeRemover
             }
         }
     }
+
+    /// <summary>Refuses a root that isn't strictly inside <paramref name="within"/> by its text.</summary>
+    /// <param name="root">The root, which <see cref="RefuseByText"/> has found normalized.</param>
+    /// <param name="within">The directory the caller owns.</param>
+    /// <remarks>
+    /// The comparison is ordinal: a root spelled in another case from its base is refused, even where the file system
+    /// folds case, which only ever refuses more.
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="within"/> isn't a normalized absolute path without a trailing slash, or the root doesn't start
+    /// with it and a slash.
+    /// </exception>
+    private static void RefuseOutsideByText(string root, string within)
+    {
+        if (!Path.IsPathFullyQualified(within) || within.EndsWith('/') || Path.GetFullPath(within) != within)
+        {
+            throw new ArgumentException(
+                $"{Out.Field(within)} isn't a normalized absolute path without a trailing slash", nameof(within));
+        }
+        if (!root.StartsWith(within + "/", StringComparison.Ordinal))
+            throw NotInside(root, within);
+    }
+
+    /// <summary>
+    /// Refuses a root whose parent's real path isn't <paramref name="within"/>'s real path or inside it, as when a
+    /// symlink in the root's parent leads out of the base.
+    /// </summary>
+    /// <param name="root">The root as given, for the message.</param>
+    /// <param name="realParent">The real path of the root's parent (<see cref="PathChecks.ResolveExisting"/>).</param>
+    /// <param name="within">The directory the caller owns, which may itself be reached through a symlink.</param>
+    /// <exception cref="ArgumentException">The root's parent resolves outside <paramref name="within"/>.</exception>
+    private static void RefuseOutsideByRealPath(string root, string realParent, string within)
+    {
+        var realWithin = PathChecks.ResolveExisting(within);
+        if (realParent != realWithin && !realParent.StartsWith(realWithin + "/", StringComparison.Ordinal))
+            throw NotInside(root, within);
+    }
+
+    private static ArgumentException NotInside(string root, string within) =>
+        new($"pen never removes {Out.Field(root)}: it isn't inside {Out.Field(within)}", nameof(root));
 
     /// <summary>Refuses <paramref name="root"/> if <paramref name="candidate"/>, a form of it, is too near /.</summary>
     /// <param name="root">The root as given, for the message.</param>

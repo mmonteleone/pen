@@ -159,4 +159,4 @@ One-time setup: create the `mmonteleone/homebrew-tap` repo with a default branch
 
 Releases distribute the CLI only. Each binary embeds the Dockerfile and supporting files; Docker builds the base image on the user's machine. Binaries aren't signed with a Developer ID or notarized; Homebrew doesn't quarantine what it installs, but a binary downloaded in a browser needs `xattr -d com.apple.quarantine pen`.
 
-When switching to Homebrew from a source installation, remove `~/.local/bin/pen` or put Homebrew earlier on your `PATH`. Config, logins and project volumes don't depend on the installation method.
+When switching to Homebrew from a source installation, remove `~/.local/bin/pen` or put Homebrew earlier on your `PATH`. Config, sandbox homes (with their logins) and project volumes don't depend on the installation method.

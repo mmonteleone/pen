@@ -90,7 +90,7 @@ To reach an ASP.NET Core dev server from the host, see [dev servers](usage.md#de
 
 Go installs in `/usr/local/go` from the official tarball, with the newest patch release of the selected version. Ubuntu's `gcc` and `libc6-dev` are included, so cgo and `go test -race` work.
 
-If a module needs a newer Go, Go downloads that toolchain through the module proxy into the home volume. The proxy redirects toolchains and large modules to `storage.googleapis.com`, so the Go tool allows that domain, which includes every bucket on it.
+If a module needs a newer Go, Go downloads that toolchain through the module proxy into the sandbox home. The proxy redirects toolchains and large modules to `storage.googleapis.com`, so the Go tool allows that domain, which includes every bucket on it.
 
 `go install` puts commands in `~/go/bin`, which isn't on `PATH`. Run them by path or add that directory to `PATH` in your shell config.
 
@@ -100,7 +100,7 @@ Toolchains install through rustup in `/usr/local/rustup`, with clippy, rustfmt a
 
 A toolchain requested by `rust-toolchain.toml` must be installed in the image; it can't be added during a session. Add it with `--tool` or in config.
 
-Cargo's cache and installed commands go to `~/.cargo` in the home volume. `~/.cargo/bin` isn't on `PATH`; run installed commands by path or add the directory in your shell config.
+Cargo's cache and installed commands go to `~/.cargo` in the sandbox home. `~/.cargo/bin` isn't on `PATH`; run installed commands by path or add the directory in your shell config.
 
 ## Java
 

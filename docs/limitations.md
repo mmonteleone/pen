@@ -10,11 +10,13 @@ Pen limits an agent's access to your machine and network. It doesn't make the ag
 - **Use file hiding with care.** It has filesystem gaps and doesn't remove secrets from Git history.
 - **Enable Docker-in-Docker only when needed.** Its privileged daemon can undo Git and file-hiding protections.
 - **Review changes before using host tools.** Build scripts, agent settings and editor config can run commands with your host credentials. Include ignored files in that review.
+- **Treat the sandbox home as untrusted.** It's a host directory the agent writes. Keep host Git, IDEs and Git-aware shell prompts out of it.
 
 See [usage](usage.md) for configuration. The boundaries below apply even when a session finishes without warnings.
 
 - [Git during and after a session](#while-a-session-runs)
 - [Project files host tools act on](#project-files-host-tools-act-on)
+- [The sandbox home](#the-sandbox-home)
 - [Network and credentials](#network-and-credentials)
 - [Hidden and replaced files](#hidden-and-replaced-files)
 - [Docker-in-Docker](#docker-in-docker-and-the-git-protections)
@@ -60,6 +62,16 @@ Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools'
 Unless overridden by git config: `lfs.url`, `lfs.pushurl`, `remote.<name>.lfsurl`, `lfs.<url>.access`, `lfs.gitprotocol`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.allowincompletepush`, `lfs.skipdownloaderrors` and `lfs.locksverify`. These don't name programs to run; the risk is redirecting transfers and connections.
 
 </details>
+
+## The sandbox home
+
+Each repo's sandbox home is an ordinary host directory, `~/.local/state/pen/<key>/home/`, and the agent writes everything in it. Treat it like an untrusted download:
+
+- **Keep host Git out of it.** The agent can make a Git repo anywhere in the home at any time. Don't `cd` there with a Git-aware shell prompt, open it in an IDE, or run Git there: Git would load that repo's config, which can run commands on the host. At session end Pen warns about repos it finds at the home's top level and a few levels into `.claude`, `.codex`, `.config`, `.local/share/opencode` and `.pi`. That's only a tripwire: it doesn't look everywhere, and the agent can make a repo after it has looked. Pen doesn't move what it finds, since other sessions may be using the home.
+- **Don't run what's in it on the host.** Scripts, binaries and settings there are the agent's. Copy out what you need and review it first.
+- **Mind backups.** Transcripts, memory and shell history can hold secrets the agent saw, and the home is backed up with the rest of your home directory. On macOS, exclude Pen's state from Time Machine with `tmutil addexclusion ~/.local/state/pen`.
+
+`pen clean` removes the home. Pen never writes into it from the host; the [home seed](usage.md#agent-config-the-home-seed) is copied in inside the sandbox.
 
 ## Network and credentials
 
