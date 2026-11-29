@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Pen.Configuration;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
@@ -138,15 +139,31 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             Open: SessionRegistry.FindOpen(session.ProjectKey, RuntimeDir),
             CommonGitDir: project.CommonGitDir,
             Dir: project.Dir));
-        var env = BuildEnv(prepared);
+        StageSeed(session);
+        var env = BuildEnv(session, prepared);
         File.WriteAllLines(session.EnvFile, env.Select(variable => $"{variable.Key}={variable.Value}"));
         WriteRecords(session, request, prepared, forwarded);
         WriteStackFiles(session, request.Docker, prepared, forwarded);
         return env;
     }
 
+    /// <summary>
+    /// Stages the home seed into the session's dir, which the session mounts in its place, and shows the warnings.
+    /// </summary>
+    /// <remarks>
+    /// sync-seed.sh copies the staged seed into the home inside the sandbox: Pen never writes into the home from the
+    /// host. The session dir is deleted at the end, staged seed and all. Problems with the seed only warn; the start
+    /// fails only if the staged seed's dir can't be created (a full disk, say).
+    /// </remarks>
+    private void StageSeed(SessionDir session)
+    {
+        var staging = new SeedStaging(host, SandboxTrees.Find(host), SeedLimits.Default, project.Dir, project.RepoDir);
+        foreach (var warning in staging.Stage(session.SeedDir).Warnings)
+            Out.WriteLine("warning: " + warning);
+    }
+
     /// <summary>Builds the env compose runs with, which compose.yaml interpolates.</summary>
-    private Dictionary<string, string> BuildEnv(Preparation prepared) =>
+    private Dictionary<string, string> BuildEnv(SessionDir session, Preparation prepared) =>
         new(StringComparer.Ordinal)
         {
             ["PROJECT_DIR"] = project.Dir,
@@ -155,7 +172,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_GID"] = prepared.Rootless ? "0" : host.Gid.ToString(),
             ["NUGET_PACKAGES"] = host.NuGetPackages,
             ["PEN_IMAGE"] = prepared.Image,
-            ["PEN_SEED"] = host.SeedDir,
+            ["PEN_SEED"] = session.SeedDir,
             ["PEN_HOME"] = host.GetSandboxHomeDir(project.Key),
             ["PEN_NUGET"] = host.NuGetCacheDir,
             ["PEN_NUGET_SCRATCH"] = host.NuGetScratchDir,

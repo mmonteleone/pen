@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace Pen.Tests;
 
-/// <summary>Native.Stat reports a file's link count and type.</summary>
+/// <summary>Native.Stat reports a file's link count and type, and whether a failure means nothing is there.</summary>
 public class FileStatusTests
 {
     [Fact]
@@ -54,5 +54,34 @@ public class FileStatusTests
         Assert.False(Native.Stat(link, follow: false)!.Value.IsRegularFile);
         Assert.False(Native.Stat(t.Path, follow: false)!.Value.IsRegularFile);
         Assert.False(Native.Stat(fifo, follow: false)!.Value.IsRegularFile);
+    }
+
+    [Fact]
+    public void OnlyNothingThere_IsMissing_NotALookupThatsDenied()
+    {
+        Assert.SkipWhen(Native.GetUid() == 0, "root searches any directory");
+        using var t = new TempDir();
+        var shut = t.Sub("shut");
+        File.WriteAllText(Path.Combine(shut, "f"), "x");
+        File.CreateSymbolicLink(Path.Combine(t.Path, "dangling"), Path.Combine(t.Path, "nowhere"));
+
+        Assert.Null(Native.Stat(Path.Combine(t.Path, "nowhere"), follow: false, out var missing));
+        Assert.True(missing);
+        Assert.NotNull(Native.Stat(Path.Combine(t.Path, "dangling"), follow: false, out missing));
+        Assert.False(missing);
+        Assert.Null(Native.Stat(Path.Combine(t.Path, "dangling"), follow: true, out missing));
+        Assert.True(missing);
+        File.SetUnixFileMode(shut, UnixFileMode.None);
+        try
+        {
+            Assert.Null(Native.Stat(Path.Combine(shut, "f"), follow: false, out missing));
+            Assert.False(missing);
+            Assert.Null(Native.Stat(Path.Combine(shut, "gone"), follow: false, out missing));
+            Assert.False(missing);
+        }
+        finally
+        {
+            File.SetUnixFileMode(shut, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 }

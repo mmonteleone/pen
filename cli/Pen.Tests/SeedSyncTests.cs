@@ -82,15 +82,19 @@ public class SeedSyncTests
         Assert.Equal("malformed login state", File.ReadAllText(Path.Combine(home, ".claude.json")));
     }
 
+    /// <summary>
+    /// The staged seed holds only this project's .claude/projects dir (SeedStaging filters it on the host), so the
+    /// script copies whatever is there.
+    /// </summary>
     [Fact]
-    public void OnlyThisProjectsMemoryIsCopied()
+    public void EveryStagedProjectsDirIsCopied()
     {
         using var t = new TempDir();
         Write(t.Sub("seed"), ".claude/projects/-project/memory/MEMORY.md", "ours");
-        Write(t.Sub("seed"), ".claude/projects/-elsewhere/memory/MEMORY.md", "theirs");
+        Write(t.Sub("seed"), ".claude/projects/-caf--/memory/MEMORY.md", "non-ASCII");
         Sync(t);
         Assert.Equal("ours", File.ReadAllText(Path.Combine(t.Path, "sandbox/.claude/projects/-project/memory/MEMORY.md")));
-        Assert.False(Directory.Exists(Path.Combine(t.Path, "sandbox/.claude/projects/-elsewhere")));
+        Assert.Equal("non-ASCII", File.ReadAllText(Path.Combine(t.Path, "sandbox/.claude/projects/-caf--/memory/MEMORY.md")));
     }
 
     [Fact]

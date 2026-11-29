@@ -79,8 +79,8 @@ public class SessionFilesTests
 
     private static string[] Records(bool docker) =>
     [
-        "command", .. docker ? ["docker"] : Array.Empty<string>(), "modules", "ports", "protected", "session.env",
-        "session.lock", "started-with-git", "tool-domains", "tools",
+        "command", .. docker ? ["docker"] : Array.Empty<string>(), "modules", "ports", "protected", "seed",
+        "session.env", "session.lock", "started-with-git", "tool-domains", "tools",
     ];
 
     [Theory]
@@ -111,8 +111,8 @@ public class SessionFilesTests
         [
             "allowlist.txt", "command", "compose.yaml", "denylist.txt", .. docker ? ["docker"] : Array.Empty<string>(),
             .. hide ? ["masks"] : Array.Empty<string>(), "modules", "open-egress.txt", "ports", "protected",
-            "proxy.log", "session.env", "session.lock", "session.yaml", "squid.conf", "started", "started-with-git",
-            "tool-domains", "tools",
+            "proxy.log", "seed", "session.env", "session.lock", "session.yaml", "squid.conf", "started",
+            "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
         Assert.Contains("manifest.json", File.ReadAllLines(Path.Combine(seen, "protected")));
@@ -126,7 +126,7 @@ public class SessionFilesTests
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
             "PEN_GID=20", $"NUGET_PACKAGES={host.NuGetPackages}",
         ], env[..5]);
-        Assert.Equal($"PEN_SEED={host.SeedDir}", env[6]);
+        Assert.Equal($"PEN_SEED={started.Session.SeedDir}", env[6]);
         Assert.Equal($"PEN_HOME={host.GetSandboxHomeDir(started.Session.ProjectKey)}", env[7]);
         Assert.Equal([$"PEN_NUGET={host.NuGetCacheDir}", $"PEN_NUGET_SCRATCH={host.NuGetScratchDir}"], env[8..]);
         Assert.Equal([started.Session.ProxyLog], Directory.EnumerateFileSystemEntries(started.Session.Path));

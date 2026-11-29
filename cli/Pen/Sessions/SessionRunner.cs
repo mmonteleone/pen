@@ -56,6 +56,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             CreateDindVolume();
         EnsureSandboxHome(context.Host, Project.Key);
         EnsureNuGetCache(context.Host);
+        // Before the seed is staged, so this session's dirs are among those its links mustn't lead into.
+        ProjectRuntime.RecordSandboxDirs(RuntimeDir, Project, clock);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
         using var signals = new SessionSignals();

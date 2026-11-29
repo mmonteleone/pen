@@ -200,7 +200,17 @@ Use the seed's `.gitconfig` to set the identity for sandbox commits.
 - Seed files replace matching sandbox copies on each start.
 - Removing a seed file leaves its last sandbox copy. To remove it entirely, delete that copy inside the sandbox too.
 - For Claude's `.claude.json`, which also holds login state, the seed supplies only the `mcpServers` map and leaves other fields alone.
-- Known agent credential files and `.docker/` are skipped.
+- Known agent credential files and `.docker/` are skipped. Of `.claude/projects/`, only the current project's directories are copied: the project's own and, in a linked worktree, the main checkout's, which holds the auto memory Claude Code shares across a repo's worktrees. Each is named as Claude Code names it: from the path in Unicode NFC form, with each UTF-16 code unit other than an ASCII letter or digit as `-` (so an emoji gives two), and a name over 200 units cut to 200, then `-` and a hash of the path. On Linux, Pen uses the path as it is, so a project whose path there isn't in NFC doesn't get its directories.
+- Each session copies the seed into its own directory on the host before it starts, and the sandbox sees only that copy, read-only. Pen never writes into the sandbox home from the host.
+- A problem with the seed only gives a warning, and the session starts with what Pen could copy. Only failing to create the session's copy at all, on a full disk say, stops the start. So does failing to record the session's directories for the seed's link rules, such as another Pen holding that record's lock for ten seconds or the record being unreadable.
+
+The seed can hold symlinks, including `~/.config/pen/home` itself, and Pen copies what they point to. For example, link `.claude/skills` to a skills directory you keep elsewhere. Sandbox edits to the copy don't reach the link's target.
+
+- Pen doesn't follow a link into a directory a sandbox writes: a project or worktree a session has run in, a sandbox home, `~/.local/state/pen` or `~/.cache/pen`. Nor does it follow a link that passes through a symlink in one, or that leads into `~/.config/pen` outside the seed. It warns about each link it refuses, and these rules also apply to links inside a linked directory. A sandbox can plant links where it writes, so this keeps it from pointing your seed at your SSH keys.
+- Pen remembers each project and worktree a session has run in, in that repo's state, by its path and its file system identity, so it usually still knows one that's been moved within its volume. A project or worktree moved to another volume, or on an external volume whose identity changes when it's mounted again, counts again once a session runs in it. `pen clean --stale` removes a moved or deleted project's state, so Pen forgets its directories until a session runs there again.
+- The skip list and the `.claude/projects/` rule apply to linked files and directories too, by their paths in the seed.
+- FIFOs, sockets and devices are skipped. Staging stops with a warning past 256 MB or 20,000 files and directories, keeping what it copied.
+- Don't link broad directories such as your whole `~/.claude` or `~/.config`. They hold things like IDE lock tokens and `gh` credentials, which would then reach every sandbox.
 
 ### Sandbox home
 

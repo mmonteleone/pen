@@ -3,10 +3,13 @@
 # volume, so logins, history and runtime state survive. Removing a seed file
 # stops managing it; it does not delete the sandbox copy.
 set -euo pipefail
-seed=$1 home=$2 project=$3
+# The seed is the copy pen staged on the host, which already holds only this
+# project's .claude/projects/<slug> dirs (Claude Code's own slug rule, which a
+# byte-wise sed would get wrong for non-ASCII paths). It takes two arguments, the
+# seed and the home; a third is ignored.
+seed=$1 home=$2
 warn() { echo "pen-entrypoint: $*" >&2; }
 [ -d "$seed" ] || exit 0
-slug=$(LC_ALL=C sed 's/[^A-Za-z0-9]/-/g' <<<"$project")
 
 shopt -s dotglob nullglob
 # The home volume is agent-writable: a target that's a symlink is never
@@ -28,7 +31,6 @@ copy_tree() {
     case "$path" in
       .claude.json | .claude/.credentials.json | .codex/auth.json | \
       .local/share/opencode/auth.json | .pi/agent/auth.json | .docker) continue ;;
-      .claude/projects/*) [[ "$path" = ".claude/projects/$slug" || "$path" = ".claude/projects/$slug/"* ]] || continue ;;
     esac
     if [ -d "$e" ]; then
       copy_tree "$e" "$to/$name" "$path"
