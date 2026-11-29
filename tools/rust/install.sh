@@ -2,8 +2,9 @@
 # Installs rustup, pinned below, into /usr/local/rustup (RUSTUP_HOME) with its commands
 # in /usr/local/bin, each toolchain given (stable 1.85 1.85.1 …) with clippy and rustfmt,
 # and Ubuntu's build-essential. CARGO_HOME stays unset, so cargo's registry cache and
-# `cargo install` go to ~/.cargo in the home volume. rustup-init is checked against the pinned checksums, and
-# rustup checks each component against its channel's manifest. Any failure fails the build.
+# `cargo install` go to ~/.cargo in the sandbox home. rustup-init is checked against the
+# pinned checksums, and rustup checks each component against its channel's manifest. Any
+# failure fails the build.
 set -euo pipefail
 
 RUSTUP_VERSION=1.29.3
