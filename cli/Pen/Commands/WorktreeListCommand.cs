@@ -21,7 +21,7 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
     public int Run()
     {
-        var common = RequireRepo();
+        var common = RequireRepo(project, "pen worktree list");
         var listed = WorktreeListing.Read(common, project.RepoDir);
         var running = FindRunningDirs();
         foreach (var worktree in listed.Worktrees)
@@ -51,21 +51,24 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
         return $"{Out.Field(worktree.Path)}\t{Out.Field(worktree.Head)}\t{state}";
     }
 
-    /// <summary>Finds the common git dir to list.</summary>
+    /// <summary>Finds the common git dir of the repo <paramref name="project"/> is a checkout of.</summary>
+    /// <param name="project">The project.</param>
+    /// <param name="command">The command, such as "pen worktree list", which messages start with.</param>
     /// <returns>The main checkout's .git.</returns>
-    private string RequireRepo()
+    /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
+    internal static string RequireRepo(Project project, string command)
     {
         if (!project.IsRepo)
         {
             throw new PenException(File.Exists(project.GitDir)
-                ? $"pen worktree list: {Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
+                ? $"{command}: {Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
                     "git worktree repair in the main checkout may fix it"
-                : $"pen worktree list: {Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
+                : $"{command}: {Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
                     "or one of its worktrees");
         }
         if (project.IsWorktree && !RepoGuard.IsMainCheckoutGitDir(project.CommonGitDir))
         {
-            throw new PenException($"pen worktree list: this is a worktree of the bare repo " +
+            throw new PenException($"{command}: this is a worktree of the bare repo " +
                 $"{Out.Field(project.CommonGitDir)}, which pen doesn't support");
         }
         return project.CommonGitDir;

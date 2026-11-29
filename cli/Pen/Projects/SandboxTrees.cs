@@ -143,6 +143,27 @@ internal sealed class SandboxTrees
     }
 
     /// <summary>
+    /// Whether <paramref name="realPath"/> or a directory holding it is one of the trees, looking each up with lstat,
+    /// so that no symlink a sandbox put on the way since the path was resolved is followed.
+    /// </summary>
+    /// <param name="realPath">A real path, whose last components may not exist yet.</param>
+    /// <remarks>
+    /// Parts of the path that don't exist are passed over, and where Pen can't stat, every path counts as inside, as
+    /// for <see cref="Contains"/>.
+    /// </remarks>
+    public bool ContainsWithoutFollowing(string realPath)
+    {
+        if (!Native.CanStat)
+            return true;
+        foreach (var candidate in Paths.EnumerateAncestors(realPath).Prepend(realPath))
+        {
+            if (Native.Stat(candidate, follow: false) is { } status && IsRoot(status))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
     /// Gets what's at <paramref name="path"/>, an absolute path, if no component of it is a symlink, looking each up
     /// with lstat from / down so that no symlink on the way is followed.
     /// </summary>

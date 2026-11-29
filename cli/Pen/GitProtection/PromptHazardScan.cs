@@ -13,6 +13,9 @@ namespace Pen.GitProtection;
 /// <param name="atStart">
 /// What the session saved at its start, at a session's end; null to leave every config.worktree alone.
 /// </param>
+/// <param name="records">
+/// The records of the worktree entries pen worktree add made, from the session's runtime dir, or null for none.
+/// </param>
 /// <remarks>
 /// <para>
 /// Git's own git-prompt.sh puts the first line of rebase-merge/msgnum and end, and rebase-apply/next and last, into
@@ -31,14 +34,19 @@ namespace Pen.GitProtection;
 /// <paramref name="tryMakeListable"/> goes in <see cref="UnreachableDirs"/>: what's in it can't be vouched for.
 /// </para>
 /// <para>
-/// With <paramref name="atStart"/> (a session's end), so does each config.worktree it doesn't vouch for, wherever git
+/// With <paramref name="atStart"/> (a session's end), so does each config.worktree that neither it nor one of
+/// <paramref name="records"/> (Git's own copy in an entry pen worktree add made) vouches for, wherever git
 /// would read one. git takes settings from it that run programs, as soon as anything runs git in that worktree, the
 /// prompt included. Whether extensions.worktreeConfig is on now doesn't matter: one left there takes effect whenever
 /// it's turned on. So does a symlink in place of worktrees/ or of an entry in it, which git follows to a
 /// config.worktree nothing checks, and which was refused at the start so can't have been there then.
 /// </para>
 /// </remarks>
-internal sealed class PromptHazardScan(string gitDir, Func<string, bool>? tryMakeListable, ProtectedManifest? atStart)
+internal sealed class PromptHazardScan(
+    string gitDir,
+    Func<string, bool>? tryMakeListable,
+    ProtectedManifest? atStart,
+    WorktreeRecords? records = null)
 {
     private const string Prompt = "git's shell prompt (git-prompt.sh) can run what's in it, with no git command typed";
 
@@ -65,7 +73,7 @@ internal sealed class PromptHazardScan(string gitDir, Func<string, bool>? tryMak
         if (atStart is null)
             return;
         var config = Path.Combine(dir, "config.worktree");
-        if (PathChecks.ExistsOrIsLink(config) && !atStart.Vouches(config))
+        if (PathChecks.ExistsOrIsLink(config) && !atStart.Vouches(config) && records?.Vouches(config) != true)
         {
             _hazards.Add(new(config, null, "a config.worktree that wasn't there at the session's start, or that " +
                 "another session could have made: git reads it as config, so a setting in it can run code on " +

@@ -128,6 +128,17 @@ internal static class SessionRegistry
         }
     }
 
+    /// <summary>
+    /// Takes project.lock shared, for pen worktree add, so no pen clean runs meanwhile; sessions can still start and
+    /// end.
+    /// </summary>
+    /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
+    /// <param name="refusal">What to say before the reason when it's held exclusive.</param>
+    /// <exception cref="PenException">A pen clean holds it.</exception>
+    public static FileLock TakeForWorktreeAdmin(string runtimeDir, string refusal) =>
+        FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
+            ?? throw new PenException($"{refusal}: a pen clean is running in this project: try again once it's done");
+
     /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
     /// <remarks>
     /// It refuses while any session (or pen sign) runs in any of the project's dirs, and none starts until it's

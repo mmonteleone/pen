@@ -5,8 +5,8 @@ namespace Pen.Tests;
 
 /// <summary>
 /// What each command sets up before it runs, through the built pen in a child process: help, version and the
-/// listings need no host, pen ps, pen home and pen worktree list no user config, and pen sign and pen clean never
-/// read .pen/config.toml.
+/// listings need no host, pen ps, pen home, pen worktree list and pen worktree add no user config, and pen sign and
+/// pen clean never read .pen/config.toml.
 /// </summary>
 public class DispatchTierTests
 {
@@ -195,6 +195,26 @@ public class DispatchTierTests
             .Select(Path.GetFileName));
         Assert.False(File.Exists(gitCalls));
         Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
+    [Fact]
+    public void WorktreeAdd_WithBrokenUserAndProjectConfigs_AddsTheWorktree_WithNoSessionToPause()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var feature = Path.Combine(t.Path, "proj-feature");
+
+        var result = RunPen(t, home, project, "worktree", "add", "-b", "feature", "../proj-feature");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Contains($"pen: created the worktree {feature}; to start a session there: cd '{feature}' && pen claude\n",
+            result.Stderr);
+        Assert.Equal("feature\n", Git.Run(feature, "branch", "--show-current"));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")), "no session, so no docker call");
     }
 
     /// <summary>Puts a git first on pen's PATH that only records that it ran.</summary>

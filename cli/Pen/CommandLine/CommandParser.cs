@@ -248,9 +248,16 @@ internal static class CommandParser
         if (parsed == tree.Home)
             return new HomeInvocation();
         if (parsed == tree.Worktree)
-            throw CreateUsageError("pen worktree: missing the subcommand (list)", tree.Worktree);
+            throw CreateUsageError("pen worktree: missing the subcommand (list or add)", tree.Worktree);
         if (parsed == tree.WorktreeList)
             return new WorktreeListInvocation();
+        if (parsed == tree.WorktreeAdd)
+        {
+            return new WorktreeAddInvocation(ReadTokens(result, tree.WorktreeAddPath).Single(),
+                ReadTokens(result, tree.WorktreeAddBranch) is [var branch] ? branch : null,
+                result.GetValue(tree.WorktreeAddDetach),
+                ReadTokens(result, tree.WorktreeAddCommitIsh) is [var commitIsh] ? commitIsh : null);
+        }
         if (parsed == tree.Tools)
             return new ToolsInvocation();
         if (parsed == tree.Init)
@@ -269,6 +276,10 @@ internal static class CommandParser
     /// <summary>Reads an argument's values exactly as given.</summary>
     private static string[] ReadTokens(ParseResult result, Argument argument) =>
         result.GetResult(argument)?.Tokens.Select(token => token.Value).ToArray() ?? [];
+
+    /// <summary>Reads an option's values exactly as given.</summary>
+    private static string[] ReadTokens(ParseResult result, Option option) =>
+        result.GetResult(option)?.Tokens.Select(token => token.Value).ToArray() ?? [];
 
     /// <summary>
     /// Creates the run of <paramref name="commandLine"/>, with the options for running from each place they were

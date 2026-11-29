@@ -96,13 +96,14 @@ internal static class ProtectedFiles
         IReadOnlyList<string> unlistedModules)
     {
         var files = new List<ProtectedFile>();
+        var records = new WorktreeRecords(session.RuntimeDir);
         foreach (var mount in mounts.Where(m => m.Verify))
         {
             var real = RequireRealPath(dir, mount.Path);
             var baseline = ReadBaseline(dir, real, older.Files);
             var copy = files.Count.ToString(CultureInfo.InvariantCulture);
             WriteNew(Path.Combine(session.ProtectedDir, copy), baseline.Bytes, File600);
-            files.Add(new(real, copy, baseline.Mode, IsAdopted(real, older, unlistedModules)));
+            files.Add(new(real, copy, baseline.Mode, IsAdopted(real, baseline.Bytes, older, unlistedModules, records)));
         }
         return files;
     }
@@ -285,14 +286,26 @@ internal static class ProtectedFiles
 
     /// <summary>
     /// Tells whether <paramref name="path"/> is a file an open session's agent could have made: one in a module repo
-    /// an open session didn't list, one a session adopted, or a config.worktree none saved where one could write.
+    /// an open session didn't list, one a session adopted, or a config.worktree none saved where one could write,
+    /// unless it's Git's own copy in an entry pen worktree add made.
     /// </summary>
+    /// <param name="path">The file's real path.</param>
+    /// <param name="saved">The bytes this session saved for it, which a record has to vouch for.</param>
+    /// <param name="older">What the open sessions saved.</param>
+    /// <param name="unlistedModules">The module repos an open session didn't list at its start.</param>
+    /// <param name="records">The records of the worktree entries pen worktree add made.</param>
     /// <remarks>
     /// The session-end check quarantines a module repo the session didn't list, so nothing in it is put back. A
     /// session adopted a file only in a repo it didn't list, which this one doesn't list either, or a config.worktree.
-    /// Being read-only in one session says nothing about the others.
+    /// Being read-only in one session says nothing about the others. A record is matched against the bytes saved, not
+    /// the file read again, so what's put back at the end is the copy it vouched for.
     /// </remarks>
-    private static bool IsAdopted(string path, OlderSessions older, IReadOnlyList<string> unlistedModules)
+    private static bool IsAdopted(
+        string path,
+        byte[] saved,
+        OlderSessions older,
+        IReadOnlyList<string> unlistedModules,
+        WorktreeRecords records)
     {
         if (unlistedModules.Any(repo => PathChecks.IsInside(repo, path)))
             return true;
@@ -302,7 +315,9 @@ internal static class ProtectedFiles
             return false;
         if (older.Files.ContainsKey(path))
             return false;
-        return older.Unrecorded || older.ReadOnlyDirs.Any(dirs => !dirs.Any(d => PathChecks.IsInside(d, path)));
+        var couldWrite = older.Unrecorded
+            || older.ReadOnlyDirs.Any(dirs => !dirs.Any(d => PathChecks.IsInside(d, path)));
+        return couldWrite && !records.Vouches(path, saved);
     }
 
     /// <summary>

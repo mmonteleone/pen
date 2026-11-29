@@ -64,15 +64,23 @@ For SSH signing, set `gpg.ssh.allowedSignersFile` in your global Git config to a
 
 ### Worktrees
 
-Create linked worktrees between sessions, then start an agent from each checkout:
+Create linked worktrees with `pen worktree add`, then start an agent from each checkout:
 
 ```sh
-git worktree add ../feature -b feature
-cd ../feature
+pen worktree add ../myrepo-feature -b feature
+cd ../myrepo-feature
 pen claude
 ```
 
-Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, though Pen copies in what another checkout of the repo approved when a worktree asks for exactly that, and asks about the rest (see [approving project settings](#approving-project-settings)). Each also has its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
+`pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]` works like `git worktree add` and runs at any time, from the main checkout or any worktree. It pauses the repo's running sessions for its Git calls (see [Git precautions](git-safety.md#while-a-session-runs)), checks that the files they protect still match the copies the sessions saved, and checks the repo's `.git` for a `commondir` file, repos where Git keeps none, and files that make a shell prompt or Git run code. It refuses if it has to move anything aside, but doesn't check `config.worktree` files. Plain `git worktree add` still works only between sessions.
+
+- Put worktrees beside the repo, as `../<repo>-<branch>`. Pen refuses a path inside a Git working tree, the repo's own included, or inside a directory a sandbox writes (another project, or Pen's state and caches).
+- Pen doesn't set up tracking, even for a branch made from a remote one. Once the sessions have ended, run `git branch --set-upstream-to`.
+- Filters, LFS and submodules are off for the checkout, so LFS files stay pointers. Run `git lfs pull` in a session there if you need them. A partial (blobless) clone that lacks the objects can't be checked out this way, since Pen's host Git never fetches.
+- The checkout comes from refs an agent may have moved, so review it like any agent's work.
+- If Git fails after making the entry, Pen says so and leaves the half-made worktree for `pen worktree remove --force <path>`.
+
+Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, though Pen copies in what another checkout of the repo approved when a worktree asks for exactly that, and asks about the rest (see [approving project settings](#approving-project-settings)). Each also has its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Apart from `pen worktree add`, wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
 
 Run `pen worktree list` in the main checkout or any worktree to list the repo's checkouts. It reads `.git/worktrees` as files and never runs Git, so it's safe while sessions run, and it works even when your config has errors. It prints one line per checkout, the main checkout first and then the linked worktrees by path, with three tab-separated fields:
 
@@ -395,6 +403,7 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 | `pen ps`, `pen ls` | List sessions, ports, tools and egress mode across projects |
 | `pen home` | Print the path of this repo's [sandbox home](#sandbox-home) on the host and warn about Git repos in it |
 | `pen worktree list` | List this repo's main checkout and [worktrees](#worktrees), with each one's branch and whether a session runs there |
+| `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](#worktrees), pausing the repo's sessions for the Git calls |
 | `pen tools` | List available tools, agents and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |

@@ -27,6 +27,8 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 
 Treat `.git` as untrusted until every session in the repo has ended. An agent can create files that redirect host Git to config or hooks it controls. Even `git status`, an IDE scan or a shell prompt can then run code on the host.
 
+Git 2.54 and later also run hooks named in config (`hook.<name>.command`), whatever `core.hooksPath` says. Pen's own Git calls turn them off, and the session checks restore or quarantine the config files they could be in, as for any other setting that runs a program. Host Git you run yourself still runs them, so the same rule applies: no host Git in the repo until every session has ended, and read quarantined files before putting them back. See [hooks named in config](git-safety.md#hooks-named-in-config).
+
 Use a consistent path when starting Pen. Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
 
 ## At session start

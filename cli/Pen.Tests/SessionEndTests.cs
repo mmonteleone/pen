@@ -800,13 +800,13 @@ public class SessionEndTests
         Assert.DoesNotContain("nip.io", output);
     }
 
-    /// <summary>Docker that succeeds (or runs <paramref name="dockerBody"/>), and a git that logs its calls and says commit.gpgsign is on, so a reminder goes on to call git in the repo.</summary>
+    /// <summary>Docker that succeeds (or runs <paramref name="dockerBody"/>), and a git that logs its calls, says commit.gpgsign is on, so a reminder goes on to call git in the repo, and lists no config, so HostGit's listing of hooks before each call finds none.</summary>
     private static (FakeDocker Docker, string GitCalls) FakeHost(TempDir t, string? dockerBody = null)
     {
         var fake = new FakeDocker(t, dockerBody ?? """case "$1" in rm|compose) exit 0 ;; *) exit 99 ;; esac""" + "\n");
         var git = Path.Combine(t.Path, "bin", "git");
         var calls = Path.Combine(t.Path, "git-calls");
-        File.WriteAllText(git, $"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in *commit.gpgsign*) echo true; exit 0 ;; esac\nexit 1\n");
+        File.WriteAllText(git, $"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in *commit.gpgsign*) echo true; exit 0 ;; *config\\ -z\\ --list) exit 0 ;; esac\nexit 1\n");
         File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return (fake, calls);
     }
@@ -1108,8 +1108,11 @@ public class SessionEndTests
         Assert.Single(RepoGitCalls(gitCalls));
     }
 
+    /// <summary>The git calls in the repo, without the listing of hooks HostGit makes before each.</summary>
     private static List<string> RepoGitCalls(string gitCalls) =>
-        File.Exists(gitCalls) ? File.ReadAllLines(gitCalls).Where(c => c.StartsWith("-C ", StringComparison.Ordinal)).ToList() : [];
+        File.Exists(gitCalls)
+            ? File.ReadAllLines(gitCalls).Where(c => c.StartsWith("-C ", StringComparison.Ordinal) && !c.EndsWith(" config -z --list", StringComparison.Ordinal)).ToList()
+            : [];
 
     /// <summary>A second dead session in the repo <see cref="Create"/> made.</summary>
     private static SessionDir Another(TempDir t, string id)

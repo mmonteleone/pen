@@ -81,6 +81,14 @@ internal sealed record HomeInvocation : CliInvocation;
 /// <summary>pen worktree list: lists this repo's main checkout and linked worktrees.</summary>
 internal sealed record WorktreeListInvocation : CliInvocation;
 
+/// <summary>pen worktree add: makes a linked worktree of this repo, pausing its sessions for Git.</summary>
+/// <param name="Path">Where to make it, as given.</param>
+/// <param name="Branch">The branch -b creates, or null.</param>
+/// <param name="Detach">Whether --detach was given, for a detached HEAD.</param>
+/// <param name="CommitIsh">The commit to check out, as given, or null for Git's default.</param>
+internal sealed record WorktreeAddInvocation(string Path, string? Branch, bool Detach, string? CommitIsh)
+    : CliInvocation;
+
 /// <summary>pen tools: lists the agents and tools Pen can install.</summary>
 internal sealed record ToolsInvocation : CliInvocation;
 

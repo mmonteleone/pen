@@ -664,6 +664,38 @@ public class SignTests
         Assert.True(File.Exists(planted));
     }
 
+    /// <summary>
+    /// Hooks named in config, in the repo's and the global config, run in none of pen sign's calls (its reads,
+    /// commit-tree, update-ref, the hint and the reminder), even with reference-transaction's switch made a hook's own.
+    /// </summary>
+    [Fact]
+    public void HooksNamedInConfig_RunInNoneOfPenSignsCalls()
+    {
+        using var f = new Fixture(trustKey: false);
+        SetBase(f);
+        f.Commit("a", "1", "A <a@x.io>", "2026-01-01T00:00:00Z", "one");
+        f.Global("commit.gpgsign", "true");
+        var old = f.Head();
+        var markers = f.T.Sub("markers");
+        string Hook(string name, string file) =>
+            $"[hook \"{name}\"]\n\tcommand = \"echo ran >> {markers}/{file}\"\n\tevent = reference-transaction\n" +
+            "\tevent = post-index-change\n\tevent = post-rewrite\n\tevent = post-commit\n";
+        File.AppendAllText(Path.Combine(f.Repo, ".git", "config"),
+            Hook("evil", "repo") + Hook("a=b.c", "odd") + "[hook \"reference-transaction\"]\n\tparallel = true\n");
+        File.AppendAllText(f.Env["GIT_CONFIG_GLOBAL"], Hook("global", "global"));
+
+        var report = ReportOf(f);
+        var reminder = new BranchSigner(f.Git).FormatReminder();
+
+        Assert.NotEqual(old, f.Head());
+        Assert.Contains("gpg.ssh.allowedSignersFile isn't set", report);
+        Assert.NotNull(reminder);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(markers));
+        // The control: the user's own Git runs them.
+        TestSupport.Git.Run(f.Repo, "update-ref", "refs/heads/control", old);
+        Assert.Equal(["odd", "repo"], Directory.EnumerateFiles(markers).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
     [Fact]
     public void ARepoFileIsntTrusted_EvenWithNoGlobalSetting_OrARelativeGlobalOne()
     {
