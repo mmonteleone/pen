@@ -245,6 +245,8 @@ internal static class CommandParser
             return new UpgradeInvocation(result.GetValue(tree.NoCache));
         if (parsed == tree.Ps)
             return new PsInvocation();
+        if (parsed == tree.Home)
+            return new HomeInvocation();
         if (parsed == tree.Tools)
             return new ToolsInvocation();
         if (parsed == tree.Init)

@@ -75,6 +75,9 @@ internal sealed record UpgradeInvocation(bool NoCache) : CliInvocation;
 /// <summary>pen ps, or pen ls: lists running sessions in every project.</summary>
 internal sealed record PsInvocation : CliInvocation;
 
+/// <summary>pen home: prints this repo's sandbox home on the host.</summary>
+internal sealed record HomeInvocation : CliInvocation;
+
 /// <summary>pen tools: lists the agents and tools Pen can install.</summary>
 internal sealed record ToolsInvocation : CliInvocation;
 

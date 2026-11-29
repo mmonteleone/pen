@@ -98,6 +98,11 @@ public class CliTests
         Assert.Equal(["ls", "-la"], R("run", "ls", "-la").Command);
         Assert.IsType<RunInvocation>(P("run", "ls"));
         Assert.Equal(["ps"], R("run", "ps").Command);
+        Assert.IsType<HomeInvocation>(P("home"));
+        Assert.Equal(["home"], R("run", "home").Command);
+        Assert.Equal(["home", "--help"], R("run", "home", "--help").Command);
+        Assert.Equal(["home"], R("--docker", "run", "home").Command);
+        Assert.Equal(["HOME"], R("HOME").Command);
     }
 
     [Fact]
@@ -138,6 +143,7 @@ public class CliTests
     [InlineData(typeof(CleanInvocation), "clean")]
     [InlineData(typeof(PsInvocation), "ps")]
     [InlineData(typeof(PsInvocation), "ls")]
+    [InlineData(typeof(HomeInvocation), "home")]
     [InlineData(typeof(ToolsInvocation), "tools")]
     [InlineData(typeof(InitInvocation), "init")]
     public void SubcommandsAreRecognized(Type kind, params string[] args)
@@ -246,6 +252,7 @@ public class CliTests
     [InlineData("pen ls", "ps", "ls", "x")]
     [InlineData("pen ps", "ps", "ps", "-a")]
     [InlineData("pen ps", "ps", "ps", "all")]
+    [InlineData("pen home", "home", "home", "x")]
     [InlineData("pen init", "init", "init", "--force")]
     [InlineData("pen upgrade", "upgrade", "upgrade", "--clean")]
     [InlineData("pen upgrade", "upgrade", "upgrade", "--no-cache", "--cleen")]
@@ -327,6 +334,7 @@ public class CliTests
     [InlineData("clean", "clean", "-h")]
     [InlineData("ps", "ps", "--help")]
     [InlineData("ps", "ls", "--help")]
+    [InlineData("home", "home", "-h")]
     [InlineData("init", "init", "-h")]
     [InlineData("clean", "clean", "--stale", "--help")]
     [InlineData("trust", "trust", "--yes", "--list", "--help")]
@@ -419,6 +427,7 @@ public class CliTests
             ["init"] = "It never overwrites",
             ["trust"] = ".pen/ can be written by an agent",
             ["ps"] = "Lists the running sessions of every project",
+            ["home"] = "use pen run home",
             ["sign"] = "Re-creates the commits in <base>..HEAD",
             ["clean"] = "projects still in use are listed and left alone",
         };
@@ -447,7 +456,7 @@ public class CliTests
     [Fact]
     public void RenderedHelpFitsEightyColumns()
     {
-        string[] names = ["run", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "sign", "clean"];
+        string[] names = ["run", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "sign", "clean"];
         foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"]))
         {
             foreach (var line in Render(args).Split('\n'))
@@ -499,6 +508,8 @@ public class CliTests
     [InlineData("ps", "-a")]
     [InlineData("ps", "all")]
     [InlineData("ls", "-a")]
+    [InlineData("home", "x")]
+    [InlineData("home", "--all")]
     [InlineData("init", "x")]
     [InlineData("tools", "x")]
     [InlineData("tools", "--all")]
@@ -672,6 +683,7 @@ public class CliTests
     [InlineData("init")]
     [InlineData("tools")]
     [InlineData("ls")]
+    [InlineData("home")]
     [InlineData("trust", "--yes")]
     public void PortWithAnythingButRunningIsAnError(params string[] what)
     {

@@ -132,6 +132,8 @@ internal sealed class CommandTree
         Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
 
+        Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
+
         Sign = AddCommand("sign", "on the host: re-sign unpushed commits with your key", SignDetails);
         SignBase = new Argument<string?>("base")
         {
@@ -211,6 +213,9 @@ internal sealed class CommandTree
 
     /// <summary>Gets pen ps, also called pen ls.</summary>
     public SclCommand Ps { get; }
+
+    /// <summary>Gets pen home: printing this repo's sandbox home on the host.</summary>
+    public SclCommand Home { get; }
 
     public SclCommand Sign { get; }
 
@@ -639,6 +644,19 @@ internal sealed class CommandTree
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
         command.
+
+        """;
+
+    private const string HomeDetails = """
+        Prints the host path of this repo's sandbox home, ~ in the sandbox:
+        ~/.local/state/pen/<key>/home. A repo's linked worktrees and sessions share it.
+        If no session has made it yet, pen says so and prints the path anyway. It
+        warns about Git repos in the home and its agent config directories, and never
+        creates or changes the home.
+
+        The agent wrote everything there, so treat it as untrusted: keep host git, IDEs
+        and Git-aware shell prompts out of it. To run a program named home in the
+        sandbox, use pen run home.
 
         """;
 

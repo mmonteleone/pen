@@ -214,9 +214,9 @@ The seed can hold symlinks, including `~/.config/pen/home` itself, and Pen copie
 
 ### Sandbox home
 
-Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
+Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it. Run `pen home` in the repo to print its path. If no session has created it yet, Pen says so and still prints the path. `pen home` works even when your config has errors, and it never creates or changes the home. To run a program named `home` in the sandbox, use `pen run home`.
 
-You can read and copy files from it on the host, but the agent wrote all of it: [treat it as untrusted](limitations.md#the-sandbox-home), and keep host Git, IDEs and Git-aware shell prompts out of it. At session end Pen warns about Git repos it finds in the home's agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
+You can read and copy files from it on the host, but the agent wrote all of it: [treat it as untrusted](limitations.md#the-sandbox-home), and keep host Git, IDEs and Git-aware shell prompts out of it. At session end, and when you run `pen home`, Pen warns about Git repos it finds in the home and its agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
 
 ### Project settings
 
@@ -381,6 +381,7 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen ps`, `pen ls` | List sessions, ports, tools and egress mode across projects |
+| `pen home` | Print the path of this repo's [sandbox home](#sandbox-home) on the host and warn about Git repos in it |
 | `pen tools` | List available tools, agents and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |
