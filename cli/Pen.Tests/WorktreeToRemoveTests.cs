@@ -160,6 +160,13 @@ public sealed class WorktreeToRemoveTests : IDisposable
 
         var message = Refused("../wt");
 
+        // Where realpath(3) refuses a file named with a trailing "/" (Linux, not macOS), the entry doesn't even
+        // lead back to the worktree's .git file, which is refused first.
+        if (gitdir == "{wt}/.git/" && !OperatingSystem.IsMacOS())
+        {
+            Assert.Contains("its .git file is missing or doesn't lead to a valid entry", message);
+            return;
+        }
         Assert.Contains($"the gitdir in its entry {Entry("wt")} doesn't name {wt}/.git exactly, as Git writes it", message);
         Assert.Contains("run git worktree repair in it", message);
     }

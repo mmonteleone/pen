@@ -224,7 +224,16 @@ public sealed class ConfigProgramsTests : IDisposable
             "[hook \"reference-transaction\"]\n\tparallel = true\n" +
             "[includeIf \"onbranch:main\"]\n\tpath = main.inc\n");
         File.WriteAllText(Path.Combine(repo, ".git", "main.inc"), ConfigHook("branchy", markers, "branchy"));
-        var env = new Dictionary<string, string> { ["GIT_CONFIG_GLOBAL"] = global, ["GIT_CONFIG_NOSYSTEM"] = "1" };
+        var env = new Dictionary<string, string>
+        {
+            ["GIT_CONFIG_GLOBAL"] = global,
+            ["GIT_CONFIG_NOSYSTEM"] = "1",
+            // commit-tree needs an identity, which a CI runner's empty global config doesn't give.
+            ["GIT_AUTHOR_NAME"] = "t",
+            ["GIT_AUTHOR_EMAIL"] = "t@example.invalid",
+            ["GIT_COMMITTER_NAME"] = "t",
+            ["GIT_COMMITTER_EMAIL"] = "t@example.invalid",
+        };
         return (repo, markers, env);
     }
 
