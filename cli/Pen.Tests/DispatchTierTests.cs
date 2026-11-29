@@ -5,7 +5,8 @@ namespace Pen.Tests;
 
 /// <summary>
 /// What each command sets up before it runs, through the built pen in a child process: help, version and the
-/// listings need no host, pen ps no user config, and pen sign and pen clean never read .pen/config.toml.
+/// listings need no host, pen ps, pen home, pen worktree list and pen worktree add no user config, and pen sign and
+/// pen clean never read .pen/config.toml.
 /// </summary>
 public class DispatchTierTests
 {
@@ -83,11 +84,147 @@ public class DispatchTierTests
         Assert.True(sign.ExitCode == 0, sign.Stderr);
         Assert.EndsWith("pen: nothing to sign: no commits in HEAD..HEAD\n", sign.Stderr);
         Assert.True(clean.ExitCode == 0, clean.Stderr);
-        Assert.Matches("^pen: nothing to clean: pen-proj-[0-9a-f]+ has no volumes\n$", clean.Stderr);
+        Assert.Matches("^pen: nothing to clean: pen-proj-[0-9a-f]+ has no sandbox home or volumes\n$", clean.Stderr);
         Assert.True(stale.ExitCode == 0, stale.Stderr);
         Assert.EndsWith("pen: nothing stale to clean\n", stale.Stderr);
         foreach (var result in new[] { sign, clean, stale })
             Assert.DoesNotContain(".pen/config.toml", result.Stderr + result.Stdout);
+    }
+
+    [Fact]
+    public void HomePrintsTheSandboxHome_WithBrokenUserAndProjectConfigs_AndCreatesNothing()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var key = Project.ComputeKey(project);
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, project, "home");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(Path.Combine(home, ".local", "state", "pen", key, "home") + "\n", result.Stdout);
+        Assert.Equal($"pen: ~/.local/state/pen/{key}/home doesn't exist yet: a session here creates it\n",
+            result.Stderr);
+        // Pen leaves its start dir for ~/.local/state/pen, creating that, but nothing in it is made.
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
+        Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))
+            .Select(Path.GetFileName));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
+    [Fact]
+    public void HomeWarnsOfAGitRepoInTheSandboxHome_WithoutRunningGit()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var project = Git.Repo(t.Sub("proj"));
+        var sandboxHome = Path.Combine(home, ".local", "state", "pen", Project.ComputeKey(project), "home");
+        Directory.CreateDirectory(Path.Combine(sandboxHome, ".claude", "x", ".git"));
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, project, "home");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(sandboxHome + "\n", result.Stdout);
+        Assert.StartsWith($"pen: WARNING: the sandbox home {sandboxHome} has Git repos the agent may have made:\n" +
+            "  .claude/x/.git\n", result.Stderr);
+        Assert.Equal([".claude"], Directory.EnumerateFileSystemEntries(sandboxHome).Select(Path.GetFileName));
+        Assert.False(File.Exists(gitCalls));
+    }
+
+    [Fact]
+    public void HomeThatIsAFile_PrintsThePathAndNotesItIsNotADirectory()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var project = Git.Repo(t.Sub("proj"));
+        var key = Project.ComputeKey(project);
+        var sandboxHome = Path.Combine(home, ".local", "state", "pen", key, "home");
+        Directory.CreateDirectory(Path.GetDirectoryName(sandboxHome)!);
+        File.WriteAllText(sandboxHome, "not a dir\n");
+
+        var result = RunPen(t, home, project, "home");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal(sandboxHome + "\n", result.Stdout);
+        Assert.Equal($"pen: ~/.local/state/pen/{key}/home isn't a directory, so nothing was checked: move it " +
+            "aside, and the next session creates an empty home\n", result.Stderr);
+        Assert.Equal("not a dir\n", File.ReadAllText(sandboxHome));
+    }
+
+    [Fact]
+    public void HomeOutsideTheRepoRoot_IsRefused_AsOtherProjectCommandsAre()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var project = Git.Repo(t.Sub("proj"));
+
+        var result = RunPen(t, home, t.Sub("proj", "sub"), "home");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Empty(result.Stdout);
+        Assert.Equal($"pen: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
+            result.Stderr);
+    }
+
+    [Fact]
+    public void WorktreeList_WithBrokenUserAndProjectConfigs_ListsFromALinkedWorktree_RunningNoGit()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        var feature = Path.Combine(t.Path, "feature");
+        Git.Run(project, "worktree", "add", "-q", "-b", "feature", feature);
+        Directory.CreateDirectory(Path.Combine(feature, ".pen"));
+        File.WriteAllText(Path.Combine(feature, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, feature, "worktree", "list");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal($"{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
+        Assert.Empty(result.Stderr);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
+        Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))
+            .Select(Path.GetFileName));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
+    [Fact]
+    public void WorktreeAdd_WithBrokenUserAndProjectConfigs_AddsTheWorktree_WithNoSessionToPause()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var feature = Path.Combine(t.Path, "proj-feature");
+
+        var result = RunPen(t, home, project, "worktree", "add", "-b", "feature", "../proj-feature");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Contains($"pen: created the worktree {feature}; to start a session there: cd '{feature}' && pen claude\n",
+            result.Stderr);
+        Assert.Equal("feature\n", Git.Run(feature, "branch", "--show-current"));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")), "no session, so no docker call");
+    }
+
+    /// <summary>Puts a git first on pen's PATH that only records that it ran.</summary>
+    /// <returns>The file it records its calls in, which exists only once it has run.</returns>
+    private static string AddFakeGit(TempDir t)
+    {
+        var git = Path.Combine(t.Sub("bin"), "git");
+        File.WriteAllText(git, "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$(dirname -- \"$0\")/git-calls\"\nexit 1\n");
+        File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        return Path.Combine(t.Path, "bin", "git-calls");
     }
 
     private sealed record PenResult(int ExitCode, string Stdout, string Stderr);

@@ -90,13 +90,38 @@ public sealed class SessionLockTests : IDisposable
     {
         using var sign = SessionRegistry.TakeForSign(_host, _main);
 
-        Assert.Equal("a pen sign is running in this directory: try again once it's done",
-            Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
+        Assert.Equal("a pen sign is running in this directory, or pen worktree remove is removing it: try again " +
+            "once it's done", Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
         using (SessionRegistry.TakeForSession(_runtime, _wt)) { }
 
         Assert.Contains("another pen sign is running in this directory", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         using (SessionRegistry.TakeForSign(_host, _wt)) { }
-        Assert.Contains("a pen sign or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+    }
+
+    [Fact]
+    public void WorktreeRemoveRefusedWhileASessionRunsInIt_AndWhileItRuns_SessionsThereAreRefused_OthersStart()
+    {
+        using (SessionRegistry.TakeForSession(_runtime, _wt))
+        using (OpenSession("aaaa0002", _wt))
+        {
+            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir));
+            Assert.Contains("refusing to remove the worktree while a session is running in it:", msg);
+            Assert.Contains($"  {Key}-aaaa0002-agent", msg);
+        }
+        const string Held = "refusing to remove the worktree: a session is starting or running in it, or a pen sign or " +
+            "another pen worktree remove is: try again once it's done";
+        using (SessionRegistry.TakeForSign(_host, _wt))
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+        // A session starting holds the lock shared before it's open.
+        using (SessionRegistry.TakeForSession(_runtime, _wt))
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+
+        using var remove = SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir);
+        Assert.Equal(2, remove.Held.Count);
+        Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
+        using (SessionRegistry.TakeForSession(_runtime, _main)) { }
+        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 
     [Fact]
@@ -172,15 +197,11 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
-    /// A second --docker session for the project is refused, before it publishes anything or creates a volume, while
-    /// the first is running and holds the dind lock; the first then ends normally.
+    /// Runs a --docker session in <paramref name="first"/> whose compose run waits, calls
+    /// <paramref name="whileRunning"/> with the number of docker calls so far, then lets the first end normally.
     /// </summary>
-    [Fact]
-    public void ASecondDockerSessionIsRefusedWhileTheFirstHoldsTheDindLock()
+    private void WhileADockerSessionRuns(Project first, Action<int> whileRunning)
     {
-        var repo = Git.Repo(_t.Sub("docker-repo"));
-        var project = Project.Resolve(repo, _host);
-        var sessions = Path.Combine(_host.GetRuntimeDir(project.Key), "sessions");
         var running = Path.Combine(_t.Path, "first-running");
         var release = Path.Combine(_t.Path, "release-first");
         // Only the first compose run waits, so a second session that isn't refused fails the test at once.
@@ -193,30 +214,83 @@ public sealed class SessionLockTests : IDisposable
             exit 0
 
             """);
-        SessionRunner Runner() => new(new ProjectContext(_host, project, UserConfiguration.Empty, ProjectConfiguration.Empty),
-            new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
         var firstExit = -1;
-        var first = new Thread(() => firstExit = Runner().Run(new(["true"]) { Docker = true }));
-        first.Start();
+        var thread = new Thread(() => firstExit = DockerRunner(first).Run(new(["true"]) { Docker = true }));
+        thread.Start();
         try
         {
             Assert.True(SpinWait.SpinUntil(() => Directory.Exists(running), TimeSpan.FromSeconds(30)), "the first session never ran");
-            var callsBefore = File.ReadAllLines(Path.Combine(_t.Path, "calls")).Length;
-
-            var error = Assert.Throws<PenException>(() => Runner().Run(new(["true"]) { Docker = true }));
-
-            Assert.Equal("another --docker session is running in this project, and only one can run at a time " +
-                "(they'd share its Docker volume): exit it, or start this one without --docker", error.Message);
-            Assert.Single(Directory.GetDirectories(sessions));
-            Assert.DoesNotContain(File.ReadAllLines(Path.Combine(_t.Path, "calls")).Skip(callsBefore),
-                call => call.StartsWith("volume ", StringComparison.Ordinal) || call.StartsWith("compose ", StringComparison.Ordinal));
+            whileRunning(File.ReadAllLines(Path.Combine(_t.Path, "calls")).Length);
         }
         finally
         {
             File.WriteAllText(release, "");
-            first.Join();
+            thread.Join();
         }
         Assert.Equal(0, firstExit);
-        Assert.Empty(SessionRegistry.FindOpen(project.Key, _host.GetRuntimeDir(project.Key)));
+        Assert.Empty(SessionRegistry.FindOpen(first.Key, _host.GetRuntimeDir(first.Key)));
+    }
+
+    private SessionRunner DockerRunner(Project project) =>
+        new(new ProjectContext(_host, project, UserConfiguration.Empty, ProjectConfiguration.Empty),
+            new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
+
+    private string[] CallsSince(int count) => [.. File.ReadAllLines(Path.Combine(_t.Path, "calls")).Skip(count)];
+
+    [Fact]
+    public void DindLockIsPerDir()
+    {
+        Assert.NotEqual(SessionRegistry.GetDindLockFile(_runtime, _main.Dir), SessionRegistry.GetDindLockFile(_runtime, _wt.Dir));
+        Assert.Equal(_runtime, Path.GetDirectoryName(SessionRegistry.GetDindLockFile(_runtime, _main.Dir)));
+        Assert.Equal($"dind-{Project.HashPath(_main.Dir)}.lock", Path.GetFileName(SessionRegistry.GetDindLockFile(_runtime, _main.Dir)));
+        Assert.Equal($"dind-{Project.HashPath(_wt.Dir)}.lock", Path.GetFileName(SessionRegistry.GetDindLockFile(_runtime, _wt.Dir)));
+    }
+
+    /// <summary>
+    /// A second --docker session in the same dir is refused, before it publishes anything or creates a volume, while
+    /// the first is running and holds the dir's dind lock; the first then ends normally.
+    /// </summary>
+    [Fact]
+    public void ASecondDockerSessionInTheSameDirIsRefusedWhileTheFirstHoldsTheDindLock()
+    {
+        var project = Project.Resolve(Git.Repo(_t.Sub("docker-repo")), _host);
+        var sessions = Path.Combine(_host.GetRuntimeDir(project.Key), "sessions");
+
+        WhileADockerSessionRuns(project, callsBefore =>
+        {
+            var error = Assert.Throws<PenException>(() => DockerRunner(project).Run(new(["true"]) { Docker = true }));
+
+            Assert.Equal("another --docker session is running in this directory, and only one can run in each at a " +
+                "time (they'd share its Docker volume): exit it, or start this one without --docker", error.Message);
+            Assert.Single(Directory.GetDirectories(sessions));
+            Assert.DoesNotContain(CallsSince(callsBefore),
+                call => call.StartsWith("volume ", StringComparison.Ordinal) || call.StartsWith("compose ", StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>
+    /// A --docker session in a linked worktree runs while one in the main checkout holds its own dind lock: the
+    /// worktree's session checks and creates the worktree's own volume, &lt;key&gt;_dind-&lt;hash of its dir&gt;.
+    /// </summary>
+    [Fact]
+    public void ADockerSessionInAWorktreeRunsWhileTheMainCheckoutsRuns()
+    {
+        var repo = Git.Repo(_t.Sub("docker-repo"));
+        Git.Run(repo, "worktree", "add", "-q", Path.Combine(_t.Path, "docker-wt"));
+        var main = Project.Resolve(repo, _host);
+        var worktree = Project.Resolve(Path.Combine(_t.Path, "docker-wt"), _host);
+        Assert.Equal(main.Key, worktree.Key);
+        var volume = $"{main.Key}_dind-{Project.HashPath(worktree.Dir)}";
+
+        WhileADockerSessionRuns(main, callsBefore =>
+        {
+            Assert.Equal(0, DockerRunner(worktree).Run(new(["true"]) { Docker = true }));
+
+            var calls = CallsSince(callsBefore);
+            Assert.Contains($"ps -a --filter volume={volume} --format {{{{.Names}}}}", calls);
+            Assert.Equal([$"volume create {volume}"], calls.Where(call => call.StartsWith("volume ", StringComparison.Ordinal)));
+            using var mainDindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(_host.GetRuntimeDir(main.Key), main.Dir), exclusive: true);
+            Assert.Null(mainDindLock);
+        });
     }
 }

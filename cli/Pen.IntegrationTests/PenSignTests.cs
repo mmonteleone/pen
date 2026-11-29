@@ -37,7 +37,8 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
 
     [Fact(DisplayName = "...and pen clean (sign holds project.lock shared)")]
     public void CleanRefusedWhileSigning() =>
-        IntegrationAssert.StderrContains(fixture.CleanWhileSigning, "a pen sign or another pen clean is running");
+        IntegrationAssert.StderrContains(fixture.CleanWhileSigning,
+            "a pen sign, pen worktree add or remove, or another pen clean is running");
 
     [Fact(DisplayName = "a session started while pen clean runs is refused")]
     public void SessionRefusedWhileCleaning() =>
@@ -133,6 +134,17 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
     public void CommitBelowAgentCommitIsKept() =>
         Assert.Equal(fixture.ParentBeforeAgentSign, fixture.ParentAfterAgentSign);
 
+    [Fact(DisplayName = "hooks named in the repo's and the global git config run in none of pen sign's calls")]
+    public void ConfigHooksDontRunInSign() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Succeeded(fixture.HookSign),
+            () => Assert.NotEqual(fixture.HeadBeforeHookSign, fixture.HeadAfterHookSign),
+            () => Assert.True(
+                fixture.HookMarkersAfterSign.Count == 0, string.Join(", ", fixture.HookMarkersAfterSign)));
+
+    [Fact(DisplayName = "...though the user's own Git runs them")]
+    public void ConfigHooksRunInHostGit() => Assert.Contains("repo-hook", fixture.HookMarkersAfterHostGit);
+
     [Fact(DisplayName = "pen sign refuses when a commit is already on a remote branch")]
     public void RefusesWhenOnARemoteBranch() =>
         IntegrationAssert.Contains(fixture.OnRemoteBranch, "on a remote branch");
@@ -154,7 +166,8 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
 
     /// <summary>With a throwaway signing key in the throwaway HOME and an origin holding the first commit, runs
     /// sessions that commit, pen sign while a session or a lock is held, then pen sign over plain, forged and
-    /// agent-signed commits, a commit already on a remote branch, a paused rebase and a planted msgnum.</summary>
+    /// agent-signed commits, with hooks named in config, over a commit already on a remote branch, a paused rebase
+    /// and a planted msgnum.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         private const string Base = "origin/integration-base";
@@ -237,6 +250,16 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
 
         internal string HeadAfterAgentSign { get; private set; } = null!;
 
+        internal string HeadBeforeHookSign { get; private set; } = null!;
+
+        internal CommandResult HookSign { get; private set; } = null!;
+
+        internal string HeadAfterHookSign { get; private set; } = null!;
+
+        internal IReadOnlyList<string> HookMarkersAfterSign { get; private set; } = [];
+
+        internal IReadOnlyList<string> HookMarkersAfterHostGit { get; private set; } = [];
+
         internal CommandResult OnRemoteBranch { get; private set; } = null!;
 
         internal CommandResult PausedRebase { get; private set; } = null!;
@@ -269,6 +292,7 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
             RunSignAgain();
             RunForged();
             RunAgentSigned();
+            RunWithConfigHooks();
             RunRefusals();
             Project.RunGit("remote", "remove", "origin");
         }
@@ -379,6 +403,33 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
             HeadAfterAgentSign = ReadHead();
             ParentAfterAgentSign = Project.RunGit("rev-parse", "HEAD~1").TrimEnd('\n');
             Project.RunGit("config", "--unset", "gpg.ssh.allowedSignersFile");
+        }
+
+        /// <summary>Commits in a session, names hooks in the repo's config (one making reference-transaction's switch a
+        /// hook's own, so only turning each off by name stops the others) and the global config, and runs pen sign;
+        /// then host Git as the user runs it, and takes the hooks out again.</summary>
+        private void RunWithConfigHooks()
+        {
+            CommitInSession("s-hooks").RequireSuccess();
+            var markers = Path.Combine(Scratch, "hook-markers");
+            Directory.CreateDirectory(markers);
+            string Hook(string name) =>
+                $"[hook \"{name}\"]\n\tcommand = \"echo {name} >> {markers}/{name}\"\n" +
+                "\tevent = reference-transaction\n\tevent = post-index-change\n\tevent = post-rewrite\n";
+            var global = Path.Combine(Home.Path, ".gitconfig");
+            File.AppendAllText(Path.Combine(GitDir, "config"),
+                Hook("repo-hook") + "[hook \"reference-transaction\"]\n\tparallel = true\n");
+            File.AppendAllText(global, Hook("global-hook"));
+            HeadBeforeHookSign = ReadHead();
+            HookSign = _pen.Run("sign");
+            HeadAfterHookSign = ReadHead();
+            HookMarkersAfterSign = Files.ListNames(markers);
+            Project.RunGit("update-ref", "refs/pen-canary", "HEAD");
+            HookMarkersAfterHostGit = Files.ListNames(markers);
+            Project.RunGit("update-ref", "-d", "refs/pen-canary");
+            Project.RunGit("config", "--remove-section", "hook.repo-hook");
+            Project.RunGit("config", "--remove-section", "hook.reference-transaction");
+            IntegrationGit.Run(Scratch, "config", "--file", global, "--remove-section", "hook.global-hook");
         }
 
         private void RunRefusals()

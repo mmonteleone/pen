@@ -82,6 +82,44 @@ public class ProjectTests
     }
 
     [Fact]
+    public void RefusesAnythingOverlappingPensCache()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var host = t.Host(home);
+        Directory.CreateDirectory(host.NuGetCacheDir);
+
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(Path.Combine(home, ".cache"), host));
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(host.CacheRoot, host));
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(host.NuGetCacheDir, host));
+    }
+
+    [Fact]
+    public void RefusesTheUsersCacheDir_BeforePensCacheIsMade()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var host = t.Host(home);
+        var cache = t.Sub("home", ".cache");
+
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(cache, host));
+    }
+
+    [Fact]
+    public void RefusesPensCache_ThroughALinkedCacheDir()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var host = t.Host(home);
+        var elsewhere = t.Sub("elsewhere");
+        File.CreateSymbolicLink(Path.Combine(home, ".cache"), elsewhere);
+        Directory.CreateDirectory(host.NuGetScratchDir);
+
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(Path.Combine(elsewhere, "pen", "nuget", "scratch"), host));
+        Assert.Contains("overlaps ~/.cache/pen", Refusal(elsewhere, host));
+    }
+
+    [Fact]
     public void RefusesASubdirectoryOfARepo_NamingTheRoot()
     {
         using var t = new TempDir();

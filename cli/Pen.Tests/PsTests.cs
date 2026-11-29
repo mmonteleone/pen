@@ -84,6 +84,65 @@ public class PsTests
         Assert.Equal("/srv/a   dddd0003                                3s   c", rows[3]);
     }
 
+    /// <summary>
+    /// A session whose agent container its project's paused file lists is marked paused; a dind name, or another
+    /// project's file, marks nothing.
+    /// </summary>
+    [Fact]
+    public void ASessionTheProjectsPausedFileListsIsMarked()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var paused = Session(host, "pen-a-11111111", "eeee0001", "/srv/a", ["a"], Now);
+        using var dind = Session(host, "pen-a-11111111", "eeee0002", "/srv/a", ["b"], Now.AddSeconds(1), docker: true);
+        using var other = Session(host, "pen-b-22222222", "eeee0003", "/srv/b", ["c"], Now.AddSeconds(2));
+        File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
+            "pen-a-11111111-eeee0001-agent\npen-a-11111111-eeee0002-dind\npen-b-22222222-eeee0003-agent\n");
+        using var docker = new FakeDocker(t, PausedBody("pen-a-11111111-eeee0001-agent"));
+        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        Assert.Equal("PROJECT  SESSION            DOCKER  EGRESS  PORTS  TOOLS  AGE  COMMAND", rows[0]);
+        Assert.Equal("/srv/a   eeee0001 (paused)                                5s   a", rows[1]);
+        Assert.Equal("/srv/a   eeee0002           docker                        4s   b", rows[2]);
+        Assert.Equal("/srv/b   eeee0003                                         3s   c", rows[3]);
+    }
+
+    /// <summary>A docker that lists only these containers as paused.</summary>
+    private static string PausedBody(params string[] paused) => $$"""
+        case "$*" in *status=paused*) for name in {{string.Join(' ', paused)}}; do
+          case "$4" in "name=^/?$name\$") echo "$name" ;; esac
+        done ;; esac
+        exit 0
+
+        """;
+
+    /// <summary>A paused file that lists a container Docker says is running, as after a crash before pausing, marks nothing.</summary>
+    [Fact]
+    public void ASessionTheFileListsButDockerSaysIsRunningIsNotMarked()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var running = Session(host, "pen-a-11111111", "ffff0001", "/srv/a", ["a"], Now);
+        File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
+            "pen-a-11111111-ffff0001-agent\n");
+        using var docker = new FakeDocker(t, PausedBody());
+        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        Assert.Equal("/srv/a   ffff0001                                5s   a", rows[1]);
+    }
+
+    /// <summary>When docker can't be asked, pen ps still lists the session, unmarked.</summary>
+    [Fact]
+    public void WhenDockerFails_TheSessionIsListedUnmarked()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var running = Session(host, "pen-a-11111111", "ffff0001", "/srv/a", ["a"], Now);
+        File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
+            "pen-a-11111111-ffff0001-agent\n");
+        using var docker = new FakeDocker(t, "exit 1\n");
+        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        Assert.Equal("/srv/a   ffff0001                                5s   a", rows[1]);
+    }
+
     [Fact]
     public void PortsRoundTrip()
     {

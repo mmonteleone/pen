@@ -75,6 +75,25 @@ internal sealed record UpgradeInvocation(bool NoCache) : CliInvocation;
 /// <summary>pen ps, or pen ls: lists running sessions in every project.</summary>
 internal sealed record PsInvocation : CliInvocation;
 
+/// <summary>pen home: prints this repo's sandbox home on the host.</summary>
+internal sealed record HomeInvocation : CliInvocation;
+
+/// <summary>pen worktree list: lists this repo's main checkout and linked worktrees.</summary>
+internal sealed record WorktreeListInvocation : CliInvocation;
+
+/// <summary>pen worktree add: makes a linked worktree of this repo, pausing its sessions for Git.</summary>
+/// <param name="Path">Where to make it, as given.</param>
+/// <param name="Branch">The branch -b creates, or null.</param>
+/// <param name="Detach">Whether --detach was given, for a detached HEAD.</param>
+/// <param name="CommitIsh">The commit to check out, as given, or null for Git's default.</param>
+internal sealed record WorktreeAddInvocation(string Path, string? Branch, bool Detach, string? CommitIsh)
+    : CliInvocation;
+
+/// <summary>pen worktree remove: removes a linked worktree of this repo, pausing its sessions for Git.</summary>
+/// <param name="Path">The worktree, as given.</param>
+/// <param name="Force">Whether --force was given, to remove it with changes or untracked files.</param>
+internal sealed record WorktreeRemoveInvocation(string Path, bool Force) : CliInvocation;
+
 /// <summary>pen tools: lists the agents and tools Pen can install.</summary>
 internal sealed record ToolsInvocation : CliInvocation;
 

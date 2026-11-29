@@ -5,8 +5,8 @@ namespace Pen.Configuration;
 
 /// <summary>Creates the home seed, ~/.config/pen/home/: sandbox-wide agent config laid out like $HOME.</summary>
 /// <remarks>
-/// It's mounted read-only at /etc/pen/seed and copied into each project's home by sync-seed.sh. See docs/usage.md's
-/// agent config section for ownership.
+/// Each session stages a copy of it in its own dir (<see cref="SeedStaging"/>), mounted read-only at /etc/pen/seed
+/// and copied into the project's home by sync-seed.sh. See docs/usage.md's agent config section for ownership.
 /// </remarks>
 internal static class Seed
 {

@@ -4,7 +4,9 @@ using Pen.Platform;
 
 namespace Pen.IntegrationTests.Harness;
 
-/// <summary>File helpers the checks share: modes, hashes and removal of trees a test may have locked down.</summary>
+/// <summary>
+/// File helpers the checks share: modes, hashes, and removal of trees a test may have locked down or sessions wrote.
+/// </summary>
 internal static class Files
 {
     /// <summary>Gets the mode of a normal directory or script, rwxr-xr-x.</summary>
@@ -103,6 +105,24 @@ internal static class Files
             return;
         new HostCommand("chmod", ["-R", "u+rwx", path]).Run();
         new HostCommand("rm", ["-rf", path]).Run();
+    }
+
+    /// <summary>
+    /// Removes a tree that sessions wrote, such as a runtime dir with its sandbox home, with pen's TreeRemover, which
+    /// never follows a symlink in it and refuses a root that isn't strictly inside <paramref name="within"/>.
+    /// </summary>
+    /// <param name="root">The tree, which may be missing.</param>
+    /// <param name="within">The directory the harness owns that holds it, such as a HOME's ~/.local/state/pen.</param>
+    /// <exception cref="ArgumentException">TreeRemover refused the root; nothing was changed.</exception>
+    /// <exception cref="InvalidOperationException">Some of it couldn't be removed, and is left in place.</exception>
+    public static void RemoveSessionTree(string root, string within)
+    {
+        var failures = TreeRemover.Remove(root, within, IntegrationEnvironment.RealHome);
+        if (failures.Count > 0)
+        {
+            throw new InvalidOperationException($"can't remove all of {root}: "
+                + string.Join("; ", failures.Select(failure => $"{failure.Path}: {failure.Error.Message}")));
+        }
     }
 
     private static bool Test(string flag, string path) =>

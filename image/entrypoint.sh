@@ -1,7 +1,7 @@
 #!/bin/bash
 # Pen entrypoint. One script, run twice:
 #   1. as root (with only CHOWN, SETUID, SETGID, SETPCAP): create the runtime
-#      user from PEN_UID/PEN_GID, fix ownership of the volume mount points, then
+#      user from PEN_UID/PEN_GID, fix ownership of the home and NuGet mounts, then
 #      drop to that user with every capability cleared and re-run this script
 #      under tini;
 #      Under rootless Docker (PEN_UID=0), the host user *is* container root:
@@ -52,7 +52,7 @@ if [ "$(id -u)" = 0 ] && [ "${PEN_PHASE:-}" != agent ]; then
   if existing=$(getent passwd "$PEN_UID"); then
     # The .NET recipe supplies the SDK image's app (1654). Reuse that account
     # when it matches the host, with Pen's home, shell and primary group, so
-    # passwd-based home lookups still find the session volume. Other UID/name
+    # passwd-based home lookups still find the sandbox home. Other UID/name
     # combinations remain errors.
     if [ "$PEN_UID" = 1654 ] && [ "${existing%%:*}" = app ]; then
       usermod -d /home/agent -s /bin/bash -g "$PEN_GID" app
@@ -61,13 +61,17 @@ if [ "$(id -u)" = 0 ] && [ "${PEN_PHASE:-}" != agent ]; then
       die "UID $PEN_UID is already taken in the image by '${existing%%:*}'"
     fi
   else
-    # -M: the home dir is a volume, don't create it. UID_MIN=1: the Mac's 501
+    # -M: the home dir is a mount, don't create it. UID_MIN=1: the Mac's 501
     # is below Ubuntu's default range.
     useradd -M -K UID_MIN=1 -u "$PEN_UID" -g "$PEN_GID" -d /home/agent -s /bin/bash agent
   fi
 
-  # New volumes start out root-owned (the image has nothing at these paths).
-  # Not recursive: a new volume is empty, and an existing one is already ours.
+  # The sandbox home and the NuGet cache every sandbox shares are host dirs the
+  # CLI creates, so they're already the host user's (or, with rootless Docker,
+  # container root's, which maps to the host user). This chown is a fallback:
+  # when a host dir is gone by the time Docker mounts it (deleted after the CLI
+  # created it, say), Docker creates it root-owned. Not recursive: a new one is
+  # empty, and an existing one is already ours.
   for dir in /home/agent "${NUGET_PACKAGES:-}"; do
     [ -n "$dir" ] && [ -d "$dir" ] || continue
     if [ "$(stat -c %u:%g "$dir")" != "$PEN_UID:$PEN_GID" ]; then

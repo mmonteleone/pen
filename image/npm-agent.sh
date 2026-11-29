@@ -12,7 +12,7 @@
 # is then a symlink to the native binary at <path> in the package (--native), which doesn't
 # use Node at run time, or an sh wrapper running the JavaScript entry at <path> on
 # /usr/local/bin/node (--node), by absolute path so a node earlier on a session's PATH (nvm
-# or volta in the home volume) doesn't affect it. A package without <path> is older than the
+# or volta in the sandbox home) doesn't affect it. A package without <path> is older than the
 # oldest supported release, <release>. Last, <command> --version must print the release
 # installed (its first or last word, last by default), and a pinned version must match it.
 # Variables the recipe exports (an auto-updater's off switch) reach npm and that check.

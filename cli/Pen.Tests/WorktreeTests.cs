@@ -558,7 +558,7 @@ public class WorktreeTests
     {
         using var t = new TempDir();
         var (repo, wt, _) = RepoWithWorktree(t);
-        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), readOnlyRoot: false, dindContainer: "x-dind", ports: null);
+        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null);
         var dind = yaml[yaml.IndexOf("\"dind\"", StringComparison.Ordinal)..];
         Assert.Contains($"\"source\": \"{Path.Combine(repo, ".git")}\"", dind);
         Assert.Contains($"\"source\": \"{Path.Combine(wt, ".git")}\"", dind);
@@ -627,6 +627,59 @@ public class WorktreeTests
         Assert.Equal($"{main.Key}-{Project.HashPath(wt)}:latest", Image.GetProjectLayerName(w, Image.Name));
         Assert.Equal($"{Project.ComputeKey(t.Sub("plain"))}:latest", Image.GetProjectLayerName(Project.Resolve(t.Sub("plain"), t.Host()), Image.Name));
     }
+
+    /// <summary>
+    /// The main checkout's dind volume is &lt;key&gt;_dind and a linked worktree's &lt;key&gt;_dind-&lt;hash of its
+    /// dir&gt;, each with its own lock and dind alias; pen clean and pen clean --stale take both volumes as the key's,
+    /// and no other key's.
+    /// </summary>
+    [Fact]
+    public void DindVolumeAndLockAreTheDirs()
+    {
+        using var t = new TempDir();
+        var (repo, wt, _) = RepoWithWorktree(t);
+        var host = t.Host();
+        var main = Project.Resolve(repo, host);
+        var w = Project.Resolve(wt, host);
+        var plain = Project.Resolve(t.Sub("plain"), host);
+        var runtime = host.GetRuntimeDir(main.Key);
+
+        Assert.Equal($"{main.Key}_dind", SessionRunner.GetDindVolumeName(main));
+        Assert.Equal($"{main.Key}_dind-{Project.HashPath(wt)}", SessionRunner.GetDindVolumeName(w));
+        Assert.Equal($"{plain.Key}_dind", SessionRunner.GetDindVolumeName(plain));
+        Assert.Equal(Path.Combine(runtime, $"dind-{Project.HashPath(repo)}.lock"),
+            SessionRegistry.GetDindLockFile(runtime, main.Dir));
+        Assert.Equal(Path.Combine(runtime, $"dind-{Project.HashPath(wt)}.lock"),
+            SessionRegistry.GetDindLockFile(runtime, w.Dir));
+        Assert.Equal($"dind-{Project.HashPath(repo)}", DindService.GetAlias(main.Dir));
+        Assert.Equal($"dind-{Project.HashPath(wt)}", DindService.GetAlias(w.Dir));
+        foreach (var project in new[] { main, w })
+        {
+            var volume = SessionRunner.GetDindVolumeName(project);
+            Assert.True(CleanCommand.IsDindVolumeOf(main.Key, volume));
+            Assert.False(CleanCommand.IsDindVolumeOf(plain.Key, volume));
+            Assert.Equal(main.Key, CleanStaleCommand.FindKeyOfVolume(volume));
+        }
+    }
+
+    [Theory]
+    [InlineData("pen-foo-0123abcd_dind", true)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef", true)]
+    [InlineData("pen-foo-0123abcd_dind-89abcde", false)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef0", false)]
+    [InlineData("pen-foo-0123abcd_dind-89ABCDEF", false)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef-89abcdef", false)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef_dind", false)] // pen-foo-0123abcd_dind-89abcdef's
+    [InlineData("pen-foo-0123abcd_dind-89abcdef_dind-01234567", false)]
+    [InlineData("pen-foo-0123abcd_dind_dind", false)]
+    [InlineData("pen-foo-0123abcd_dindx", false)]
+    [InlineData("pen-foo-0123abcd_dind\n", false)]
+    [InlineData("pen-foo-0123abcd_home", false)]
+    [InlineData("pen-foo-0123abcdx_dind", false)]
+    [InlineData("pen-foo-0123abc_dind", false)]
+    [InlineData("xpen-foo-0123abcd_dind", false)]
+    public void DindVolumesOfAKey(string volume, bool matches) =>
+        Assert.Equal(matches, CleanCommand.IsDindVolumeOf("pen-foo-0123abcd", volume));
 
     [Fact]
     public void ProjectLayerNameOnAToolsImage()

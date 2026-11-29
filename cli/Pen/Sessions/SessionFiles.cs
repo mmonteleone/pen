@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Pen.Configuration;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
@@ -48,13 +49,27 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// (<see cref="WriteOrDelete"/>).
     /// </summary>
     /// <returns>The env compose runs with.</returns>
-    /// <remarks>The caller holds the new session's lock.</remarks>
+    /// <exception cref="PenException">
+    /// pen worktree add or remove held worktree-admin.lock too long, or a file can't be written.
+    /// </exception>
+    /// <remarks>
+    /// The caller holds the new session's lock. The writing holds worktree-admin.lock shared
+    /// (<see cref="SessionPause"/>), so the protected files and module list aren't saved from a worktree entry being
+    /// made or deleted, and the session doesn't open while pen worktree add or remove has the repo's sessions paused.
+    /// </remarks>
     public IReadOnlyDictionary<string, string> Write(
         SessionDir session,
         SessionRequest request,
         Preparation prepared,
-        IReadOnlyList<int> forwarded) =>
-        WriteOrDelete(session, () => WriteAll(session, request, prepared, forwarded));
+        IReadOnlyList<int> forwarded)
+    {
+        // Inside, so a refusal at the limit deletes the session's dir too.
+        return WriteOrDelete(session, () =>
+        {
+            using var adminLock = SessionPause.TakeShared(RuntimeDir, clock, "not starting");
+            return WriteAll(session, request, prepared, forwarded);
+        });
+    }
 
     /// <summary>
     /// Writes a new session's files with <paramref name="write"/>, deleting them if that fails: without compose.yaml
@@ -138,15 +153,32 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             Open: SessionRegistry.FindOpen(session.ProjectKey, RuntimeDir),
             CommonGitDir: project.CommonGitDir,
             Dir: project.Dir));
-        var env = BuildEnv(prepared);
+        StageSeed(session);
+        var env = BuildEnv(session, prepared);
         File.WriteAllLines(session.EnvFile, env.Select(variable => $"{variable.Key}={variable.Value}"));
         WriteRecords(session, request, prepared, forwarded);
-        WriteStackFiles(session, request.Docker, prepared, forwarded);
+        var dind = request.Docker ? new DindService(session.DindContainer, DindService.GetAlias(project.Dir)) : null;
+        WriteStackFiles(session, dind, prepared, forwarded);
         return env;
     }
 
+    /// <summary>
+    /// Stages the home seed into the session's dir, which the session mounts in its place, and shows the warnings.
+    /// </summary>
+    /// <remarks>
+    /// sync-seed.sh copies the staged seed into the home inside the sandbox: Pen never writes into the home from the
+    /// host. The session dir is deleted at the end, staged seed and all. Problems with the seed only warn; the start
+    /// fails only if the staged seed's dir can't be created (a full disk, say).
+    /// </remarks>
+    private void StageSeed(SessionDir session)
+    {
+        var staging = new SeedStaging(host, SandboxTrees.Find(host), SeedLimits.Default, project.Dir, project.RepoDir);
+        foreach (var warning in staging.Stage(session.SeedDir).Warnings)
+            Out.WriteLine("warning: " + warning);
+    }
+
     /// <summary>Builds the env compose runs with, which compose.yaml interpolates.</summary>
-    private Dictionary<string, string> BuildEnv(Preparation prepared) =>
+    private Dictionary<string, string> BuildEnv(SessionDir session, Preparation prepared) =>
         new(StringComparer.Ordinal)
         {
             ["PROJECT_DIR"] = project.Dir,
@@ -155,7 +187,11 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_GID"] = prepared.Rootless ? "0" : host.Gid.ToString(),
             ["NUGET_PACKAGES"] = host.NuGetPackages,
             ["PEN_IMAGE"] = prepared.Image,
-            ["PEN_SEED"] = host.SeedDir,
+            ["PEN_SEED"] = session.SeedDir,
+            ["PEN_HOME"] = host.GetSandboxHomeDir(project.Key),
+            ["PEN_NUGET"] = host.NuGetCacheDir,
+            ["PEN_NUGET_SCRATCH"] = host.NuGetScratchDir,
+            ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
         };
 
     /// <summary>
@@ -181,7 +217,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
-        bool docker,
+        DindService? dind,
         Preparation prepared,
         IReadOnlyList<int> forwarded)
     {
@@ -191,13 +227,12 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         File.WriteAllText(session.AllowlistFile, acls.AllowlistText);
         File.WriteAllText(session.DenylistFile, acls.DenylistText);
         File.WriteAllText(session.OpenEgressFile, acls.OpenEgressText);
-        var dindContainer = docker ? session.DindContainer : null;
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         File.WriteAllText(session.OverrideFile,
-            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dindContainer, ports));
+            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports));
         File.WriteAllText(session.ProxyLog, "");
         // Squid's own user writes the log on Linux; the session dir itself is 700.
         File.SetUnixFileMode(session.ProxyLog, (UnixFileMode)0b110_110_110);

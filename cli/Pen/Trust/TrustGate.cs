@@ -9,10 +9,17 @@ namespace Pen.Trust;
 
 /// <summary>Decides what a project's .pen/ asks for that isn't approved, and asks the user before a session.</summary>
 /// <remarks>
-/// Settings from .pen/ reach the token lookup, the allowlist and docker build only once approved in the
+/// <para>
+/// Settings from .pen/ reach the token lookup, the allowlist and docker build only once approved in the directory's
 /// <see cref="TrustStore"/>, since the agent can write a .pen/ (in a worktree inside the project) for the next session
 /// to run with, and can keep changing it while the user looks. The clock says when an abandoned review copy is old
 /// enough to delete.
+/// </para>
+/// <para>
+/// Before asking, it copies in what one other directory of the repo approved (<see cref="FindInherited"/>). An agent
+/// can make a worktree's .pen/ identical to settings approved elsewhere, but that grants nothing not already approved
+/// together: items come from a single store, and only one that approves everything this directory's store holds.
+/// </para>
 /// </remarks>
 internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeCatalog catalog, TimeProvider clock)
 {
@@ -168,10 +175,17 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         }
     }
 
-    /// <summary>Lets a session start once nothing new is asked for, or the user approves it now.</summary>
+    /// <summary>
+    /// Lets a session start once nothing new is asked for, or it's approved in another directory of the repo, or the
+    /// user approves it now.
+    /// </summary>
     /// <param name="flagTools">The tools pen --tool names, and the agent the command implies.</param>
-    /// <returns>The approvals the session starts with, including any given now.</returns>
+    /// <returns>The approvals the session starts with, including any copied or given now.</returns>
     /// <exception cref="PenException">When it isn't approved: the session doesn't start.</exception>
+    /// <remarks>
+    /// A layer is checked on a private copy (<see cref="WithReviewedLayer"/>) even without a terminal, since only the
+    /// copy's hash may match another directory's. Without a terminal, anything left to ask refuses the session.
+    /// </remarks>
     public TrustStore RequireForSession(IReadOnlyList<ToolSpec> flagTools)
     {
         var store = TrustStore.For(context.Host, context.Project);
@@ -179,11 +193,6 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         if (request.IsEmpty)
             return store;
         RequireCheckable(request);
-        if (!answers.IsTerminal)
-        {
-            throw new PenException(DescribeUnapproved(request, "not starting without " +
-                "a terminal to ask on: review them with pen trust, or approve them with pen trust --yes"));
-        }
 
         using var review = request.Layer is not null
             ? LayerContext.TakeForReviewRemovingAbandoned(context.Host, context.Project, clock)
@@ -194,15 +203,156 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
             return store;
         RequireCheckable(request);
 
-        WriteRequest(request);
-        if (!Out.Confirm(request.Question, answers))
+        var inheritance = TakeInherited(request, store, review);
+        var rest = inheritance.Rest;
+        if (rest.IsEmpty)
+            return Record(store, inheritance);
+        if (!answers.IsTerminal)
+        {
+            throw new PenException(DescribeUnapproved(rest, "not starting without " +
+                "a terminal to ask on: review them with pen trust, or approve them with pen trust --yes"));
+        }
+
+        WriteRequest(rest);
+        if (!Out.Confirm(rest.Question, answers))
             throw new PenException("not starting: nothing approved");
-        return store.Approve(request);
+        return Record(store, inheritance);
+    }
+
+    /// <summary>
+    /// Records <paramref name="inheritance"/>'s whole request in <paramref name="store"/>'s file, if it still takes
+    /// what it was found to from another directory.
+    /// </summary>
+    /// <returns>The store as written.</returns>
+    /// <exception cref="PenException">When it doesn't: then nothing is recorded.</exception>
+    /// <remarks>
+    /// Another Pen may have written this directory's store since it was read, as a prompt can wait for hours. What's
+    /// copied in may sit only beside what its store approves too, so the check runs again on the file as it is, under
+    /// the lock its write holds (<see cref="TrustStore.TryApprove"/>). A change is refused rather than asked about
+    /// again.
+    /// </remarks>
+    internal static TrustStore Record(TrustStore store, Inheritance inheritance)
+    {
+        if (store.TryApprove(inheritance.Request, inheritance.HoldsFor, out var written))
+            return written;
+        throw new PenException("approvals for this directory changed while pen was checking them: run this again");
+    }
+
+    /// <summary>
+    /// Takes off <paramref name="request"/> what one other directory of the repo approved
+    /// (<see cref="FindInherited"/>), saying where.
+    /// </summary>
+    /// <param name="request">What isn't approved, with its layer taken from <paramref name="review"/>.</param>
+    /// <param name="store">This directory's approvals, which <paramref name="request"/> was found against.</param>
+    /// <param name="review">The private copy the layer was taken from; null when the request has no layer.</param>
+    /// <returns>
+    /// What was found, with what still needs approving. Nothing is recorded: <see cref="Record"/> records the whole
+    /// request.
+    /// </returns>
+    /// <remarks>The other directory's path is Pen's own record, but escaped all the same.</remarks>
+    internal Inheritance TakeInherited(TrustRequest request, TrustStore store, LayerContext? review)
+    {
+        var runtimeDir = context.Host.GetRuntimeDir(context.Project.Key);
+        var reviewedHash = review?.Result is PenDirHashResult.Hashed(var hash) ? hash : null;
+        var others = TrustStore.LoadOthers(runtimeDir, context.Project.Dir);
+        var found = FindInherited(request, store, others, reviewedHash);
+        if (found is not null)
+            Out.WriteLine($"approved in {Out.Field(found.Dir)}: {found.Inherited.FormatSummary()}");
+        return new(request, found, others, reviewedHash);
+    }
+
+    /// <summary>Finds the one other store that approves the most of <paramref name="request"/>.</summary>
+    /// <param name="request">What isn't approved in <paramref name="store"/>.</param>
+    /// <param name="store">This directory's approvals.</param>
+    /// <param name="others">The repo's other directories' stores (<see cref="TrustStore.LoadOthers"/>).</param>
+    /// <param name="reviewedHash">
+    /// The hash of the private copy the request's layer was taken from, or null: the layer counts only when it's that
+    /// hash, never one of the live .pen/.
+    /// </param>
+    /// <returns>The split by that store, or null when none approves any of it.</returns>
+    /// <remarks>
+    /// <para>
+    /// Items match by content, each exactly as this directory would approve it: a domain as written or under an
+    /// approved wildcard, with "*" and named domains apart; a tool at its version along with every domain the request
+    /// asks for it; the github_owner; docker; and the layer by its hash.
+    /// </para>
+    /// <para>
+    /// Items never come from two stores, so a worktree can't pair "*" approved in one directory with a github_owner
+    /// approved in another. Nor can it build that pair up here over two sessions: a store counts only when it
+    /// approves everything this directory's store holds, its layer aside when it gives the new one. So after the copy
+    /// this directory's store approves nothing that store doesn't, except what the user approved here when asked. That
+    /// holds while other Pens write the store too only because <see cref="Record"/> finds it again before writing.
+    /// </para>
+    /// <para>
+    /// Ties go to the store whose directory comes first in ordinal order, so the same stores always give the same
+    /// split.
+    /// </para>
+    /// </remarks>
+    internal static InheritedApprovals? FindInherited(
+        TrustRequest request,
+        TrustStore store,
+        IEnumerable<TrustStore> others,
+        string? reviewedHash)
+    {
+        InheritedApprovals? best = null;
+        foreach (var other in others.OrderBy(other => other.Dir, StringComparer.Ordinal))
+        {
+            var split = Split(request, other, reviewedHash);
+            if (split.Inherited.IsEmpty)
+                continue;
+            if (!other.ApprovesAllOf(store, exceptLayer: split.Inherited.Layer is not null))
+                continue;
+            if (best is null || split.Inherited.Count > best.Inherited.Count)
+                best = split;
+        }
+        return best;
+    }
+
+    /// <summary>Splits <paramref name="request"/> by what <paramref name="other"/> approves.</summary>
+    /// <remarks>
+    /// <para>A tool counts as one item: approved at its version with every domain asked for it, or not at all.</para>
+    /// <para>
+    /// The rest still says what "*" beside domains by name means when the request asks for both and the rest for
+    /// either.
+    /// </para>
+    /// </remarks>
+    internal static InheritedApprovals Split(TrustRequest request, TrustStore other, string? reviewedHash)
+    {
+        var domains = request.Domains.ToLookup(other.CoversDomain);
+        var tools = request.Tools.ToLookup(tool =>
+            other.CoversTool(tool.Tool) && tool.Domains.All(domain => other.CoversToolDomain(tool.Tool, domain)));
+        var docker = request.Docker && other.Docker;
+        var owner = request.GitHubOwner is { } asked && other.CoversOwner(asked) ? asked : null;
+        var layer = request.Layer is LayerRequest.Unapproved { Hash: var hash }
+            && reviewedHash is not null && hash == reviewedHash && hash == other.LayerHash
+                ? request.Layer
+                : null;
+
+        var inherited = new TrustRequest([.. domains[true]], docker, owner, request.OriginOwner, layer)
+        {
+            Tools = [.. tools[true]],
+        };
+        var rest = new TrustRequest(
+            [.. domains[false]],
+            request.Docker && !docker,
+            owner is null ? request.GitHubOwner : null,
+            request.OriginOwner,
+            layer is null ? request.Layer : null)
+        {
+            Tools = [.. tools[false]],
+            HasNamedDomainBesideAny = request.HasNamedDomainBesideAny && domains[false].Any(),
+        };
+        return new(other.Dir, inherited, rest);
     }
 
     /// <summary>Describes <paramref name="request"/> for an error, ending with <paramref name="ending"/>.</summary>
-    internal static string DescribeUnapproved(TrustRequest request, string ending) =>
-        $"{UnapprovedHeading}\n{string.Join('\n', request.FormatLines())}\n{ending}";
+    /// <remarks>A layer's Dockerfile isn't in it: pen trust shows that.</remarks>
+    internal static string DescribeUnapproved(TrustRequest request, string ending)
+    {
+        if (request.Layer is LayerRequest.Unapproved { Hash: var hash })
+            request = request with { Layer = new LayerRequest.Unapproved(hash) };
+        return $"{UnapprovedHeading}\n{string.Join('\n', request.FormatLines())}\n{ending}";
+    }
 
     /// <summary>Writes <paramref name="request"/> to stderr, ahead of the question that approves it.</summary>
     internal static void WriteRequest(TrustRequest request)

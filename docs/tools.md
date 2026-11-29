@@ -37,7 +37,14 @@ For software that isn't available as a tool, use a [project Dockerfile](usage.md
 
 ## Agents
 
-The first word of the program selects the agent, so `pen claude` installs Claude Code. Use `--tool` to pin a version, or to include an agent when the first word is something else, such as a wrapper:
+| Agent | Start a session |
+|---|---|
+| Claude Code | `pen claude` |
+| Codex | `pen codex` |
+| OpenCode | `pen opencode` |
+| Pi | `pen pi` |
+
+Pen installs the agent named by your command, so `pen claude` brings Claude Code with it. Use `--tool` to pin a version or to install an agent you'll call through another program:
 
 ```sh
 pen --tool claude:2.1.300 claude
@@ -45,7 +52,7 @@ pen --tool claude run timeout 60 claude
 pen --tool claude                    # open a shell with Claude installed
 ```
 
-You can also pin an agent in `tools` in either config file. The default version, `latest`, is resolved when the image builds. Run [`pen upgrade`](usage.md#upgrading-and-cleaning-up) to refresh it.
+You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](usage.md#upgrading-and-cleaning-up) to refresh it.
 
 For login, API keys and shared agent settings, see [configuration](usage.md#logins-and-api-keys).
 
@@ -61,11 +68,20 @@ For a different system Node or Python, use a [project Dockerfile](usage.md#extra
 
 ## .NET
 
-SDKs install in `/usr/share/dotnet`, with the newest release of each selected major version. The default is .NET 11. PowerShell (`pwsh`) is included at a version pinned by Pen. The NuGet cache uses a project volume at your host's `NUGET_PACKAGES` path, with or without this tool.
+SDKs install in `/usr/share/dotnet`, with the newest release of each selected major version. The default is .NET 11. PowerShell (`pwsh`) is included at a version pinned by Pen.
+
+NuGet packages are cached across repos, so a package downloaded in one sandbox can be reused in another. The cache lives at `~/.cache/pen/nuget/packages` on the host, separate from your host's own NuGet cache. Inside each sandbox it appears at your host's `NUGET_PACKAGES` path, keeping paths in `obj/project.assets.json` usable on the host. Run a restore on the host if its cache lacks the packages. Keep host tools out of Pen's cache. See [shared cache boundaries](limitations.md#shared-caches).
+
+The package cache is mounted even without the .NET tool. Sandboxes also share NuGet's lock directory (`NUGET_SCRATCH`), so concurrent restores coordinate.
+
+To reach an ASP.NET Core dev server from the host, see [dev servers](usage.md#dev-servers).
+
+<details>
+<summary>SDK image defaults and environment variables</summary>
 
 The tool follows the [Ubuntu .NET SDK image's defaults](https://github.com/dotnet/dotnet-docker/tree/main/src/sdk), including an optional `app` user and group with UID/GID `1654`, home `/home/app`, shell `/bin/sh`, and a locked password. Like the SDK image, the tools image defaults to `root`. A project Dockerfile can use `USER app` or `USER $APP_UID` for build steps, then switch back to `USER root` for Pen's entrypoint.
 
-Pen sessions run with the host's UID/GID and home `/home/agent`; if the host UID is `1654`, Pen reuses `app` with that session home, `/bin/bash`, and the host's primary GID. SDK 10 and later also expose `dnx` on `PATH`.
+Pen sessions use the host's UID/GID and `/home/agent` as their home. When the host UID is `1654`, Pen reuses `app` with that home, `/bin/bash` and the host's primary GID. SDK 10 and later also expose `dnx` on `PATH`.
 
 Pen keeps telemetry disabled and omits `DOTNET_VERSION`, `ASPNET_VERSION` and `DOTNET_SDK_VERSION`, since multiple SDK versions can coexist.
 
@@ -84,13 +100,13 @@ The tool sets these environment variables:
 | `DOTNET_NOLOGO` | `1` |
 | `DOTNET_CLI_TELEMETRY_OPTOUT` | `1` |
 
-To reach an ASP.NET Core dev server from the host, see [dev servers](usage.md#dev-servers).
+</details>
 
 ## Go
 
 Go installs in `/usr/local/go` from the official tarball, with the newest patch release of the selected version. Ubuntu's `gcc` and `libc6-dev` are included, so cgo and `go test -race` work.
 
-If a module needs a newer Go, Go downloads that toolchain through the module proxy into the home volume. The proxy redirects toolchains and large modules to `storage.googleapis.com`, so the Go tool allows that domain, which includes every bucket on it.
+If a module needs a newer Go, Go downloads that toolchain through the module proxy into the sandbox home. The proxy redirects toolchains and large modules to `storage.googleapis.com`, so the Go tool allows that domain, which includes every bucket on it.
 
 `go install` puts commands in `~/go/bin`, which isn't on `PATH`. Run them by path or add that directory to `PATH` in your shell config.
 
@@ -98,9 +114,9 @@ If a module needs a newer Go, Go downloads that toolchain through the module pro
 
 Toolchains install through rustup in `/usr/local/rustup`, with clippy, rustfmt and Ubuntu's `build-essential` for linking and build scripts. The default toolchain is `stable` if selected, otherwise the newest installed version.
 
-A toolchain requested by `rust-toolchain.toml` must be installed in the image; it can't be added during a session. Add it with `--tool` or in config.
+Use `--tool` or config to include any toolchain requested by `rust-toolchain.toml` in the image. Rust can't install another toolchain during a session.
 
-Cargo's cache and installed commands go to `~/.cargo` in the home volume. `~/.cargo/bin` isn't on `PATH`; run installed commands by path or add the directory in your shell config.
+Cargo's cache and installed commands go to `~/.cargo` in the sandbox home. Run installed commands by path, or add `~/.cargo/bin` to `PATH` in your shell config.
 
 ## Java
 

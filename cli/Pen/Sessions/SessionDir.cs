@@ -22,6 +22,9 @@ internal sealed class SessionDir(string projectKey, string path)
 
     public string ProjectKey => projectKey;
 
+    /// <summary>Gets the project's runtime dir: a session's dir is &lt;runtime dir&gt;/sessions/&lt;id&gt;.</summary>
+    public string RuntimeDir => System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(Path)!)!;
+
     /// <summary>Gets the name of the session's compose project, &lt;key&gt;-&lt;id&gt;.</summary>
     public string ComposeProject => $"{projectKey}-{Id}";
 
@@ -147,6 +150,12 @@ internal sealed class SessionDir(string projectKey, string path)
     /// Gets the path of the files mounted over what the session hides and replaces (<see cref="Masking.MaskFiles"/>).
     /// </summary>
     public string MasksDir => GetPath("masks");
+
+    /// <summary>
+    /// Gets the path of the home seed staged for the session (<see cref="Configuration.SeedStaging"/>), which it
+    /// mounts read-only at /etc/pen/seed.
+    /// </summary>
+    public string SeedDir => GetPath("seed");
 
     /// <summary>Gets the path of the command run in the sandbox, for pen ps.</summary>
     /// <remarks>Each argument is NUL-terminated; empty means a shell.</remarks>

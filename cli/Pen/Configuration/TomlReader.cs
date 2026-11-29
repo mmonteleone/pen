@@ -16,7 +16,7 @@ internal static partial class TomlReader
     // Names Pen sets itself, or that would steer the sandbox around its proxy.
     private static readonly HashSet<string> ReservedEnv = new(StringComparer.OrdinalIgnoreCase)
     {
-        "PROJECT_DIR", "NUGET_PACKAGES", "GH_TOKEN", "GITHUB_TOKEN", "HOME", "USER", "LOGNAME",
+        "PROJECT_DIR", "NUGET_PACKAGES", "NUGET_SCRATCH", "GH_TOKEN", "GITHUB_TOKEN", "HOME", "USER", "LOGNAME",
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "DOCKER_HOST",
     };
 

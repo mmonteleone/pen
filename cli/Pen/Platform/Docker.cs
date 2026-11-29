@@ -22,6 +22,79 @@ internal static class Docker
             $"{removed.StandardError.Trim()} {remaining.StandardError.Trim()}").Trim());
     }
 
+    /// <summary>Checks whether <paramref name="container"/> is running: not paused, stopped or gone.</summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsRunning(string container) => HasStatus(container, "running");
+
+    /// <summary>Checks whether <paramref name="container"/> is paused.</summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsPaused(string container) => HasStatus(container, "paused");
+
+    /// <summary>Checks whether a container named exactly <paramref name="container"/> has this status.</summary>
+    private static bool HasStatus(string container, string status)
+    {
+        var listed = Proc.Capture("docker", ["ps", "-a", "--filter", $"name=^/?{container}$",
+            "--filter", $"status={status}", "--format", "{{.Names}}"]);
+        if (listed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker ps failed: is Docker running? {listed.StandardError.Trim()}");
+        return listed.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains(container, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Pauses <paramref name="container"/>: its processes, and those of any containers it runs, are frozen where
+    /// they are until it's unpaused.
+    /// </summary>
+    /// <returns>Null once it's paused, or what docker said.</returns>
+    public static string? TryPause(string container) => TryRun("pause", container);
+
+    /// <summary>Unpauses <paramref name="container"/>, whose processes carry on where they were.</summary>
+    /// <returns>Null once it's unpaused, or what docker said.</returns>
+    public static string? TryUnpause(string container) => TryRun("unpause", container);
+
+    /// <summary>Runs <c>docker <paramref name="command"/> <paramref name="container"/></c>.</summary>
+    /// <returns>Null if it succeeded, or its stderr (or why it couldn't run).</returns>
+    private static string? TryRun(string command, string container)
+    {
+        try
+        {
+            var result = Proc.Capture("docker", [command, container]);
+            return result.ExitStatus.ExitCode == 0 ? null : $"docker {command} failed: {result.StandardError.Trim()}";
+        }
+        catch (PenException error)
+        {
+            return error.Message;
+        }
+    }
+
+    /// <summary>
+    /// Lists a project's agent and dind containers, running or not: the ones that can write to its sandbox home.
+    /// </summary>
+    /// <param name="projectKey">The project's key, which starts each of its containers' names.</param>
+    /// <returns>Their names, in ordinal order.</returns>
+    /// <exception cref="PenException">docker ps failed, so their absence can't be established.</exception>
+    /// <remarks>
+    /// Names are matched by the key and a dash, so a longer key that starts with this one's counts too, which only
+    /// refuses more.
+    /// </remarks>
+    public static IReadOnlyList<string> ListHomeWriters(string projectKey)
+    {
+        var containers = Proc.Capture("docker",
+            ["ps", "-a", "--filter", $"name=^/?{projectKey}-", "--format", "{{.Names}}"]);
+        if (containers.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker ps failed: is Docker running? {containers.StandardError.Trim()}");
+        return [.. containers.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(name => IsHomeWriter(projectKey, name))
+            .Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>Whether <paramref name="name"/> is one of the project's agent or dind containers' names.</summary>
+    private static bool IsHomeWriter(string projectKey, string name) =>
+        name.StartsWith(projectKey + "-", StringComparison.Ordinal)
+            && (name.EndsWith("-agent", StringComparison.Ordinal) || name.EndsWith("-dind", StringComparison.Ordinal));
+
     /// <summary>Checks whether the daemon is rootless Docker, from <c>docker info</c>'s security options.</summary>
     /// <exception cref="PenException">docker info failed.</exception>
     /// <remarks>
@@ -48,6 +121,27 @@ internal static class Docker
             throw new PenException($"docker ps failed: {containers.StandardError.Trim()}");
         return [.. containers.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+    }
+
+    /// <summary>Removes the volume named exactly <paramref name="volume"/>, if Docker has one.</summary>
+    /// <returns>Whether there was one; either way, there's none now.</returns>
+    /// <exception cref="PenException">
+    /// docker failed: it isn't running, say, or a container still uses the volume. The message says which.
+    /// </exception>
+    public static bool RemoveVolumeIfPresent(string volume)
+    {
+        var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name={volume}"]);
+        if (listed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker volume ls failed: is Docker running? {listed.StandardError.Trim()}");
+        // The filter matches part of a name, so the listing is checked for the whole one.
+        var names = listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries
+            | StringSplitOptions.TrimEntries);
+        if (!names.Contains(volume, StringComparer.Ordinal))
+            return false;
+        var removed = Proc.Capture("docker", ["volume", "rm", volume]);
+        if (removed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker volume rm {volume} failed: {removed.StandardError.Trim()}");
+        return true;
     }
 
     /// <summary>

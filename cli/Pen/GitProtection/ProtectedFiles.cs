@@ -96,13 +96,14 @@ internal static class ProtectedFiles
         IReadOnlyList<string> unlistedModules)
     {
         var files = new List<ProtectedFile>();
+        var records = new WorktreeRecords(session.RuntimeDir);
         foreach (var mount in mounts.Where(m => m.Verify))
         {
             var real = RequireRealPath(dir, mount.Path);
             var baseline = ReadBaseline(dir, real, older.Files);
             var copy = files.Count.ToString(CultureInfo.InvariantCulture);
             WriteNew(Path.Combine(session.ProtectedDir, copy), baseline.Bytes, File600);
-            files.Add(new(real, copy, baseline.Mode, IsAdopted(real, older, unlistedModules)));
+            files.Add(new(real, copy, baseline.Mode, IsAdopted(real, baseline.Bytes, older, unlistedModules, records)));
         }
         return files;
     }
@@ -285,14 +286,26 @@ internal static class ProtectedFiles
 
     /// <summary>
     /// Tells whether <paramref name="path"/> is a file an open session's agent could have made: one in a module repo
-    /// an open session didn't list, one a session adopted, or a config.worktree none saved where one could write.
+    /// an open session didn't list, one a session adopted, or a config.worktree none saved where one could write,
+    /// unless it's Git's own copy in an entry pen worktree add made.
     /// </summary>
+    /// <param name="path">The file's real path.</param>
+    /// <param name="saved">The bytes this session saved for it, which a record has to vouch for.</param>
+    /// <param name="older">What the open sessions saved.</param>
+    /// <param name="unlistedModules">The module repos an open session didn't list at its start.</param>
+    /// <param name="records">The records of the worktree entries pen worktree add made.</param>
     /// <remarks>
     /// The session-end check quarantines a module repo the session didn't list, so nothing in it is put back. A
     /// session adopted a file only in a repo it didn't list, which this one doesn't list either, or a config.worktree.
-    /// Being read-only in one session says nothing about the others.
+    /// Being read-only in one session says nothing about the others. A record is matched against the bytes saved, not
+    /// the file read again, so what's put back at the end is the copy it vouched for.
     /// </remarks>
-    private static bool IsAdopted(string path, OlderSessions older, IReadOnlyList<string> unlistedModules)
+    private static bool IsAdopted(
+        string path,
+        byte[] saved,
+        OlderSessions older,
+        IReadOnlyList<string> unlistedModules,
+        WorktreeRecords records)
     {
         if (unlistedModules.Any(repo => PathChecks.IsInside(repo, path)))
             return true;
@@ -302,7 +315,9 @@ internal static class ProtectedFiles
             return false;
         if (older.Files.ContainsKey(path))
             return false;
-        return older.Unrecorded || older.ReadOnlyDirs.Any(dirs => !dirs.Any(d => PathChecks.IsInside(d, path)));
+        var couldWrite = older.Unrecorded
+            || older.ReadOnlyDirs.Any(dirs => !dirs.Any(d => PathChecks.IsInside(d, path)));
+        return couldWrite && !records.Vouches(path, saved);
     }
 
     /// <summary>
@@ -312,7 +327,28 @@ internal static class ProtectedFiles
     /// <exception cref="PenException">The file on disk can't be read or saved whole.</exception>
     private static RegularFile ReadBaseline(string dir, string path, Dictionary<string, List<SavedCopy>> saved)
     {
-        foreach (var older in saved.GetValueOrDefault(path) ?? [])
+        if (ReadOldestCopy(saved.GetValueOrDefault(path) ?? []) is { } copy)
+            return copy;
+        try
+        {
+            return Native.ReadProtected(path)
+                ?? throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't save a copy " +
+                    $"of {PathChecks.FormatPath(dir, path)}: it isn't a regular file of at most 1 MB, so it " +
+                    "couldn't be restored at the end of the session. Inspect it and remove it, then rerun");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
+                $"{PathChecks.FormatPath(dir, path)} to save a copy of it: fix its permissions, then rerun");
+        }
+    }
+
+    /// <summary>Reads the oldest of <paramref name="saved"/>'s copies that's still there.</summary>
+    /// <param name="saved">One file's copies, oldest session first.</param>
+    /// <returns>The copy's bytes with the file's mode as saved, or null when every one has been put back.</returns>
+    private static RegularFile? ReadOldestCopy(IReadOnlyList<SavedCopy> saved)
+    {
+        foreach (var older in saved)
         {
             try
             {
@@ -325,17 +361,83 @@ internal static class ProtectedFiles
                 // That session has put its files back.
             }
         }
+        return null;
+    }
+
+    /// <summary>
+    /// Finds the files <paramref name="open"/> sessions saved that differ on disk, in bytes or mode, from the oldest
+    /// copy still saved: the version the session-end checks would put back.
+    /// </summary>
+    /// <returns>
+    /// The files that differ, are gone or aren't regular files any more, or whose copies are all gone, in no set order;
+    /// null when an open session has no record to go by.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// For host Git run while the sessions are paused, so nothing can write meanwhile. A file is read at each name
+    /// the sessions saved it under, never through a symlink, so an edit through another spelling of the name on a
+    /// case-insensitive filesystem (.git/CONFIG for .git/config) shows as a difference. A file a session adopted
+    /// (one in a module repo, or a late config.worktree) is compared with the copy taken when it was adopted, which an
+    /// agent may have written, so "unchanged" doesn't vouch for it; callers that need that (pen worktree add and
+    /// remove) rely on the vouching record and the quarantine.
+    /// </para>
+    /// <para>
+    /// A file in a worktree's entry in <paramref name="commonGitDir"/> whose entry directory is gone (the worktree was
+    /// removed while a session that saved it was open) isn't a change: with no entry, Git reads none of it. A file
+    /// gone from an entry that's still there is.
+    /// </para>
+    /// </remarks>
+    internal static IReadOnlyList<string>? FindChangedSinceSaved(IReadOnlyList<SessionDir> open, string? commonGitDir)
+    {
+        var older = ReadOlder(open);
+        if (older.Unrecorded)
+            return null;
+        var changed = new List<string>();
+        foreach (var saved in older.Files.Values)
+        {
+            var baseline = ReadOldestCopy(saved);
+            foreach (var path in saved.Select(copy => copy.File.Path).Distinct(StringComparer.Ordinal))
+            {
+                if (IsInRemovedWorktreeEntry(path, commonGitDir))
+                    continue;
+                if (baseline is null || !Matches(path, baseline))
+                    changed.Add(path);
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="path"/> is below &lt;common git dir&gt;/worktrees/&lt;entry&gt; and that entry's
+    /// directory is gone, by lstat.
+    /// </summary>
+    /// <returns>False whenever the entry is there or its absence can't be established.</returns>
+    private static bool IsInRemovedWorktreeEntry(string path, string? commonGitDir)
+    {
+        if (commonGitDir is null)
+            return false;
+        var worktrees = Path.Combine(commonGitDir, "worktrees");
+        if (path == worktrees || !PathChecks.IsInside(worktrees, path))
+            return false;
+        var name = path[(worktrees.Length + 1)..].Split('/')[0];
+        var entry = Path.Combine(worktrees, name);
+        if (path == entry)
+            return false;
+        return Native.Stat(entry, follow: false, out var missing) is null && missing;
+    }
+
+    /// <summary>Tells whether the regular file at <paramref name="path"/> has exactly this content and mode.</summary>
+    private static bool Matches(string path, RegularFile expected)
+    {
         try
         {
-            return Native.ReadProtected(path)
-                ?? throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't save a copy " +
-                    $"of {PathChecks.FormatPath(dir, path)}: it isn't a regular file of at most 1 MB, so it " +
-                    "couldn't be restored at the end of the session. Inspect it and remove it, then rerun");
+            return Native.ReadProtected(path) is { } current
+                && current.Mode == expected.Mode
+                && current.Bytes.AsSpan().SequenceEqual(expected.Bytes);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
-                $"{PathChecks.FormatPath(dir, path)} to save a copy of it: fix its permissions, then rerun");
+            return false;
         }
     }
 

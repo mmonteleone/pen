@@ -153,9 +153,9 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         {
             Out.WriteRaw("Removing deletes " +
                 $"{(removable.Count == 1 ? "that project's" : $"those {removable.Count} projects'")} " +
-                "sandbox homes (agent logins"
-                    + " and config, shell history), NuGet caches, Docker-in-Docker images, project layers\n"
-                    + "and pen's state for them. No project files are touched.");
+                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history),\n"
+                    + "Docker-in-Docker images, project layers and pen's state for them. No project files are\n"
+                    + "touched.");
         }
     }
 
@@ -369,20 +369,21 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         return current == key ? new Fate.Live(recordedDir) : new Fate.Moved(recordedDir, current);
     }
 
-    /// <summary>Finds the project key a Pen volume (&lt;key&gt;_home, _nuget or _dind) belongs to.</summary>
+    /// <summary>
+    /// Finds the project key a Pen volume (a dir's &lt;key&gt;_dind or &lt;key&gt;_dind-&lt;hash&gt;, or a leftover
+    /// &lt;key&gt;_home or &lt;key&gt;_nuget) belongs to.
+    /// </summary>
     /// <returns>The key, or null for any other volume.</returns>
+    /// <remarks>Each suffix's only underscore starts it, so the key is what comes before the last underscore.</remarks>
     internal static string? FindKeyOfVolume(string volume)
     {
-        foreach (var name in CleanCommand.VolumeSuffixes)
-        {
-            var suffix = "_" + name;
-            if (volume.EndsWith(suffix, StringComparison.Ordinal))
-            {
-                var key = volume[..^suffix.Length];
-                return KeyPattern().IsMatch(key) ? key : null;
-            }
-        }
-        return null;
+        var underscore = volume.LastIndexOf('_');
+        if (underscore < 0)
+            return null;
+        var key = volume[..underscore];
+        var known = CleanCommand.IsDindVolumeOf(key, volume)
+            || CleanCommand.LegacyVolumeSuffixes.Contains(volume[(underscore + 1)..], StringComparer.Ordinal);
+        return known && KeyPattern().IsMatch(key) ? key : null;
     }
 
     /// <summary>
@@ -558,8 +559,15 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     /// <summary>Removes one moved or missing key: its volumes, then its images, then its runtime dir.</summary>
     /// <returns>Whether all of it went; a failure is reported.</returns>
     /// <remarks>
+    /// <para>
     /// It runs under project.lock exclusive, and only with no session that is or may be open, running or not: one
     /// could have opened since the listing. The runtime dir goes only once the rest has, so a failed key stays listed.
+    /// </para>
+    /// <para>
+    /// The runtime dir holds the sandbox home, which the agent wrote, so it goes with <see cref="TreeRemover"/>,
+    /// which removes a link in it and never follows one, and only once Docker shows none of the key's agent or dind
+    /// containers is left to write there.
+    /// </para>
     /// </remarks>
     internal static bool Remove(HostEnv host, Entry entry)
     {
@@ -568,7 +576,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var open = projectLock is null ? [] : FindOpenSessions(entry.Key, runtimeDir);
         if (projectLock is null || open.Any(session => session.Running && !session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session (or pen sign or pen clean) is running in it");
+            Out.WriteLine($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
+                "is running in it");
             return false;
         }
         if (open.Any(session => session.Unreadable))
@@ -582,12 +591,13 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             return false;
         }
 
+        if (PathChecks.ExistsOrIsLink(host.GetSandboxHomeDir(entry.Key)) && !HasNoHomeWriters(entry.Key))
+            return false;
         if (!TryRemove(entry.Key, "volume", entry.Volumes) || !TryRemove(entry.Key, "image", entry.Images))
             return false;
         try
         {
             LayerContext.RemoveAllIn(runtimeDir);
-            Directory.Delete(runtimeDir, recursive: true);
         }
         catch (DirectoryNotFoundException) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -595,8 +605,52 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             Out.WriteLine($"can't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
+        if (!TryRemoveRuntimeDir(host, runtimeDir))
+            return false;
         Out.WriteLine($"removed {entry.Key}");
         return true;
+    }
+
+    /// <summary>Checks that none of <paramref name="key"/>'s agent or dind containers is left.</summary>
+    /// <returns>Whether none is; one that is, or a docker ps that fails, is reported.</returns>
+    private static bool HasNoHomeWriters(string key)
+    {
+        try
+        {
+            var writers = Docker.ListHomeWriters(key);
+            if (writers.Count == 0)
+                return true;
+            Out.WriteLine($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home: " +
+                $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
+        }
+        catch (PenException error)
+        {
+            Out.WriteLine($"skipping {key}: {error.Message}");
+        }
+        return false;
+    }
+
+    /// <summary>Removes <paramref name="runtimeDir"/> from the state root with <see cref="TreeRemover"/>.</summary>
+    /// <returns>Whether it's gone (or wasn't there); what couldn't be removed is reported.</returns>
+    private static bool TryRemoveRuntimeDir(HostEnv host, string runtimeDir)
+    {
+        IReadOnlyList<TreeRemovalFailure> failures;
+        try
+        {
+            failures = TreeRemover.Remove(runtimeDir, host.StateRoot, host.Home);
+        }
+        catch (ArgumentException refused)
+        {
+            Out.WriteLine(
+                $"can't remove {Out.Field(host.Display(runtimeDir))}: {TreeRemover.DescribeRefusal(refused)}");
+            return false;
+        }
+        if (failures.Count == 0)
+            return true;
+        Out.WriteLine($"can't remove all of {Out.Field(host.Display(runtimeDir))}:");
+        foreach (var failure in failures)
+            Out.WriteRaw($"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}");
+        return false;
     }
 
     /// <summary>Removes a key's volumes or images with docker <paramref name="kind"/> rm.</summary>

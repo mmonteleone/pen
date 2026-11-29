@@ -83,8 +83,11 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "the dind lock is held")]
     public void DindLockIsHeld() => Assert.False(fixture.DindLockFreeWhileRunning);
 
-    [Fact(DisplayName = "a plain session alongside can't reach dind:2375")]
-    public void PlainSessionCantReachDind() => AssertHas(fixture.PlainReachesDind, "unreachable");
+    [Fact(DisplayName = "a plain session alongside can't reach dind:2375, or the docker session's dind-<hash>:2375")]
+    public void PlainSessionCantReachDind() =>
+        Assert.Multiple(
+            () => AssertHas(fixture.PlainReachesDind, "dind: unreachable"),
+            () => AssertHas(fixture.PlainReachesDind, "alias: unreachable"));
 
     [Fact(DisplayName = "a second --docker session is refused")]
     public void SecondDockerSessionIsRefused() =>
@@ -125,7 +128,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "docker = true in .pen/config.toml turns dind on")]
     public void DockerTrueTurnsDindOn() =>
         Assert.Multiple(
-            () => AssertHas(fixture.DockerTrue, "[tcp://dind:2375]"),
+            () => AssertHas(fixture.DockerTrue, $"[{fixture.DindHost}]"),
             () => AssertHas(fixture.DockerTrue, "server "));
 
     [Fact(DisplayName = "nothing is left running")]
@@ -205,9 +208,14 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
         internal int ContainersAtEnd { get; private set; }
 
+        /// <summary>Gets a docker session's DOCKER_HOST, which names dind-&lt;hash of the dir&gt;.</summary>
+        internal string DindHost => $"tcp://{DindAlias}:2375";
+
+        private string DindAlias => $"dind-{Project.Hash}";
+
         private string PenDir => Path.Combine(Project.Dir, ".pen");
 
-        private string DindLock => Path.Combine(RuntimeDir, "dind.lock");
+        private string DindLock => Path.Combine(RuntimeDir, $"dind-{Project.Hash}.lock");
 
         private string DindName => $"^{Key}-.*-dind$";
 
@@ -307,8 +315,10 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
                 throw new InvalidOperationException($"docker session didn't start: {session.OutputSoFar}");
             DindRunning = Polling.WaitForContainer(DindName);
             DindLockFreeWhileRunning = Locks.IsFree(DindLock, exclusive: true);
-            PlainReachesDind = Cli.Run("run", "bash", "-c", """
-                curl -s --max-time 5 http://dind:2375/_ping && echo reached || echo unreachable
+            // The alias isn't in a plain session's NO_PROXY: through the proxy, curl would print the 403 and exit 0.
+            PlainReachesDind = Cli.Run("run", "bash", "-c", $"""
+                curl -s --max-time 5 http://dind:2375/_ping && echo "dind: reached" || echo "dind: unreachable"
+                curl -s --noproxy '*' --max-time 5 http://{DindAlias}:2375/_ping && echo "alias: reached" || echo "alias: unreachable"
                 """).RequireSuccess();
             SecondDockerSession = RunDocker("true");
             File.WriteAllText(Path.Combine(Project.Dir, ".dind-go"), "");

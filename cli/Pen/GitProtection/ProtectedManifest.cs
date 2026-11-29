@@ -30,8 +30,8 @@ internal sealed record ProtectedManifest(IReadOnlyList<ProtectedFile> Files, IRe
 /// <param name="Mode">Its mode at the start.</param>
 /// <param name="Adopted">
 /// Whether another session's agent could have planted it: it's in a module repo an open session didn't list at its
-/// start (<see cref="ModuleBaseline"/>), or it's a config.worktree first seen while one could write there, or it's
-/// inherited from a session that adopted it.
+/// start (<see cref="ModuleBaseline"/>), or it's a config.worktree first seen while one could write there (unless a
+/// <see cref="WorktreeRecords"/> record vouches for its content), or it's inherited from a session that adopted it.
 /// </param>
 /// <remarks>
 /// Nothing vouches for an adopted file: it's never written back, and it's quarantined at the end, changed or not,

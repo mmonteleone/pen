@@ -54,13 +54,18 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     }
 
     /// <summary>Describes <paramref name="session"/>'s row, from the files its Pen recorded.</summary>
+    /// <remarks>
+    /// A session whose agent container its project's paused file lists (<see cref="SessionPause"/>) is marked
+    /// "(paused)".
+    /// </remarks>
     private static Row DescribeRow(HostEnv host, SessionDir session, DateTime now)
     {
         var started = session.ReadStarted();
         var project = session.ReadEnv().TryGetValue("PROJECT_DIR", out var dir) ? Out.Field(host.Display(dir)) : "?";
+        var paused = IsPaused(session);
         string[] cells =
         [
-            Out.Field(session.Id),
+            Out.Field(session.Id) + (paused ? " (paused)" : ""),
             File.Exists(session.DockerMarker) ? "docker" : "",
             session.HasOpenEgress() ? "open" : "",
             string.Join(',', session.ReadPorts()),
@@ -69,6 +74,31 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
             Describe(session.ReadCommand()),
         ];
         return new(project, started, cells);
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it and Docker says
+    /// it is, so a crash before the pause doesn't mark a running session.
+    /// </summary>
+    /// <remarks>
+    /// When Docker can't be asked, nothing is marked: a missing mark is safer to read than one that may be wrong, and
+    /// pen ps still lists the session.
+    /// </remarks>
+    private static bool IsPaused(SessionDir session)
+    {
+        if (SessionPause.ReadNames(SessionPause.GetPausedFile(session.RuntimeDir)) is not { } names
+            || !names.Contains(session.Container, StringComparer.Ordinal))
+        {
+            return false;
+        }
+        try
+        {
+            return Docker.IsPaused(session.Container);
+        }
+        catch (PenException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Formats how long ago: 45s, 12m, 3h05m, 2d04h.</summary>

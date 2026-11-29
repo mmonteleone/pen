@@ -68,6 +68,13 @@ internal static class SessionRegistry
     public static string GetWorktreeLockFile(string runtimeDir, string dir) =>
         Path.Combine(runtimeDir, $"worktree-{Project.HashPath(dir)}.lock");
 
+    /// <summary>
+    /// Gets the path of the lock a docker session holds exclusive for one dir of the project, whose dind volume
+    /// (<see cref="SessionRunner.GetDindVolumeName"/>) only one daemon at a time may use.
+    /// </summary>
+    public static string GetDindLockFile(string runtimeDir, string dir) =>
+        Path.Combine(runtimeDir, $"dind-{Project.HashPath(dir)}.lock");
+
     /// <summary>Takes what a session holds for its whole run.</summary>
     /// <returns>project.lock shared, then its dir's worktree lock shared.</returns>
     /// <remarks>pen clean takes project.lock exclusive, and pen sign in the same dir the worktree lock.</remarks>
@@ -79,7 +86,8 @@ internal static class SessionRegistry
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
                 ?? throw new PenException("a pen clean is running in this project: try again once it's done"));
             locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, project.Dir), exclusive: false)
-                ?? throw new PenException("a pen sign is running in this directory: try again once it's done"));
+                ?? throw new PenException("a pen sign is running in this directory, or pen worktree remove is " +
+                    "removing it: try again once it's done"));
             return locks;
         }
         catch
@@ -94,22 +102,41 @@ internal static class SessionRegistry
     /// <remarks>
     /// It refuses while a session runs in this dir; sessions in the project's other worktrees carry on.
     /// </remarks>
-    public static Locks TakeForSign(HostEnv host, Project project)
+    public static Locks TakeForSign(HostEnv host, Project project) =>
+        TakeWithDirExclusive(host.GetRuntimeDir(project.Key), project.Key, project.Dir,
+            new("sign", "this directory", "another pen sign is running in this directory"));
+
+    /// <summary>Takes what pen worktree remove holds for its whole run.</summary>
+    /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
+    /// <param name="projectKey">The project's key.</param>
+    /// <param name="worktree">The real path of the linked worktree to remove.</param>
+    /// <returns>project.lock shared (so no pen clean runs), then the worktree's lock exclusive.</returns>
+    /// <remarks>
+    /// It refuses while a session starts or runs, or pen sign runs, in the worktree; sessions in the project's other
+    /// dirs carry on.
+    /// </remarks>
+    public static Locks TakeForWorktreeRemove(string runtimeDir, string projectKey, string worktree) =>
+        TakeWithDirExclusive(runtimeDir, projectKey, worktree,
+            new("remove the worktree", "it",
+                "a session is starting or running in it, or a pen sign or another pen worktree remove is"));
+
+    /// <summary>Takes project.lock shared, then <paramref name="dir"/>'s worktree lock exclusive.</summary>
+    /// <exception cref="PenException">A pen clean holds the first, or anything else the second.</exception>
+    private static Locks TakeWithDirExclusive(string runtimeDir, string projectKey, string dir, DirRefusal refusal)
     {
-        var runtimeDir = host.GetRuntimeDir(project.Key);
         var locks = new Locks();
         try
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-                ?? throw new PenException("refusing to sign: a pen clean " +
+                ?? throw new PenException($"refusing to {refusal.What}: a pen clean " +
                     "is running in this project: try again once it's done"));
-            var worktreeLock = FileLock.TryTake(GetWorktreeLockFile(runtimeDir, project.Dir), exclusive: true);
+            var worktreeLock = FileLock.TryTake(GetWorktreeLockFile(runtimeDir, dir), exclusive: true);
             if (worktreeLock is null)
             {
-                var running = FindRunningIn(project.Key, runtimeDir, project.Dir);
+                var running = FindRunningIn(projectKey, runtimeDir, dir);
                 throw new PenException(running.Count == 0
-                    ? "refusing to sign: another pen sign is running in this directory: try again once it's done"
-                    : DescribeRefusal("sign", running, "this directory"));
+                    ? $"refusing to {refusal.What}: {refusal.OtherHolder}: try again once it's done"
+                    : DescribeRefusal(refusal.What, running, refusal.Where));
             }
             locks.Add(worktreeLock);
             return locks;
@@ -121,10 +148,27 @@ internal static class SessionRegistry
         }
     }
 
+    /// <summary>How a command that takes a dir's worktree lock exclusive words its refusals.</summary>
+    /// <param name="What">What it refuses to do, after "refusing to".</param>
+    /// <param name="Where">The dir, after "running in".</param>
+    /// <param name="OtherHolder">Who holds the lock when no session runs there.</param>
+    private sealed record DirRefusal(string What, string Where, string OtherHolder);
+
+    /// <summary>
+    /// Takes project.lock shared, for pen worktree add, so no pen clean runs meanwhile; sessions can still start and
+    /// end.
+    /// </summary>
+    /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
+    /// <param name="refusal">What to say before the reason when it's held exclusive.</param>
+    /// <exception cref="PenException">A pen clean holds it.</exception>
+    public static FileLock TakeForWorktreeAdmin(string runtimeDir, string refusal) =>
+        FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
+            ?? throw new PenException($"{refusal}: a pen clean is running in this project: try again once it's done");
+
     /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
     /// <remarks>
-    /// It refuses while any session (or pen sign) runs in any of the project's dirs, and none starts until it's
-    /// released.
+    /// It refuses while any session (or pen sign, or pen worktree add or remove) runs in any of the project's dirs,
+    /// and none starts until it's released.
     /// </remarks>
     public static FileLock TakeForClean(HostEnv host, Project project)
     {
@@ -135,7 +179,8 @@ internal static class SessionRegistry
 
         var running = FindRunning(project.Key, runtimeDir);
         throw new PenException(running.Count == 0
-            ? "refusing to clean: a pen sign or another pen clean is running in this project: try again once it's done"
+            ? "refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is running in this " +
+                "project: try again once it's done"
             : DescribeRefusal("clean", running, "this project"));
     }
 

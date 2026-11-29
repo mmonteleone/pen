@@ -106,7 +106,7 @@ internal sealed record Project(string Dir, string Key, string? CommonGitDir, str
     /// <exception cref="PenException"><paramref name="dir"/> is refused.</exception>
     /// <remarks>
     /// The project is mounted read-write, so running in such a directory would hand the agent the host user's home,
-    /// Pen's own config and state, or a repo it can't see the root of.
+    /// Pen's own config, state or caches, or a repo it can't see the root of.
     /// </remarks>
     internal static void CheckAllowed(string dir, HostEnv host)
     {
@@ -123,7 +123,7 @@ internal sealed record Project(string Dir, string Key, string? CommonGitDir, str
                 : $"refusing to run in {dir}: it contains your home directory");
         }
 
-        foreach (var penPath in new[] { host.ConfigDir, host.StateRoot })
+        foreach (var penPath in new[] { host.ConfigDir, host.StateRoot, host.CacheRoot })
         {
             var real = Native.RealPath(penPath) ?? penPath.Replace(host.Home, home, StringComparison.Ordinal);
             if (IsSameOrAncestor(dir, real) || IsSameOrAncestor(real, dir))

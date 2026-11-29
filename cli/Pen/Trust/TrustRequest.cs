@@ -37,8 +37,15 @@ internal sealed record TrustRequest(
     /// </remarks>
     public IReadOnlyList<string> Domains { get; } = Domains;
 
+    /// <summary>How many items a one-line summary names.</summary>
+    public const int MaxSummarized = 10;
+
     /// <summary>Whether nothing needs approving.</summary>
     public bool IsEmpty => Domains.Count == 0 && !Docker && GitHubOwner is null && Layer is null && Tools.Count == 0;
+
+    /// <summary>How many items it holds: each domain, "*" and tool, docker, the github_owner and the layer.</summary>
+    public int Count =>
+        Domains.Count + Tools.Count + (Docker ? 1 : 0) + (GitHubOwner is null ? 0 : 1) + (Layer is null ? 0 : 1);
 
     /// <summary>Whether <see cref="Allowlist.AnyDomain"/> needs approving: open egress.</summary>
     public bool AnyDomain => Domains.Contains(Allowlist.AnyDomain);
@@ -83,6 +90,30 @@ internal sealed record TrustRequest(
             yield return NamedBesideAnyLine;
     }
 
+    /// <summary>Names the items on one line, escaped, cut after <see cref="MaxSummarized"/> with a count.</summary>
+    /// <remarks>In the order <see cref="FormatLines"/> takes.</remarks>
+    public string FormatSummary()
+    {
+        var shown = string.Join(", ", NameItems().Take(MaxSummarized));
+        return Count > MaxSummarized ? $"{shown} and {Count - MaxSummarized} more" : shown;
+    }
+
+    private IEnumerable<string> NameItems()
+    {
+        if (AnyDomain)
+            yield return "allow *";
+        if (Layer is not null)
+            yield return ".pen/Dockerfile";
+        if (Docker)
+            yield return "docker = true";
+        if (GitHubOwner is not null)
+            yield return $"github_owner = {Out.Field(GitHubOwner)}";
+        foreach (var tool in Tools)
+            yield return $"tool {Out.Field(tool.Tool.ToString())}";
+        foreach (var domain in NamedDomains)
+            yield return $"allow {Out.Field(domain)}";
+    }
+
     /// <summary>The question to approve, which says so when it covers items not listed.</summary>
     public string Question
     {
@@ -99,7 +130,16 @@ internal sealed record TrustRequest(
         }
     }
 
-    private bool HasNamedDomainBesideAny => AnyDomain && NamedDomains.Count > 0;
+    /// <summary>
+    /// Whether <see cref="Allowlist.AnyDomain"/> is asked for beside domains by name, so the prompt says what that
+    /// means.
+    /// </summary>
+    /// <remarks>
+    /// Taken from the whole request when another directory's approvals take part of it, so the prompt for the rest
+    /// still says it when "*" or every named domain is among the part taken and a domain is left.
+    /// </remarks>
+    public bool HasNamedDomainBesideAny { get; init; } =
+        Domains.Contains(Allowlist.AnyDomain) && Domains.Any(domain => domain != Allowlist.AnyDomain);
 
     /// <summary>Said after the domains when <see cref="Allowlist.AnyDomain"/> is requested beside named ones.</summary>
     internal const string NamedBesideAnyLine =

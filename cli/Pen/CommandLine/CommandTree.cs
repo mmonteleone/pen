@@ -72,8 +72,8 @@ internal sealed class CommandTree
         Run = AddCommand("run", "run a command whose name matches a subcommand, e.g. pen run clean", RunDetails);
         RunOptions = CreateRunOptions(
             catalog,
-            "give the session its own Docker daemon (one per project at a time); docker = true in " +
-                ".pen/config.toml does this for every session",
+            "give the session its own Docker daemon (one per checkout at a time: the main checkout and each " +
+                "worktree can each run one); docker = true in .pen/config.toml does this for every session",
             "forward port <n> on the host's 127.0.0.1 to port <n> in the sandbox (repeatable); ports = [<n>, …] " +
                 "in .pen/config.toml does this for every session. A server in the sandbox must listen on " +
                 "0.0.0.0, not only localhost",
@@ -122,7 +122,7 @@ internal sealed class CommandTree
 
         Trust = AddCommand("trust", "review and approve what this project's .pen/ asks for", TrustDetails);
         TrustYes = AddFlag(Trust, "--yes", "-y", "approve without asking, for scripts");
-        TrustList = AddFlag(Trust, "--list", null, "list everything new, however long, and approve nothing");
+        TrustList = AddFlag(Trust, "--list", null, "list what needs approval, however long, and approve nothing");
         Trust.Validators.Add(result =>
         {
             if (result.GetResult(TrustYes) is not null && result.GetResult(TrustList) is not null)
@@ -131,6 +131,52 @@ internal sealed class CommandTree
 
         Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
+
+        Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
+
+        Worktree = AddCommand("worktree",
+            "manage this repo's worktrees from the host: pen worktree list, add or remove", WorktreeDetails);
+        // Never invoked: the parser refuses pen worktree without a subcommand, with Pen's own message.
+        Worktree.SetAction(_ => 0);
+        WorktreeList = AddCommand(Worktree, "list",
+            "list the main checkout and linked worktrees, with their branches and sessions", WorktreeListDetails);
+        WorktreeAdd = AddCommand(Worktree, "add",
+            "create a linked worktree, pausing this repo's sessions for the Git calls", WorktreeAddDetails);
+        WorktreeAddPath = new Argument<string?>("path")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "where to create it (required), beside the repo as ../<repo>-<branch>; it mustn't " +
+                "exist yet",
+        };
+        WorktreeAddCommitIsh = new Argument<string?>("commit-ish")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "what to check out; without it, a branch named after the path, made from HEAD if it " +
+                "doesn't exist, or HEAD detached with --detach",
+        };
+        WorktreeAdd.Arguments.Add(WorktreeAddPath);
+        WorktreeAdd.Arguments.Add(WorktreeAddCommitIsh);
+        // Zero or one value, so a missing one gets Pen's own message.
+        WorktreeAddBranch = new Option<string?>("-b")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            HelpName = "branch",
+            Description = "create this branch at <commit-ish> (or HEAD) and check it out, without tracking",
+        };
+        WorktreeAdd.Options.Add(WorktreeAddBranch);
+        WorktreeAddDetach = AddFlag(WorktreeAdd, "--detach", null, "check out <commit-ish> (or HEAD) on no branch");
+        WorktreeAdd.Validators.Add(ValidateWorktreeAdd);
+        WorktreeRemove = AddCommand(Worktree, "remove",
+            "remove a linked worktree, pausing this repo's sessions for the Git call", WorktreeRemoveDetails);
+        WorktreeRemovePath = new Argument<string?>("path")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "the linked worktree to remove (required)",
+        };
+        WorktreeRemove.Arguments.Add(WorktreeRemovePath);
+        WorktreeRemoveForce = AddFlag(WorktreeRemove, "--force", null,
+            "remove it even with changes or untracked files, which are lost");
+        WorktreeRemove.Validators.Add(ValidateWorktreeRemove);
 
         Sign = AddCommand("sign", "on the host: re-sign unpushed commits with your key", SignDetails);
         SignBase = new Argument<string?>("base")
@@ -212,6 +258,37 @@ internal sealed class CommandTree
     /// <summary>Gets pen ps, also called pen ls.</summary>
     public SclCommand Ps { get; }
 
+    /// <summary>Gets pen home: printing this repo's sandbox home on the host.</summary>
+    public SclCommand Home { get; }
+
+    /// <summary>Gets pen worktree, which only groups its subcommands.</summary>
+    public SclCommand Worktree { get; }
+
+    /// <summary>Gets pen worktree list: listing this repo's checkouts without running Git.</summary>
+    public SclCommand WorktreeList { get; }
+
+    /// <summary>Gets pen worktree add: making a linked worktree with the repo's sessions paused.</summary>
+    public SclCommand WorktreeAdd { get; }
+
+    /// <summary>Gets pen worktree add's path: required, though the parser takes none so Pen can say so.</summary>
+    public Argument<string?> WorktreeAddPath { get; }
+
+    /// <summary>Gets pen worktree add's commit-ish: none or one.</summary>
+    public Argument<string?> WorktreeAddCommitIsh { get; }
+
+    /// <summary>Gets pen worktree add's -b: the branch to create.</summary>
+    public Option<string?> WorktreeAddBranch { get; }
+
+    public Option<bool> WorktreeAddDetach { get; }
+
+    /// <summary>Gets pen worktree remove: removing a linked worktree with the repo's sessions paused.</summary>
+    public SclCommand WorktreeRemove { get; }
+
+    /// <summary>Gets pen worktree remove's path: required, though the parser takes none so Pen can say so.</summary>
+    public Argument<string?> WorktreeRemovePath { get; }
+
+    public Option<bool> WorktreeRemoveForce { get; }
+
     public SclCommand Sign { get; }
 
     /// <summary>Gets pen sign's base: none or one.</summary>
@@ -252,12 +329,63 @@ internal sealed class CommandTree
     /// <summary>Checks whether <paramref name="action"/> shows Pen's version.</summary>
     public static bool IsVersion(CommandLineAction? action) => action is VersionAction;
 
-    private SclCommand AddCommand(string name, string description, string details)
+    private SclCommand AddCommand(string name, string description, string details) =>
+        AddCommand(Root, name, description, details);
+
+    private SclCommand AddCommand(SclCommand parent, string name, string description, string details)
     {
         var command = new SclCommand(name, description);
-        Root.Subcommands.Add(command);
+        parent.Subcommands.Add(command);
         _details[command] = details;
         return command;
+    }
+
+    /// <summary>
+    /// Refuses pen worktree add without its path or -b's branch, with -b and --detach both, or with a value that
+    /// starts with -: Git would take one passed on to its children as an option.
+    /// </summary>
+    private void ValidateWorktreeAdd(CommandResult result)
+    {
+        foreach (var argument in new Argument[] { WorktreeAddPath, WorktreeAddCommitIsh })
+        {
+            if (result.GetResult(argument) is { Tokens: [{ Value: var value }] } && value.StartsWith('-'))
+            {
+                result.AddError($"pen worktree add: unknown option \"{value}\"");
+                return;
+            }
+        }
+        if (result.GetResult(WorktreeAddBranch) is { } branch)
+        {
+            if (branch.Tokens is not [{ Value: var name }])
+            {
+                result.AddError("pen worktree add: -b: missing the branch");
+                return;
+            }
+            if (name.StartsWith('-'))
+            {
+                result.AddError($"pen worktree add: -b: a branch name can't start with -: \"{name}\"");
+                return;
+            }
+            if (result.GetResult(WorktreeAddDetach) is not null)
+            {
+                result.AddError("pen worktree add: -b and --detach don't go together");
+                return;
+            }
+        }
+        if (result.GetResult(WorktreeAddPath) is not { Tokens.Count: > 0 })
+            result.AddError("pen worktree add: missing the path");
+    }
+
+    /// <summary>
+    /// Refuses pen worktree remove without its path, or with a path that starts with -: Git would take it as an
+    /// option.
+    /// </summary>
+    private void ValidateWorktreeRemove(CommandResult result)
+    {
+        if (result.GetResult(WorktreeRemovePath) is not { Tokens: [{ Value: var path }] })
+            result.AddError("pen worktree remove: missing the path");
+        else if (path.StartsWith('-'))
+            result.AddError($"pen worktree remove: unknown option \"{path}\"");
     }
 
     /// <summary>Creates --docker, --port and --tool for one place they can go.</summary>
@@ -626,10 +754,12 @@ internal sealed class CommandTree
         docker = true, a github_owner that differs from origin's, and a .pen/Dockerfile
         with the rest of .pen/ it builds from.
         pen trust lists what's new in this directory and asks, as a session would.
-        --yes approves it without asking and --list only lists it, so the two don't go
-        together. Approved values aren't asked about again; a changed .pen/Dockerfile
-        or other file there is. Approvals are per directory, so a new worktree starts
-        with none.
+        --yes approves it without asking and --list only lists what needs approval, so
+        the two don't go together. Approved values aren't asked about again; a changed
+        .pen/Dockerfile or other file there is. Approvals are per directory, but Pen
+        copies what one other checkout of the repo approved, when .pen/ asks for
+        exactly that, and asks about the rest. --list copies nothing and only reports
+        it on stderr.
 
         """;
 
@@ -639,6 +769,87 @@ internal sealed class CommandTree
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
         command.
+
+        """;
+
+    private const string HomeDetails = """
+        Prints the host path of this repo's sandbox home, ~ in the sandbox:
+        ~/.local/state/pen/<key>/home. A repo's linked worktrees and sessions share it.
+        If no session has made it yet, pen says so and prints the path anyway. It
+        warns about Git repos in the home and its agent config directories, and never
+        creates or changes the home.
+
+        The agent wrote everything there, so treat it as untrusted: keep host git, IDEs
+        and Git-aware shell prompts out of it. To run a program named home in the
+        sandbox, use pen run home.
+
+        """;
+
+    private const string WorktreeDetails = """
+        pen worktree list
+        pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]
+        pen worktree remove <path> [--force]
+
+        Works on this repo's linked worktrees from the host, while sessions run: list
+        reads Git's files instead of running Git, and add and remove pause the repo's
+        sessions for their Git calls. To run a program named worktree in the sandbox,
+        use pen run worktree.
+
+        """;
+
+    private const string WorktreeAddDetails = """
+        Creates a linked worktree of this repo at <path>, as git worktree add does,
+        while sessions run: Pen pauses every session in the repo (docker pause),
+        checks the files they protect and the repo's .git, runs Git, then unpauses
+        them, and a paused agent carries on where it was. It refuses while a session
+        is starting or ending, or where Docker can't pause one.
+
+        Put worktrees beside the repo (../<repo>-<branch>): Pen refuses a path inside
+        a Git working tree, the repo's own included, or inside a directory a sandbox
+        writes. Pen doesn't set up tracking; once the sessions have ended, use git
+        branch --set-upstream-to. Filters, LFS and submodules are off for the
+        checkout, so LFS files stay pointers (run git lfs pull in a session there).
+        The checkout comes from refs an agent may have moved, so review it like any
+        agent's work. Then start a session there: cd <path> && pen claude.
+
+        """;
+
+    private const string WorktreeRemoveDetails = """
+        Removes a linked worktree of this repo, as git worktree remove does, while
+        sessions run: Pen pauses every session in the repo (docker pause), checks the
+        files they protect and the worktree, runs Git, then unpauses them. It refuses
+        while a session runs in that worktree, while one is starting or ending in the
+        repo, or where Docker can't pause one. It never removes the main checkout, nor
+        a worktree with another checkout of the repo, or a directory a sandbox writes,
+        inside it, nor one inside a directory another repo's sandbox writes.
+
+        Without --force, Git refuses a worktree with changes or untracked files. If Git
+        can't delete everything (an agent made a directory read-only, say), Pen removes
+        what's left. Then it removes the worktree's Docker-in-Docker volume and
+        approvals. The branch stays. A worktree whose directory is already gone has
+        just its entry in .git/worktrees removed.
+
+        """;
+
+    private const string WorktreeListDetails = """
+        Prints a line for each checkout of this repo, the main checkout first, then its
+        linked worktrees by path. Each line has the path, the branch ((detached) for a
+        commit, (unknown) when HEAD can't be read) and the state, separated by tabs:
+
+          running     a session runs there, under a live pen (an open session
+                      whose pen died, as pen ps shows, doesn't count)
+          idle        no session runs there
+          prunable    its directory is gone; pen worktree remove <path>, or git
+                      worktree prune between sessions, removes the entry
+          unreadable  its entry in .git/worktrees can't be read, so the entry's own
+                      path is shown
+
+        It works the same from the main checkout or any of its worktrees, and reads
+        .git/worktrees as files, never running Git, so it's safe while sessions run.
+        A session can rewrite the entries of worktrees made after it started, so treat
+        what's shown as the agent's word. Control characters are shown escaped (\t,
+        \n, \x1b), so a path or branch can't add a field or a line. Past 1000 entries
+        it stops with a note on stderr and still exits 0.
 
         """;
 
@@ -661,11 +872,12 @@ internal sealed class CommandTree
         pen clean --stale
 
         With no arguments, starts this project's sandbox fresh, after asking: removes
-        its home (agent logins and config, shell history), its NuGet cache and its
-        Docker-in-Docker images. The project's files, ~/.config/pen, and the project's
-        approvals (pen trust) and blocked-domain logs (pen allow) are kept. A repo's
-        linked worktrees share the sandbox, so it refuses while a session or pen sign
-        runs in the main checkout or any of its worktrees.
+        its sandbox home in ~/.local/state/pen (agent logins and config, shell
+        history) and its Docker-in-Docker images. The project's files,
+        ~/.config/pen, the project's approvals (pen trust) and blocked-domain logs
+        (pen allow), and the NuGet cache in ~/.cache/pen, which every project shares,
+        are kept. A repo's linked worktrees share the sandbox, so it refuses while a
+        session or pen sign runs in the main checkout or any of its worktrees.
 
         With --stale, projects still in use are listed and left alone. A project whose
         directory is gone may be on a volume that isn't mounted: mount it first.

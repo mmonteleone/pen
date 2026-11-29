@@ -245,6 +245,24 @@ internal static class CommandParser
             return new UpgradeInvocation(result.GetValue(tree.NoCache));
         if (parsed == tree.Ps)
             return new PsInvocation();
+        if (parsed == tree.Home)
+            return new HomeInvocation();
+        if (parsed == tree.Worktree)
+            throw CreateUsageError("pen worktree: missing the subcommand (list, add or remove)", tree.Worktree);
+        if (parsed == tree.WorktreeList)
+            return new WorktreeListInvocation();
+        if (parsed == tree.WorktreeAdd)
+        {
+            return new WorktreeAddInvocation(ReadTokens(result, tree.WorktreeAddPath).Single(),
+                ReadTokens(result, tree.WorktreeAddBranch) is [var branch] ? branch : null,
+                result.GetValue(tree.WorktreeAddDetach),
+                ReadTokens(result, tree.WorktreeAddCommitIsh) is [var commitIsh] ? commitIsh : null);
+        }
+        if (parsed == tree.WorktreeRemove)
+        {
+            return new WorktreeRemoveInvocation(ReadTokens(result, tree.WorktreeRemovePath).Single(),
+                result.GetValue(tree.WorktreeRemoveForce));
+        }
         if (parsed == tree.Tools)
             return new ToolsInvocation();
         if (parsed == tree.Init)
@@ -263,6 +281,10 @@ internal static class CommandParser
     /// <summary>Reads an argument's values exactly as given.</summary>
     private static string[] ReadTokens(ParseResult result, Argument argument) =>
         result.GetResult(argument)?.Tokens.Select(token => token.Value).ToArray() ?? [];
+
+    /// <summary>Reads an option's values exactly as given.</summary>
+    private static string[] ReadTokens(ParseResult result, Option option) =>
+        result.GetResult(option)?.Tokens.Select(token => token.Value).ToArray() ?? [];
 
     /// <summary>
     /// Creates the run of <paramref name="commandLine"/>, with the options for running from each place they were
@@ -297,8 +319,21 @@ internal static class CommandParser
     private static Option FindOption(IEnumerable<Option> options, Token token) =>
         options.Single(option => option.Name == token.Value || option.Aliases.Contains(token.Value));
 
-    /// <summary>Formats the parsed subcommand's name as it was given (ls for pen ls).</summary>
-    private static string FormatName(ParseResult result) => result.CommandResult.IdentifierToken.Value;
+    /// <summary>
+    /// Formats the parsed subcommand's name as it was given (ls for pen ls), after its parent's (worktree list).
+    /// </summary>
+    private static string FormatName(ParseResult result) => FormatName(result.CommandResult);
+
+    private static string FormatName(CommandResult command) =>
+        command.Parent is CommandResult { Command: not RootCommand } parent
+            ? $"{FormatName(parent)} {command.IdentifierToken.Value}"
+            : command.IdentifierToken.Value;
+
+    /// <summary>Formats a subcommand's full name: its parent's, then its own (worktree list).</summary>
+    private static string FormatPath(SclCommand command) =>
+        command.Parents.OfType<SclCommand>().FirstOrDefault() is { } parent and not RootCommand
+            ? $"{FormatPath(parent)} {command.Name}"
+            : command.Name;
 
     /// <summary>
     /// Creates the error for an invalid command line: the message, then the help of <paramref name="command"/> to run
@@ -306,7 +341,7 @@ internal static class CommandParser
     /// </summary>
     private static PenException CreateUsageError(string message, SclCommand command)
     {
-        var help = command is RootCommand ? "pen --help" : $"pen {command.Name} --help";
+        var help = command is RootCommand ? "pen --help" : $"pen {FormatPath(command)} --help";
         return new($"{message}\nRun '{help}' for usage.", exitCode: 2);
     }
 }

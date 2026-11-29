@@ -327,6 +327,7 @@ public class ConfigTests
     [InlineData("[env]\n\"1X\" = \"v\"", "env.1X:")]
     [InlineData("[env]\nGH_TOKEN = \"v\"", "env.GH_TOKEN: GH_TOKEN is set by pen")]
     [InlineData("[env]\nPEN_UID = \"v\"", "env.PEN_UID:")]
+    [InlineData("[env]\nNUGET_SCRATCH = \"v\"", "env.NUGET_SCRATCH: NUGET_SCRATCH is set by pen")]
     [InlineData("[env]\nhttps_proxy = \"v\"", "env.https_proxy:")]
     [InlineData("[env]\nX = true", "env.X must be a non-empty string")]
     public void InvalidUserValues(string text, string message) =>

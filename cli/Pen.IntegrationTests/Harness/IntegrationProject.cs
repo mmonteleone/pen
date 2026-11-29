@@ -1,10 +1,13 @@
+using Pen.Platform;
+
 namespace Pen.IntegrationTests.Harness;
 
 /// <summary>A throwaway project under the real HOME, with its key, runtime dirs and full cleanup.</summary>
 /// <remarks>
 /// It's under the real HOME so that checks of what the sandbox sees under the host's home root mean something.
 /// Cleanup removes the state of the resolved key and every key pen made for its path, under the real HOME and
-/// each throwaway HOME it was told about: containers, networks, volumes, images and runtime dirs.
+/// each throwaway HOME it was told about: containers, networks, volumes, images and runtime dirs (with their sandbox
+/// homes).
 /// </remarks>
 internal sealed class IntegrationProject : IDisposable
 {
@@ -131,10 +134,45 @@ internal sealed class IntegrationProject : IDisposable
         return [.. keys.Distinct()];
     }
 
+    /// <summary>Removes a key's Docker state, then its runtime dir under each HOME.</summary>
+    /// <remarks>
+    /// The runtime dir holds the sandbox home, which the agent wrote, so it goes with pen's TreeRemover, confined to
+    /// that HOME's ~/.local/state/pen; the containers that could write there are gone first.
+    /// </remarks>
     private void ForgetKey(string key, Cleanup cleanup)
     {
         cleanup.Run(() => Docker.RemoveKey(key));
         foreach (var home in _homes.Distinct())
-            cleanup.Run(() => Files.DeleteTree(Path.Combine(home, ".local", "state", "pen", key)));
+        {
+            var stateRoot = Path.Combine(home, ".local", "state", "pen");
+            var runtimeDir = Path.Combine(stateRoot, key);
+            cleanup.Run(() =>
+            {
+                RefuseToRemoveWhileInUseOrNotOurs(key, runtimeDir);
+                Files.RemoveSessionTree(runtimeDir, stateRoot);
+            });
+        }
+    }
+
+    /// <summary>Throws unless it's safe to remove a key's runtime dir: no container of the key is left, and its
+    /// project-dir record is missing or names this project.</summary>
+    /// <param name="key">The key.</param>
+    /// <param name="runtimeDir">The runtime dir to remove.</param>
+    /// <exception cref="InvalidOperationException">A container is left, docker can't say, or the dir is another
+    /// project's (a key is only an 8-hex hash).</exception>
+    private void RefuseToRemoveWhileInUseOrNotOurs(string key, string runtimeDir)
+    {
+        var left = Docker.ListContainerNames(key);
+        if (left.Count > 0)
+        {
+            throw new InvalidOperationException($"not removing {runtimeDir}: container(s) {string.Join(", ", left)} "
+                + "could still write there");
+        }
+        var record = Path.Combine(runtimeDir, "project-dir");
+        if (!File.Exists(record))
+            return;
+        var recorded = File.ReadAllText(record).Trim();
+        if (recorded.Length > 0 && (Native.RealPath(recorded) ?? recorded) != (Native.RealPath(Dir) ?? Dir))
+            throw new InvalidOperationException($"not removing {runtimeDir}: it records project {recorded}, not {Dir}");
     }
 }

@@ -11,7 +11,7 @@ Remove the sidebar's ahead/behind count in `~/.config/herdr/config.toml`:
 rows = [["state_icon", "workspace"], ["branch"]]
 ```
 
-The count runs host `git rev-list` when refs change, including after agent commits, while [`.git` is untrusted](limitations.md#while-a-session-runs). With these rows, no Git ran in our tests. The branch name stays, because herdr reads it directly from `.git`.
+The count runs host `git rev-list` when refs change, including after agent commits, while [`.git` is untrusted](limitations.md#while-a-session-runs). With these rows, no Git ran in our tests. You can keep the branch name because herdr reads it directly from `.git`.
 
 ## Start an agent
 
@@ -19,7 +19,7 @@ The count runs host `git rev-list` when refs change, including after agent commi
 HERDR_AGENT=claude pen claude    # or codex, opencode, pi
 ```
 
-The hint lets herdr recognize the agent behind the foreground `pen` process. It may still show the agent as idle; detection of working, blocked and done states hasn't been checked. Inspect it with `herdr agent get <pane>` and `herdr agent explain <pane>`.
+The hint lets herdr recognize the agent behind the foreground `pen` process. It may still show the agent as idle. We haven't checked detection of working, blocked and done states. Inspect it with `herdr agent get <pane>` and `herdr agent explain <pane>`.
 
 `herdr agent start --kind claude` types `claude` into the shell, so the agent runs on the host, outside Pen. To route it through Pen, define a host shell function:
 
@@ -37,7 +37,7 @@ If this happens, run `pen true` in the project before any host Git to finish cle
 
 ## Other notes
 
-- Multiple panes work, including one per worktree. Create and remove worktrees between sessions, because herdr's worktree actions run host Git.
+- Multiple panes work, including one per worktree. Use [`pen worktree add` and `pen worktree remove`](worktrees.md) to manage them while sessions run. Use herdr's own worktree actions only between sessions: they run host Git without pausing agents.
 - Detaching (`ctrl+b q`) or closing the attached terminal leaves sessions running. Reattaching finds them again.
 - Splitting a pane that's running Pen opens the new pane in `~/.local/state/pen`. Split from a shell or pass `--cwd`.
 - A stopped agent can leave bracketed-paste mode on and garble what herdr types next. Run `reset` in that pane.

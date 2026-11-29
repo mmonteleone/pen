@@ -39,6 +39,15 @@ internal sealed class FakeHome
     /// <summary>Gets ~/.local/state/pen, which holds the projects' runtime dirs.</summary>
     public string StateRoot => System.IO.Path.Combine(Path, ".local", "state", "pen");
 
+    /// <summary>Gets ~/.cache/pen, which holds the caches every project's sandbox shares.</summary>
+    public string CacheRoot => System.IO.Path.Combine(Path, ".cache", "pen");
+
+    /// <summary>Gets the NuGet cache every sandbox shares, ~/.cache/pen/nuget/packages.</summary>
+    public string NuGetCacheDir => System.IO.Path.Combine(CacheRoot, "nuget", "packages");
+
+    /// <summary>Gets the NuGet scratch dir every sandbox shares, ~/.cache/pen/nuget/scratch.</summary>
+    public string NuGetScratchDir => System.IO.Path.Combine(CacheRoot, "nuget", "scratch");
+
     /// <summary>Gets the runtime dir of a project key under this HOME.</summary>
     /// <param name="key">The project key.</param>
     /// <returns>The path.</returns>

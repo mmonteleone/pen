@@ -46,6 +46,15 @@ internal sealed class GitCheck
     /// <summary>Whether the protected files are all back, or there were none to put back.</summary>
     private bool _restoreDone;
 
+    /// <summary>Whether the project dir's working tree is scanned for nested repos.</summary>
+    private bool _scanTree = true;
+
+    /// <summary>
+    /// The records of the worktree entries pen worktree add made, which vouch for Git's copy of a config.worktree,
+    /// at a session's end; null otherwise.
+    /// </summary>
+    private WorktreeRecords? _records;
+
     /// <summary>Prepares a run over the project dir <paramref name="dir"/>.</summary>
     /// <remarks>
     /// <paramref name="mayChangeModes"/> lets it add u+rx (or u+rwx) to a directory it can enter but not list (or
@@ -93,6 +102,24 @@ internal sealed class GitCheck
         IReadOnlyCollection<string>? modulesAtStart) =>
         new GitCheck(dir, mayChangeModes: false)
             .Run(session: null, () => new(startedWithGit, commonGitDir), () => modulesAtStart);
+
+    /// <summary>
+    /// Checks the common git dir of the main checkout <paramref name="repoDir"/> and quarantines what it flags, as
+    /// <see cref="RunWithoutSession"/> does, without scanning the main checkout's working tree.
+    /// </summary>
+    /// <param name="repoDir">The main checkout.</param>
+    /// <param name="commonGitDir">Its .git, the repo's common git dir.</param>
+    /// <returns>The result, as <see cref="RunWithoutSession"/> gives it.</returns>
+    /// <remarks>
+    /// For host Git run from the main checkout while the repo's sessions are paused (pen worktree add, and pen
+    /// worktree remove of a worktree whose directory is gone): it checks the git dir's commondir,
+    /// module repos, repos in the git dir, prompt hazards and paused operations. Nested repos in the working tree are
+    /// left to the end checks of the sessions there, since Git run from the main checkout doesn't enter them. It
+    /// doesn't flag a symlink in place of worktrees/: callers check that themselves.
+    /// </remarks>
+    public static CheckResult RunOnCommonGitDir(string repoDir, string commonGitDir) =>
+        new GitCheck(repoDir, mayChangeModes: false) { _scanTree = false }
+            .Run(session: null, () => new(StartedWithGit: true, commonGitDir), () => null);
 
     /// <summary>
     /// Checks <paramref name="dir"/> for a session that's ending, against what <paramref name="session"/> recorded
@@ -196,6 +223,7 @@ internal sealed class GitCheck
     {
         var (startedWithGit, commonGitDir) = readGit();
         var atStart = session is null ? null : ProtectedFiles.AtStart(session);
+        _records = session is null ? null : new WorktreeRecords(session.RuntimeDir);
         var swept = FindSweptGitDir(startedWithGit, commonGitDir);
         try
         {
@@ -269,7 +297,8 @@ internal sealed class GitCheck
             QuarantineGitDirRepos(git, known);
         }
 
-        QuarantineNestedRepos(git, known);
+        if (_scanTree)
+            QuarantineNestedRepos(git, known);
 
         // Last, so what was just quarantined isn't looked through.
         if (startedWithGit)
@@ -496,7 +525,7 @@ internal sealed class GitCheck
     /// </remarks>
     private void SweepHazards(string git, ProtectedManifest? atStart)
     {
-        var scan = new PromptHazardScan(git, _tryMakeListable, atStart);
+        var scan = new PromptHazardScan(git, _tryMakeListable, atStart, _records);
         try
         {
             scan.Run();

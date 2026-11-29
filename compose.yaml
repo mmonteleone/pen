@@ -5,18 +5,34 @@
 #
 # Required env (set by the CLI):
 #   PROJECT_DIR     host absolute path of the project, mounted at the same path
-#   PEN_PROJECT     project key (pen-<dir>-<hash>); names the volumes
 #   PEN_UID/PEN_GID host user, created in the container at start
-#   NUGET_PACKAGES  host NuGet cache path; the project's nuget volume mounts there
+#   NUGET_PACKAGES  the host's NuGet cache path; the shared cache mounts there, so
+#                   obj/project.assets.json records a path the host's dotnet can use
 #   PEN_IMAGE       image to run (default pen:latest; the tools image or project layer when there is one)
-#   PEN_SEED        host home seed (~/.config/pen/home), mounted read-only at /etc/pen/seed
+#   PEN_SEED        the home seed (~/.config/pen/home) as the CLI staged it in the session's
+#                   dir, mounted read-only at /etc/pen/seed
+#   PEN_HOME        the project's sandbox home on the host (~/.local/state/pen/<key>/home),
+#                   mounted at /home/agent; the CLI creates it before `compose run`
+#   PEN_NUGET       the NuGet cache every sandbox shares (~/.cache/pen/nuget/packages),
+#                   never the host's own; the CLI creates it before `compose run`
+#   PEN_NUGET_SCRATCH
+#                   NuGet's scratch dir every sandbox shares (~/.cache/pen/nuget/scratch),
+#                   mounted at /var/lib/pen/nuget-scratch; the CLI creates it too
+#   PEN_DIND_VOLUME the dind volume of the session's dir: <key>_dind for the main
+#                   checkout, <key>_dind-<hash of the dir> for a linked worktree
+#
+# The CLI sets PEN_PROJECT too, the project key (pen-<dir>-<hash>), which
+# nothing here uses.
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
 # overlays on the project mount; in docker sessions (--profile docker), dind's
-# container name and the agent's DOCKER_HOST and depends_on dind; and with
-# forwarded ports, a socat "ports" service on sandbox and a non-internal
-# "ports" network, publishing them on the host's 127.0.0.1.
+# container name and its alias dind-<hash of the session's dir>, and the
+# agent's DOCKER_HOST naming that alias, NO_PROXY with it added and depends_on
+# dind; and with forwarded ports, a socat "ports" service on sandbox and a
+# non-internal "ports" network, publishing them on the host's 127.0.0.1.
 
+# NO_PROXY matches SessionCompose.NoProxy, to which a docker session's agent
+# adds its dind's alias.
 x-proxy-env: &proxy-env
   HTTP_PROXY: http://proxy:3128
   HTTPS_PROXY: http://proxy:3128
@@ -36,6 +52,13 @@ services:
       PEN_GID: ${PEN_GID:?PEN_GID is required}
       PROJECT_DIR: ${PROJECT_DIR}
       NUGET_PACKAGES: ${NUGET_PACKAGES:?NUGET_PACKAGES is required}
+      # NuGet keeps the lock files that coordinate restores into a package
+      # folder under NUGET_SCRATCH. Without it, older SDKs use the container's
+      # own /tmp, and from SDK 11.0.200 on Linux, under ~/.nuget in the repo's
+      # own home, so sandboxes of different repos, or with different SDKs,
+      # wouldn't coordinate restores into the shared cache. Every NuGet process
+      # sharing a package folder needs the same NUGET_SCRATCH.
+      NUGET_SCRATCH: /var/lib/pen/nuget-scratch
     # Root phase of the entrypoint needs only these; it then drops to the agent
     # user with an empty bounding set (see image/entrypoint.sh).
     cap_drop: [ALL]
@@ -53,16 +76,19 @@ services:
       - type: bind
         source: ${PROJECT_DIR}
         target: ${PROJECT_DIR}
-      - type: volume
-        source: home
+      - type: bind
+        source: ${PEN_HOME:?PEN_HOME is required}
         target: /home/agent
       - type: bind
         source: ${PEN_SEED:?PEN_SEED is required}
         target: /etc/pen/seed
         read_only: true
-      - type: volume
-        source: nuget
+      - type: bind
+        source: ${PEN_NUGET:?PEN_NUGET is required}
         target: ${NUGET_PACKAGES}
+      - type: bind
+        source: ${PEN_NUGET_SCRATCH:?PEN_NUGET_SCRATCH is required}
+        target: /var/lib/pen/nuget-scratch
     networks: [sandbox]
     depends_on:
       proxy:
@@ -150,19 +176,14 @@ services:
       start_period: 60s
       start_interval: 100ms
 
-# Shared by every session of the project, so they're external: each session is
-# its own compose project, and compose would otherwise warn that the volume was
-# "created for" another one. The CLI creates them (docker volume create is
+# One per dir (the main checkout or a linked worktree), used by that dir's
+# docker sessions one at a time, so it's external: each session is its own
+# compose project, and compose would otherwise warn that the volume was
+# "created for" another one. The CLI creates it (docker volume create is
 # idempotent) before `compose run`.
 volumes:
-  home:
-    name: ${PEN_PROJECT:?PEN_PROJECT is required}_home
-    external: true
-  nuget:
-    name: ${PEN_PROJECT}_nuget
-    external: true
   dind:
-    name: ${PEN_PROJECT}_dind
+    name: ${PEN_DIND_VOLUME:?PEN_DIND_VOLUME is required}
     external: true
 
 networks:

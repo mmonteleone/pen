@@ -4,8 +4,8 @@ namespace Pen.IntegrationTests;
 /// makes nothing in its place on the host.</summary>
 /// <remarks>
 /// What to hide is found before the image is ensured, which can take minutes; a docker shim deletes the hidden
-/// file's directory when Pen creates the session's volumes, which comes after that and before the session's files
-/// are written.
+/// file's directory when Pen asks Docker whether it's rootless (docker info), which comes right after the image is
+/// ensured and before the session's files are written.
 /// </remarks>
 public sealed class ChangedHiddenFileTests(ChangedHiddenFileTests.Fixture fixture)
     : IClassFixture<ChangedHiddenFileTests.Fixture>
@@ -65,7 +65,7 @@ public sealed class ChangedHiddenFileTests(ChangedHiddenFileTests.Fixture fixtur
             var shim = Path.Combine(shimDir, "docker");
             File.WriteAllText(shim, $$"""
                 #!/bin/sh
-                if [ "$1" = volume ] && [ "$2" = create ] && [ -d {{ShellQuote.Quote(apps)}} ]; then
+                if [ "$1" = info ] && [ "$2" = --format ] && [ -d {{ShellQuote.Quote(apps)}} ]; then
                   rm -rf {{ShellQuote.Quote(apps)}} && : >{{ShellQuote.Quote(marker)}}
                 fi
                 exec {{ShellQuote.Quote(IntegrationEnvironment.DockerPath)}} "$@"

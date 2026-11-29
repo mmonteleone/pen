@@ -278,6 +278,31 @@ internal static class RepoScan
             commondir: PathChecks.ExistsOrIsLink(Path.Combine(dir, "commondir")));
 
     /// <summary>
+    /// Whether a directory with <paramref name="entries"/> has a git dir's layout, by the names and types its listing
+    /// reports, as <see cref="IsGitDirLayout(string)"/> takes it: a HEAD git could take for one, and objects and refs
+    /// or a commondir, each of any type, with names compared ignoring case.
+    /// </summary>
+    internal static bool HasGitDirLayout(IEnumerable<ListedEntry> entries)
+    {
+        var head = false;
+        var objects = false;
+        var refs = false;
+        var commondir = false;
+        foreach (var entry in entries)
+        {
+            if (IsNamed(entry.Name, "HEAD"))
+                head |= IsHead(entry.IsDirectory, entry.IsLink);
+            else if (IsNamed(entry.Name, "objects"))
+                objects = true;
+            else if (IsNamed(entry.Name, "refs"))
+                refs = true;
+            else if (IsNamed(entry.Name, "commondir"))
+                commondir = true;
+        }
+        return IsGitDirLayout(head, objects, refs, commondir);
+    }
+
+    /// <summary>
     /// Whether a git dir's layout is there, given which of its entries are: a HEAD git could take for one
     /// (<see cref="IsHead(bool, bool)"/>), and objects and refs or a commondir, each of any type.
     /// </summary>
@@ -340,7 +365,7 @@ internal static class RepoScan
     /// worktree by that path (<see cref="IsWorktreeInside"/>), the file is refused.
     /// </para>
     /// </remarks>
-    private static string? ReadPathFile(string path, string prefix)
+    internal static string? ReadPathFile(string path, string prefix)
     {
         if (!File.Exists(path) || PathChecks.IsLink(path))
             return null;

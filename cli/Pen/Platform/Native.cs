@@ -26,6 +26,78 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "getgid")]
     public static partial uint GetGid();
 
+    [LibraryImport(Libc, EntryPoint = "getpwuid_r")]
+    private static unsafe partial int GetPwUidRNative(uint uid, byte* passwd, byte* buffer, nuint size, nint* result);
+
+    /// <summary>The size of the buffer given to getpwuid_r for struct passwd: more than either needs.</summary>
+    private const int PasswdBufferSize = 128;
+
+    /// <summary>The most getpwuid_r is given for the strings an entry points into.</summary>
+    private const int MaxPasswdStrings = 1 << 20;
+
+    /// <summary>Looks up the home directory the user database records for the process's real user ID.</summary>
+    /// <returns>
+    /// The directory as recorded (pw_dir); none if there's no entry or it records no home; or a failure if the
+    /// lookup failed, the platform's layout isn't known, or the directory isn't valid UTF-8 and so can't be named
+    /// exactly.
+    /// </returns>
+    /// <remarks>
+    /// It's what HOME normally holds, but it doesn't read HOME, so a process given another HOME still finds it. pw_dir
+    /// is at 48 in macOS's 64-bit struct passwd (pw_name, pw_passwd, pw_uid, pw_gid, pw_change, pw_class, pw_gecos,
+    /// pw_dir) and at 32 in 64-bit glibc's and musl's (pw_name, pw_passwd, pw_uid, pw_gid, pw_gecos, pw_dir).
+    /// </remarks>
+    public static unsafe AccountHomeLookup GetAccountHome()
+    {
+        int dirOffset;
+        if (nint.Size == 8 && OperatingSystem.IsMacOS())
+            dirOffset = 48;
+        else if (nint.Size == 8 && OperatingSystem.IsLinux())
+            dirOffset = 32;
+        else
+            return new AccountHomeLookup.Failed("pen can't read the user database on this platform");
+        var uid = GetUid();
+        var passwd = stackalloc byte[PasswdBufferSize];
+        for (var size = 4096; size <= MaxPasswdStrings; size *= 2)
+        {
+            var strings = new byte[size];
+            nint found = 0;
+            int error;
+            fixed (byte* pointer = strings)
+            {
+                error = GetPwUidRNative(uid, passwd, pointer, (nuint)size, &found);
+                // pw_dir points into the buffer, so it's read while the buffer is still pinned.
+                if (error == 0 && found != 0)
+                    return ReadAccountHome(*(byte**)(passwd + dirOffset));
+            }
+            // No entry: 0 with no result, or one of the codes glibc documents for a name or ID that isn't there.
+            if (error is 0 or ENOENT or ESRCH or EBADF or EPERM)
+                return new AccountHomeLookup.None();
+            if (error != ERANGE)
+            {
+                return new AccountHomeLookup.Failed(
+                    $"looking up user {uid} in the user database failed: {Marshal.GetPInvokeErrorMessage(error)}");
+            }
+        }
+        return new AccountHomeLookup.Failed($"user {uid}'s entry in the user database is too large to read");
+    }
+
+    /// <summary>Reads the pw_dir string <paramref name="dir"/> points to.</summary>
+    /// <returns>
+    /// The home; none if the pointer is null or the string empty; or a failure if it isn't valid UTF-8, since the
+    /// decoded text would name another path.
+    /// </returns>
+    private static unsafe AccountHomeLookup ReadAccountHome(byte* dir)
+    {
+        if (dir is null)
+            return new AccountHomeLookup.None();
+        var bytes = MemoryMarshal.CreateReadOnlySpanFromNullTerminated(dir);
+        if (bytes.IsEmpty)
+            return new AccountHomeLookup.None();
+        if (!Utf8.IsValid(bytes))
+            return new AccountHomeLookup.Failed("the home directory the user database records isn't valid UTF-8");
+        return new AccountHomeLookup.Found(Encoding.UTF8.GetString(bytes));
+    }
+
     [LibraryImport(Libc, EntryPoint = "isatty")]
     private static partial int IsATtyNative(int fd);
 
@@ -147,13 +219,64 @@ internal static partial class Native
         }
     }
 
+    // On macOS x64 the plain opendir and readdir give the old dirent with a 32-bit inode; the $INODE64 symbols give
+    // the one arm64 has. closedir is the same for both.
+    [LibraryImport(Libc, EntryPoint = "opendir$INODE64", StringMarshalling = StringMarshalling.Utf8,
+        SetLastError = true)]
+    private static partial nint OpenDirMacX64(string path);
+
+    [LibraryImport(Libc, EntryPoint = "readdir$INODE64", SetLastError = true)]
+    private static partial nint ReadDirMacX64(nint dir);
+
+    /// <summary>
+    /// Lists at most <paramref name="maxEntries"/> of the names in <paramref name="dir"/> with readdir(3), without
+    /// looking at any entry.
+    /// </summary>
+    /// <returns>
+    /// The names but "." and "..", in the order readdir gives them, with U+FFFD in place of bytes that aren't valid
+    /// UTF-8; or null if <paramref name="dir"/> can't be listed or the platform's dirent layout isn't known.
+    /// </returns>
+    /// <remarks>
+    /// No entry is stat'ed. .NET's listing stats each symlink's target to tell whether it's a directory, so a link to
+    /// a stalled mount would stall the listing. <paramref name="dir"/> itself is opened as named, so a symlink there
+    /// is followed.
+    /// </remarks>
+    public static IReadOnlyList<string>? ListNames(string dir, int maxEntries)
+    {
+        var macX64 = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        if ((macX64 ? new DirentOffsets(Type: 20, Name: 21) : GetDirentLayout()) is not { } layout)
+            return null;
+        var handle = macX64 ? OpenDirMacX64(dir) : OpenDirNative(dir);
+        if (handle == 0)
+            return null;
+        try
+        {
+            var names = new List<string>();
+            while (names.Count < maxEntries)
+            {
+                var entry = macX64 ? ReadDirMacX64(handle) : ReadDirNative(handle);
+                if (entry == 0)
+                    return Marshal.GetLastPInvokeError() == 0 ? names : null;
+                // d_name is NUL-terminated, and entry isn't null, so neither is the name.
+                var name = Marshal.PtrToStringUTF8(entry + layout.Name)!;
+                if (name is not ("." or ".."))
+                    names.Add(name);
+            }
+            return names;
+        }
+        finally
+        {
+            CloseDirNative(handle);
+        }
+    }
+
     public const int LOCK_SH = 1, LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
 
     // open(2) flags differ between the platforms; O_RDWR is 2 and ENOENT 2 on both.
     private const int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, ENOENT = 2, EPERM = 1, EACCES = 13, ENOTDIR = 20;
     private static int O_CLOEXEC => OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000;
     private static int O_NONBLOCK => OperatingSystem.IsMacOS() ? 0x4 : 0x800;
-    private const int ENXIO = 6, ENODEV = 19;
+    private const int ESRCH = 3, ENXIO = 6, EBADF = 9, ENODEV = 19, ERANGE = 34;
     private static int EOPNOTSUPP => OperatingSystem.IsMacOS() ? 102 : 95;
     private static int ELOOP => OperatingSystem.IsMacOS() ? 62 : 40;
     private static int O_NOFOLLOW
@@ -388,7 +511,7 @@ internal static partial class Native
         }
     });
 
-    /// <summary>Gets whether <see cref="Stat"/> works on this platform.</summary>
+    /// <summary>Gets whether <see cref="Stat(string, bool)"/> works on this platform.</summary>
     /// <remarks>
     /// macOS on arm64 and x64, and Linux with a libc that has statx (glibc 2.28 and later, musl 1.2.5 and later).
     /// </remarks>
@@ -398,6 +521,24 @@ internal static partial class Native
     /// <returns>What's there, or null if that can't be found out (nothing there, or no stat here).</returns>
     public static FileStatus? Stat(string path, bool follow) => CanStat ? StatAt(AT_FDCWD, path, follow) : null;
 
+    /// <summary>Gets what's at <paramref name="path"/> as <see cref="Stat(string, bool)"/> does.</summary>
+    /// <param name="path">The path.</param>
+    /// <param name="follow">Whether a symlink at the path is followed.</param>
+    /// <param name="missing">
+    /// Set when the call failed with ENOENT: nothing is there. Any other failure (EACCES on a directory on the way,
+    /// say) leaves it false, as does a platform where Pen can't stat.
+    /// </param>
+    /// <returns>What's there, or null if that can't be found out.</returns>
+    public static FileStatus? Stat(string path, bool follow, out bool missing)
+    {
+        missing = false;
+        if (!CanStat)
+            return null;
+        var status = StatAt(AT_FDCWD, path, follow);
+        missing = status is null && Marshal.GetLastPInvokeError() == ENOENT;
+        return status;
+    }
+
     /// <summary>Gets what's at <paramref name="path"/> relative to the directory <paramref name="dirfd"/>.</summary>
     /// <returns>What's there, or null if the call failed or the platform's layout isn't known.</returns>
     private static FileStatus? StatAt(int dirfd, string path, bool follow) =>
@@ -406,6 +547,29 @@ internal static partial class Native
     /// <summary>Gets what the open descriptor <paramref name="fd"/> is, with fstat(2) or statx(2).</summary>
     /// <returns>What it is, or null if the call failed or the platform's layout isn't known.</returns>
     private static FileStatus? StatOpen(int fd) => ReadStatus(fd, null, 0);
+
+    /// <summary>Gets what the file open as <paramref name="handle"/> is, with fstat(2) or statx(2).</summary>
+    /// <returns>What it is, or null if that can't be found out (no stat here, or the call failed).</returns>
+    /// <remarks>
+    /// It describes the file the descriptor has open, whatever has happened to its name since, so comparing its
+    /// device and inode with an earlier lstat confirms the open reached the file that was checked.
+    /// </remarks>
+    public static FileStatus? StatOpenFile(SafeFileHandle handle)
+    {
+        if (!CanStat)
+            return null;
+        var added = false;
+        handle.DangerousAddRef(ref added);
+        try
+        {
+            return StatOpen((int)handle.DangerousGetHandle());
+        }
+        finally
+        {
+            if (added)
+                handle.DangerousRelease();
+        }
+    }
 
     /// <summary>
     /// Stats <paramref name="path"/> relative to the directory <paramref name="fd"/> with fstatat or statx, or, when

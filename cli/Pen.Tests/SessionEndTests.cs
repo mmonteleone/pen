@@ -75,7 +75,7 @@ public class SessionEndTests
               *) exit 99 ;;
             esac
             """);
-        var error = Assert.Throws<PenException>(() => SessionTeardown.End(session));
+        var error = Assert.Throws<PenException>(() => SessionTeardown.End(session, TimeProvider.System));
         Assert.Contains("retained for retry", error.Message);
         Assert.True(session.IsOpen());
         Assert.True(File.Exists(session.EnvFile));
@@ -104,7 +104,7 @@ public class SessionEndTests
         using var t = new TempDir();
         var session = Create(t, docker: true);
         using var fake = new FakeDocker(t, "echo 'daemon unavailable' >&2; exit 1\n");
-        Assert.Throws<PenException>(() => SessionTeardown.End(session));
+        Assert.Throws<PenException>(() => SessionTeardown.End(session, TimeProvider.System));
         Assert.True(session.IsOpen());
         Assert.True(File.Exists(Path.Combine(t.Path, "repo", ".git", "commondir")));
     }
@@ -143,7 +143,7 @@ public class SessionEndTests
         });
         if (fail != "none")
         {
-            var error = Assert.Throws<PenException>(() => SessionTeardown.End(session));
+            var error = Assert.Throws<PenException>(() => SessionTeardown.End(session, TimeProvider.System));
             Assert.True(File.Exists(Path.Combine(t.Path, "repo", ".git", "commondir")));
             var (failed, removed) = fail == "dind"
                 ? (session.DindContainer, session.Container)
@@ -157,7 +157,7 @@ public class SessionEndTests
         }
         else
         {
-            SessionTeardown.End(session);
+            SessionTeardown.End(session, TimeProvider.System);
             Assert.False(session.IsOpen());
             Assert.True(File.Exists(Path.Combine(t.Path, "repo", ".git", "commondir.pen-quarantine")));
         }
@@ -173,10 +173,10 @@ public class SessionEndTests
     /// whether another process could take each lock: lines "phase lock mode held|free" in probes, the phase being
     /// "rm:container" or "run:project"/"down:project".
     /// </summary>
-    private static string ProbingLocks(string runtime, string worktreeLock) => $$"""
+    private static string ProbingLocks(string runtime, string worktreeLock, string dindLock) => $$"""
         probe() {
           set -- "$1" project ex '{{runtime}}/project.lock' project sh '{{runtime}}/project.lock' \
-            worktree ex '{{worktreeLock}}' worktree sh '{{worktreeLock}}' dind ex '{{runtime}}/dind.lock'
+            worktree ex '{{worktreeLock}}' worktree sh '{{worktreeLock}}' dind ex '{{dindLock}}'
           for lock in '{{runtime}}'/sessions/*/session.lock; do
             [ ! -e "$lock" ] || set -- "$@" "session:$(basename -- "$(dirname -- "$lock")")" sh "$lock"
           done
@@ -228,7 +228,8 @@ public class SessionEndTests
         var project = Project.Resolve(repo, host);
         var runtime = host.GetRuntimeDir(project.Key);
         var worktreeLock = SessionRegistry.GetWorktreeLockFile(runtime, project.Dir);
-        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock));
+        var dindLock = SessionRegistry.GetDindLockFile(runtime, project.Dir);
+        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock, dindLock));
         var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
 
@@ -246,7 +247,7 @@ public class SessionEndTests
             ], ReadProbes(t, phase));
         }
         Assert.False(session.IsOpen());
-        foreach (var path in new[] { SessionRegistry.GetProjectLockFile(runtime), worktreeLock, Path.Combine(runtime, "dind.lock") })
+        foreach (var path in new[] { SessionRegistry.GetProjectLockFile(runtime), worktreeLock, dindLock })
         {
             using var free = FileLock.TryTake(path, exclusive: true);
             Assert.NotNull(free);
@@ -308,7 +309,8 @@ public class SessionEndTests
         File.WriteAllText(dead.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(dead.ModulesFile, "");
         File.WriteAllText(dead.ProxyLog, "");
-        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock));
+        using var docker = new FakeDocker(t,
+            ProbingLocks(runtime, worktreeLock, SessionRegistry.GetDindLockFile(runtime, project.Dir)));
         var answers = new Answers(new StringReader("n\n"), IsTerminal: true);
 
         var output = CapturingStderr(() => Record.Exception(() =>
@@ -371,7 +373,7 @@ public class SessionEndTests
               volume)
                 case "$2" in
                   inspect) case "$3" in *_home) exit 0 ;; *) exit 1 ;; esac ;;
-                  rm) exit 0 ;;
+                  ls|rm) exit 0 ;;
                   *) exit 99 ;;
                 esac ;;
               *) exit 99 ;;
@@ -471,7 +473,7 @@ public class SessionEndTests
               volume)
                 case "$2" in
                   inspect) case "$3" in *_home) exit 0 ;; *) exit 1 ;; esac ;;
-                  rm) exit 0 ;;
+                  ls|rm) exit 0 ;;
                   *) exit 99 ;;
                 esac ;;
               *) exit 99 ;;
@@ -575,7 +577,7 @@ public class SessionEndTests
         using var _ = docker;
 
         var result = default(SessionEndResult);
-        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session));
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
 
         Assert.True(result.CheckFinished);
         Assert.Equal(repo, result.ReminderDir);
@@ -658,7 +660,7 @@ public class SessionEndTests
             """);
         var working = File.ReadAllText(docker);
 
-        var output = CapturingStderr(() => SessionTeardown.End(session));
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
         if (startsButExitsNonZero)
         {
@@ -698,12 +700,37 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
-        var output = CapturingStderr(() => SessionTeardown.End(session));
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
         Assert.Contains("old.example both.example new.example", output);
         Assert.False(session.IsOpen());
         Assert.True(File.Exists(session.ProxyLog));
         Assert.True(File.Exists(session.PreviousProxyLog));
+    }
+
+    /// <summary>
+    /// The end's tripwire names a repo the agent made in the sandbox home its record names, after the .git check, and
+    /// leaves it there: other sessions may be using the home.
+    /// </summary>
+    [Fact]
+    public void ARepoInTheSandboxHome_IsNamedAtTheEnd_AndLeftThere()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var home = t.Sub("state", "home");
+        var repo = Path.Combine(t.Sub("state", "home", ".claude", "plugins", "x"), ".git");
+        Directory.CreateDirectory(repo);
+        File.AppendAllText(session.EnvFile, $"PEN_HOME={home}\n");
+        var (docker, _) = FakeHost(t);
+        using var _ = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.Contains($"pen: WARNING: the sandbox home {home} has Git repos the agent may have made:\n"
+            + "  .claude/plugins/x/.git\n", output);
+        Assert.True(Directory.Exists(repo));
+        Assert.False(session.IsOpen());
     }
 
     [Fact]
@@ -722,7 +749,7 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
-        var output = CapturingStderr(() => SessionTeardown.End(session));
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
         Assert.Contains("pen: denied by config: gist.github.com\n", output);
         Assert.Contains("pen: blocked (raw IP, private address, unresolvable name, another port or blocked earlier): 1.1.1.1\n",
@@ -763,7 +790,7 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
-        var output = CapturingStderr(() => SessionTeardown.End(session));
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
         // Without the open-egress read, this would be the plain blocked line offering pen allow.
         Assert.Contains(
@@ -773,13 +800,13 @@ public class SessionEndTests
         Assert.DoesNotContain("nip.io", output);
     }
 
-    /// <summary>Docker that succeeds (or runs <paramref name="dockerBody"/>), and a git that logs its calls and says commit.gpgsign is on, so a reminder goes on to call git in the repo.</summary>
+    /// <summary>Docker that succeeds (or runs <paramref name="dockerBody"/>), and a git that logs its calls, says commit.gpgsign is on, so a reminder goes on to call git in the repo, and lists no config, so HostGit's listing of hooks before each call finds none.</summary>
     private static (FakeDocker Docker, string GitCalls) FakeHost(TempDir t, string? dockerBody = null)
     {
         var fake = new FakeDocker(t, dockerBody ?? """case "$1" in rm|compose) exit 0 ;; *) exit 99 ;; esac""" + "\n");
         var git = Path.Combine(t.Path, "bin", "git");
         var calls = Path.Combine(t.Path, "git-calls");
-        File.WriteAllText(git, $"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in *commit.gpgsign*) echo true; exit 0 ;; esac\nexit 1\n");
+        File.WriteAllText(git, $"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{calls}'\ncase \"$*\" in *commit.gpgsign*) echo true; exit 0 ;; *config\\ -z\\ --list) exit 0 ;; esac\nexit 1\n");
         File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         return (fake, calls);
     }
@@ -818,7 +845,7 @@ public class SessionEndTests
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
 
-        var output = CapturingStderr(() => SessionRunner.EndAndRemind(session));
+        var output = CapturingStderr(() => SessionRunner.EndAndRemind(session, TimeProvider.System));
 
         Assert.Equal(original, File.ReadAllText(config));
         Assert.Contains("WARNING", output);
@@ -836,7 +863,7 @@ public class SessionEndTests
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
 
-        var output = CapturingStderr(() => SessionRunner.EndAndRemind(session));
+        var output = CapturingStderr(() => SessionRunner.EndAndRemind(session, TimeProvider.System));
 
         Assert.True(File.Exists(config));
         Assert.Contains(".git/config: it was deleted", output.Replace(t.Path + "/repo/", "", StringComparison.Ordinal));
@@ -857,7 +884,7 @@ public class SessionEndTests
         try
         {
             SessionEndResult result = default;
-            var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session));
+            var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
             Assert.False(result.CheckFinished);
             Assert.Contains("good copies", output);
             Assert.True(session.IsOpen());
@@ -889,7 +916,7 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var _d = docker;
         string output;
-        try { output = CapturingStderr(() => SessionTeardown.End(session)); }
+        try { output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System)); }
         catch { File.SetUnixFileMode(git, (UnixFileMode)0b111_101_101); throw; }
 
         var runtime = Path.Combine(t.Path, "runtime");
@@ -966,7 +993,7 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var _d = docker;
         string output;
-        try { output = CapturingStderr(() => SessionTeardown.End(session)); }
+        try { output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System)); }
         catch { File.SetUnixFileMode(wt, (UnixFileMode)0b111_101_101); throw; }
         Assert.True(session.IsOpen());
 
@@ -999,7 +1026,7 @@ public class SessionEndTests
         var (docker, gitCalls) = FakeHost(t);
         using var _d = docker;
         SessionEndResult result = default;
-        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session));
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
         Assert.False(result.CheckFinished);
         Assert.Contains("isn't there any more", output);
         Assert.Empty(RepoGitCalls(gitCalls));
@@ -1048,7 +1075,7 @@ public class SessionEndTests
         using var __ = docker;
         BreakCheck(session);
         var result = default(SessionEndResult);
-        CapturingStderr(() => result = SessionTeardown.End(session));
+        CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
         Assert.False(result.CheckFinished);
         Assert.True(File.Exists(session.ProtectedManifest));
         Assert.True(session.IsOpen());
@@ -1063,7 +1090,7 @@ public class SessionEndTests
         var (docker, _) = FakeHost(t);
         using var __ = docker;
         var result = default(SessionEndResult);
-        var output = CapturingStderr(() => result = SessionTeardown.End(session));
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
         Assert.False(result.CheckFinished);
         Assert.Contains("good copies", output);
         Assert.True(File.Exists(session.ProtectedManifest));
@@ -1077,12 +1104,15 @@ public class SessionEndTests
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
-        Assert.True(SessionRunner.EndAndRemind(session).CheckFinished);
+        Assert.True(SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
         Assert.Single(RepoGitCalls(gitCalls));
     }
 
+    /// <summary>The git calls in the repo, without the listing of hooks HostGit makes before each.</summary>
     private static List<string> RepoGitCalls(string gitCalls) =>
-        File.Exists(gitCalls) ? File.ReadAllLines(gitCalls).Where(c => c.StartsWith("-C ", StringComparison.Ordinal)).ToList() : [];
+        File.Exists(gitCalls)
+            ? File.ReadAllLines(gitCalls).Where(c => c.StartsWith("-C ", StringComparison.Ordinal) && !c.EndsWith(" config -z --list", StringComparison.Ordinal)).ToList()
+            : [];
 
     /// <summary>A second dead session in the repo <see cref="Create"/> made.</summary>
     private static SessionDir Another(TempDir t, string id)
@@ -1104,7 +1134,7 @@ public class SessionEndTests
         var session = Create(t, docker: false);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
-        Assert.True(SessionRunner.EndAndRemind(session).CheckFinished);
+        Assert.True(SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
         Assert.False(File.Exists(gitCalls));
     }
 
@@ -1163,7 +1193,7 @@ public class SessionEndTests
         using var _ = docker;
 
         var ok = false;
-        var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session).CheckFinished);
+        var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
 
         Assert.True(ok); // it doesn't stop Pen's own git, which continues nothing
         Assert.Contains(".git/rebase-merge: a paused rebase", output);
@@ -1183,7 +1213,7 @@ public class SessionEndTests
         using var _ = docker;
 
         var ok = true;
-        var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session).CheckFinished);
+        var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
 
         Assert.False(ok);
         Assert.Contains("git wasn't checked: don't run git here", output);
@@ -1278,7 +1308,7 @@ public class SessionEndTests
             var (docker, gitCalls) = FakeHost(t);
             using var _ = docker;
             var ok = true;
-            var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session).CheckFinished);
+            var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
             Assert.False(ok);
             Assert.Contains("COULD NOT MOVE", output);
             Assert.Contains("git wasn't checked", output);

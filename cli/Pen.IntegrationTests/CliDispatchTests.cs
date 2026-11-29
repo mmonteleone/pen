@@ -2,8 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>The installed pen's command line: version, help, usage errors, pen init, pen tools, pen ls and where
-/// --port and --tool go.</summary>
+/// <summary>The installed pen's command line: version, help, usage errors, pen init, pen tools, pen ls, pen home
+/// and where --port and --tool go.</summary>
 public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture<IntegrationFixture>
 {
     private PenCli Cli => fixture.Cli;
@@ -68,7 +68,8 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.Contains("\n  deny <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  upgrade ", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  tools ", help, StringComparison.Ordinal),
-            () => Assert.Contains("\n  ls, ps ", help, StringComparison.Ordinal));
+            () => Assert.Contains("\n  ls, ps ", help, StringComparison.Ordinal),
+            () => Assert.Contains("\n  home ", help, StringComparison.Ordinal));
     }
 
     [Fact(DisplayName = "pen deny --help describes it, and pen deny '*' is a usage error")]
@@ -199,6 +200,35 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var start = lines[0].IndexOf("AGE", StringComparison.Ordinal);
         var end = lines[0].IndexOf("COMMAND", StringComparison.Ordinal);
         return [.. lines.Select(line => line.Length > end ? line[..start] + line[end..] : line)];
+    }
+
+    [Fact(DisplayName = "pen home prints the repo's sandbox home, which the first session made")]
+    public void HomePrintsTheSandboxHome()
+    {
+        var result = Cli.Run("home");
+
+        Assert.True(
+            result.ExitCode == 0 && result.Stdout == Path.Combine(fixture.RuntimeDir, "home") + "\n"
+                && result.Stderr.Length == 0,
+            result.Describe());
+    }
+
+    [Fact(DisplayName = "...and with a broken user config, still prints it, saying it doesn't exist yet there")]
+    public void HomeWorksWithABrokenUserConfig()
+    {
+        var home = new FakeHome(Path.Combine(fixture.Scratch, "broken-config-home"));
+        Directory.CreateDirectory(home.ConfigDir);
+        File.WriteAllText(home.ConfigPath, "allow = [\n");
+
+        var result = PenCli.CreateFor(home, fixture.Project.Dir).Run("home");
+
+        var runtimeDir = home.GetRuntimeDir(fixture.Key);
+        Assert.True(
+            result.ExitCode == 0 && result.Stdout == Path.Combine(runtimeDir, "home") + "\n"
+                && result.Stderr == $"pen: ~/.local/state/pen/{fixture.Key}/home doesn't exist yet: a session here "
+                    + "creates it\n",
+            result.Describe());
+        Assert.False(Directory.Exists(runtimeDir), $"pen home created {runtimeDir}");
     }
 
     [Fact(DisplayName = "pen --tool nope is a usage error (exit 2), before any session")]

@@ -2,7 +2,7 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>Who the agent runs as and what it can't do: capabilities, limits, mounts and the home volume.</summary>
+/// <summary>Who the agent runs as and what it can't do: capabilities, limits, mounts and the sandbox home.</summary>
 public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fixture)
     : IClassFixture<EntrypointHardeningTests.Fixture>
 {
@@ -75,11 +75,20 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
     [Fact(DisplayName = "no core dumps (soft and hard limit 0)")]
     public void NoCoreDumps() => AssertLine("core=0/0");
 
-    [Fact(DisplayName = "new home volume owned by the agent")]
-    public void HomeVolumeIsTheAgents() => AssertLine($"home_owner={AgentUid}:{AgentGid}");
+    [Fact(DisplayName = "new sandbox home owned by the agent (inside: the host user's UID and GID as the agent's)")]
+    public void SandboxHomeIsTheAgents() => AssertLine($"home_owner={AgentUid}:{AgentGid}");
 
-    [Fact(DisplayName = "new NuGet volume owned by the agent")]
-    public void NuGetVolumeIsTheAgents() => AssertLine($"nuget_owner={AgentUid}:{AgentGid}");
+    [Fact(DisplayName = "...and on the host by the host user, as is a file the agent wrote in it")]
+    public void SandboxHomeIsTheHostUsers() =>
+        Assert.True(
+            fixture.SandboxHomeOwner == IntegrationEnvironment.HostUid
+                && fixture.WrittenInHomeOwner == IntegrationEnvironment.HostUid,
+            $"home owner {fixture.SandboxHomeOwner?.ToString() ?? "(none)"}, "
+                + $"file owner {fixture.WrittenInHomeOwner?.ToString() ?? "(no file)"}, "
+                + $"host user {IntegrationEnvironment.HostUid}");
+
+    [Fact(DisplayName = "the shared NuGet cache is owned by the agent")]
+    public void NuGetCacheIsTheAgents() => AssertLine($"nuget_owner={AgentUid}:{AgentGid}");
 
     [Fact(DisplayName = "no docker.sock")]
     public void HasNoDockerSocket() => AssertLine("docker.sock=absent");
@@ -125,8 +134,8 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
             $"under {fixture.HomeRoot} only the project and NuGet paths exist (stray: {string.Join(' ', stray)})");
     }
 
-    [Fact(DisplayName = "home volume persists across sessions")]
-    public void HomeVolumePersists() => Assert.Equal("hi", fixture.Persisted);
+    [Fact(DisplayName = "sandbox home persists across sessions")]
+    public void SandboxHomePersists() => Assert.Equal("hi", fixture.Persisted);
 
     private void AssertLine(string line) => AssertLine(line, $"no line \"{line}\"");
 
@@ -134,7 +143,7 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
         Assert.True(Session.HasStdoutLine(line), $"{message}; {Session.Describe()}");
 
     /// <summary>Runs the hardening probe with commit.gpgsign set in the repo, then lists the host's home root
-    /// from the sandbox and writes and reads a file in the home volume, in sessions of their own.</summary>
+    /// from the sandbox and writes and reads a file in the sandbox home, in sessions of their own.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         /// <summary>Gets the session that printed what the agent is and can do, one fact per line.</summary>
@@ -154,6 +163,12 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
         /// <summary>Gets what a second session read from the file a first one wrote in $HOME, as $(…) captures
         /// both sessions' stdout.</summary>
         internal string Persisted { get; private set; } = null!;
+
+        /// <summary>Gets the owner on the host of the sandbox home, or null if it's missing.</summary>
+        internal uint? SandboxHomeOwner { get; private set; }
+
+        /// <summary>Gets the owner on the host of the file the first of those sessions wrote in $HOME.</summary>
+        internal uint? WrittenInHomeOwner { get; private set; }
 
         protected override void Prepare()
         {
@@ -186,7 +201,8 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
 
             // Only the project path and the NuGet path exist under the host's home root (/Users on the Mac,
             // /home on Linux, where /home/agent is the sandbox's own). This session runs with the real HOME, so a
-            // path of it mounted at its host path would land under the home root too.
+            // path of it mounted at its host path would land under the home root too. The sandbox home is in the
+            // real HOME's ~/.local/state/pen, but mounted at /home/agent.
             HomeRoot = "/" + IntegrationEnvironment.RealHome.Split('/')[1];
             HomeRootListing = PenCli.CreateForRealHome(Project.Dir).Run("run", "bash", "-c", $$"""
                 find {{HomeRoot}} \( -path /home/agent -o -path "$PROJECT_DIR" -o -path "$NUGET_PACKAGES" \) -prune -o -print
@@ -195,6 +211,9 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
             var write = Cli.Run("run", "bash", "-c", """echo hi >"$HOME/.persist" """);
             var read = Cli.Run("run", "bash", "-c", """cat "$HOME/.persist" """);
             Persisted = (write.Stdout + read.Stdout).TrimEnd('\n');
+            var sandboxHome = Path.Combine(RuntimeDir, "home");
+            SandboxHomeOwner = Files.GetOwnerUid(sandboxHome);
+            WrittenInHomeOwner = Files.GetOwnerUid(Path.Combine(sandboxHome, ".persist"));
         }
     }
 }

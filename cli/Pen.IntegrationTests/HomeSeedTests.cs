@@ -36,6 +36,27 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
     [Fact(DisplayName = "...with its memory")]
     public void MemoryIsCopied() => AssertLine(fixture.First, "memory=seeded memory");
 
+    [Fact(DisplayName = "a seed symlink to a skills dir elsewhere reaches ~/.claude/skills")]
+    public void LinkedSkillsReachTheHome() => AssertLine(fixture.First, "skill=shared skill");
+
+    [Fact(DisplayName = "...as a copy, not a link")]
+    public void LinkedSkillsAreACopy() => AssertLine(fixture.First, "skills=copied");
+
+    [Fact(DisplayName = "...and sandbox edits to it don't reach the link's target")]
+    public void SandboxEditsDontReachTheTarget() =>
+        Assert.Equal("shared skill\n", fixture.SharedSkillAfterFirst);
+
+    [Fact(DisplayName = "...nor the staged seed, which is read-only")]
+    public void TheStagedSeedIsReadOnly() => AssertLine(fixture.First, "seed=read-only");
+
+    [Fact(DisplayName = "a seed symlink into a project isn't followed")]
+    public void ALinkIntoAProjectIsntFollowed() => AssertLine(fixture.First, "planted=absent");
+
+    [Fact(DisplayName = "...and the session warns about it")]
+    public void ALinkIntoAProjectIsWarnedAbout() =>
+        Assert.Contains("skipping .claude/planted.md from the home seed: it leads into", fixture.First.Output,
+            StringComparison.Ordinal);
+
     [Fact(DisplayName = "a sandbox commit has the seeded author")]
     public void CommitHasTheSeededAuthor() =>
         Assert.Equal($"{FakeHome.GitName} <{FakeHome.GitEmail}>", fixture.CommitAuthor);
@@ -139,6 +160,10 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
 
         internal CommandResult First { get; private set; } = null!;
 
+        /// <summary>Gets the skill the seed links to, as the host has it once the first session edited its
+        /// copy.</summary>
+        internal string SharedSkillAfterFirst { get; private set; } = null!;
+
         internal string CommitAuthor { get; private set; } = null!;
 
         internal string CommitMessage { get; private set; } = null!;
@@ -159,6 +184,8 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
 
         private string SeedClaudeMd => Path.Combine(Home.SeedDir, ".claude", "CLAUDE.md");
 
+        private string SharedSkill => Path.Combine(Scratch, "shared-skills", "review", "SKILL.md");
+
         protected override void Prepare()
         {
             Seeded = CreateEmptyProject(".pen-integration-seed.");
@@ -170,6 +197,7 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
             Slug = Regex.Replace(Seeded.Dir, "[^A-Za-z0-9]", "-");
             WriteSeedFile($".claude/projects/{Slug}/memory/MEMORY.md", "seeded memory\n");
             WriteSeedFile(".claude/projects/-elsewhere/memory/MEMORY.md", "not yours\n");
+            LinkSkillsAndPlantALink();
 
             RunFirstSession();
             Second = RunSeeded("""
@@ -184,6 +212,23 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
             CodexBlockedFetch = RunCodex();
         }
 
+        /// <summary>Links the seed's .claude/skills to a dir outside every project, and .claude/planted.md to a file in
+        /// the seeded project, which a sandbox writes.</summary>
+        /// <remarks>The planted file is git-ignored, so the session's git status stays empty.</remarks>
+        private void LinkSkillsAndPlantALink()
+        {
+            var skills = Path.Combine(Scratch, "shared-skills");
+            Directory.CreateDirectory(Path.Combine(skills, "review"));
+            File.WriteAllText(SharedSkill, "shared skill\n");
+            Directory.CreateSymbolicLink(Path.Combine(Home.SeedDir, ".claude", "skills"), skills);
+            var exclude = Path.Combine(Seeded.Dir, ".git", "info", "exclude");
+            Directory.CreateDirectory(Path.GetDirectoryName(exclude)!);
+            File.AppendAllText(exclude, "/planted.md\n");
+            var planted = Path.Combine(Seeded.Dir, "planted.md");
+            File.WriteAllText(planted, "agent-written\n");
+            File.CreateSymbolicLink(Path.Combine(Home.SeedDir, ".claude", "planted.md"), planted);
+        }
+
         private void RunFirstSession()
         {
             First = RunSeeded("""
@@ -196,6 +241,11 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 grep -q "mcp_servers" ~/.codex/config.toml || echo codex-no-mcp
                 echo "projects=$(ls ~/.claude/projects | tr "\n" " ")"
                 echo "memory=$(cat ~/.claude/projects/*/memory/MEMORY.md)"
+                echo "skill=$(cat ~/.claude/skills/review/SKILL.md)"
+                [ -d ~/.claude/skills ] && [ ! -L ~/.claude/skills ] && echo skills=copied
+                echo "sandbox edit" >>~/.claude/skills/review/SKILL.md
+                { echo "sandbox edit" >>/etc/pen/seed/.claude/skills/review/SKILL.md; } 2>/dev/null || echo seed=read-only
+                [ -e ~/.claude/planted.md ] || echo planted=absent
                 git commit -q --allow-empty -m "sandbox commit" && echo committed
                 mkdir -p .codegraph && touch .codegraph/db && echo "status=[$(git status --porcelain)]"
                 echo "local edit" >>~/.claude/CLAUDE.md
@@ -206,6 +256,7 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 """);
             if (First.ExitCode != 0)
                 throw new InvalidOperationException($"the first seeded session failed: {First.Describe()}");
+            SharedSkillAfterFirst = File.ReadAllText(SharedSkill);
             CommitAuthor = Seeded.RunGit("log", "-1", "--format=%an <%ae>").TrimEnd('\n');
             CommitMessage = Seeded.RunGit("log", "-1", "--format=%B");
         }

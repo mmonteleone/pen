@@ -65,7 +65,7 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
     [Fact(DisplayName = "...zsh when it's zsh (/bin/zsh), with a prompt on a fresh home, not the new-user menu")]
     public void HostZshIsZshWithNoNewUserMenu()
     {
-        // The project is new, so its home volume is too: no .zshrc, which zsh-newuser-install would stop for.
+        // The project is new, so its sandbox home is too: no .zshrc, which zsh-newuser-install would stop for.
         var result = new Pty { TimeoutSeconds = 60 }
             .SendOn("[%#] ", "[ -e ~/.zshrc ] || echo zsh-$((6*7)); exit\\r")
             .Run(Cli.WithWorkingDirectory(fixture.FreshProject.Dir).WithEnvironment("SHELL", "/bin/zsh"));
@@ -144,12 +144,37 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
                 && !fixture.WithConfig.Output.Contains(InitHint, StringComparison.Ordinal),
             fixture.WithConfig.Describe());
 
-    [Fact(DisplayName = "the project's volumes are named by its key")]
-    public void VolumesAreNamedByTheKey()
+    [Fact(DisplayName = "a session makes no home or NuGet volume")]
+    public void NoHomeOrNuGetVolumeIsMade()
     {
-        var result = Docker.Run("volume", "inspect", $"{fixture.Key}_home", $"{fixture.Key}_nuget");
+        var nuget = Docker.Run("volume", "inspect", $"{fixture.Key}_nuget");
+        var home = Docker.Run("volume", "inspect", $"{fixture.Key}_home");
 
-        Assert.True(result.ExitCode == 0, result.Describe());
+        Assert.True(nuget.ExitCode != 0 && home.ExitCode != 0, $"{nuget.Describe()}; {home.Describe()}");
+    }
+
+    [Fact(DisplayName = "the shared NuGet cache and scratch dir are host dirs in ~/.cache/pen, mode 700")]
+    public void TheNuGetDirsAreHostDirs()
+    {
+        string[] dirs =
+        [
+            fixture.Home.CacheRoot, Path.GetDirectoryName(fixture.Home.NuGetCacheDir)!, fixture.Home.NuGetCacheDir,
+            fixture.Home.NuGetScratchDir,
+        ];
+        var modes = dirs.Select(dir => Files.IsDirectory(dir) && !Pen.Platform.PathChecks.IsLink(dir)
+            ? Files.GetMode(dir)
+            : "(no dir)").ToList();
+
+        Assert.True(modes.All(mode => mode == "700"), string.Join(", ", dirs.Zip(modes, (d, m) => $"{d}: {m}")));
+    }
+
+    [Fact(DisplayName = "the project's sandbox home is a host dir in its runtime dir, mode 700")]
+    public void SandboxHomeIsAHostDir()
+    {
+        var home = fixture.SandboxHome;
+        var mode = Files.IsDirectory(home) ? Files.GetMode(home) : "(no dir)";
+
+        Assert.True(mode == "700", $"{home}: {mode}");
     }
 
     [Fact(DisplayName = "pen:latest carries its image hash")]
@@ -181,8 +206,11 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
         /// <summary>Gets the newest session dir once both had ended.</summary>
         internal string LastSession { get; private set; } = null!;
 
-        /// <summary>Gets a second project, where no session has run, so its home volume is new.</summary>
+        /// <summary>Gets a second project, where no session has run, so its sandbox home is new.</summary>
         internal IntegrationProject FreshProject { get; private set; } = null!;
+
+        /// <summary>Gets the project's sandbox home on the host.</summary>
+        internal string SandboxHome => Path.Combine(RuntimeDir, "home");
 
         /// <summary>Gets the first session in a project with no .pen/config.toml.</summary>
         internal CommandResult HintFirst { get; private set; } = null!;

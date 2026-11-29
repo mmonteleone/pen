@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Pen.Masking;
 
 namespace Pen.Tests;
@@ -56,11 +57,18 @@ public class SessionFilesTests
         bool docker,
         UserConfiguration? user = null,
         Action<SessionDir>? atStarted = null,
-        Func<string, string>? dockerBody = null)
+        Func<string, string>? dockerBody = null,
+        bool linked = false)
     {
         var host = t.Host();
         var repo = Git.Repo(t.Sub("repo"));
         File.WriteAllText(Path.Combine(repo, "secret.env"), "TOKEN=1\n");
+        if (linked)
+        {
+            var worktree = Path.Combine(t.Path, "wt");
+            Git.Run(repo, "worktree", "add", "-q", worktree);
+            repo = worktree;
+        }
         var project = Project.Resolve(repo, host);
         var sessions = Path.Combine(host.GetRuntimeDir(project.Key), "sessions");
         using var fake = new FakeDocker(t, dockerBody?.Invoke(sessions) ?? "exit 0\n");
@@ -79,8 +87,8 @@ public class SessionFilesTests
 
     private static string[] Records(bool docker) =>
     [
-        "command", .. docker ? ["docker"] : Array.Empty<string>(), "modules", "ports", "protected", "session.env",
-        "session.lock", "started-with-git", "tool-domains", "tools",
+        "command", .. docker ? ["docker"] : Array.Empty<string>(), "modules", "ports", "protected", "seed",
+        "session.env", "session.lock", "started-with-git", "tool-domains", "tools",
     ];
 
     [Theory]
@@ -95,6 +103,7 @@ public class SessionFilesTests
               for d in '{{sessions}}'/*; do
                 ls -A "$d" > '{{seen}}/entries'
                 cat "$d/session.env" > '{{seen}}/env'
+                cat "$d/session.yaml" > '{{seen}}/override'
                 ls -A "$d/protected" > '{{seen}}/protected'
               done
               ;;
@@ -111,23 +120,63 @@ public class SessionFilesTests
         [
             "allowlist.txt", "command", "compose.yaml", "denylist.txt", .. docker ? ["docker"] : Array.Empty<string>(),
             .. hide ? ["masks"] : Array.Empty<string>(), "modules", "open-egress.txt", "ports", "protected",
-            "proxy.log", "session.env", "session.lock", "session.yaml", "squid.conf", "started", "started-with-git",
-            "tool-domains", "tools",
+            "proxy.log", "seed", "session.env", "session.lock", "session.yaml", "squid.conf", "started",
+            "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
         Assert.Contains("manifest.json", File.ReadAllLines(Path.Combine(seen, "protected")));
         var host = t.Host();
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
-        Assert.Equal(["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED"],
+        Assert.Equal(
+            ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
+                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
             "PEN_GID=20", $"NUGET_PACKAGES={host.NuGetPackages}",
         ], env[..5]);
-        Assert.Equal($"PEN_SEED={host.SeedDir}", env[6]);
+        Assert.Equal($"PEN_SEED={started.Session.SeedDir}", env[6]);
+        Assert.Equal($"PEN_HOME={host.GetSandboxHomeDir(started.Session.ProjectKey)}", env[7]);
+        Assert.Equal([$"PEN_NUGET={host.NuGetCacheDir}", $"PEN_NUGET_SCRATCH={host.NuGetScratchDir}"], env[8..10]);
+        Assert.Equal($"PEN_DIND_VOLUME={started.Session.ProjectKey}_dind", env[10]);
+        var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
+            .GetProperty("services").GetProperty("agent");
+        Assert.Equal(docker ? $"tcp://dind-{Project.HashPath(Path.Combine(t.Path, "repo"))}:2375" : null,
+            agent.TryGetProperty("environment", out var environment)
+                ? environment.GetProperty("DOCKER_HOST").GetString()
+                : null);
         Assert.Equal([started.Session.ProxyLog], Directory.EnumerateFileSystemEntries(started.Session.Path));
         Assert.Equal((UnixFileMode)0b110_110_110, File.GetUnixFileMode(started.Session.ProxyLog));
         Assert.Equal(Mode700, File.GetUnixFileMode(started.Session.Path) & (UnixFileMode)0b111_111_111);
+    }
+
+    /// <summary>A linked worktree's dind volume and daemon host come from its own dir, not the main checkout's.</summary>
+    [Fact]
+    public void ALinkedWorktreesDindVolumeAndHostAreItsOwn()
+    {
+        using var t = new TempDir();
+        var seen = t.Sub("seen");
+        string Body(string sessions) => $$"""
+            case "$*" in *" run --rm "*)
+              for d in '{{sessions}}'/*; do
+                cat "$d/session.env" > '{{seen}}/env'
+                cat "$d/session.yaml" > '{{seen}}/override'
+              done
+              ;;
+            esac
+            exit 0
+
+            """;
+
+        var started = Run(t, docker: true, dockerBody: Body, linked: true);
+
+        Assert.Null(started.Error);
+        var hash = Project.HashPath(Path.Combine(t.Path, "wt"));
+        Assert.Contains($"PEN_DIND_VOLUME={started.Session.ProjectKey}_dind-{hash}",
+            File.ReadAllLines(Path.Combine(seen, "env")));
+        var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
+            .GetProperty("services").GetProperty("agent");
+        Assert.Equal($"tcp://dind-{hash}:2375", agent.GetProperty("environment").GetProperty("DOCKER_HOST").GetString());
     }
 
     /// <summary>
