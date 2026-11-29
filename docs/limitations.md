@@ -27,7 +27,7 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 
 Treat `.git` as untrusted until every session in the repo has ended. An agent can create files that redirect host Git to config or hooks it controls. Even `git status`, an IDE scan or a shell prompt can then run code on the host.
 
-Git 2.54 and later also run hooks named in config (`hook.<name>.command`), whatever `core.hooksPath` says. Pen's own Git calls turn them off, and the session checks restore or quarantine the config files they could be in, as for any other setting that runs a program. Host Git you run yourself still runs them, so the same rule applies: no host Git in the repo until every session has ended, and read quarantined files before putting them back. See [hooks named in config](git-safety.md#hooks-named-in-config).
+Pen's [worktree commands](worktrees.md) can list, add and remove worktrees while sessions run. Adding and removing pause the repo's sessions and check protected files before their Git calls. This doesn't make other host Git commands safe during a session. Pen disables hooks for its own Git calls, including [hooks named in config](git-safety.md#hooks-named-in-config). Your host Git still runs them.
 
 Use a consistent path when starting Pen. Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
 
@@ -37,15 +37,15 @@ Pen warns about Git config mounts on case-insensitive filesystems and hooks stor
 
 ## At session end
 
-Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings before using host Git; a completed check doesn't replace reviewing the agent's work.
+Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings and review the agent's work before using host Git, even if the checks passed.
 
-If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. A warning that **"git wasn't checked: don't run git here"** requires manual inspection; starting another session doesn't establish that the repo is safe.
+If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. If Pen warns **"git wasn't checked: don't run git here"**, inspect the repo manually. Starting another session doesn't establish that it's safe.
 
 See [Git precautions and recovery](git-safety.md) for what Pen checks, what it leaves in place, and how to handle failures.
 
 ## Host precautions
 
-Set `git config --global safe.bareRepository explicit` to stop Git from discovering bare repos implicitly. In VS Code, disable automatic repository detection and close the repo's Git integration during sessions. These settings reduce accidental exposure; they don't make host Git safe while agents can write to the repo. See [host setup details](git-safety.md#host-precautions).
+Set `git config --global safe.bareRepository explicit` to stop Git from discovering bare repos implicitly. In VS Code, disable automatic repository detection and close the repo's Git integration during sessions. These settings reduce accidental exposure, but host Git is still unsafe while agents can write to the repo. See [host setup details](git-safety.md#host-precautions).
 
 ## Project files host tools act on
 
@@ -62,7 +62,7 @@ Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools'
 <details>
 <summary>Settings Git LFS reads from .lfsconfig</summary>
 
-Unless overridden by git config: `lfs.url`, `lfs.pushurl`, `remote.<name>.lfsurl`, `lfs.<url>.access`, `lfs.gitprotocol`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.allowincompletepush`, `lfs.skipdownloaderrors` and `lfs.locksverify`. These don't name programs to run; the risk is redirecting transfers and connections.
+Unless overridden by git config: `lfs.url`, `lfs.pushurl`, `remote.<name>.lfsurl`, `lfs.<url>.access`, `lfs.gitprotocol`, `lfs.fetchinclude`, `lfs.fetchexclude`, `lfs.allowincompletepush`, `lfs.skipdownloaderrors` and `lfs.locksverify`. These settings can redirect transfers and connections, though they don't name programs to run.
 
 </details>
 
@@ -70,11 +70,11 @@ Unless overridden by git config: `lfs.url`, `lfs.pushurl`, `remote.<name>.lfsurl
 
 Each repo's sandbox home is an ordinary host directory, `~/.local/state/pen/<key>/home/`, and the agent writes everything in it. Treat it like an untrusted download:
 
-- **Keep host Git out of it.** The agent can make a Git repo anywhere in the home at any time. Don't `cd` there with a Git-aware shell prompt, open it in an IDE, or run Git there: Git would load that repo's config, which can run commands on the host. At session end, and when you run `pen home`, Pen warns about repos it finds at the home's top level and a few levels into `.claude`, `.codex`, `.config`, `.local/share/opencode` and `.pi`. That's only a tripwire: it doesn't look everywhere, and the agent can make a repo after it has looked. Pen doesn't move what it finds, since other sessions may be using the home.
+- **Keep host Git out of it.** The agent can make a Git repo anywhere in the home at any time. Don't `cd` there with a Git-aware shell prompt, open it in an IDE, or run Git there: Git would load that repo's config, which can run commands on the host. At session end, and when you run `pen home`, Pen warns about repos it finds at the home's top level and a few levels into `.claude`, `.codex`, `.config`, `.local/share/opencode` and `.pi`. The scan doesn't look everywhere, and the agent can make a repo after it has looked. Pen doesn't move what it finds, since other sessions may be using the home.
 - **Don't run what's in it on the host.** Scripts, binaries and settings there are the agent's. Copy out what you need and review it first.
 - **Mind backups.** Transcripts, memory and shell history can hold secrets the agent saw, and the home is backed up with the rest of your home directory. On macOS, exclude Pen's state from Time Machine with `tmutil addexclusion ~/.local/state/pen`.
 
-`pen clean` removes the home. Pen never writes into it from the host; the [home seed](usage.md#agent-config-the-home-seed) is copied in inside the sandbox.
+`pen clean` removes the home. Pen copies the [home seed](home-seed.md) into it from inside the sandbox, without writing to it from the host.
 
 ## Shared caches
 
@@ -86,7 +86,7 @@ The allowlist limits destinations, not what the agent sends. AI providers, GitHu
 
 ### Matching by name
 
-The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can request an allowed name, then send a different TLS SNI or HTTP `Host`; a shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](usage.md#denying-domains) blocks requests for a name, not every way of reaching the service.
+The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can request an allowed name, then send a different TLS SNI or HTTP `Host`. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](usage.md#denying-domains) blocks requests for a name, not every way of reaching the service.
 
 ### Open egress
 
@@ -103,7 +103,7 @@ Use [read-only GitHub tokens](usage.md#github), scoped to the repos you need. Pe
 <details>
 <summary>Older Docker Engines can leak DNS queries</summary>
 
-External names shouldn't resolve inside the sandbox; the proxy resolves them. Older Docker Engines forwarded DNS from internal networks when the host resolver used a loopback address such as systemd-resolved's `127.0.0.53`. That lets DNS queries carry data out (CVE-2024-29018).
+The proxy resolves external names. They shouldn't resolve inside the sandbox itself. Older Docker Engines forwarded DNS from internal networks when the host resolver used a loopback address such as systemd-resolved's `127.0.0.53`. That lets DNS queries carry data out (CVE-2024-29018).
 
 The fix is in 23.0.11 and later 23.0 releases, 25.0.5 and later 25.0 releases, and 26.0 onward, but no 24.x release. Docker Desktop was never affected. The integration suite checks that external names don't resolve.
 

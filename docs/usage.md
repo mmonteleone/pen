@@ -1,17 +1,26 @@
 # Using Pen
 
-Start here for day-to-day use. For installation, see the [README](../README.md#get-started); for sandbox boundaries, read the [limitations](limitations.md).
+This guide covers day-to-day use. See the [README](../README.md#getting-started) to install Pen and the [limitations](limitations.md) for what the sandbox protects.
 
-- [Running a session](#running-a-session)
-- [Git in the sandbox](#git-in-the-sandbox)
-- [Network](#network)
-- [Configuration](#configuration): [logins](#logins-and-api-keys), [GitHub](#github), [agent settings](#agent-config-the-home-seed), [sandbox home](#sandbox-home), [project settings](#project-settings), [file hiding](#hiding-files-from-the-agent)
-- [Tools](#tools)
-- [Dev servers](#dev-servers)
-- [Docker-in-Docker](#docker-in-docker)
-- [Upgrading and cleaning up](#upgrading-and-cleaning-up)
-- [Commands](#commands)
-- [Differences from running on the host](#differences-from-running-on-the-host)
+ - [Running a session](#running-a-session)
+ - [Git in the sandbox](#git-in-the-sandbox)
+   - [signing](#commit-signing)
+   - [worktrees](worktrees.md)
+   - [submodules](#submodules)
+ - [Network](#network)
+ - [Configuration](#configuration)
+   - [logins](#logins-and-api-keys)
+   - [GitHub](#github)
+   - [agent settings](#agent-config-the-home-seed)
+   - [sandbox home](#sandbox-home)
+   - [project settings](#project-settings)
+   - [file hiding](#hiding-files-from-the-agent)
+ - [Tools](#tools)
+ - [Dev servers](#dev-servers)
+ - [Docker-in-Docker](#docker-in-docker)
+ - [Upgrading and cleaning up](#upgrading-and-cleaning-up)
+ - [Commands](#commands)
+ - [Differences from running on the host](#differences-from-running-on-the-host)
 
 ## Running a session
 
@@ -24,7 +33,9 @@ pen run npm ci              # run one command
 pen ps                      # list sessions across projects (from the host)
 ```
 
-The first session builds the sandbox image and installs the agent you named. Log in inside the sandbox when prompted. Logins, settings and caches persist per repo, including across linked worktrees. A plain `pen` opens bash, zsh or fish to match your host's `$SHELL`, falling back to bash.
+Pen mounts the current directory at the same path inside the sandbox. It also works in a plain directory with no Git repo. The first session builds the sandbox image and installs the agent you named. Log in inside the sandbox when prompted. Your logins, settings and caches persist across sessions and linked worktrees of the same repo.
+
+A plain `pen` opens bash, zsh or fish to match your host's `$SHELL`, falling back to bash.
 
 **Project files are live and agents run with permission prompts off.** Keep host Git, IDE Git integrations and Git-aware prompts out of the checkout and all its worktrees until every session ends. See [what Pen protects](limitations.md#while-a-session-runs).
 
@@ -38,7 +49,7 @@ Ctrl-C goes to the program inside the sandbox. When the program exits, Pen ends 
 
 ## Git in the sandbox
 
-Agents can fetch, commit, branch, merge and rebase. Pen mounts Git config and hooks read-only, so set up remotes, hooks, worktrees and submodules on the host between sessions. That includes commands such as `git remote add` and hook installers. `pen worktree add` and `pen worktree remove` can create and remove worktrees while sessions run, pausing them for their Git calls.
+Agents can fetch, commit, branch, merge and rebase. Pen mounts Git config and hooks read-only, so set up remotes, hooks and submodules on the host between sessions. That includes commands such as `git remote add` and hook installers. Use [`pen worktree add` and `pen worktree remove`](#worktrees) to manage checkouts while sessions run.
 
 When all sessions in the repo have ended:
 
@@ -64,45 +75,22 @@ For SSH signing, set `gpg.ssh.allowedSignersFile` in your global Git config to a
 
 ### Worktrees
 
-Create linked worktrees with `pen worktree add`, then start an agent from each checkout, and remove each with `pen worktree remove` once you're done with it:
+Use a separate checkout for each parallel task. Pen can create and remove linked worktrees while agents run, pausing the repo's sessions for its Git calls:
 
 ```sh
 pen worktree add ../myrepo-feature -b feature
 cd ../myrepo-feature
 pen claude
+# after exiting this worktree's agent and saving any work you need:
 cd ../myrepo
 pen worktree remove ../myrepo-feature
 ```
 
-`pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]` works like `git worktree add` and runs at any time, from the main checkout or any worktree. It pauses the repo's running sessions for its Git calls (see [Git precautions](git-safety.md#while-a-session-runs)), checks that the files they protect still match the copies the sessions saved (except those in the `.git/worktrees` entry of a worktree removed since), and checks the repo's `.git` for a `commondir` file, repos where Git keeps none, and files that make a shell prompt or Git run code. It refuses if it has to move anything aside, but doesn't check `config.worktree` files. Plain `git worktree add` still works only between sessions.
+Run `pen worktree list` to see each checkout's branch and whether a session runs there. Worktrees share Git data, agent logins and home caches. Each has its own project settings and Docker-in-Docker data, with matching project approvals carried over automatically.
 
-- Put worktrees beside the repo, as `../<repo>-<branch>`. Pen refuses a path inside a Git working tree, the repo's own included, or inside a directory a sandbox writes (another project, or Pen's state and caches).
-- Pen doesn't set up tracking, even for a branch made from a remote one. Once the sessions have ended, run `git branch --set-upstream-to`.
-- Filters, LFS and submodules are off for the checkout, so LFS files stay pointers. Run `git lfs pull` in a session there if you need them. A partial (blobless) clone that lacks the objects can't be checked out this way, since Pen's host Git never fetches.
-- The checkout comes from refs an agent may have moved, so review it like any agent's work.
-- If Git fails after making the entry, Pen says so and leaves the half-made worktree for `pen worktree remove --force <path>`.
+Put worktrees beside the repo. Removing a worktree deletes its checkout, including ignored files, along with its Docker data and approvals. The branch stays. Pen refuses removal while a session runs in that worktree. For other host Git commands, wait for every session in the repo to end.
 
-`pen worktree remove <path> [--force]` works like `git worktree remove` and also runs at any time, from the main checkout or any worktree, the one it removes included. It refuses while a session runs in that worktree, and otherwise pauses the repo's running sessions for its Git call, as `pen worktree add` does. Before Git runs, it checks that the files the sessions protect still match their saved copies (except those in the `.git/worktrees` entry of a worktree removed since), and checks the worktree as a session's end would: its tree for repos, and the repo's `.git` for a `commondir` file, repos where Git keeps none, and files that make a shell prompt or Git run code. It refuses if it has to move anything aside. Filter drivers and hooks named in the config of the main checkout or of the worktree are off for Git's call, including the `git status` Git runs in the worktree to check it has no changes. Plain `git worktree remove` still works only between sessions.
-
-- Without `--force`, Git refuses a worktree with changes or untracked files, as usual. Ignored files go with the worktree either way.
-- Name the worktree itself. Pen refuses a symlink to one, and never removes the main checkout.
-- Pen refuses a worktree whose entry in `.git/worktrees` doesn't name it exactly as Git writes it, or when another entry names a path Git could take for it, since Git would then remove another worktree, or the directory a symlink leads to. It also refuses when any entry's `gitdir` isn't valid UTF-8, or is relative and doesn't resolve (a directory in it is missing, or a symlink in it dangles), since it can't then tell which worktree Git takes that entry for. After an agent or a tool has changed an entry, run `git worktree repair` (or `git worktree prune` for one that's gone) once every session in the repo has ended.
-- Pen refuses a worktree with another checkout of the repo or the repo's `.git` inside it, or a directory a sandbox writes (another project that a session ran in, or Pen's state and caches), since Git would delete it, repos and all with `--force`. It also refuses a worktree inside a directory another repo's sandbox writes, whose sessions it can't pause. It finds these from its own records of where sessions ran and from `.git/worktrees`, not from what's in the worktree.
-- If Git removes the worktree's entry but can't delete everything in it, for example because an agent made a directory read-only, Pen removes what's left before it unpauses the sessions, never following a symlink, and says so. Pen never removes `/` or a path with fewer than three components once resolved (such as `/srv/wt`, or `/tmp/wt` on Linux, though on macOS that's `/private/tmp/wt`, which Pen does remove), a home directory or one holding it, or a directory where a file system is mounted. In those cases it says what Git left, and why, for you to remove yourself, and exits with 1.
-- Then Pen removes the worktree's [Docker-in-Docker](#docker-in-docker) volume, if it has one, and says so, and its approvals. The branch stays, as with Git, and so do Pen's lock files.
-- For a worktree whose directory is already gone (`prunable` in `pen worktree list`), Pen removes just its entry in `.git/worktrees`, as Git does, along with its Docker-in-Docker volume and approvals. Pen never runs `git worktree prune`, which acts on every entry, those of worktrees on drives that aren't mounted included. `pen worktree remove` refuses while any entry in `.git/worktrees` has a relative gitdir that doesn't resolve, which includes a gone worktree's own entry in a repo using `worktree.useRelativePaths` (Pen's own worktrees use absolute paths), so in that case run `git worktree prune` once every session in the repo has ended.
-- Removing the worktree your shell is in works. Pen says so, and you'll need to `cd` out of it.
-- Sessions in other checkouts end normally after the worktree is removed. A session in the main checkout that started after the worktree was made, and so saved the files of its entry in `.git/worktrees`, prints at its end a line for each of those protected files, saying it wasn't put back because its directory was removed during the session. That's expected: there are no warnings, and nothing is quarantined.
-
-Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, though Pen copies in what another checkout of the repo approved when a worktree asks for exactly that, and asks about the rest (see [approving project settings](#approving-project-settings)). Each also has its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Apart from `pen worktree add` and `pen worktree remove`, wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
-
-Run `pen worktree list` in the main checkout or any worktree to list the repo's checkouts. It reads `.git/worktrees` as files and never runs Git, so it's safe while sessions run, and it works even when your config has errors. It prints one line per checkout, the main checkout first and then the linked worktrees by path, with three tab-separated fields:
-
-- the path
-- the branch, or `(detached)` for a commit, or `(unknown)` when `HEAD` can't be read
-- `running` when a session runs there under a live `pen` (an open session whose `pen` died, as `pen ps` shows, isn't counted), `idle` when none does, `prunable` when the worktree's directory is gone (`pen worktree remove <path>` removes its entry, or run `git worktree prune` once sessions end), or `unreadable` when its entry in `.git/worktrees` can't be read, in which case the entry's own path is shown
-
-A session can rewrite the entries of worktrees created after it started, so treat what they show as the agent's word. Control characters are shown escaped (`\t`, `\n`, `\x1b`), so a path or branch can't add a field or a line. Past 1000 entries it stops with a note on stderr and still exits 0. Pen exits with 1 when it can't list `.git/worktrees`, after printing the main checkout. It refuses outside a repo and in a worktree of a bare repo. To run a program named `worktree` in the sandbox, use `pen run worktree`.
+See [Worktrees](worktrees.md) for command options, what is shared, checkout differences and recovery.
 
 ### Submodules
 
@@ -164,11 +152,11 @@ A domain allowed by name can still resolve to a private address. A project askin
 | `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
 
-Pen creates `~/.config/pen/` on first run, and `~/.cache/pen/` on the first session, excluding it from Time Machine on macOS. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
+Pen creates `~/.config/pen/` on first run and `~/.cache/pen/` on the first session. On macOS it excludes the cache from Time Machine. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
 
 The `allow`, `deny`, `tools` and `hide` lists add together across files. Edits take effect at the next session. To change network rules in running sessions, use `pen allow` and `pen deny`.
 
-Keep frequently used tools and shared agent settings in user config; put the setup a project needs in `.pen/`. For example:
+Keep frequently used tools and shared agent settings in user config. Use `.pen/` for the setup a project needs. For example:
 
 ```toml
 # .pen/config.toml
@@ -212,11 +200,11 @@ my-org = "github_pat_…"
 
 Pen supplies only the selected owner's token to Git and `gh`. To select an owner explicitly, set `github_owner = "my-org"` in project config. An owner different from `origin`'s needs approval.
 
-Pen passes the token's permissions through unchanged, so a write-capable token lets the agent push. GitHub SSH remotes are rewritten to HTTPS inside the sandbox so Git can use the token; your host remotes stay as they were.
+Pen passes the token's permissions through unchanged, so a write-capable token lets the agent push. Inside the sandbox, Pen rewrites GitHub SSH remotes to HTTPS so Git can use the token. Your host remotes stay as they were.
 
 ### Agent config (the home seed)
 
-Put shared settings under `~/.config/pen/home/` using their usual home-relative paths. For example, `~/.config/pen/home/.codex/AGENTS.md` becomes `~/.codex/AGENTS.md` in the sandbox.
+Put settings you want in every sandbox under `~/.config/pen/home/`, using their usual home-relative paths. For example, `~/.config/pen/home/.codex/AGENTS.md` becomes `~/.codex/AGENTS.md` in the sandbox.
 
 | Agent | Instructions | MCP server settings |
 |---|---|---|
@@ -225,32 +213,25 @@ Put shared settings under `~/.config/pen/home/` using their usual home-relative 
 | OpenCode | `.config/opencode/AGENTS.md` | `mcp` in `.config/opencode/opencode.json` |
 | Pi | `.pi/agent/AGENTS.md` | `.pi/agent/mcp.json` |
 
-Use the seed's `.gitconfig` to set the identity for sandbox commits.
+Pen creates a starter seed on first run, including a `.gitconfig` with your Git name and email when it can read them. Edit that file to choose the identity for sandbox commits. Your host signing keys and credential helpers aren't copied.
 
-- Seed files replace matching sandbox copies on each start.
-- Removing a seed file leaves its last sandbox copy. To remove it entirely, delete that copy inside the sandbox too.
-- For Claude's `.claude.json`, which also holds login state, the seed supplies only the `mcpServers` map and leaves other fields alone.
-- Known agent credential files and `.docker/` are skipped, as is every entry named `.git` (a directory, file or link, in any case) at any depth, so a linked clone doesn't put a repo, its history or its remote URLs in every sandbox home. Pen warns at each session start, naming the first and counting the rest. Of `.claude/projects/`, only the current project's directories are copied: the project's own and, in a linked worktree, the main checkout's, which holds the auto memory Claude Code shares across a repo's worktrees. Each is named as Claude Code names it: from the path in Unicode NFC form, with each UTF-16 code unit other than an ASCII letter or digit as `-` (so an emoji gives two), and a name over 200 units cut to 200, then `-` and a hash of the path. On Linux, Pen uses the path as it is, so a project whose path there isn't in NFC doesn't get its directories.
-- Each session copies the seed into its own directory on the host before it starts, and the sandbox sees only that copy, read-only. Pen never writes into the sandbox home from the host.
-- A problem with the seed only gives a warning, and the session starts with what Pen could copy. Only failing to create the session's copy at all, on a full disk say, stops the start. So does failing to record the session's directories for the seed's link rules, such as another Pen holding that record's lock for ten seconds or the record being unreadable.
+Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. Known credential files, Docker settings and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
 
-The seed can hold symlinks, including `~/.config/pen/home` itself, and Pen copies what they point to. For example, link `.claude/skills` to a skills directory you keep elsewhere. Sandbox edits to the copy don't reach the link's target.
-
-- Pen doesn't follow a link into a directory a sandbox writes: a project or worktree a session has run in, a sandbox home, `~/.local/state/pen` or `~/.cache/pen`. Nor does it follow a link that passes through a symlink in one, or that leads into `~/.config/pen` outside the seed. It warns about each link it refuses, and these rules also apply to links inside a linked directory. A sandbox can plant links where it writes, so this keeps it from pointing your seed at your SSH keys.
-- Pen remembers each project and worktree a session has run in, in that repo's state, by its path and its file system identity, so it usually still knows one that's been moved within its volume. A project or worktree moved to another volume, or on an external volume whose identity changes when it's mounted again, counts again once a session runs in it. `pen clean --stale` removes a moved or deleted project's state, so Pen forgets its directories until a session runs there again.
-- The skip list, the `.git` rule and the `.claude/projects/` rule apply to linked files and directories too, by their paths in the seed.
-- FIFOs, sockets and devices are skipped. Staging stops with a warning past 256 MB or 20,000 files and directories, keeping what it copied.
-- Don't link broad directories such as your whole `~/.claude` or `~/.config`. They hold things like IDE lock tokens and `gh` credentials, which would then reach every sandbox.
+You can link individual skills or settings directories into the seed. Pen copies their contents, so sandbox edits don't change the originals. See [Home seed](home-seed.md) for examples, link restrictions and Claude project memory.
 
 ### Sandbox home
 
-Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it. Run `pen home` in the repo to print its path. If no session has created it yet, Pen says so and still prints the path. `pen home` works even when your config has errors, and it never creates or changes the home. To run a program named `home` in the sandbox, use `pen run home`.
+Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
 
-You can read and copy files from it on the host, but the agent wrote all of it: [treat it as untrusted](limitations.md#the-sandbox-home), and keep host Git, IDEs and Git-aware shell prompts out of it. At session end, and when you run `pen home`, Pen warns about Git repos it finds in the home and its agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
+Run `pen home` in the repo to find the directory on the host, even if your config has errors. The command doesn't create or change the home. If it doesn't exist yet, Pen prints the path with a note that the first session will create it. Scripts can capture the path from stdout, with notes and warnings sent separately to stderr.
+
+To run a program named `home` in the sandbox, use `pen run home`.
+
+You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
 
 ### Project settings
 
-Commit `.pen/config.toml` to share tools, network rules and other project settings. Keep tokens and `[env]` in your user config; project config doesn't accept them.
+Commit `.pen/config.toml` to share tools, network rules and other project settings. Tokens and `[env]` belong in your user config and aren't accepted in project config.
 
 #### Starting with `pen init`
 
@@ -280,11 +261,27 @@ pen trust           # show the requests and ask for approval
 pen trust --yes     # approve all pending requests without prompting
 ```
 
-Approvals are per directory, including for linked worktrees. Before asking, Pen looks for the requests among the approvals of the repo's other checkouts, including worktrees since deleted, and copies over those that are identical: the same domain (or one under an approved wildcard), `*` (which domains approved by name don't cover), tool at the same version with the same domains, `github_owner`, `docker = true`, or Dockerfile build context with the same hash. It prints `approved in <path>: …` for them and asks about the rest. It takes approvals from one checkout only, never combining two, and only from a checkout whose approvals include everything this one already has (apart from an older Dockerfile build context, which the one copied over replaces), so a worktree never gets a combination you haven't approved together in one place. If this directory's approvals change while Pen asks (a second `pen` started there, say) so that the checkout it copies from no longer includes them all, Pen approves nothing and asks you to run it again, unless this directory already approves everything asked. When several checkouts match, Pen takes the one that covers the most requests, and on a tie the path that sorts first.
+Approvals are stored per checkout. Before asking, Pen reuses matching approvals from one other checkout of the same repo and prints `approved in <path>: …`. A new worktree with the same setup can start without another prompt. Pen asks about any remaining requests and never combines approvals from multiple checkouts.
 
-`pen trust --list` prints only what still needs approval. Requests that another checkout approved appear only in the `approved in <path>: …` line on stderr, so its output can be empty. Without a terminal, `pen trust` approves a request that another checkout fully covers, without `--yes`.
+`pen trust --list` reports only what still needs approval and changes nothing. It describes reusable approvals on stderr, so stdout can be empty. Without a terminal, a session or `pen trust` can proceed when existing or reusable approvals cover every request. Review any remaining requests first. For scripts, `pen trust --yes` approves all pending requests without prompting.
 
-In a noninteractive session, Pen refuses settings that still need approval. `pen init` creates no approvals. `pen allow <domain>` without `--global` saves and approves the rule for that directory.
+`pen init` creates no approvals. `pen allow <domain>` without `--global` saves and approves the rule for that checkout.
+
+<details>
+<summary>How approvals carry between checkouts</summary>
+
+Pen matches each request against one other checkout's stored approvals:
+
+- a domain as written or under an approved wildcard (`*` covers only another `*` request, since a named domain can reach private addresses too)
+- a tool at the same version, with all the domains the request asks for
+- the same `github_owner` or `docker = true`
+- a Dockerfile build context with the same hash, checked on a private copy
+
+The source checkout must also approve everything this checkout already approves, except an older Dockerfile context being replaced. This prevents creating a combination you haven't approved together. Pen uses the eligible checkout that covers the most requests, breaking ties by path order. Plain Git leaves a removed worktree's approvals available for reuse, but `pen worktree remove` deletes them.
+
+If another Pen command changes this checkout's approvals during a prompt and the source no longer covers them, Pen records nothing and asks you to retry, unless this checkout already approves everything requested.
+
+</details>
 
 #### Extra software with a Dockerfile
 
@@ -367,8 +364,10 @@ For Testcontainers, Compose or image builds, give the session its own Docker dae
 
 **The agent controls a privileged daemon in this mode.** It can bypass Git protections and file-hiding mounts. Enable it only for projects that need it. See [Docker-in-Docker limitations](limitations.md#docker-in-docker-and-the-git-protections).
 
-- One Docker-in-Docker session can run per checkout at a time: the main checkout and each linked worktree can each run one. Each keeps its own daemon data, including pulled and built images, in its own Docker volume, so disk use grows with each worktree that uses `--docker`. A worktree's volume stays when you delete the worktree with plain Git or move it. `pen worktree remove` removes it, even for a worktree whose directory is already gone, and `pen clean` removes it along with the home.
-- The daemon is at `DOCKER_HOST=tcp://dind-<hash>:2375`, where the hash is of the checkout's path. Its containers and builds use the session proxy, which Pen sets for that daemon in the sandbox home's `~/.docker/config.json`, so sessions in a repo's worktrees each keep their own. Published ports are at `dind:<port>` inside the sandbox. Inside a `--docker` session, use `$DOCKER_HOST` to reach the daemon: a script that passes `-H tcp://dind:2375` doesn't get the session's proxy for its containers, because the Docker client uses the per-daemon proxy entry only when the host string is exactly `$DOCKER_HOST`. Any other spelling falls back to the `default` entry in `config.json`, if there is one.
+The main checkout and each linked worktree can run one `--docker` session at a time. Each keeps its images and other daemon data in a separate Docker volume. Disk use grows with each checkout that uses `--docker`. Moving a worktree or deleting it with plain Git leaves its volume behind. Use `pen worktree remove` to remove both, even if the directory is already gone, or `pen clean` to reset the home and all of the repo's Docker data.
+
+Pen sets `DOCKER_HOST` and configures the Docker client so child containers and builds use the session proxy. You can use `docker` normally. If a script passes `-H`, use the exact value of `$DOCKER_HOST` (`tcp://dind-<hash>:2375`). Hard-coding `tcp://dind:2375` misses the proxy configuration. Published ports are reachable at `dind:<port>` inside the sandbox.
+
 - Add service names to `NO_PROXY` when containers need to talk to each other.
 - On rootful Linux, pass `--user` when child containers need to write to the checkout as you.
 
@@ -376,7 +375,14 @@ For Testcontainers, Compose or image builds, give the session its own Docker dae
 
 ### Update Pen itself
 
-With Homebrew, run `brew upgrade pen`. With a release binary, download the new archive from [Releases](https://github.com/mmonteleone/pen/releases) and replace `pen` as you [installed it](../README.md#install). From a source checkout, run `git pull` and `cli/install.sh`. If the bundled base image files changed, the next session rebuilds the image.
+From a source checkout, run `git pull` and `cli/install.sh`. If you installed a release binary, download the new archive from [Releases](https://github.com/mmonteleone/pen/releases) and replace `pen`. Once Homebrew packages are available, use `brew upgrade pen` for a Homebrew installation. If the bundled base image files changed, the next session rebuilds the image.
+
+<details>
+<summary>Upgrading from builds that stored homes in Docker volumes</summary>
+
+Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_home` and `<key>_nuget`). Pen now creates [host directories](#configuration) and doesn't migrate those volumes. You'll need to log in again, but the home seed still supplies your shared settings. Preserve any old transcripts or settings you need before `pen clean`, which removes the old volumes along with current sandbox data.
+
+</details>
 
 ### Update agents and tools
 
@@ -384,15 +390,15 @@ Run `pen upgrade` to rebuild the base image and pull newer proxy and Docker-in-D
 
 ### Clean up
 
-Both commands show what they'll remove and ask before deleting project data or old images.
+`pen clean` and `pen clean --stale` show what they'll remove and ask before deleting sandbox data or old images.
 
 | Command | Removes |
 |---|---|
 | `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree |
-| `pen clean --stale` | State and images left by moved or deleted projects, plus tool images built on an older base |
+| `pen clean --stale` | Sandbox homes, volumes, approvals, logs and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
-`pen clean` keeps project files, personal config, project approvals and blocked-domain logs. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.
+`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.
 
 Before running `pen clean --stale`, mount any external drives that hold projects, since a missing mount looks like a deleted project. Pen lists state it can't identify so you can review it manually.
 

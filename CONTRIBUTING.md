@@ -2,13 +2,13 @@
 
 For code changes, build and run unit tests, rebuild the CLI, then run the affected integration tests. Container files, templates and tool recipes are embedded in the CLI, so changes to those need a rebuild too.
 
-For installation and everyday use, start with the [README](README.md#get-started). Commands below run from the repo root unless shown otherwise. Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
+For installation and everyday use, start with the [README](README.md#getting-started). Commands below run from the repo root unless shown otherwise. Everyone taking part is expected to follow the [code of conduct](CODE_OF_CONDUCT.md).
 
 ## Development setup
 
 You need Docker with Compose v2, Python 3 for the integration tests that need a terminal, and the .NET 11 SDK pinned in [`cli/global.json`](cli/global.json). On macOS, also install Xcode command-line tools (`xcode-select --install`).
 
-On Linux, the installer can build without a host SDK, but the `dotnet` commands below need one. The default installer image is Azure Linux 3.0; its binary runs on glibc 2.34+ (Ubuntu 22.04+, Debian 12+). Set `PEN_BUILD_IMAGE` to use a different build image.
+On Linux, the installer can build without a host SDK, but the `dotnet` commands below need one. The installer uses Azure Linux 3.0 by default and produces a binary that runs on glibc 2.34+ (Ubuntu 22.04+, Debian 12+). Set `PEN_BUILD_IMAGE` to use a different build image.
 
 ```sh
 cd cli
@@ -42,9 +42,9 @@ Run the classes affected by your change, and the full suite for larger changes:
 | .NET | The tool classes above, plus `DotNetTests` |
 | `image/` | `BaseImageTests`, `BaseRuntimeTests` |
 
-See [`cli/Pen.IntegrationTests`](cli/Pen.IntegrationTests) for the other classes. Filters go after `--`. Each class uses its own throwaway projects and, for config checks, a throwaway `HOME`, so classes run independently. The tests don't edit your existing `~/.config/pen`; a first run may create it.
+See [`cli/Pen.IntegrationTests`](cli/Pen.IntegrationTests) for the other classes. Filters go after `--`. Each class uses its own throwaway projects and, for config checks, a throwaway `HOME`, so classes run independently. The tests don't edit your existing `~/.config/pen`, though a first run may create it.
 
-Each check's description is its test's display name, so `--filter-display-name "refuses*"` picks checks by description, and `--output detailed` lists each one as it passes. Checks that need credentials are skipped without them, and the slow ones (trait `Category=Slow`) are skipped unless `INTEGRATION_SLOW=1`; `--filter-trait "Category=Slow"` selects them.
+Filter checks by their descriptions with `--filter-display-name "refuses*"`, or use `--output detailed` to list each check as it passes. Checks that need credentials are skipped when those credentials are missing. To run slow checks, set `INTEGRATION_SLOW=1`. You can select just those checks with `--filter-trait "Category=Slow"`.
 
 To narrow unit tests or run the CLI without installing (from `cli/`):
 
@@ -58,9 +58,9 @@ Optional integration checks:
 
 - `INTEGRATION_SLOW=1` also runs the slow checks, such as `pen upgrade`.
 - `CLAUDE_CODE_OAUTH_TOKEN` and `OPENAI_API_KEY` enable agent-prompt checks, which are skipped without them. The suite writes them only to a throwaway config file (mode 600) and removes it on exit.
-- [`tests/pty-run.py`](tests/pty-run.py) runs commands on a real pseudo-terminal for signal and hangup checks; see its header for options.
+- [`tests/pty-run.py`](tests/pty-run.py) runs commands on a real pseudo-terminal for signal and hangup checks. Its header lists the options.
 
-Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful and rootless Docker on Linux. macOS testing so far uses OrbStack; results from other engines are welcome.
+Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful and rootless Docker on Linux. macOS testing so far uses OrbStack. Results from other engines are welcome.
 
 ## Where to make changes
 
@@ -76,12 +76,13 @@ Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful 
 | `templates/` | Initial user config and agent home seed |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
+| `docs/` | User guides and references, linked from the README |
 
 **Container files and templates are embedded in the CLI.** The installed pen never reads this checkout. Reinstall after changing `compose.yaml`, `image/`, `proxy/`, `templates/` or `tools/`, just as you would after a CLI change. Changes under `image/` trigger an image rebuild on the next session.
 
 See [Entry points in AGENTS.md](AGENTS.md#entry-points) for command dispatch, configuration approval, session locking and host Git safeguards.
 
-Keep code AOT/trim-safe: use source-generated serialization rather than reflection-based APIs. Native calls belong in `Native.cs`. Tests access internals through `InternalsVisibleTo`; use the `TempDir` and `Git` helpers in `Pen.TestSupport`.
+Keep code AOT/trim-safe: use source-generated serialization rather than reflection-based APIs. Native calls belong in `Native.cs`. Tests access internals through `InternalsVisibleTo` and share the `TempDir` and `Git` helpers in `Pen.TestSupport`.
 
 ### Add a tool or agent
 
@@ -98,16 +99,20 @@ Keep agent-specific setup, including auto-update switches and managed config, in
 
 Update the [tools reference](docs/tools.md) and run the relevant integration classes under rootful and rootless Docker.
 
+### Documentation
+
+Check examples against the CLI and reread each edited page in full. Keep the README focused on installation and a first session, `docs/usage.md` on everyday tasks, and detailed behavior in the linked reference pages. Check relative links and heading anchors after moving sections. Docs-only edits outside the embedded folders don't need a CLI rebuild.
+
 ## Code style
 
-Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/` and `cli/Pen.TestSupport/`; unit tests in `cli/Pen.Tests/` have looser formatting rules.
+Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/` and `cli/Pen.TestSupport/`. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
 
 The build enforces formatting and style through [`.editorconfig`](.editorconfig) and treats warnings as errors. `SourceStyleTests` also checks line length, restricts native imports to `Platform/Native.cs`, and keeps `RepoGuard` from calling `HostGit` or `Proc`.
 
-In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`; test projects aren't covered.
+In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`. It doesn't cover test projects.
 
 - **Files:** one main top-level type per file, named after the type (small records and enums used with it may live alongside it), in a folder matching its namespace. A small type used only by one class may be nested in it.
-- **Static or instance:** static for stateless helpers (`Allowlist.IsValidDomain`, `Out.Field`, `Native`, `Proc`); instances wherever there's context or accumulated state.
+- **Static or instance:** use static for stateless helpers (`Allowlist.IsValidDomain`, `Out.Field`, `Native`, `Proc`) and instances for context or accumulated state.
 - **Commands:** each subcommand is a sealed `…Command` class in `Pen.Commands`, as is run, pen's default command (`RunCommand`, which hands the session to `SessionRunner` in `Pen.Sessions`). Each gets its context and dependencies through its constructor and has one `Run(...)` returning the exit code. Code that needs the host, project, user config and project config takes one `ProjectContext`.
 - **Collected results:** a check or planner that collects results keeps them in its own fields and returns a result object, instead of taking lists to fill in. A step that runs inside a check may record into a collector its owner passes in, so what it did is kept if it stops part way (`ProtectedFileRestore` records into `CheckChanges` this way).
 - **Dependencies:** whatever production code would otherwise get by default (`Answers`, `RecipeCatalog`, stdin) is passed explicitly, through constructors. No optional parameters as test seams.
@@ -116,7 +121,7 @@ In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs
 - **Line length:** at most 120 characters. Raw strings are exempt (help text, multi-line messages, scripts), as is, in `cli/Pen.IntegrationTests/` only, a line that holds nothing but one string literal (an integration check's description must stay one literal, and a few are longer than a line).
 - **Method and property names:** methods are verbs (`FindUnapproved`, `SaveWith`), or `Is`/`Has`/`Try` predicates. Properties are nouns.
 - **Local and parameter names:** words (`result`, `dindLock`). Single letters are fine only for short lambda parameters and loop indices.
-- **Field names:** private instance fields are `_camelCase`; constants and static readonly fields are `PascalCase`.
+- **Field names:** use `_camelCase` for private instance fields and `PascalCase` for constants and static readonly fields.
 - **Doc comments:** use one plain sentence for `<summary>`. Add `<returns>` when null, false or another result needs explanation. Put intent, security constraints and platform quirks in `<remarks>` or a short inline comment.
 
 ## Build and update options
@@ -148,15 +153,23 @@ A ruleset on `main` blocks direct pushes, force pushes and deletion. It also req
 
 ## Releasing
 
-Only a pushed `vX.Y.Z` tag releases; other pushes never do.
+Push a `vX.Y.Z` tag to make a release. Other pushes don't trigger releases.
 
 1. Bump `<Version>` in `cli/Pen/Pen.csproj` and commit.
 2. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) then checks that the tag matches `<Version>`, runs CI, builds Native AOT binaries natively for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out` (Linux in its Azure Linux container, so glibc 2.34+), checks each one's architecture and `pen --version`, and publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release with generated notes. Last, it renders the formula with [`packaging/homebrew/render-formula.sh`](packaging/homebrew/render-formula.sh) and commits it to `Formula/pen.rb` in [`mmonteleone/homebrew-tap`](https://github.com/mmonteleone/homebrew-tap). A version with a `-` suffix (`0.2.0-rc.1`) is published as a prerelease and doesn't touch the tap.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `<Version>` and runs CI. It then builds Native AOT binaries for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out`, building natively for each target. Linux builds use the Azure Linux container to support glibc 2.34+. After checking each binary's architecture and `pen --version`, the workflow publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release with generated notes.
 
-One-time setup: create the `mmonteleone/homebrew-tap` repo with a default branch; create a fine-grained token with Contents read and write on that repo only; in this repo's settings add an environment named `release`, limit its deployments to `v*` tags, and store the token there as `HOMEBREW_TAP_TOKEN`.
+For a stable release, it also renders the Homebrew formula with [`packaging/homebrew/render-formula.sh`](packaging/homebrew/render-formula.sh) and commits it to `Formula/pen.rb` in [`mmonteleone/homebrew-tap`](https://github.com/mmonteleone/homebrew-tap). Versions with a `-` suffix, such as `0.2.0-rc.1`, are published as prereleases without updating the tap.
 
-Releases distribute the CLI only. Each binary embeds the Dockerfile and supporting files; Docker builds the base image on the user's machine. Binaries aren't signed with a Developer ID or notarized; Homebrew doesn't quarantine what it installs, but a binary downloaded in a browser needs `xattr -d com.apple.quarantine pen`.
+Before the first release:
+
+1. Create the `mmonteleone/homebrew-tap` repo with a default branch.
+2. Create a fine-grained token with Contents read and write on that repo only.
+3. In this repo's settings, add an environment named `release` and limit its deployments to `v*` tags. Store the token there as `HOMEBREW_TAP_TOKEN`.
+
+Releases distribute the CLI only. The binary embeds the Dockerfile and supporting files so Docker can build the base image on the user's machine.
+
+Binaries aren't signed with a Developer ID or notarized. Homebrew doesn't quarantine what it installs, but a binary downloaded in a browser needs `xattr -d com.apple.quarantine pen`.
 
 When switching to Homebrew from a source installation, remove `~/.local/bin/pen` or put Homebrew earlier on your `PATH`. Config, sandbox homes (with their logins) and project volumes don't depend on the installation method.

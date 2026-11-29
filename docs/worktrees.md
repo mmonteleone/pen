@@ -1,0 +1,124 @@
+# Worktrees
+
+Use a linked Git worktree for each parallel task so agents edit separate checkouts. You can create, list and remove worktrees from the host while agents run. Pen reads Git's files to list them and pauses sessions when adding or removing one. These commands also work when your user or project config has errors.
+
+From your repo's main checkout:
+
+```sh
+pen worktree add ../myrepo-feature -b feature
+cd ../myrepo-feature
+pen claude
+```
+
+In another host terminal, run `pen worktree list` to see the checkouts and their sessions, or create another worktree. When the feature worktree's session has ended and you've saved any work you need:
+
+```sh
+cd ../myrepo
+pen worktree remove ../myrepo-feature
+```
+
+Removal keeps the branch, but deletes the checkout, including ignored files, and its Docker-in-Docker data. Wait for **every** session in the repo to end before other host Git commands, including signing, merging or pushing. IDE Git integrations and Git-aware shell prompts need to wait too.
+
+- [What worktrees share](#what-worktrees-share)
+- [Create a worktree](#create-a-worktree)
+- [List worktrees](#list-worktrees)
+- [Remove a worktree](#remove-a-worktree)
+- [Pausing and recovery](#pausing-and-recovery)
+
+## What worktrees share
+
+| State | Scope |
+|---|---|
+| Files being edited | Separate checkout per worktree |
+| Git objects, refs and history | Shared across the repo |
+| Agent logins, settings and home caches | One [sandbox home](usage.md#sandbox-home) for the repo |
+| Tool images | Reused across projects selecting the same tools |
+| `.pen/` settings | Each checkout has its own files |
+| Project approvals | Stored per checkout, with [matching approvals reused](usage.md#approving-project-settings) automatically |
+| Local `pen allow` and `pen deny` updates | That checkout's sessions, or all projects with `--global` |
+| Docker-in-Docker daemon, images and volumes | Separate per checkout, with one `--docker` session at a time in each |
+
+Worktrees keep edits apart, but shared Git data and the sandbox home let agents affect each other's state. Worktrees of bare repos are unsupported. Always use the same path to start Pen in a repo. [Path aliases can produce separate session records](git-safety.md#while-a-session-runs).
+
+## Create a worktree
+
+```text
+pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]
+```
+
+- Use `-b feature` to create a branch from `<commit-ish>`, or from `HEAD` when omitted.
+- Use `--detach` for a checkout without a branch.
+- Without either option, Git checks out `<commit-ish>` if you supply one. Otherwise it uses a branch named after the path's last component, creating it from `HEAD` if needed.
+
+Run from the main checkout or any linked worktree. The destination must not exist, and its parent must exist. Put it beside the repo, as `../myrepo-feature`: Pen refuses paths inside any Git working tree or a directory a sandbox writes, including Pen's state and caches.
+
+The checkout differs from plain `git worktree add` in these ways:
+
+- **No tracking setup.** Even a branch created from a remote branch has no upstream. Set one with `git branch --set-upstream-to` after all sessions end.
+- **No filters or submodule checkout.** To download LFS files, run `git lfs pull` in a session in the new worktree. Until then they stay pointers. Initialize submodules on the host between sessions.
+- **No host fetches.** A partial (blobless) clone must already have the objects the checkout needs. Otherwise fetch them, or use plain `git worktree add`, between sessions.
+
+Refs may have been moved by an agent, so review the new checkout like any agent's work. If creation fails after Git makes the entry, Pen leaves the partial worktree and prints a `pen worktree remove --force <path>` command.
+
+## List worktrees
+
+```sh
+pen worktree list
+```
+
+This works from the main checkout or any worktree. It never runs Git, so you can use it while sessions run. Each line has three tab-separated fields: path, branch and state. The main checkout comes first, then linked worktrees sorted by path.
+
+| State | Meaning |
+|---|---|
+| `running` | A session runs there under a live `pen` process |
+| `idle` | No live Pen session is recorded there |
+| `prunable` | The directory is gone. Use `pen worktree remove <path>` to remove its entry |
+| `unreadable` | Pen can't read the entry and shows the entry's own path |
+
+The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session. Check `pen ps` for sessions whose Pen process died and [finish recovery](git-safety.md#at-session-end) before using host Git.
+
+Entries made after an agent's session started are writable by that agent. Treat the paths and branches shown as untrusted.
+
+<details>
+<summary>Output limits and scripting</summary>
+
+Control characters are escaped as `\t`, `\n`, `\x1b` and so on, so a path or branch can't add a field or line. Pen stops after 1,000 linked entries with a note on stderr and exits 0. If it can't list `.git/worktrees`, it prints the main checkout, explains the failure and exits 1.
+
+The command refuses outside a repo and in a worktree of a bare repo. To run a program named `worktree` in the sandbox, use `pen run worktree`.
+
+</details>
+
+## Remove a worktree
+
+```text
+pen worktree remove <path> [--force]
+```
+
+Run from the main checkout or any linked worktree, including the one being removed. Exit that worktree's sessions first. Pen briefly pauses sessions in the repo's other checkouts for the Git call, then lets them continue.
+
+Without `--force`, Git refuses changes or untracked files. **Ignored files are deleted either way.** `--force` also discards uncommitted changes and untracked files. Review and save anything you need first. The branch stays.
+
+Pen also removes that checkout's Docker-in-Docker volume and project approvals. The repo's shared sandbox home stays, including logins. Plain `git worktree remove` leaves Pen's Docker data behind. Use `pen clean` only when you want to reset the home and Docker data for the **whole repo**.
+
+For a `prunable` worktree whose directory is already gone, Pen removes just that worktree's Git entry and its Pen data. It never runs `git worktree prune`, which could also remove entries for worktrees on unmounted drives.
+
+Pen refuses to remove the main checkout, a symlink to a worktree, or a worktree containing another checkout of the repo, the repo's Git directory or a directory a sandbox writes. It also refuses a worktree inside a directory another repo's sandbox writes. If an entry was changed or is ambiguous, Pen refuses rather than risk removing a different directory. After every session ends, use `git worktree repair` or, for gone worktrees, `git worktree prune` as advised.
+
+<details>
+<summary>Removal failures and unusual paths</summary>
+
+Pen requires the worktree's entry to name its path exactly as Git writes it, with no symlink or alternate spelling that could redirect deletion. It refuses if any entry's `gitdir` isn't valid UTF-8, or has a relative path that can't be resolved, including missing directories and dangling links. This can prevent removal when the directory is gone and the repo uses `worktree.useRelativePaths`. Pen creates worktrees with absolute paths. See [Git's worktree path checks](git-safety.md#worktree-path-checks) for the matching rules.
+
+If Git deletes the entry but leaves part of the directory, Pen tries to remove what's left before unpausing sessions, without following symlinks. This fallback refuses `/`, resolved paths with fewer than three components, a home directory or an ancestor of one, and mount points. For example, `/srv/wt` is too short. So is `/tmp/wt` on Linux, though it resolves to `/private/tmp/wt` on macOS. Pen reports anything left for you to remove and exits 1. It also reports failures to remove Docker data or approvals.
+
+If you remove the worktree your shell is in, Pen reminds you to `cd` out. Other sessions end normally. A main-checkout session may report that it didn't restore files from the removed worktree's entry because the directory is gone. That's expected and produces no quarantine or warning.
+
+</details>
+
+## Pausing and recovery
+
+Before adding or removing, Pen pauses every running session in the repo, including containers inside Docker-in-Docker, and checks protected Git files against the sessions' saved copies. It also checks for known Git hazards and refuses if it has to move anything aside. See [the checks in detail](git-safety.md#while-pen-manages-worktrees).
+
+The agent resumes where it was, though network connections can time out during the pause. Pen refuses if a session is starting or ending, or Docker can't pause it. Rootless Docker needs cgroup v2 for pausing. If pausing isn't available, exit the sessions before retrying or using plain `git worktree` commands.
+
+If Pen exits while sessions are paused, `pen ps` marks them `(paused)`. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. Don't remove session records by hand: they may hold the protected files needed for recovery.
