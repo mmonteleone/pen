@@ -108,6 +108,7 @@ public class CliTests
         Assert.Equal(["worktree"], R("run", "worktree").Command);
         Assert.Equal(["worktree", "--help"], R("run", "worktree", "--help").Command);
         Assert.Equal(["worktree", "add", "x"], R("-d", "run", "worktree", "add", "x").Command);
+        Assert.Equal(["worktree", "remove", "x"], R("run", "worktree", "remove", "x").Command);
         Assert.Equal(["list"], R("list").Command);
         Assert.Equal(["Worktree", "list"], R("Worktree", "list").Command);
     }
@@ -115,10 +116,11 @@ public class CliTests
     [Fact]
     public void WorktreeNeedsASubcommand_AndListTakesNothingElse()
     {
-        Assert.Equal("pen worktree: missing the subcommand (list or add)\nRun 'pen worktree --help' for usage.",
+        Assert.Equal(
+            "pen worktree: missing the subcommand (list, add or remove)\nRun 'pen worktree --help' for usage.",
             Refused("worktree").Message);
-        Assert.Equal("pen worktree: unexpected argument \"remove\"\nRun 'pen worktree --help' for usage.",
-            Refused("worktree", "remove").Message);
+        Assert.Equal("pen worktree: unexpected argument \"prune\"\nRun 'pen worktree --help' for usage.",
+            Refused("worktree", "prune").Message);
         Assert.Equal(
             "pen worktree list: unexpected argument \"--all\"\nRun 'pen worktree list --help' for usage.",
             Refused("worktree", "list", "--all").Message);
@@ -156,6 +158,25 @@ public class CliTests
     [InlineData("pen worktree add: unexpected argument \"c\"", "worktree", "add", "a", "b", "c")]
     [InlineData("--docker goes only with a command to run, not pen worktree add", "-d", "worktree", "add", "../wt")]
     public void WorktreeAddRefusesWhatItDoesntTake(string message, params string[] args) =>
+        Assert.StartsWith(message + "\n", Refused(args).Message);
+
+    [Theory]
+    [InlineData(new[] { "../wt" }, "../wt", false)]
+    [InlineData(new[] { "--force", "../wt" }, "../wt", true)]
+    [InlineData(new[] { "../wt", "--force" }, "../wt", true)]
+    [InlineData(new[] { "/tmp/x y" }, "/tmp/x y", false)]
+    public void WorktreeRemoveTakesAPath_AndForce(string[] args, string path, bool force) =>
+        Assert.Equal(new WorktreeRemoveInvocation(path, force),
+            Assert.IsType<WorktreeRemoveInvocation>(P(["worktree", "remove", .. args])));
+
+    [Theory]
+    [InlineData("pen worktree remove: missing the path", "worktree", "remove")]
+    [InlineData("pen worktree remove: missing the path", "worktree", "remove", "--force")]
+    [InlineData("pen worktree remove: unknown option \"-f\"", "worktree", "remove", "-f")]
+    [InlineData("pen worktree remove: unknown option \"-x\"", "worktree", "remove", "--", "-x")]
+    [InlineData("pen worktree remove: unexpected argument \"b\"", "worktree", "remove", "a", "b")]
+    [InlineData("--docker goes only with a command to run, not pen worktree remove", "-d", "worktree", "remove", "a")]
+    public void WorktreeRemoveRefusesWhatItDoesntTake(string message, params string[] args) =>
         Assert.StartsWith(message + "\n", Refused(args).Message);
 
     [Fact]
@@ -199,6 +220,7 @@ public class CliTests
     [InlineData(typeof(HomeInvocation), "home")]
     [InlineData(typeof(WorktreeListInvocation), "worktree", "list")]
     [InlineData(typeof(WorktreeAddInvocation), "worktree", "add", "../wt")]
+    [InlineData(typeof(WorktreeRemoveInvocation), "worktree", "remove", "../wt")]
     [InlineData(typeof(ToolsInvocation), "tools")]
     [InlineData(typeof(InitInvocation), "init")]
     public void SubcommandsAreRecognized(Type kind, params string[] args)
@@ -397,6 +419,8 @@ public class CliTests
     [InlineData("worktree list", "-h", "worktree", "list")]
     [InlineData("worktree add", "worktree", "add", "--help")]
     [InlineData("worktree add", "worktree", "add", "../wt", "-b", "x", "-h")]
+    [InlineData("worktree remove", "worktree", "remove", "--help")]
+    [InlineData("worktree remove", "worktree", "remove", "../wt", "--force", "-h")]
     [InlineData("init", "init", "-h")]
     [InlineData("clean", "clean", "--stale", "--help")]
     [InlineData("trust", "trust", "--yes", "--list", "--help")]
@@ -517,6 +541,9 @@ public class CliTests
         Assert.Matches("\n  list +list the main checkout and linked worktrees", Render("worktree", "--help"));
         Assert.Matches("\n  add <path> <commit-ish> +create a linked worktree", Render("worktree", "--help"));
         Assert.Contains("pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]", Render("worktree", "--help"));
+        Assert.Matches("\n  remove <path> +remove a linked worktree", Render("worktree", "--help"));
+        Assert.Contains("pen worktree remove <path> [--force]", Render("worktree", "--help"));
+        Assert.Contains("The branch stays", Render("worktree", "remove", "--help"));
         Assert.Contains("Pen doesn't set up tracking", Render("worktree", "add", "--help"));
         Assert.Contains("never running Git, so it's safe while sessions run", Render("worktree", "list", "--help"));
     }

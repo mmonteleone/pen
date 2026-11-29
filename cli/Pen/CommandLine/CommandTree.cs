@@ -134,8 +134,8 @@ internal sealed class CommandTree
 
         Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
 
-        Worktree = AddCommand("worktree", "manage this repo's worktrees from the host: pen worktree list or add",
-            WorktreeDetails);
+        Worktree = AddCommand("worktree",
+            "manage this repo's worktrees from the host: pen worktree list, add or remove", WorktreeDetails);
         // Never invoked: the parser refuses pen worktree without a subcommand, with Pen's own message.
         Worktree.SetAction(_ => 0);
         WorktreeList = AddCommand(Worktree, "list",
@@ -166,6 +166,17 @@ internal sealed class CommandTree
         WorktreeAdd.Options.Add(WorktreeAddBranch);
         WorktreeAddDetach = AddFlag(WorktreeAdd, "--detach", null, "check out <commit-ish> (or HEAD) on no branch");
         WorktreeAdd.Validators.Add(ValidateWorktreeAdd);
+        WorktreeRemove = AddCommand(Worktree, "remove",
+            "remove a linked worktree, pausing this repo's sessions for the Git call", WorktreeRemoveDetails);
+        WorktreeRemovePath = new Argument<string?>("path")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "the linked worktree to remove (required)",
+        };
+        WorktreeRemove.Arguments.Add(WorktreeRemovePath);
+        WorktreeRemoveForce = AddFlag(WorktreeRemove, "--force", null,
+            "remove it even with changes or untracked files, which are lost");
+        WorktreeRemove.Validators.Add(ValidateWorktreeRemove);
 
         Sign = AddCommand("sign", "on the host: re-sign unpushed commits with your key", SignDetails);
         SignBase = new Argument<string?>("base")
@@ -270,6 +281,14 @@ internal sealed class CommandTree
 
     public Option<bool> WorktreeAddDetach { get; }
 
+    /// <summary>Gets pen worktree remove: removing a linked worktree with the repo's sessions paused.</summary>
+    public SclCommand WorktreeRemove { get; }
+
+    /// <summary>Gets pen worktree remove's path: required, though the parser takes none so Pen can say so.</summary>
+    public Argument<string?> WorktreeRemovePath { get; }
+
+    public Option<bool> WorktreeRemoveForce { get; }
+
     public SclCommand Sign { get; }
 
     /// <summary>Gets pen sign's base: none or one.</summary>
@@ -355,6 +374,18 @@ internal sealed class CommandTree
         }
         if (result.GetResult(WorktreeAddPath) is not { Tokens.Count: > 0 })
             result.AddError("pen worktree add: missing the path");
+    }
+
+    /// <summary>
+    /// Refuses pen worktree remove without its path, or with a path that starts with -: Git would take it as an
+    /// option.
+    /// </summary>
+    private void ValidateWorktreeRemove(CommandResult result)
+    {
+        if (result.GetResult(WorktreeRemovePath) is not { Tokens: [{ Value: var path }] })
+            result.AddError("pen worktree remove: missing the path");
+        else if (path.StartsWith('-'))
+            result.AddError($"pen worktree remove: unknown option \"{path}\"");
     }
 
     /// <summary>Creates --docker, --port and --tool for one place they can go.</summary>
@@ -757,10 +788,11 @@ internal sealed class CommandTree
     private const string WorktreeDetails = """
         pen worktree list
         pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]
+        pen worktree remove <path> [--force]
 
         Works on this repo's linked worktrees from the host, while sessions run: list
-        reads Git's files instead of running Git, and add pauses the repo's sessions
-        for its Git calls. To run a program named worktree in the sandbox,
+        reads Git's files instead of running Git, and add and remove pause the repo's
+        sessions for their Git calls. To run a program named worktree in the sandbox,
         use pen run worktree.
 
         """;
@@ -782,6 +814,23 @@ internal sealed class CommandTree
 
         """;
 
+    private const string WorktreeRemoveDetails = """
+        Removes a linked worktree of this repo, as git worktree remove does, while
+        sessions run: Pen pauses every session in the repo (docker pause), checks the
+        files they protect and the worktree, runs Git, then unpauses them. It refuses
+        while a session runs in that worktree, while one is starting or ending in the
+        repo, or where Docker can't pause one. It never removes the main checkout, nor
+        a worktree with another checkout of the repo, or a directory a sandbox writes,
+        inside it, nor one inside a directory another repo's sandbox writes.
+
+        Without --force, Git refuses a worktree with changes or untracked files. If Git
+        can't delete everything (an agent made a directory read-only, say), Pen removes
+        what's left. Then it removes the worktree's Docker-in-Docker volume and
+        approvals. The branch stays. A worktree whose directory is already gone has
+        just its entry in .git/worktrees removed.
+
+        """;
+
     private const string WorktreeListDetails = """
         Prints a line for each checkout of this repo, the main checkout first, then its
         linked worktrees by path. Each line has the path, the branch ((detached) for a
@@ -790,8 +839,8 @@ internal sealed class CommandTree
           running     a session runs there, under a live pen (an open session
                       whose pen died, as pen ps shows, doesn't count)
           idle        no session runs there
-          prunable    its directory is gone; git worktree prune, between sessions,
-                      removes the entry
+          prunable    its directory is gone; pen worktree remove <path>, or git
+                      worktree prune between sessions, removes the entry
           unreadable  its entry in .git/worktrees can't be read, so the entry's own
                       path is shown
 

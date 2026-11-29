@@ -248,7 +248,7 @@ internal static class CommandParser
         if (parsed == tree.Home)
             return new HomeInvocation();
         if (parsed == tree.Worktree)
-            throw CreateUsageError("pen worktree: missing the subcommand (list or add)", tree.Worktree);
+            throw CreateUsageError("pen worktree: missing the subcommand (list, add or remove)", tree.Worktree);
         if (parsed == tree.WorktreeList)
             return new WorktreeListInvocation();
         if (parsed == tree.WorktreeAdd)
@@ -257,6 +257,11 @@ internal static class CommandParser
                 ReadTokens(result, tree.WorktreeAddBranch) is [var branch] ? branch : null,
                 result.GetValue(tree.WorktreeAddDetach),
                 ReadTokens(result, tree.WorktreeAddCommitIsh) is [var commitIsh] ? commitIsh : null);
+        }
+        if (parsed == tree.WorktreeRemove)
+        {
+            return new WorktreeRemoveInvocation(ReadTokens(result, tree.WorktreeRemovePath).Single(),
+                result.GetValue(tree.WorktreeRemoveForce));
         }
         if (parsed == tree.Tools)
             return new ToolsInvocation();

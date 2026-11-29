@@ -90,12 +90,37 @@ public sealed class SessionLockTests : IDisposable
     {
         using var sign = SessionRegistry.TakeForSign(_host, _main);
 
-        Assert.Equal("a pen sign is running in this directory: try again once it's done",
-            Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
+        Assert.Equal("a pen sign is running in this directory, or pen worktree remove is removing it: try again " +
+            "once it's done", Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
         using (SessionRegistry.TakeForSession(_runtime, _wt)) { }
 
         Assert.Contains("another pen sign is running in this directory", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         using (SessionRegistry.TakeForSign(_host, _wt)) { }
+        Assert.Contains("a pen sign or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+    }
+
+    [Fact]
+    public void WorktreeRemoveRefusedWhileASessionRunsInIt_AndWhileItRuns_SessionsThereAreRefused_OthersStart()
+    {
+        using (SessionRegistry.TakeForSession(_runtime, _wt))
+        using (OpenSession("aaaa0002", _wt))
+        {
+            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir));
+            Assert.Contains("refusing to remove the worktree while a session is running in it:", msg);
+            Assert.Contains($"  {Key}-aaaa0002-agent", msg);
+        }
+        const string Held = "refusing to remove the worktree: a session is starting or running in it, or a pen sign or " +
+            "another pen worktree remove is: try again once it's done";
+        using (SessionRegistry.TakeForSign(_host, _wt))
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+        // A session starting holds the lock shared before it's open.
+        using (SessionRegistry.TakeForSession(_runtime, _wt))
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+
+        using var remove = SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir);
+        Assert.Equal(2, remove.Held.Count);
+        Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
+        using (SessionRegistry.TakeForSession(_runtime, _main)) { }
         Assert.Contains("a pen sign or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 

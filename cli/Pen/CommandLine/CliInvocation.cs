@@ -89,6 +89,11 @@ internal sealed record WorktreeListInvocation : CliInvocation;
 internal sealed record WorktreeAddInvocation(string Path, string? Branch, bool Detach, string? CommitIsh)
     : CliInvocation;
 
+/// <summary>pen worktree remove: removes a linked worktree of this repo, pausing its sessions for Git.</summary>
+/// <param name="Path">The worktree, as given.</param>
+/// <param name="Force">Whether --force was given, to remove it with changes or untracked files.</param>
+internal sealed record WorktreeRemoveInvocation(string Path, bool Force) : CliInvocation;
+
 /// <summary>pen tools: lists the agents and tools Pen can install.</summary>
 internal sealed record ToolsInvocation : CliInvocation;
 

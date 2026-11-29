@@ -71,6 +71,11 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
     /// </summary>
     private IReadOnlyList<string>? FilterDrivers { get; init; }
 
+    /// <summary>
+    /// Gets the hooks every call turns off by name besides those its own config names (<see cref="WithHooksOff"/>).
+    /// </summary>
+    private IReadOnlyList<string> OtherHooks { get; init; } = [];
+
     /// <summary>Creates a HostGit for <paramref name="dir"/> with no extra settings or environment.</summary>
     public HostGit(string? dir)
         : this(dir, [], null)
@@ -86,7 +91,7 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
     /// <paramref name="config"/> mustn't name a hook or filter driver setting.
     /// </remarks>
     public HostGit WithConfig(IReadOnlyList<string> config) =>
-        new(_dir, [.. _config, .. config], _env) { FilterDrivers = FilterDrivers };
+        new(_dir, [.. _config, .. config], _env) { FilterDrivers = FilterDrivers, OtherHooks = OtherHooks };
 
     /// <summary>
     /// Creates a HostGit like this one for a checkout Pen makes while an agent may have written what's checked out:
@@ -102,7 +107,19 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
     /// lacks.
     /// </remarks>
     public HostGit WithoutFilters(IReadOnlyList<string> drivers) =>
-        new(_dir, _config, _env) { FilterDrivers = drivers };
+        new(_dir, _config, _env) { FilterDrivers = drivers, OtherHooks = OtherHooks };
+
+    /// <summary>
+    /// Creates a HostGit like this one whose calls also turn off, by name, <paramref name="hooks"/>: hooks named in
+    /// config that a Git process the call starts reads in another dir.
+    /// </summary>
+    /// <param name="hooks">
+    /// What <see cref="FindPrograms"/> found in that dir. git worktree remove, run from the main checkout, starts a
+    /// git status in the worktree it removes, which reads that worktree's config.worktree and includeIf conditions,
+    /// and can run post-index-change. Each call's own listing reads only the config of the dir it runs in.
+    /// </param>
+    public HostGit WithHooksOff(IReadOnlyList<string> hooks) =>
+        new(_dir, _config, _env) { FilterDrivers = FilterDrivers, OtherHooks = hooks };
 
     /// <summary>
     /// Lists the filter drivers the config Git reads in this dir names, reading it as a checkout there would:
@@ -110,12 +127,20 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
     /// </summary>
     /// <returns>What to pass to <see cref="WithoutFilters"/>, in the order found.</returns>
     /// <exception cref="PenException">Git couldn't read the config, or a name can't be passed back to it.</exception>
-    public IReadOnlyList<string> FindFilterDrivers()
+    public IReadOnlyList<string> FindFilterDrivers() => FindPrograms().FilterDrivers;
+
+    /// <summary>
+    /// Lists the filter drivers and hooks the config Git reads in this dir names, reading it as Git run there would,
+    /// as <see cref="FindFilterDrivers"/> does.
+    /// </summary>
+    /// <returns>Their names, in the order found.</returns>
+    /// <exception cref="PenException">Git couldn't read the config, or a name can't be passed back to it.</exception>
+    public ConfigPrograms FindPrograms()
     {
         var result = WithoutFilters([]).Run(ConfigPrograms.ListArgs);
         if (!result.Ok)
             throw new PenException($"git config --list failed: {result.Stderr.Trim()}");
-        return ConfigPrograms.Parse(result.Stdout).FilterDrivers;
+        return ConfigPrograms.Parse(result.Stdout);
     }
 
     /// <summary>Builds the full argument list for <c>git</c>.</summary>
@@ -265,7 +290,8 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
             startInfo.Environment.Remove(name);
         foreach (var name in ForcedEnv)
             startInfo.Environment[name] = "1";
-        AddConfig(startInfo.Environment, new ConfigPrograms(FilterDrivers ?? [], hooks).Overrides);
+        IReadOnlyList<string> allHooks = [.. hooks, .. OtherHooks.Except(hooks, StringComparer.Ordinal)];
+        AddConfig(startInfo.Environment, new ConfigPrograms(FilterDrivers ?? [], allHooks).Overrides);
         // Belt and braces with lfs's own driver off: git-lfs reads this too.
         if (FilterDrivers is not null)
             startInfo.Environment["GIT_LFS_SKIP_SMUDGE"] = "1";

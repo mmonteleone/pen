@@ -8,7 +8,7 @@ namespace Pen.GitProtection;
 
 /// <summary>
 /// The records pen worktree add keeps in a runtime dir, one per worktree entry it made, that vouch for the
-/// config.worktree Git copied into the entry.
+/// config.worktree Git copied into the entry. pen worktree remove deletes a worktree's record.
 /// </summary>
 /// <param name="runtimeDir">The project's runtime dir; the records are in its worktrees/.</param>
 /// <remarks>

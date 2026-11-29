@@ -6,7 +6,11 @@ namespace Pen.IntegrationTests;
 /// again after, their ends say nothing about the new entry unless an agent changed its config.worktree, .git/config
 /// is left byte for byte, no filter driver, hook named in config or LFS smudge runs, a session starts in the new
 /// worktree, and add refuses a planted hazard, an open session whose container isn't running, and a .git/CONFIG
-/// edit.</summary>
+/// edit. Then pen worktree remove: it refuses while a session runs in the worktree, removes one while a session runs
+/// in the main checkout (whose agent runs again after, and whose end says nothing about the removed entry it had
+/// mounted) with no filter driver or hook running, and its Docker-in-Docker volume and approvals with it, leaves
+/// nothing with --force when an agent made a directory there unwritable, keeps another worktree's prunable entry,
+/// and refuses a worktree with another inside it.</summary>
 /// <remarks>
 /// The filter drivers and hooks write a marker in the fixture's scratch dir if they run; the new worktrees go there
 /// too, since pen worktree add refuses a path inside a Git working tree.
@@ -104,6 +108,65 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
         Assert.True(fixture.ConfigRestoredAfterCaseVariant, fixture.CaseVariantSession.Describe());
     }
 
+    [Fact(DisplayName = "pen worktree remove refuses while a session runs in that worktree, and leaves it")]
+    public void RemoveRefusesWhileASessionRunsThere() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Refused(fixture.RemoveWhileBusy, "while a session is running in it"),
+            () => Assert.True(fixture.BusyWorktreeKept));
+
+    [Fact(DisplayName = "pen worktree remove removes a worktree and its entry while a session runs in the main " +
+        "checkout")]
+    public void RemoveSucceeds() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Succeeded(fixture.RemoveResult),
+            () => Assert.True(fixture.RemovedWorktreeGone && fixture.RemovedEntryGone,
+                fixture.RemoveResult.Describe()));
+
+    [Fact(DisplayName = "...and that session's agent is running again afterwards, not paused")]
+    public void SessionRunsAgainAfterRemove() => Assert.Equal("running", fixture.AgentStateAfterRemove);
+
+    [Fact(DisplayName = "...with no configured filter driver or hook named in config running in Git's check of " +
+        "the worktree")]
+    public void NoFilterOrHookRunsInRemove() =>
+        Assert.True(fixture.MarkersFromRemove.Count == 0, string.Join(", ", fixture.MarkersFromRemove));
+
+    [Fact(DisplayName = "...and removes the worktree's Docker-in-Docker volume and approvals, saying so of the volume")]
+    public void RemoveTakesTheVolumeAndApprovals() =>
+        Assert.Multiple(
+            () => Assert.True(fixture.DindVolumeGone, fixture.RemoveResult.Describe()),
+            () => Assert.True(fixture.ApprovalsGone),
+            () => IntegrationAssert.Contains(fixture.RemoveResult, "removed its Docker-in-Docker volume"));
+
+    [Fact(DisplayName = "...and the end of that session, which had the removed entry mounted read-only, is clean: " +
+        "it only notes that the entry's protected files went with it")]
+    public void SessionEndAfterRemoveIsClean() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Succeeded(fixture.SessionEndAfterRemove),
+            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "WARNING"),
+            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "pen-quarantine"),
+            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "COULD NOT"),
+            () => Assert.True(
+                fixture.SessionEndAfterRemove.OutputLines
+                    .Where(line => line.Contains("wt-rm", StringComparison.Ordinal))
+                    .All(line => line.EndsWith("wt-rm was removed during the session", StringComparison.Ordinal)),
+                fixture.SessionEndAfterRemove.Describe()));
+
+    [Fact(DisplayName = "pen worktree remove --force with an unwritable directory in the worktree leaves nothing " +
+        "behind")]
+    public void ForceLeavesNothing() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Succeeded(fixture.ForceResult),
+            () => Assert.True(fixture.ForceLeftNothing, fixture.ForceResult.Describe()));
+
+    [Fact(DisplayName = "...and another worktree's prunable entry survives it")]
+    public void PrunableEntrySurvives() => Assert.True(fixture.PrunableEntrySurvived, fixture.ForceResult.Describe());
+
+    [Fact(DisplayName = "pen worktree remove refuses a worktree with another worktree inside it, even with --force")]
+    public void NestedWorktreeRefuses() =>
+        Assert.Multiple(
+            () => IntegrationAssert.Refused(fixture.NestedResult, "is inside it"),
+            () => Assert.True(fixture.NestedKept));
+
     public sealed class Fixture : IntegrationFixture
     {
         internal const string LfsPointer =
@@ -165,6 +228,37 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
         internal bool ConfigRestoredAfterCaseVariant { get; private set; }
 
+        internal CommandResult RemoveWhileBusy { get; private set; } = null!;
+
+        internal bool BusyWorktreeKept { get; private set; }
+
+        internal CommandResult RemoveResult { get; private set; } = null!;
+
+        internal bool RemovedWorktreeGone { get; private set; }
+
+        internal bool RemovedEntryGone { get; private set; }
+
+        internal string AgentStateAfterRemove { get; private set; } = "";
+
+        /// <summary>Gets the markers that appeared during the remove, which filter drivers and hooks write.</summary>
+        internal IReadOnlyList<string> MarkersFromRemove { get; private set; } = [];
+
+        internal bool DindVolumeGone { get; private set; }
+
+        internal bool ApprovalsGone { get; private set; }
+
+        internal CommandResult SessionEndAfterRemove { get; private set; } = null!;
+
+        internal CommandResult ForceResult { get; private set; } = null!;
+
+        internal bool ForceLeftNothing { get; private set; }
+
+        internal bool PrunableEntrySurvived { get; private set; }
+
+        internal CommandResult NestedResult { get; private set; } = null!;
+
+        internal bool NestedKept { get; private set; }
+
         private string GitDir => Path.Combine(Project.Dir, ".git");
 
         private string GitConfig => Path.Combine(GitDir, "config");
@@ -184,6 +278,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             RunWithHazard();
             RunWithStoppedAgent();
             RunWithCaseVariant();
+            RunRemoveWhileSessionsRun();
+            RunRemoveWithForce();
+            RunRemoveOfANestedWorktree();
         }
 
         /// <summary>
@@ -331,6 +428,79 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             CaseVariantWorktreeMade = Files.Exists(path);
             CaseVariantSession = Stop(session, "stop-case");
             ConfigRestoredAfterCaseVariant = before.AsSpan().SequenceEqual(File.ReadAllBytes(GitConfig));
+        }
+
+        /// <summary>
+        /// Makes two worktrees with pen worktree add, then with a session in the main checkout (which mounts both
+        /// entries read-only) and one in the first worktree, has remove refuse the first; ends that session, removes
+        /// the second, whose Docker-in-Docker volume and approvals are there to go too, and ends the main checkout's.
+        /// </summary>
+        private void RunRemoveWhileSessionsRun()
+        {
+            var busy = Path.Combine(Scratch, "wt-busy");
+            var removed = Path.Combine(Scratch, "wt-rm");
+            Cli.Run("worktree", "add", "--detach", busy).RequireSuccess();
+            Cli.Run("worktree", "add", "--detach", removed).RequireSuccess();
+            var volume = $"{Key}_dind-{Files.HashPath(removed)}";
+            Docker.Run("volume", "create", volume).RequireSuccess();
+            var approvals = Path.Combine(RuntimeDir, $"trust-{Files.HashPath(removed)}");
+            File.WriteAllText(approvals, $"pen-trust 1\ndir {removed}\ndocker\n");
+
+            var main = Track(Cli.Start("run", "bash", "-c", WaitFor("stop-main")));
+            var agent = WaitForAgents(1, main).Single();
+            var inBusy = Track(Cli.WithWorkingDirectory(busy).Start("run", "bash", "-c", WaitFor("stop-busy")));
+            WaitForAgents(2, inBusy);
+            RemoveWhileBusy = Cli.Run("worktree", "remove", "--force", busy);
+            BusyWorktreeKept = Files.Exists(Path.Combine(busy, "a.txt"));
+            File.WriteAllText(Path.Combine(busy, "stop-busy"), "");
+            inBusy.WaitForExit();
+
+            var markersBefore = Files.ListNames(MarkerDir);
+            RemoveResult = Cli.Run("worktree", "remove", removed);
+            MarkersFromRemove = [.. Files.ListNames(MarkerDir).Except(markersBefore, StringComparer.Ordinal)];
+            AgentStateAfterRemove = ReadState(agent);
+            RemovedWorktreeGone = !Files.Exists(removed);
+            RemovedEntryGone = !Files.Exists(Path.Combine(GitDir, "worktrees", "wt-rm"));
+            DindVolumeGone = !Docker.ReadLines("volume", "ls", "-q", "--filter", $"name={volume}").Contains(volume);
+            ApprovalsGone = !Files.Exists(approvals);
+            SessionEndAfterRemove = Stop(main, "stop-main");
+        }
+
+        /// <summary>
+        /// Makes a worktree with a directory an agent could have made unwritable in it, and another whose directory
+        /// is then moved away, and removes the first with --force.
+        /// </summary>
+        private void RunRemoveWithForce()
+        {
+            var forced = Path.Combine(Scratch, "wt-force");
+            var gone = Path.Combine(Scratch, "wt-gone");
+            Cli.Run("worktree", "add", "--detach", forced).RequireSuccess();
+            Cli.Run("worktree", "add", "--detach", gone).RequireSuccess();
+            Directory.Move(gone, Path.Combine(Scratch, "wt-gone-moved"));
+            var locked = Path.Combine(forced, "locked");
+            Directory.CreateDirectory(Path.Combine(locked, "deeper"));
+            File.WriteAllText(Path.Combine(locked, "deeper", "file"), "agent's\n");
+            File.WriteAllText(Path.Combine(locked, "file"), "agent's\n");
+            File.SetUnixFileMode(Path.Combine(locked, "deeper"), UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+            ForceResult = Cli.Run("worktree", "remove", "--force", forced);
+            ForceLeftNothing = !Files.Exists(forced);
+            PrunableEntrySurvived = Files.IsDirectory(Path.Combine(GitDir, "worktrees", "wt-gone"));
+        }
+
+        /// <summary>
+        /// Makes a worktree inside another with host Git, as pen worktree add won't, and removes the outer one.
+        /// </summary>
+        private void RunRemoveOfANestedWorktree()
+        {
+            var outer = Path.Combine(Scratch, "wt-outer");
+            var inner = Path.Combine(outer, "inner");
+            Cli.Run("worktree", "add", "--detach", outer).RequireSuccess();
+            IntegrationGit.RunHostGit(Project.Dir, "worktree", "add", "--detach", inner);
+
+            NestedResult = Cli.Run("worktree", "remove", "--force", outer);
+            NestedKept = Files.Exists(Path.Combine(outer, "a.txt")) && Files.Exists(Path.Combine(inner, "a.txt"));
         }
 
         /// <summary>A bash loop that waits for <paramref name="file"/> to appear in the project.</summary>

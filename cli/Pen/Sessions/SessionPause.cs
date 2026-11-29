@@ -28,7 +28,8 @@ internal static class SessionPause
 {
     /// <summary>How long a taker waits for the lock before it gives up.</summary>
     /// <remarks>
-    /// The exclusive holder's window spans a checkout in pen worktree add; a shared holder's, a repo scan or signing.
+    /// The exclusive holder's window spans a checkout in pen worktree add, or deleting a worktree in pen worktree
+    /// remove; a shared holder's, a repo scan or signing.
     /// </remarks>
     internal static readonly TimeSpan LockWait = TimeSpan.FromMinutes(10);
 

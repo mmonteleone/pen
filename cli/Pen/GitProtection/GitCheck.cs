@@ -111,7 +111,8 @@ internal sealed class GitCheck
     /// <param name="commonGitDir">Its .git, the repo's common git dir.</param>
     /// <returns>The result, as <see cref="RunWithoutSession"/> gives it.</returns>
     /// <remarks>
-    /// For host Git run while the repo's sessions are paused (pen worktree add): it checks the git dir's commondir,
+    /// For host Git run from the main checkout while the repo's sessions are paused (pen worktree add, and pen
+    /// worktree remove of a worktree whose directory is gone): it checks the git dir's commondir,
     /// module repos, repos in the git dir, prompt hazards and paused operations. Nested repos in the working tree are
     /// left to the end checks of the sessions there, since Git run from the main checkout doesn't enter them. It
     /// doesn't flag a symlink in place of worktrees/: callers check that themselves.

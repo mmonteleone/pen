@@ -275,6 +275,38 @@ public sealed class ConfigProgramsTests : IDisposable
     }
 
     [Fact]
+    public void WithHooksOff_TurnsOffHooksNamedOnlyInTheConfigOfAnotherDirThatAChildReads()
+    {
+        var markers = _t.Sub("markers");
+        var repo = Git.Repo(_t.Sub("repo"));
+        File.WriteAllText(Path.Combine(repo, "f"), "committed\n");
+        Git.Run(repo, "add", "f");
+        Git.Run(repo, "commit", "-qm", "f");
+        Git.Run(repo, "config", "extensions.worktreeConfig", "true");
+        var wt = Path.Combine(_t.Path, "wt");
+        Git.Run(repo, "worktree", "add", "-q", "--detach", wt);
+        // Only the worktree's own config names it, and makes post-index-change's switch a hook's own, so only its name
+        // turns it off. git worktree remove checks the worktree with a git status there, which refreshes the index.
+        File.WriteAllText(Path.Combine(repo, ".git", "worktrees", "wt", "config.worktree"),
+            ConfigHook("evil", markers, "evil") + "[hook \"post-index-change\"]\n\tparallel = true\n");
+        File.WriteAllText(Path.Combine(wt, "untracked"), "so Git refuses to remove it\n");
+        var main = new HostGit(repo, [], NoUserConfig);
+        string[] remove = ["worktree", "remove", "--end-of-options", wt];
+        File.SetLastWriteTimeUtc(Path.Combine(wt, "f"), new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+
+        var result = main.WithHooksOff(new HostGit(wt, [], NoUserConfig).FindPrograms().Hooks).Run(remove);
+
+        Assert.False(result.Ok);
+        Assert.Contains("untracked files", result.Stderr);
+        Assert.Empty(Ran(markers));
+
+        // The control: listing only the main checkout's config, as every call does, misses it.
+        File.SetLastWriteTimeUtc(Path.Combine(wt, "f"), new DateTime(2021, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        Assert.False(main.Run(remove).Ok);
+        Assert.Equal(["evil"], Ran(markers));
+    }
+
+    [Fact]
     public void ConfigFromPensEnvironment_IsKept_ButCantTurnAHookBackOn()
     {
         var markers = _t.Sub("markers");
@@ -328,6 +360,41 @@ public sealed class ConfigProgramsTests : IDisposable
         git.WithConfig(["-c", $"alias.dumpenv=!env > '{dump}'"]).ReadOutput("dumpenv");
         return File.ReadAllLines(dump).Where(line => line.Contains('=', StringComparison.Ordinal))
             .Select(line => line.Split('=', 2)).DistinctBy(pair => pair[0]).ToDictionary(pair => pair[0], pair => pair[1]);
+    }
+
+    /// <summary>
+    /// pen worktree remove's Git call runs from the main checkout, whose config is all its own listing reads, while
+    /// the git status Git runs in the target reads the target's config.worktree: what that names is off too.
+    /// </summary>
+    [Fact]
+    public void WorktreeRemovesGit_TurnsOffTheHooksAndFilterDriversNamedOnlyInTheTargetsOwnConfig()
+    {
+        var markers = _t.Sub("markers");
+        var repo = Git.Repo(_t.Sub("repo"));
+        Git.Run(repo, "config", "extensions.worktreeConfig", "true");
+        var wt = Path.Combine(_t.Path, "wt");
+        Git.Run(repo, "worktree", "add", "-q", "--detach", wt);
+        File.WriteAllText(Path.Combine(repo, ".git", "worktrees", "wt", "config.worktree"),
+            ConfigHook("evil", markers, "evil") + $"[filter \"planted\"]\n\tclean = \"echo planted >> {markers}/planted\"\n");
+        var host = _t.Host();
+        Directory.CreateDirectory(host.Home);
+        var project = Project.Resolve(repo, host);
+        var command = new WorktreeRemoveCommand(host, project, repo, TimeProvider.System) { GitEnv = NoUserConfig };
+
+        var env = EnvironmentOf(command.CreateGit(WorktreeToRemove.Find(wt, repo, host, project)));
+
+        var count = int.Parse(env["GIT_CONFIG_COUNT"], System.Globalization.CultureInfo.InvariantCulture);
+        var settings = Enumerable.Range(0, count)
+            .Select(index => env[$"GIT_CONFIG_KEY_{index}"] + "=" + env[$"GIT_CONFIG_VALUE_{index}"]).ToList();
+        Assert.Contains("hook.evil.enabled=false", settings);
+        Assert.Contains("filter.planted.clean=", settings);
+        Assert.Contains("filter.planted.required=false", settings);
+        // The control: the main checkout's config, which every call lists for itself, names neither.
+        var inMain = new HostGit(repo, [], NoUserConfig).FindPrograms();
+        Assert.DoesNotContain("evil", inMain.Hooks);
+        Assert.DoesNotContain("planted", inMain.FilterDrivers);
+        Assert.Contains("evil", new HostGit(wt, [], NoUserConfig).FindPrograms().Hooks);
+        Assert.Empty(Ran(markers));
     }
 
     [Fact]

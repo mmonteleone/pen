@@ -55,12 +55,23 @@ internal sealed class SandboxTrees
     /// can stall a start. Only ENOENT counts as nothing there: a state root, runtime dir or record that can't be
     /// looked up or read for any other reason (EACCES, say) is unreadable, so the trees aren't complete.
     /// </remarks>
-    public static SandboxTrees Find(HostEnv host)
+    public static SandboxTrees Find(HostEnv host) => FindSkipping(host, skippedKey: null);
+
+    /// <summary>
+    /// Finds the trees as <see cref="Find(HostEnv)"/> does, but from every runtime dir's records except
+    /// <paramref name="ownKey"/>'s: the trees other repos' sandboxes write, and the state and cache roots.
+    /// </summary>
+    /// <remarks>For a command that pauses <paramref name="ownKey"/>'s sessions, so only the others can write.</remarks>
+    public static SandboxTrees FindOthers(HostEnv host, string ownKey) => FindSkipping(host, ownKey);
+
+    private static SandboxTrees FindSkipping(HostEnv host, string? skippedKey)
     {
         List<RecordedDir> recorded = [];
         List<string> unreadable = [];
         foreach (var runtimeDir in ListRuntimeDirs(host.StateRoot, unreadable))
         {
+            if (Path.GetFileName(runtimeDir) == skippedKey)
+                continue;
             foreach (var name in new[] { ProjectRuntime.ProjectDirFile, ProjectRuntime.SandboxDirsFile })
             {
                 var record = Path.Combine(runtimeDir, name);

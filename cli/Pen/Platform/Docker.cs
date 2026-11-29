@@ -123,6 +123,27 @@ internal static class Docker
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
     }
 
+    /// <summary>Removes the volume named exactly <paramref name="volume"/>, if Docker has one.</summary>
+    /// <returns>Whether there was one; either way, there's none now.</returns>
+    /// <exception cref="PenException">
+    /// docker failed: it isn't running, say, or a container still uses the volume. The message says which.
+    /// </exception>
+    public static bool RemoveVolumeIfPresent(string volume)
+    {
+        var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name={volume}"]);
+        if (listed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker volume ls failed: is Docker running? {listed.StandardError.Trim()}");
+        // The filter matches part of a name, so the listing is checked for the whole one.
+        var names = listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries
+            | StringSplitOptions.TrimEntries);
+        if (!names.Contains(volume, StringComparer.Ordinal))
+            return false;
+        var removed = Proc.Capture("docker", ["volume", "rm", volume]);
+        if (removed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker volume rm {volume} failed: {removed.StandardError.Trim()}");
+        return true;
+    }
+
     /// <summary>
     /// Checks whether <c>docker info --format '{{json .SecurityOptions}}'</c> output names rootless
     /// (e.g. ["name=seccomp,profile=builtin","name=rootless"]).
