@@ -87,8 +87,8 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
                 + $"file owner {fixture.WrittenInHomeOwner?.ToString() ?? "(no file)"}, "
                 + $"host user {IntegrationEnvironment.HostUid}");
 
-    [Fact(DisplayName = "new NuGet volume owned by the agent")]
-    public void NuGetVolumeIsTheAgents() => AssertLine($"nuget_owner={AgentUid}:{AgentGid}");
+    [Fact(DisplayName = "the shared NuGet cache is owned by the agent")]
+    public void NuGetCacheIsTheAgents() => AssertLine($"nuget_owner={AgentUid}:{AgentGid}");
 
     [Fact(DisplayName = "no docker.sock")]
     public void HasNoDockerSocket() => AssertLine("docker.sock=absent");

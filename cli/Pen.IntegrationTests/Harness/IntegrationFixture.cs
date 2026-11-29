@@ -144,11 +144,13 @@ public class IntegrationFixture : IAsyncLifetime
         cleanup.Run(() => RemoveReplacedLayers(keys.Distinct()));
         if (_scratch is { } scratch)
         {
-            // The throwaway HOME's runtime dirs hold sandbox homes the agent wrote, so they go first with pen's
-            // TreeRemover. If one can't, the scratch dir is left for a look rather than removed the plain way.
+            // The throwaway HOME's runtime dirs hold sandbox homes the agent wrote, and its ~/.cache/pen what the
+            // sandboxes restored, so they go first with pen's TreeRemover. If one can't, the scratch dir is left for
+            // a look rather than removed the plain way.
             cleanup.Run(() =>
             {
                 RemoveRuntimeDirs(Home);
+                Files.RemoveSessionTree(Home.CacheRoot, Path.GetDirectoryName(Home.CacheRoot)!);
                 Files.DeleteTree(scratch.Path);
                 scratch.Dispose();
             });

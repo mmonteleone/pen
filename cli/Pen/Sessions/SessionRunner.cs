@@ -25,8 +25,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <returns>The command's exit code, or 1 when the agent couldn't be started; a refusal throws.</returns>
     /// <remarks>
     /// The steps, in this order: ensure the runtime dir; take the project and worktree locks; end abandoned sessions;
-    /// prepare and approve; take the dind lock; choose the ports, create the volumes and the sandbox home; hold the
-    /// signals; warn and claim the init hint; create and lock the session dir; write its files; run the agent; end.
+    /// prepare and approve; take the dind lock; choose the ports, create the dind volume, the sandbox home and the
+    /// shared NuGet dirs; hold the signals; warn and claim the init hint; create and lock the session dir; write its
+    /// files; run the agent; end.
     /// The project and worktree locks, the dind lock, the signal handling and the session's lock are all held until
     /// the end (teardown and the .git check) has finished, and released in reverse order.
     /// </remarks>
@@ -51,8 +52,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
         // compose run fails the run.
         var forwarded = Port.Choose(request.Ports, Port.IsTakenOnHost, Out.WriteLine);
-        CreateVolumes(request.Docker);
+        if (request.Docker)
+            CreateDindVolume();
         EnsureSandboxHome(context.Host, Project.Key);
+        EnsureNuGetCache(context.Host);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
         using var signals = new SessionSignals();
@@ -109,18 +112,13 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         return dindLock;
     }
 
-    /// <summary>Creates the project's volumes the session uses: nuget, and dind with Docker.</summary>
-    private void CreateVolumes(bool docker)
+    /// <summary>Creates the project's dind volume, for a docker session.</summary>
+    private void CreateDindVolume()
     {
-        var volumes = new List<string> { "nuget" };
-        if (docker)
-            volumes.Add("dind");
-        foreach (var volume in volumes)
-        {
-            var result = Proc.Capture("docker", ["volume", "create", $"{Project.Key}_{volume}"]);
-            if (result.ExitStatus.ExitCode != 0)
-                throw new PenException($"can't create volume {Project.Key}_{volume}: {result.StandardError.Trim()}");
-        }
+        var volume = $"{Project.Key}_dind";
+        var result = Proc.Capture("docker", ["volume", "create", volume]);
+        if (result.ExitStatus.ExitCode != 0)
+            throw new PenException($"can't create volume {volume}: {result.StandardError.Trim()}");
     }
 
     /// <summary>Creates the project's sandbox home, mode 700, unless something is there already.</summary>
@@ -150,6 +148,120 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             throw new PenException($"not starting: the sandbox home {Out.Field(host.Display(home))} " +
                 "isn't a directory: move it aside, and the next session creates an empty home");
         }
+    }
+
+    /// <summary>
+    /// Creates the NuGet cache and scratch dirs every sandbox shares, and the dirs above them up to ~/.cache/pen, mode
+    /// 700, where they're missing.
+    /// </summary>
+    /// <exception cref="PenException">
+    /// The host's NuGet folder is ~/.cache/pen, inside it or holds it, or one of the dirs Pen owns is a symlink or
+    /// isn't a directory.
+    /// </exception>
+    /// <remarks>
+    /// <para>
+    /// When this call creates ~/.cache/pen, it's kept out of backups with <see cref="HostEnv.ExcludeFromBackups"/>
+    /// (Time Machine on macOS), and a failure there only warns.
+    /// </para>
+    /// <para>
+    /// Compose binds the two leaves, and a bind follows a symlink in its source, so a link at any of Pen's components
+    /// would hand every sandbox whatever host dir it leads to. ~/.cache itself is the user's: it may be a link, and
+    /// it's only created if it's missing, never changed. Sandboxes see only what's inside the leaves, so they can't
+    /// replace a component; what they write inside them Pen never reads or changes.
+    /// </para>
+    /// </remarks>
+    internal static void EnsureNuGetCache(HostEnv host)
+    {
+        RefuseHostNuGetFolderOverlappingCache(host);
+        var userCache = Path.GetDirectoryName(host.CacheRoot)!;
+        try
+        {
+            Directory.CreateDirectory(userCache);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"not starting: can't create {Out.Field(host.Display(userCache))}: " +
+                Out.Describe(exception));
+        }
+
+        var createdRoot = EnsureCacheDir(host, host.CacheRoot);
+        EnsureCacheDir(host, Path.GetDirectoryName(host.NuGetCacheDir)!);
+        EnsureCacheDir(host, host.NuGetCacheDir);
+        EnsureCacheDir(host, host.NuGetScratchDir);
+
+        if (createdRoot && host.ExcludeFromBackups?.Invoke(host.CacheRoot) is { } problem)
+        {
+            Out.WriteLine($"warning: can't exclude {Out.Field(host.Display(host.CacheRoot))} from Time Machine " +
+                $"backups ({Out.Field(problem)}): run tmutil addexclusion {Shell.Quote(host.CacheRoot)}");
+        }
+    }
+
+    /// <summary>
+    /// Refuses a host NuGet folder that is ~/.cache/pen, inside it, or holds it, by text and by real path: the
+    /// sandbox writes in ~/.cache/pen, and it must never be the host's own cache.
+    /// </summary>
+    /// <exception cref="PenException">The host's NuGet folder overlaps ~/.cache/pen.</exception>
+    private static void RefuseHostNuGetFolderOverlappingCache(HostEnv host)
+    {
+        var packages = host.NuGetPackages;
+        var cacheRoot = host.CacheRoot;
+        var realPackages = PathChecks.ResolveExisting(packages);
+        var realCacheRoot = PathChecks.ResolveExisting(cacheRoot);
+        if (!OverlapsIgnoringCase(cacheRoot, packages) && !OverlapsIgnoringCase(realCacheRoot, realPackages))
+        {
+            return;
+        }
+        throw new PenException($"not starting: NUGET_PACKAGES is {Out.Field(host.Display(packages))}, which " +
+            $"overlaps {Out.Field(host.Display(cacheRoot))}, where sandboxes write their shared cache: point " +
+            "NUGET_PACKAGES at a folder elsewhere");
+    }
+
+    /// <summary>
+    /// Whether either path is the other or inside it, ignoring case: a case-insensitive volume names one folder
+    /// both ways, and refusing too much is safe.
+    /// </summary>
+    private static bool OverlapsIgnoringCase(string first, string second)
+    {
+        var a = first.TrimEnd('/') + "/";
+        var b = second.TrimEnd('/') + "/";
+        return a.StartsWith(b, StringComparison.OrdinalIgnoreCase) ||
+            b.StartsWith(a, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Creates one of Pen's own cache dirs, mode 700, unless something is there already.</summary>
+    /// <param name="host">The host, for messages.</param>
+    /// <param name="dir">The dir, whose parent exists and has been checked.</param>
+    /// <returns>Whether this call created it.</returns>
+    /// <exception cref="PenException">What's there is a symlink, or isn't a directory.</exception>
+    private static bool EnsureCacheDir(HostEnv host, string dir)
+    {
+        var created = false;
+        if (!PathChecks.ExistsOrIsLink(dir))
+        {
+            try
+            {
+                Directory.CreateDirectory(dir,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                throw new PenException($"not starting: can't create {Out.Field(host.Display(dir))}: " +
+                    Out.Describe(exception));
+            }
+            created = true;
+        }
+        if (PathChecks.IsLink(dir))
+        {
+            throw new PenException($"not starting: {Out.Field(host.Display(dir))} is a symlink, and pen keeps " +
+                "its shared caches only in real directories: remove the link, and the next session creates an " +
+                "empty one");
+        }
+        if (!Directory.Exists(dir))
+        {
+            throw new PenException($"not starting: {Out.Field(host.Display(dir))} isn't a directory: move it " +
+                "aside, and the next session creates an empty one");
+        }
+        return created;
     }
 
     /// <summary>Ends a session that's the only one this command is ending, and gives the signing reminder.</summary>

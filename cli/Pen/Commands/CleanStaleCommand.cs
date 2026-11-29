@@ -153,9 +153,9 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         {
             Out.WriteRaw("Removing deletes " +
                 $"{(removable.Count == 1 ? "that project's" : $"those {removable.Count} projects'")} " +
-                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history), NuGet\n"
-                    + "caches, Docker-in-Docker images, project layers and pen's state for them. No project files\n"
-                    + "are touched.");
+                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history),\n"
+                    + "Docker-in-Docker images, project layers and pen's state for them. No project files are\n"
+                    + "touched.");
         }
     }
 
@@ -370,7 +370,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     }
 
     /// <summary>
-    /// Finds the project key a Pen volume (&lt;key&gt;_nuget or _dind, or a leftover _home) belongs to.
+    /// Finds the project key a Pen volume (&lt;key&gt;_dind, or a leftover _home or _nuget) belongs to.
     /// </summary>
     /// <returns>The key, or null for any other volume.</returns>
     internal static string? FindKeyOfVolume(string volume)

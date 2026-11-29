@@ -4,7 +4,7 @@ namespace Pen.IntegrationTests;
 
 /// <summary>
 /// pen clean: refused while a session runs, asks first, and removes the project's sandbox home and volumes, a
-/// leftover home volume among them.
+/// leftover home and nuget volume among them.
 /// </summary>
 /// <remarks>Cleaning logging out of claude and codex is a manual check.</remarks>
 public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<CleanTests.Fixture>
@@ -30,7 +30,7 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
         Assert.Multiple(
             () => AssertHas(fixture.AnsweredNo, "nothing removed"),
             () => Assert.True(fixture.MarkerAfterNo, "the sandbox home's marker is gone"),
-            () => Assert.True(fixture.LegacyVolumeAfterNo, "the leftover home volume is gone"));
+            () => Assert.True(fixture.LegacyVolumesAfterNo, "a leftover home or nuget volume is gone"));
 
     [Fact(DisplayName = "...having named the sandbox home and the volumes it would remove")]
     public void NamesWhatItRemoves() =>
@@ -38,14 +38,14 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
             fixture.AnsweredNo,
             $"pen: this removes ~/.local/state/pen/{fixture.Key}/home, {fixture.Key}_home, {fixture.Key}_nuget:");
 
-    [Fact(DisplayName = "answering yes removes the project's sandbox home and volumes, the leftover home volume too")]
+    [Fact(DisplayName = "answering yes removes the project's sandbox home and volumes, the leftover ones too")]
     public void YesRemovesTheHomeAndVolumes() =>
         Assert.Multiple(
             () => AssertHas(
                 fixture.AnsweredYes,
                 $"removed ~/.local/state/pen/{fixture.Key}/home, {fixture.Key}_home, {fixture.Key}_nuget"),
             () => Assert.False(fixture.HomeAfterYes, "the sandbox home is still there"),
-            () => Assert.False(fixture.LegacyVolumeAfterYes, "the leftover home volume is still there"));
+            () => Assert.False(fixture.LegacyVolumesAfterYes, "a leftover home or nuget volume is still there"));
 
     [Fact(DisplayName = "...so the next session starts with a fresh home")]
     public void NextSessionHasAFreshHome() =>
@@ -62,8 +62,9 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
     private static void AssertHas(CommandResult result, string text) =>
         Assert.True(result.Output.Contains(text, StringComparison.Ordinal), $"no \"{text}\"; {result.Describe()}");
 
-    /// <summary>Leaves a marker and a symlink leading out in the sandbox home, and a leftover home volume, runs pen
-    /// clean while a session is open, then answers no and yes once it has ended, and reads the marker again.</summary>
+    /// <summary>Leaves a marker and a symlink leading out in the sandbox home, and leftover home and nuget volumes
+    /// (nothing makes them now), runs pen clean while a session is open, then answers no and yes once it has ended,
+    /// and reads the marker again.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         internal string AgentName { get; private set; } = null!;
@@ -78,13 +79,13 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
 
         internal bool MarkerAfterNo { get; private set; }
 
-        internal bool LegacyVolumeAfterNo { get; private set; }
+        internal bool LegacyVolumesAfterNo { get; private set; }
 
         internal CommandResult AnsweredYes { get; private set; } = null!;
 
         internal bool HomeAfterYes { get; private set; }
 
-        internal bool LegacyVolumeAfterYes { get; private set; }
+        internal bool LegacyVolumesAfterYes { get; private set; }
 
         internal string? LinkTargetAfterYes { get; private set; }
 
@@ -105,6 +106,7 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
             Cli.Run("run", "bash", "-c", $"echo kept >~/.clean-marker && ln -s '{outside}' ~/link-out")
                 .RequireSuccess();
             Docker.Run("volume", "create", $"{Key}_home").RequireSuccess();
+            Docker.Run("volume", "create", $"{Key}_nuget").RequireSuccess();
             var session = Track(Cli.Start("run", "sleep", "120"));
             var agentName = new Regex($"^{Key}-.*-agent$");
             if (!Polling.WaitForContainer(agentName.ToString()))
@@ -118,15 +120,17 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
 
             AnsweredNo = Cli.WithStdin("n\n").Run("clean");
             MarkerAfterNo = File.Exists(Marker);
-            LegacyVolumeAfterNo = HasLegacyVolume();
+            LegacyVolumesAfterNo = LegacyVolumes.All(HasVolume);
             AnsweredYes = Cli.WithStdin("y\n").Run("clean").RequireSuccess();
             HomeAfterYes = Pen.Platform.PathChecks.ExistsOrIsLink(SandboxHome);
-            LegacyVolumeAfterYes = HasLegacyVolume();
+            LegacyVolumesAfterYes = LegacyVolumes.Any(HasVolume);
             LinkTargetAfterYes = File.Exists(outside) ? File.ReadAllText(outside) : null;
             Again = Cli.WithStdin("y\n").Run("clean").RequireSuccess();
             AfterClean = Cli.Run("run", "bash", "-c", "cat ~/.clean-marker 2>/dev/null || echo fresh");
         }
 
-        private bool HasLegacyVolume() => Docker.Run("volume", "inspect", $"{Key}_home").ExitCode == 0;
+        private string[] LegacyVolumes => [$"{Key}_home", $"{Key}_nuget"];
+
+        private static bool HasVolume(string volume) => Docker.Run("volume", "inspect", volume).ExitCode == 0;
     }
 }

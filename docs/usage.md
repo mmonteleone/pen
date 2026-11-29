@@ -130,10 +130,11 @@ A domain allowed by name can still resolve to a private address. A project askin
 | `~/.config/pen/config.toml` | Personal tools, network rules, hide patterns, GitHub tokens and environment variables |
 | `~/.config/pen/home/` | Shared agent settings, instructions and shell config |
 | `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history and caches |
+| `~/.cache/pen/` | Caches every repo's sandbox shares, such as the NuGet cache (`nuget/`). Safe to delete while no session runs |
 | `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
 
-Pen creates `~/.config/pen/` on first run. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
+Pen creates `~/.config/pen/` on first run, and `~/.cache/pen/` on the first session, excluding it from Time Machine on macOS. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
 
 The `allow`, `deny`, `tools` and `hide` lists add together across files. Edits take effect at the next session. To change network rules in running sessions, use `pen allow` and `pen deny`.
 
@@ -343,8 +344,9 @@ Both commands show what they'll remove and ask before deleting project data or o
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus its NuGet cache and Docker-in-Docker data |
+| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus its Docker-in-Docker data |
 | `pen clean --stale` | State and images left by moved or deleted projects, plus tool images built on an older base |
+| Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
 `pen clean` keeps project files, personal config, project approvals and blocked-domain logs. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.
 

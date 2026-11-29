@@ -7,8 +7,9 @@ namespace Pen.IntegrationTests.Harness;
 /// given text.</summary>
 /// <remarks>
 /// DOCKER_CONFIG and NUGET_PACKAGES always point at the real HOME's, so a throwaway HOME still reaches Docker
-/// and mounts the same NuGet folder. Otherwise pen gets the environment the tests were started with, less what
-/// the .NET hosts that run them added (<see cref="IsBuildHostVariable"/>), as it would from the user's shell.
+/// and mounts its own shared NuGet cache at the same path. Otherwise pen gets the environment the tests were started
+/// with, less what the .NET hosts that run them added (<see cref="IsBuildHostVariable"/>), as it would from the
+/// user's shell.
 /// </remarks>
 internal sealed record PenCli
 {

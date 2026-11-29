@@ -4,7 +4,7 @@ using System.Text;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>pen clean --stale: a deleted project's volumes (a leftover home volume too), layers and runtime dir with
+/// <summary>pen clean --stale: a deleted project's leftover home and nuget volumes, layers and runtime dir with
 /// its sandbox home go, a live one's stay, and so do volumes it doesn't know; tools images on an old base go, by
 /// repository.</summary>
 /// <remarks>
@@ -285,7 +285,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
 
         /// <summary>Makes a project with a layer and a layer on a tools image, and a live project, each with a
         /// session that leaves a marker in its sandbox home, then deletes the first. The first's home also gets a
-        /// symlink to a file outside it, and the first a leftover home volume, which nothing makes now.</summary>
+        /// symlink to a file outside it. The first also gets leftover home and nuget volumes and the live one a
+        /// leftover nuget volume, which nothing makes now.</summary>
         private void SetUpProjects()
         {
             var gone = CreateEmptyProject(".pen-integration-gone.");
@@ -308,6 +309,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
             GoneKey = gone.ResolveKey(Home.Path);
             LiveKey = live.ResolveKey(Home.Path);
             Docker.Run("volume", "create", $"{GoneKey}_home").RequireSuccess();
+            Docker.Run("volume", "create", $"{GoneKey}_nuget").RequireSuccess();
+            Docker.Run("volume", "create", $"{LiveKey}_nuget").RequireSuccess();
 
             SetUpComplete = HasVolume($"{GoneKey}_home") && HasVolume($"{GoneKey}_nuget")
                 && HasVolume($"{LiveKey}_nuget") && !HasVolume($"{LiveKey}_home")

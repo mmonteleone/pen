@@ -61,7 +61,7 @@ For a different system Node or Python, use a [project Dockerfile](usage.md#extra
 
 ## .NET
 
-SDKs install in `/usr/share/dotnet`, with the newest release of each selected major version. The default is .NET 11. PowerShell (`pwsh`) is included at a version pinned by Pen. The NuGet cache uses a project volume at your host's `NUGET_PACKAGES` path, with or without this tool.
+SDKs install in `/usr/share/dotnet`, with the newest release of each selected major version. The default is .NET 11. PowerShell (`pwsh`) is included at a version pinned by Pen. With or without this tool, every repo's sandbox shares one NuGet cache, `~/.cache/pen/nuget/packages`, mounted at your host's `NUGET_PACKAGES` path so the paths in `obj/project.assets.json` also work on the host. The sandboxes also share NuGet's lock dir (`NUGET_SCRATCH`), so restores running at once in different repos coordinate. Your host's own NuGet cache is never mounted. See [shared caches](limitations.md#shared-caches).
 
 The tool follows the [Ubuntu .NET SDK image's defaults](https://github.com/dotnet/dotnet-docker/tree/main/src/sdk), including an optional `app` user and group with UID/GID `1654`, home `/home/app`, shell `/bin/sh`, and a locked password. Like the SDK image, the tools image defaults to `root`. A project Dockerfile can use `USER app` or `USER $APP_UID` for build steps, then switch back to `USER root` for Pen's entrypoint.
 

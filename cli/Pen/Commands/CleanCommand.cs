@@ -15,8 +15,9 @@ internal sealed class CleanCommand(HostEnv host, Project project, Answers answer
 {
     /// <summary>What a project's volume names end in, after its key and an underscore.</summary>
     /// <remarks>
-    /// Nothing creates a home volume any more (the sandbox home is a host dir), but a leftover one is still removed
-    /// here and by pen clean --stale, which skips volumes whose names it doesn't recognize.
+    /// Nothing creates a home or nuget volume any more (the sandbox home is a host dir, and the NuGet cache one that
+    /// every project shares), but a leftover one is still removed here and by pen clean --stale, which skips volumes
+    /// whose names it doesn't recognize.
     /// </remarks>
     public static readonly string[] VolumeSuffixes = ["home", "nuget", "dind"];
 
@@ -47,10 +48,10 @@ internal sealed class CleanCommand(HostEnv host, Project project, Answers answer
         var images = volumes.Any(volume => volume.EndsWith("_dind", StringComparison.Ordinal))
             ? " and its Docker images"
             : "";
-        Out.WriteRaw("  the project's sandbox home (agent logins and config, shell history), its NuGet cache"
+        Out.WriteRaw("  the project's sandbox home (agent logins and config, shell history)"
                 + images
-                + ".\n  The project's files, your ~/.config/pen, and this project's approvals (pen trust)"
-                + "\n  and blocked-domain logs (pen allow) are kept.");
+                + ".\n  The project's files, your ~/.config/pen, this project's approvals (pen trust) and"
+                + "\n  blocked-domain logs (pen allow), and the NuGet cache all projects share are kept.");
         if (!Out.Confirm("remove them?", answers))
         {
             Out.WriteLine("nothing removed");

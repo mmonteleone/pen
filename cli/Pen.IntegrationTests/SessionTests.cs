@@ -144,13 +144,28 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
                 && !fixture.WithConfig.Output.Contains(InitHint, StringComparison.Ordinal),
             fixture.WithConfig.Describe());
 
-    [Fact(DisplayName = "the project's NuGet volume is named by its key, and no home volume is made")]
-    public void VolumesAreNamedByTheKey()
+    [Fact(DisplayName = "a session makes no home or NuGet volume")]
+    public void NoHomeOrNuGetVolumeIsMade()
     {
         var nuget = Docker.Run("volume", "inspect", $"{fixture.Key}_nuget");
         var home = Docker.Run("volume", "inspect", $"{fixture.Key}_home");
 
-        Assert.True(nuget.ExitCode == 0 && home.ExitCode != 0, $"{nuget.Describe()}; {home.Describe()}");
+        Assert.True(nuget.ExitCode != 0 && home.ExitCode != 0, $"{nuget.Describe()}; {home.Describe()}");
+    }
+
+    [Fact(DisplayName = "the shared NuGet cache and scratch dir are host dirs in ~/.cache/pen, mode 700")]
+    public void TheNuGetDirsAreHostDirs()
+    {
+        string[] dirs =
+        [
+            fixture.Home.CacheRoot, Path.GetDirectoryName(fixture.Home.NuGetCacheDir)!, fixture.Home.NuGetCacheDir,
+            fixture.Home.NuGetScratchDir,
+        ];
+        var modes = dirs.Select(dir => Files.IsDirectory(dir) && !Pen.Platform.PathChecks.IsLink(dir)
+            ? Files.GetMode(dir)
+            : "(no dir)").ToList();
+
+        Assert.True(modes.All(mode => mode == "700"), string.Join(", ", dirs.Zip(modes, (d, m) => $"{d}: {m}")));
     }
 
     [Fact(DisplayName = "the project's sandbox home is a host dir in its runtime dir, mode 700")]

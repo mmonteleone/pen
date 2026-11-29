@@ -17,6 +17,7 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 - [Git during and after a session](#while-a-session-runs)
 - [Project files host tools act on](#project-files-host-tools-act-on)
 - [The sandbox home](#the-sandbox-home)
+- [Shared caches](#shared-caches)
 - [Network and credentials](#network-and-credentials)
 - [Hidden and replaced files](#hidden-and-replaced-files)
 - [Docker-in-Docker](#docker-in-docker-and-the-git-protections)
@@ -72,6 +73,10 @@ Each repo's sandbox home is an ordinary host directory, `~/.local/state/pen/<key
 - **Mind backups.** Transcripts, memory and shell history can hold secrets the agent saw, and the home is backed up with the rest of your home directory. On macOS, exclude Pen's state from Time Machine with `tmutil addexclusion ~/.local/state/pen`.
 
 `pen clean` removes the home. Pen never writes into it from the host; the [home seed](usage.md#agent-config-the-home-seed) is copied in inside the sandbox.
+
+## Shared caches
+
+Every repo's sandbox shares the NuGet cache in `~/.cache/pen/nuget/`. One repo's sandbox can tamper with packages that another repo's sandbox restores from it, for example by replacing a package's assemblies, and the code then runs in that other sandbox. It can also hold NuGet's lock files in the shared scratch folder and stall or fail restores in other sandboxes. It can't reach your host's own NuGet cache: that's never mounted, and the shared cache only takes its path inside the sandbox. Don't point host tools at `~/.cache/pen`. To start fresh, delete `~/.cache/pen/nuget` while no session runs.
 
 ## Network and credentials
 

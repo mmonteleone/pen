@@ -119,7 +119,8 @@ public class SessionFilesTests
         var host = t.Host();
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
-            ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME"],
+            ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
+                "PEN_NUGET", "PEN_NUGET_SCRATCH"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -127,6 +128,7 @@ public class SessionFilesTests
         ], env[..5]);
         Assert.Equal($"PEN_SEED={host.SeedDir}", env[6]);
         Assert.Equal($"PEN_HOME={host.GetSandboxHomeDir(started.Session.ProjectKey)}", env[7]);
+        Assert.Equal([$"PEN_NUGET={host.NuGetCacheDir}", $"PEN_NUGET_SCRATCH={host.NuGetScratchDir}"], env[8..]);
         Assert.Equal([started.Session.ProxyLog], Directory.EnumerateFileSystemEntries(started.Session.Path));
         Assert.Equal((UnixFileMode)0b110_110_110, File.GetUnixFileMode(started.Session.ProxyLog));
         Assert.Equal(Mode700, File.GetUnixFileMode(started.Session.Path) & (UnixFileMode)0b111_111_111);

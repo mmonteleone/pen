@@ -20,6 +20,16 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// </remarks>
     public IReadOnlyDictionary<string, string> Variables { get; init; } = new Dictionary<string, string>();
 
+    /// <summary>
+    /// Gets how to keep a dir out of the host's backups: it returns null once done, or why it couldn't. Null when the
+    /// host has nothing to do for that.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="FromProcess"/> sets it to <see cref="TimeMachine.TryExclude"/> on macOS; tests build theirs without
+    /// it, so they never run tmutil.
+    /// </remarks>
+    public Func<string, string?>? ExcludeFromBackups { get; init; }
+
     /// <summary>Gets the user's config dir, ~/.config/pen.</summary>
     public string ConfigDir => System.IO.Path.Combine(Home, ".config", "pen");
 
@@ -41,6 +51,23 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// it empty, scans it read-only and removes it with <see cref="TreeRemover"/>; it never writes into it.
     /// </remarks>
     public string GetSandboxHomeDir(string projectKey) => System.IO.Path.Combine(GetRuntimeDir(projectKey), "home");
+
+    /// <summary>Gets the dir holding Pen's caches that every project shares, ~/.cache/pen.</summary>
+    /// <remarks>Everything in it is disposable: deleting any of it costs only downloads.</remarks>
+    public string CacheRoot => System.IO.Path.Combine(Home, ".cache", "pen");
+
+    /// <summary>
+    /// Gets the NuGet package cache every sandbox shares, ~/.cache/pen/nuget/packages, which sessions mount at the
+    /// host's <see cref="NuGetPackages"/> path.
+    /// </summary>
+    /// <remarks>Any sandbox can write it, so it's never the host's own cache.</remarks>
+    public string NuGetCacheDir => System.IO.Path.Combine(CacheRoot, "nuget", "packages");
+
+    /// <summary>
+    /// Gets the NuGet scratch dir every sandbox shares, ~/.cache/pen/nuget/scratch, which sessions mount as
+    /// NUGET_SCRATCH so concurrent restores into <see cref="NuGetCacheDir"/> share NuGet's lock files.
+    /// </summary>
+    public string NuGetScratchDir => System.IO.Path.Combine(CacheRoot, "nuget", "scratch");
 
     /// <summary>Gets an environment variable Pen was started with, or null if it isn't set.</summary>
     public string? GetVariable(string name) => Variables.GetValueOrDefault(name);
@@ -72,7 +99,11 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
                 variables[name] = value;
         }
 
-        return new HostEnv(home, Native.GetUid(), Native.GetGid(), nuget) { Variables = variables };
+        return new HostEnv(home, Native.GetUid(), Native.GetGid(), nuget)
+        {
+            Variables = variables,
+            ExcludeFromBackups = OperatingSystem.IsMacOS() ? TimeMachine.TryExclude : null,
+        };
     }
 
     /// <summary>Reads the process's working directory.</summary>

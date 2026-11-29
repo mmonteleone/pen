@@ -662,11 +662,11 @@ internal sealed class CommandTree
 
         With no arguments, starts this project's sandbox fresh, after asking: removes
         its sandbox home in ~/.local/state/pen (agent logins and config, shell
-        history), its NuGet cache and its Docker-in-Docker images. The project's
-        files, ~/.config/pen, and the project's approvals (pen trust) and
-        blocked-domain logs (pen allow) are kept. A repo's linked worktrees share the
-        sandbox, so it refuses while a session or pen sign runs in the main checkout
-        or any of its worktrees.
+        history) and its Docker-in-Docker images. The project's files,
+        ~/.config/pen, the project's approvals (pen trust) and blocked-domain logs
+        (pen allow), and the NuGet cache in ~/.cache/pen, which every project shares,
+        are kept. A repo's linked worktrees share the sandbox, so it refuses while a
+        session or pen sign runs in the main checkout or any of its worktrees.
 
         With --stale, projects still in use are listed and left alone. A project whose
         directory is gone may be on a volume that isn't mounted: mount it first.

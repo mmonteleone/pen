@@ -1,10 +1,11 @@
 using System.Net.Sockets;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>The dotnet tool: SDKs by version, PowerShell, NuGet through the proxy into the project's cache volume,
-/// a build shared with the host, and a web app on a forwarded port.</summary>
+/// <summary>The dotnet tool: SDKs by version, PowerShell, NuGet through the proxy into the cache and scratch dir
+/// every repo's sandbox shares, a build shared with the host, and a web app on a forwarded port.</summary>
 /// <remarks>Login checks (log in to claude and codex, still logged in after pen upgrade --no-cache, logged out in
 /// another project) are manual.</remarks>
 public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<DotNetTests.Fixture>
@@ -127,18 +128,66 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
                 && !fixture.ConsoleApp.Output.Contains("blocked:", StringComparison.Ordinal),
             fixture.ConsoleApp.Describe());
 
-    [Fact(DisplayName = "a second restore finds the package in the cache volume (no download)")]
+    [Fact(DisplayName = "a second restore finds the package in the shared cache (no download)")]
     public void SecondRestoreDownloadsNothing() =>
         Assert.True(
             fixture.SecondRestore.OutputComplete
                 && !Regex.IsMatch(fixture.SecondRestore.Output, "GET https://[^ ]*humanizer", RegexOptions.IgnoreCase),
             fixture.SecondRestore.Describe());
 
-    [Fact(DisplayName = "NUGET_PACKAGES is the host's path, backed by the project's volume")]
+    [Fact(DisplayName = "NUGET_PACKAGES is the host's path, backed by the shared cache")]
     public void NuGetPackagesIsTheHostsPath() =>
         Assert.Equal(
             $"{IntegrationEnvironment.NuGetPackages} humanizer.core ",
             string.Concat(fixture.NuGetPackages.StdoutLines.Take(2).Select(line => line + " ")));
+
+    [Fact(DisplayName = "...whose packages are in ~/.cache/pen/nuget/packages on the host")]
+    public void TheSharedCacheIsOnTheHost() =>
+        Assert.True(
+            fixture.PackageInSharedCache, $"no humanizer.core in {fixture.Home.NuGetCacheDir}");
+
+    [Fact(DisplayName = "obj/project.assets.json records the host's NUGET_PACKAGES path")]
+    public void AssetsRecordTheHostsPath() =>
+        Assert.True(
+            fixture.AssetsPackageFolders.Any(folder => folder.TrimEnd('/') == IntegrationEnvironment.NuGetPackages),
+            $"packageFolders: {string.Join(", ", fixture.AssetsPackageFolders)}");
+
+    [Fact(DisplayName = "a restore in another repo finds the package in the shared cache (no package download)")]
+    public void AnotherRepoSharesTheCache() =>
+        Assert.True(
+            fixture.OtherRepoRestore.ExitCode == 0
+                && fixture.OtherRepoRestore.OutputComplete
+                && !Regex.IsMatch(
+                    fixture.OtherRepoRestore.Output,
+                    @"GET https://[^ ]*humanizer[^ ]*\.nupkg",
+                    RegexOptions.IgnoreCase),
+            fixture.OtherRepoRestore.Describe());
+
+    [Theory(DisplayName = "concurrent restores in two repos both succeed")]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ConcurrentRestoresSucceed(int which)
+    {
+        var restore = fixture.ConcurrentRestores[which];
+
+        Assert.True(restore.ExitCode == 0 && restore.HasStdoutLine("restored"), restore.Describe());
+    }
+
+    [Theory(DisplayName = "...and each sees the other's NUGET_SCRATCH, the one dir every sandbox shares")]
+    [InlineData(0)]
+    [InlineData(1)]
+    public void ConcurrentRestoresShareTheScratchDir(int which)
+    {
+        var restore = fixture.ConcurrentRestores[which];
+
+        Assert.True(
+            restore.HasStdoutLine("scratch=/var/lib/pen/nuget-scratch") && restore.HasStdoutLine($"saw {1 - which}"),
+            restore.Describe());
+    }
+
+    [Fact(DisplayName = "...which is ~/.cache/pen/nuget/scratch on the host")]
+    public void TheScratchDirIsOnTheHost() =>
+        Assert.Equal(["pen-test-0", "pen-test-1"], fixture.ScratchMarkers);
 
     [Fact(DisplayName = "host build and run after the sandbox's build")]
     public void HostBuildsAfterTheSandbox()
@@ -233,6 +282,21 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
 
         internal CommandResult NuGetPackages { get; private set; } = null!;
 
+        /// <summary>Gets whether humanizer.core is in the throwaway HOME's ~/.cache/pen/nuget/packages.</summary>
+        internal bool PackageInSharedCache { get; private set; }
+
+        /// <summary>Gets the packageFolders the console app's obj/project.assets.json records.</summary>
+        internal IReadOnlyList<string> AssetsPackageFolders { get; private set; } = [];
+
+        /// <summary>Gets a restore of the same package in another repo, after the first repo's.</summary>
+        internal CommandResult OtherRepoRestore { get; private set; } = null!;
+
+        /// <summary>Gets two restores of a new package, in two more repos, run at the same time.</summary>
+        internal IReadOnlyList<CommandResult> ConcurrentRestores { get; private set; } = [];
+
+        /// <summary>Gets the concurrent restores' markers found in the host's shared scratch dir.</summary>
+        internal IReadOnlyList<string> ScratchMarkers { get; private set; } = [];
+
         /// <summary>Gets the host round trip, or null if there's no dotnet on the host.</summary>
         internal HostRoundTrip? RoundTrip { get; private set; }
 
@@ -275,12 +339,47 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
                 """);
             SecondRestore = RunWithDotNet("cd app && rm -rf obj bin && dotnet restore -v d");
             NuGetPackages = RunWithDotNet("echo $NUGET_PACKAGES; ls $NUGET_PACKAGES");
+            PackageInSharedCache = Files.IsDirectory(Path.Combine(Home.NuGetCacheDir, "humanizer.core"));
+            AssetsPackageFolders = ReadPackageFolders(Path.Combine(Project.Dir, "app", "obj", "project.assets.json"));
+            OtherRepoRestore = Cli.WithWorkingDirectory(CreateProject().Dir).Run("--tool", "dotnet", "run", "bash",
+                "-c", "mkdir -p app && cd app && dotnet new console -o . --force >/dev/null "
+                    + "&& dotnet add package Humanizer.Core --no-restore >/dev/null && dotnet restore -v d");
+            RunConcurrentRestores();
             if (IntegrationEnvironment.FindOnPath("dotnet") != null)
                 RoundTrip = RunHostRoundTrip();
             Files.DeleteTree(Path.Combine(Project.Dir, "app"));
 
             if (!IsPortOpen(WebPort))
                 WebApp = RunWebApp();
+        }
+
+        /// <summary>Reads the packageFolders of an obj/project.assets.json, or none if it can't be read.</summary>
+        private static IReadOnlyList<string> ReadPackageFolders(string assets)
+        {
+            if (!File.Exists(assets))
+                return [];
+            using var json = JsonDocument.Parse(File.ReadAllText(assets));
+            return json.RootElement.TryGetProperty("packageFolders", out var folders)
+                ? [.. folders.EnumerateObject().Select(folder => folder.Name)]
+                : [];
+        }
+
+        /// <summary>Starts a restore of a package nothing has restored yet in each of two new repos, each waiting
+        /// until it sees the other's marker in NUGET_SCRATCH before restoring, so the two run at once.</summary>
+        private void RunConcurrentRestores()
+        {
+            var sessions = new[] { 0, 1 }.Select(me => Track(Cli.WithWorkingDirectory(CreateProject().Dir).Start(
+                "--tool", "dotnet", "run", "bash", "-c", $$"""
+                    echo "scratch=$NUGET_SCRATCH"
+                    touch "$NUGET_SCRATCH/pen-test-{{me}}"
+                    for i in $(seq 240); do [ -e "$NUGET_SCRATCH/pen-test-{{1 - me}}" ] && break; sleep 0.5; done
+                    [ -e "$NUGET_SCRATCH/pen-test-{{1 - me}}" ] && echo "saw {{1 - me}}"
+                    mkdir -p app && cd app && dotnet new console -o . --force >/dev/null || exit 1
+                    dotnet add package Newtonsoft.Json >/dev/null && echo restored
+                    """))).ToList();
+            ConcurrentRestores = [.. sessions.Select(session => session.WaitForExit())];
+            ScratchMarkers = [.. Files.ListNames(Home.NuGetScratchDir).Where(name => name.StartsWith("pen-test-",
+                StringComparison.Ordinal))];
         }
 
         /// <summary>Runs a session with the dotnet tool (dotnet:11 unless the options add another).</summary>
