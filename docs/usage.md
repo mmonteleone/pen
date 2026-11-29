@@ -72,7 +72,7 @@ cd ../feature
 pen claude
 ```
 
-Worktrees share Git data, logins, caches and the one-session Docker-in-Docker limit. Each has its own `.pen/` settings and approvals, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
+Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
 
 ### Submodules
 
@@ -333,8 +333,8 @@ For Testcontainers, Compose or image builds, give the session its own Docker dae
 
 **The agent controls a privileged daemon in this mode.** It can bypass Git protections and file-hiding mounts. Enable it only for projects that need it. See [Docker-in-Docker limitations](limitations.md#docker-in-docker-and-the-git-protections).
 
-- One Docker-in-Docker session can run per repo, including all its worktrees.
-- The daemon is at `DOCKER_HOST=tcp://dind:2375` and uses the session proxy. Published ports are at `dind:<port>` inside the sandbox.
+- One Docker-in-Docker session can run per checkout at a time: the main checkout and each linked worktree can each run one. Each keeps its own daemon data, including pulled and built images, in its own Docker volume, so disk use grows with each worktree that uses `--docker`. A worktree's volume stays when you delete the worktree with plain Git or move it. `pen clean` removes it along with the home.
+- The daemon is at `DOCKER_HOST=tcp://dind-<hash>:2375`, where the hash is of the checkout's path. Its containers and builds use the session proxy, which Pen sets for that daemon in the sandbox home's `~/.docker/config.json`, so sessions in a repo's worktrees each keep their own. Published ports are at `dind:<port>` inside the sandbox. Inside a `--docker` session, use `$DOCKER_HOST` to reach the daemon: a script that passes `-H tcp://dind:2375` doesn't get the session's proxy for its containers, because the Docker client uses the per-daemon proxy entry only when the host string is exactly `$DOCKER_HOST`. Any other spelling falls back to the `default` entry in `config.json`, if there is one.
 - Add service names to `NO_PROXY` when containers need to talk to each other.
 - On rootful Linux, pass `--user` when child containers need to write to the checkout as you.
 
@@ -354,7 +354,7 @@ Both commands show what they'll remove and ask before deleting project data or o
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus its Docker-in-Docker data |
+| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree |
 | `pen clean --stale` | State and images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 

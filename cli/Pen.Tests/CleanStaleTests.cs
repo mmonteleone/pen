@@ -135,10 +135,11 @@ public class CleanStaleTests
         using var t = new TempDir();
         var host = t.Host();
         const string key = "pen-gone-0123abcd";
-        var e = Only(CleanStaleCommand.Find(host, [$"{key}_nuget", $"{key}_home", $"{key}_dind"], []), key);
+        var e = Only(CleanStaleCommand.Find(host,
+            [$"{key}_nuget", $"{key}_dind-89abcdef", $"{key}_home", $"{key}_dind"], []), key);
         Assert.Equal(CleanStaleCommand.Status.Unknown, e.Status);
         Assert.Null(e.RuntimeDir);
-        Assert.Equal([$"{key}_dind", $"{key}_home", $"{key}_nuget"], e.Volumes);
+        Assert.Equal([$"{key}_dind", $"{key}_dind-89abcdef", $"{key}_home", $"{key}_nuget"], e.Volumes);
     }
 
     [Fact]
@@ -177,6 +178,20 @@ public class CleanStaleTests
     [InlineData("pen-foo-0123abcd_home", "pen-foo-0123abcd")] // nothing makes one now, but a leftover one goes
     [InlineData("pen-foo-0123abcd_nuget", "pen-foo-0123abcd")]
     [InlineData("pen-a-b_c-0123abcd_dind", "pen-a-b_c-0123abcd")]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef", "pen-foo-0123abcd")] // a linked worktree's
+    [InlineData("pen-a-b_c-0123abcd_dind-89abcdef", "pen-a-b_c-0123abcd")]
+    [InlineData("pen-a_dind-0123abcd_dind-89abcdef", "pen-a_dind-0123abcd")] // a key whose name has _dind in it
+    [InlineData("pen-a_dind-0123abcd_dind", "pen-a_dind-0123abcd")]
+    [InlineData("pen-foo-0123abcd_dind-89abcde", null)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef0", null)]
+    [InlineData("pen-foo-0123abcd_dind-89ABCDEF", null)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef-89abcdef", null)]
+    [InlineData("pen-foo-0123abcd_dind89abcdef", null)]
+    [InlineData("pen-foo-0123abcd_dind-89abcdef_dind-01234567", "pen-foo-0123abcd_dind-89abcdef")] // not pen-foo-0123abcd's
+    [InlineData("pen-foo-0123abcd_home-89abcdef", null)]
+    [InlineData("pen-foo-0123abcd_dind_dind", null)]
+    [InlineData("pen-foo-0123abcd_dind\n", null)]
+    [InlineData("pen-foo-0123abcd", null)]
     [InlineData("pen-foo-0123abcd_cache", null)]
     [InlineData("pen-foo_home", null)]
     [InlineData("pen-foo-0123ABCD_home", null)]

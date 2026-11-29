@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Pen.IntegrationTests.Harness;
 
 /// <summary>Runs the real docker on the host, for setup, cleanup and checks on what pen left running.</summary>
@@ -50,13 +52,20 @@ internal static class Docker
     /// <param name="key">The project key.</param>
     /// <remarks>
     /// Its sandbox home is a host dir in its runtime dir, which <see cref="IntegrationProject"/> removes once the
-    /// containers are gone. Sessions make no home volume, but a test may make a leftover one, so that goes too.
+    /// containers are gone. Sessions make no home volume, but a test may make a leftover one, so that goes too. Every
+    /// dir's dind volume goes: &lt;key&gt;_dind, and &lt;key&gt;_dind-&lt;hash&gt; for each linked worktree.
     /// </remarks>
     public static void RemoveKey(string key)
     {
         RemoveEach(["rm", "-f"], Run("ps", "-aq", "--filter", $"name=^{key}-"));
         RemoveEach(["network", "rm"], Run("network", "ls", "-q", "--filter", $"name=^{key}-"));
-        Run("volume", "rm", $"{key}_home", $"{key}_nuget", $"{key}_dind");
+        Run("volume", "rm", $"{key}_home", $"{key}_nuget");
+        var dind = new Regex($"^{Regex.Escape(key)}_dind(-[0-9a-f]{{8}})?$");
+        var listed = Run("volume", "ls", "-q", "--filter", $"name=^{key}_dind");
+        string[] dindVolumes =
+            [.. listed.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(volume => dind.IsMatch(volume))];
+        if (listed.ExitCode == 0 && dindVolumes.Length > 0)
+            Run(["volume", "rm", .. dindVolumes]);
         RemoveEach(["image", "rm", "-f"], Run("image", "ls", "-q", "--filter", $"reference={key}*"));
     }
 

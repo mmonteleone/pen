@@ -26,12 +26,13 @@ for v in "$@"; do
   [ -f "$props" ] || { echo "java: no $props for JDK $v" >&2; exit 1; }
   cat >>"$props" <<'PROPS'
 
-# pen: sessions reach the network only through their proxy.
+# pen: sessions reach the network only through their proxy. Java ignores NO_PROXY;
+# dind-* is each dir's Docker daemon host, which has to be exempt.
 http.proxyHost=proxy
 http.proxyPort=3128
 https.proxyHost=proxy
 https.proxyPort=3128
-http.nonProxyHosts=localhost|127.*|[::1]|proxy|dind
+http.nonProxyHosts=localhost|127.*|[::1]|proxy|dind|dind-*
 PROPS
   "$home/bin/javac" -version
   "$home/bin/java" -version 2>&1 | grep -qE "^openjdk version \"(1\.)?$v[.\"]" ||

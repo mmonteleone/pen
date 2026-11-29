@@ -5,7 +5,7 @@
 #
 # Required env (set by the CLI):
 #   PROJECT_DIR     host absolute path of the project, mounted at the same path
-#   PEN_PROJECT     project key (pen-<dir>-<hash>); names the dind volume
+#   PEN_PROJECT     project key (pen-<dir>-<hash>)
 #   PEN_UID/PEN_GID host user, created in the container at start
 #   NUGET_PACKAGES  the host's NuGet cache path; the shared cache mounts there, so
 #                   obj/project.assets.json records a path the host's dotnet can use
@@ -19,13 +19,18 @@
 #   PEN_NUGET_SCRATCH
 #                   NuGet's scratch dir every sandbox shares (~/.cache/pen/nuget/scratch),
 #                   mounted at /var/lib/pen/nuget-scratch; the CLI creates it too
+#   PEN_DIND_VOLUME the dind volume of the session's dir: <key>_dind for the main
+#                   checkout, <key>_dind-<hash of the dir> for a linked worktree
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
 # overlays on the project mount; in docker sessions (--profile docker), dind's
-# container name and the agent's DOCKER_HOST and depends_on dind; and with
-# forwarded ports, a socat "ports" service on sandbox and a non-internal
-# "ports" network, publishing them on the host's 127.0.0.1.
+# container name and its alias dind-<hash of the session's dir>, and the
+# agent's DOCKER_HOST naming that alias, NO_PROXY with it added and depends_on
+# dind; and with forwarded ports, a socat "ports" service on sandbox and a
+# non-internal "ports" network, publishing them on the host's 127.0.0.1.
 
+# NO_PROXY matches SessionCompose.NoProxy, to which a docker session's agent
+# adds its dind's alias.
 x-proxy-env: &proxy-env
   HTTP_PROXY: http://proxy:3128
   HTTPS_PROXY: http://proxy:3128
@@ -169,13 +174,14 @@ services:
       start_period: 60s
       start_interval: 100ms
 
-# Shared by every session of the project, so it's external: each session is
-# its own compose project, and compose would otherwise warn that the volume was
+# One per dir (the main checkout or a linked worktree), used by that dir's
+# docker sessions one at a time, so it's external: each session is its own
+# compose project, and compose would otherwise warn that the volume was
 # "created for" another one. The CLI creates it (docker volume create is
 # idempotent) before `compose run`.
 volumes:
   dind:
-    name: ${PEN_PROJECT:?PEN_PROJECT is required}_dind
+    name: ${PEN_DIND_VOLUME:?PEN_DIND_VOLUME is required}
     external: true
 
 networks:

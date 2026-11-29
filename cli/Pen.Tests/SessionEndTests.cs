@@ -173,10 +173,10 @@ public class SessionEndTests
     /// whether another process could take each lock: lines "phase lock mode held|free" in probes, the phase being
     /// "rm:container" or "run:project"/"down:project".
     /// </summary>
-    private static string ProbingLocks(string runtime, string worktreeLock) => $$"""
+    private static string ProbingLocks(string runtime, string worktreeLock, string dindLock) => $$"""
         probe() {
           set -- "$1" project ex '{{runtime}}/project.lock' project sh '{{runtime}}/project.lock' \
-            worktree ex '{{worktreeLock}}' worktree sh '{{worktreeLock}}' dind ex '{{runtime}}/dind.lock'
+            worktree ex '{{worktreeLock}}' worktree sh '{{worktreeLock}}' dind ex '{{dindLock}}'
           for lock in '{{runtime}}'/sessions/*/session.lock; do
             [ ! -e "$lock" ] || set -- "$@" "session:$(basename -- "$(dirname -- "$lock")")" sh "$lock"
           done
@@ -228,7 +228,8 @@ public class SessionEndTests
         var project = Project.Resolve(repo, host);
         var runtime = host.GetRuntimeDir(project.Key);
         var worktreeLock = SessionRegistry.GetWorktreeLockFile(runtime, project.Dir);
-        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock));
+        var dindLock = SessionRegistry.GetDindLockFile(runtime, project.Dir);
+        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock, dindLock));
         var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
 
@@ -246,7 +247,7 @@ public class SessionEndTests
             ], ReadProbes(t, phase));
         }
         Assert.False(session.IsOpen());
-        foreach (var path in new[] { SessionRegistry.GetProjectLockFile(runtime), worktreeLock, Path.Combine(runtime, "dind.lock") })
+        foreach (var path in new[] { SessionRegistry.GetProjectLockFile(runtime), worktreeLock, dindLock })
         {
             using var free = FileLock.TryTake(path, exclusive: true);
             Assert.NotNull(free);
@@ -308,7 +309,8 @@ public class SessionEndTests
         File.WriteAllText(dead.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(dead.ModulesFile, "");
         File.WriteAllText(dead.ProxyLog, "");
-        using var docker = new FakeDocker(t, ProbingLocks(runtime, worktreeLock));
+        using var docker = new FakeDocker(t,
+            ProbingLocks(runtime, worktreeLock, SessionRegistry.GetDindLockFile(runtime, project.Dir)));
         var answers = new Answers(new StringReader("n\n"), IsTerminal: true);
 
         var output = CapturingStderr(() => Record.Exception(() =>
@@ -371,7 +373,7 @@ public class SessionEndTests
               volume)
                 case "$2" in
                   inspect) case "$3" in *_home) exit 0 ;; *) exit 1 ;; esac ;;
-                  rm) exit 0 ;;
+                  ls|rm) exit 0 ;;
                   *) exit 99 ;;
                 esac ;;
               *) exit 99 ;;
@@ -471,7 +473,7 @@ public class SessionEndTests
               volume)
                 case "$2" in
                   inspect) case "$3" in *_home) exit 0 ;; *) exit 1 ;; esac ;;
-                  rm) exit 0 ;;
+                  ls|rm) exit 0 ;;
                   *) exit 99 ;;
                 esac ;;
               *) exit 99 ;;

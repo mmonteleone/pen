@@ -45,8 +45,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         var prepared = new SessionPreparer(context, answers, catalog, clock).CheckApproveAndBuild(request);
 
-        // One docker session per project: two daemons can't share the dind volume. A dind still using it (an earlier
-        // session's teardown failed) would be corrupted by a second, so that's refused too.
+        // One docker session per dir: each dir (the main checkout or a linked worktree) has its own dind volume, and
+        // two daemons can't share one. A dind still using it (an earlier session's teardown failed) would be corrupted
+        // by a second, so that's refused too.
         using var dindLock = request.Docker ? TakeDindLock() : null;
 
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
@@ -96,14 +97,14 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         return exitCode;
     }
 
-    /// <summary>Takes the project's dind lock, for a docker session.</summary>
-    /// <returns>The lock; another docker session running, or a dind left over, throws.</returns>
+    /// <summary>Takes the dir's dind lock, for a docker session.</summary>
+    /// <returns>The lock; another docker session running in this dir, or a dind left over, throws.</returns>
     private FileLock TakeDindLock()
     {
-        var dindLock = FileLock.TryTake(Path.Combine(RuntimeDir, "dind.lock"), exclusive: true)
-            ?? throw new PenException("another --docker session is running in this project, and only one can " +
-                "run at a time (they'd share its Docker volume): exit it, or start this one without --docker");
-        var volume = $"{Project.Key}_dind";
+        var dindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(RuntimeDir, Project.Dir), exclusive: true)
+            ?? throw new PenException("another --docker session is running in this directory, and only one can " +
+                "run in each at a time (they'd share its Docker volume): exit it, or start this one without --docker");
+        var volume = GetDindVolumeName(Project);
         var stale = Docker.ListContainersUsing(volume);
         if (stale.Count > 0)
         {
@@ -114,14 +115,27 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         return dindLock;
     }
 
-    /// <summary>Creates the project's dind volume, for a docker session.</summary>
+    /// <summary>Creates the dir's dind volume, for a docker session.</summary>
     private void CreateDindVolume()
     {
-        var volume = $"{Project.Key}_dind";
+        var volume = GetDindVolumeName(Project);
         var result = Proc.Capture("docker", ["volume", "create", volume]);
         if (result.ExitStatus.ExitCode != 0)
             throw new PenException($"can't create volume {volume}: {result.StandardError.Trim()}");
     }
+
+    /// <summary>Gets the name of the dind volume of <paramref name="project"/>'s dir.</summary>
+    /// <returns>
+    /// &lt;key&gt;_dind for the main checkout (or a plain dir) and &lt;key&gt;_dind-&lt;hash(dir)&gt; for a linked
+    /// worktree, whose daemon is its own (as <see cref="Images.Image.GetProjectLayerName"/> names its layer).
+    /// </returns>
+    /// <remarks>
+    /// <see cref="Commands.CleanCommand.IsDindVolumeOf"/> recognizes both forms, so pen clean removes every dir's.
+    /// </remarks>
+    internal static string GetDindVolumeName(Project project) =>
+        project.Dir == project.RepoDir
+            ? $"{project.Key}_dind"
+            : $"{project.Key}_dind-{Project.HashPath(project.Dir)}";
 
     /// <summary>Creates the project's sandbox home, mode 700, unless something is there already.</summary>
     /// <exception cref="PenException">What's there is a symlink, or isn't a directory.</exception>

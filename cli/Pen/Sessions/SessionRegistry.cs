@@ -68,6 +68,13 @@ internal static class SessionRegistry
     public static string GetWorktreeLockFile(string runtimeDir, string dir) =>
         Path.Combine(runtimeDir, $"worktree-{Project.HashPath(dir)}.lock");
 
+    /// <summary>
+    /// Gets the path of the lock a docker session holds exclusive for one dir of the project, whose dind volume
+    /// (<see cref="SessionRunner.GetDindVolumeName"/>) only one daemon at a time may use.
+    /// </summary>
+    public static string GetDindLockFile(string runtimeDir, string dir) =>
+        Path.Combine(runtimeDir, $"dind-{Project.HashPath(dir)}.lock");
+
     /// <summary>Takes what a session holds for its whole run.</summary>
     /// <returns>project.lock shared, then its dir's worktree lock shared.</returns>
     /// <remarks>pen clean takes project.lock exclusive, and pen sign in the same dir the worktree lock.</remarks>

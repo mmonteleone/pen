@@ -9,6 +9,9 @@ namespace Pen.Sessions;
 /// <summary>Writes the compose override for a session's mounts, Docker-in-Docker and forwarded ports.</summary>
 internal static class SessionCompose
 {
+    /// <summary>The NO_PROXY compose.yaml gives every service; a docker session's agent adds dind's alias.</summary>
+    internal const string NoProxy = "localhost,127.0.0.1,proxy,dind";
+
     /// <summary>
     /// Generates the session's compose override (session.yaml): the mounts over the project mount, and the dind and
     /// ports services when the session has them.
@@ -18,7 +21,7 @@ internal static class SessionCompose
     /// Make the agent's root filesystem read-only: under rootless Docker the agent is container root and would
     /// otherwise own the image's files.
     /// </param>
-    /// <param name="dindContainer">In a docker session, the name of the dind container.</param>
+    /// <param name="dind">In a docker session, the dind service's container name and alias.</param>
     /// <param name="ports">The ports to forward; none adds no ports service.</param>
     /// <returns>The override, as indented JSON and a final newline.</returns>
     /// <remarks>
@@ -32,7 +35,7 @@ internal static class SessionCompose
     public static string GenerateOverride(
         IReadOnlyList<Mount> mounts,
         bool readOnlyRoot,
-        string? dindContainer,
+        DindService? dind,
         PortForward? ports)
     {
         if (ports is { Ports.Count: 0 })
@@ -45,9 +48,9 @@ internal static class SessionCompose
             writer.WriteString("x-pen",
                 "this session's mounts over the project mount and its services, written by pen");
             writer.WriteStartObject("services");
-            WriteAgentService(writer, mounts, readOnlyRoot, dindContainer, ports);
-            if (dindContainer is not null)
-                WriteDindService(writer, mounts, dindContainer);
+            WriteAgentService(writer, mounts, readOnlyRoot, dind, ports);
+            if (dind is not null)
+                WriteDindService(writer, mounts, dind);
             if (ports is not null)
                 WritePortsService(writer, ports);
             writer.WriteEndObject();
@@ -65,21 +68,25 @@ internal static class SessionCompose
         Utf8JsonWriter writer,
         IReadOnlyList<Mount> mounts,
         bool readOnlyRoot,
-        string? dindContainer,
+        DindService? dind,
         PortForward? ports)
     {
         writer.WriteStartObject("agent");
         if (readOnlyRoot)
             writer.WriteBoolean("read_only", true);
-        if (dindContainer is not null)
+        if (dind is not null)
         {
+            // The Docker client sends a tcp:// daemon's API calls through HTTP_PROXY unless NO_PROXY names it, and
+            // dind there matches only dind and names ending in .dind.
             writer.WriteStartObject("environment");
-            writer.WriteString("DOCKER_HOST", "tcp://dind:2375");
+            writer.WriteString("DOCKER_HOST", dind.Host);
+            writer.WriteString("NO_PROXY", $"{NoProxy},{dind.Alias}");
+            writer.WriteString("no_proxy", $"{NoProxy},{dind.Alias}");
             writer.WriteString("PEN_DOCKER", "1");
             writer.WriteEndObject();
         }
-        if (dindContainer is not null || ports is not null)
-            WriteAgentDependencies(writer, hasDind: dindContainer is not null, hasPorts: ports is not null);
+        if (dind is not null || ports is not null)
+            WriteAgentDependencies(writer, hasDind: dind is not null, hasPorts: ports is not null);
         WriteMounts(writer, mounts);
         writer.WriteEndObject();
     }
@@ -104,11 +111,18 @@ internal static class SessionCompose
         writer.WriteEndObject();
     }
 
-    /// <summary>Writes the dind service's container name and the agent's mounts.</summary>
-    private static void WriteDindService(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts, string dindContainer)
+    /// <summary>Writes the dind service's container name, its alias on the sandbox and the agent's mounts.</summary>
+    private static void WriteDindService(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts, DindService dind)
     {
         writer.WriteStartObject("dind");
-        writer.WriteString("container_name", dindContainer);
+        writer.WriteString("container_name", dind.Container);
+        writer.WriteStartObject("networks");
+        writer.WriteStartObject("sandbox");
+        writer.WriteStartArray("aliases");
+        writer.WriteStringValue(dind.Alias);
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+        writer.WriteEndObject();
         WriteMounts(writer, mounts);
         writer.WriteEndObject();
     }

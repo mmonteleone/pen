@@ -143,7 +143,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         var env = BuildEnv(session, prepared);
         File.WriteAllLines(session.EnvFile, env.Select(variable => $"{variable.Key}={variable.Value}"));
         WriteRecords(session, request, prepared, forwarded);
-        WriteStackFiles(session, request.Docker, prepared, forwarded);
+        var dind = request.Docker ? new DindService(session.DindContainer, DindService.GetAlias(project.Dir)) : null;
+        WriteStackFiles(session, dind, prepared, forwarded);
         return env;
     }
 
@@ -176,6 +177,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_HOME"] = host.GetSandboxHomeDir(project.Key),
             ["PEN_NUGET"] = host.NuGetCacheDir,
             ["PEN_NUGET_SCRATCH"] = host.NuGetScratchDir,
+            ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
         };
 
     /// <summary>
@@ -201,7 +203,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
-        bool docker,
+        DindService? dind,
         Preparation prepared,
         IReadOnlyList<int> forwarded)
     {
@@ -211,13 +213,12 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         File.WriteAllText(session.AllowlistFile, acls.AllowlistText);
         File.WriteAllText(session.DenylistFile, acls.DenylistText);
         File.WriteAllText(session.OpenEgressFile, acls.OpenEgressText);
-        var dindContainer = docker ? session.DindContainer : null;
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         File.WriteAllText(session.OverrideFile,
-            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dindContainer, ports));
+            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports));
         File.WriteAllText(session.ProxyLog, "");
         // Squid's own user writes the log on Linux; the session dir itself is 700.
         File.SetUnixFileMode(session.ProxyLog, (UnixFileMode)0b110_110_110);

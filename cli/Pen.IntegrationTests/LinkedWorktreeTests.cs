@@ -4,8 +4,8 @@ namespace Pen.IntegrationTests;
 
 /// <summary>Pen in a linked worktree outside the project: what the sandbox can write in the common git dir and
 /// the main checkout, the shared key and runtime dir, the session-end check of the common dir (also for a dead
-/// worktree session), sessions in parallel with the main checkout's, pen ps, pen allow and pen sign there, and
-/// the worktree's own project layer.</summary>
+/// worktree session), sessions in parallel with the main checkout's, pen ps, pen allow and pen sign there, --docker
+/// sessions in parallel, each on its dir's own dind volume, and the worktree's own project layer.</summary>
 /// <remarks>
 /// <see cref="WorktreeConfigQuarantineTests"/> has the config.worktree an agent plants in a worktree it makes.
 /// Running pen claude in a worktree (git worktree add ../x -b feat &amp;&amp; cd ../x &amp;&amp; pen claude) is a
@@ -163,6 +163,44 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             fixture.ApprovedLayer.ExitCode == 0 && fixture.WorktreeLayerExists,
             $"{fixture.WorktreeLayer} there: {fixture.WorktreeLayerExists}; {fixture.ApprovedLayer.Describe()}");
 
+    [Fact(DisplayName = "--docker sessions run at the same time in the main checkout and the worktree")]
+    public void DockerSessionsRunInParallel() =>
+        Assert.True(fixture.DockerSessionsRunning, fixture.DockerSessionsOutput);
+
+    [Fact(DisplayName = "...each daemon on its dir's own volume: <key>_dind and <key>_dind-<worktree hash>")]
+    public void EachDaemonHasItsOwnVolume()
+    {
+        var main = Assert.Single(fixture.MainDindVolumeUsers);
+        var worktree = Assert.Single(fixture.WorktreeDindVolumeUsers);
+        Assert.NotEqual(main, worktree);
+        Assert.All(new[] { main, worktree }, name => Assert.Matches($"^{Regex.Escape(fixture.Key)}-.*-dind$", name));
+    }
+
+    [Fact(DisplayName = "...and an inner container in each reaches the network through its own session's proxy")]
+    public void EachInnerContainerUsesItsOwnProxy() =>
+        Assert.NotEqual(OwnProxyOf(fixture.WorktreeDockerOutput), OwnProxyOf(fixture.MainDockerOutput));
+
+    [Fact(DisplayName = "...and a second --docker session in the worktree is refused")]
+    public void SecondDockerSessionInTheWorktreeIsRefused() =>
+        Assert.True(
+            fixture.SecondWorktreeDockerSession.IsRefusal("another --docker session is running in this directory"),
+            fixture.SecondWorktreeDockerSession.Describe());
+
+    /// <summary>
+    /// Gets a --docker session's own proxy from what <see cref="Fixture.InnerProxyCheck"/> printed, checking that its
+    /// inner container was given that proxy and got a 200 from GitHub through it.
+    /// </summary>
+    private static string OwnProxyOf(string output)
+    {
+        var own = Regex.Match(output, @"^own-proxy=(http://[0-9.]+:3128)\r?$", RegexOptions.Multiline);
+        var inner = Regex.Match(output, @"^inner-proxy=(\S*)\r?$", RegexOptions.Multiline);
+        Assert.True(
+            own.Success && inner.Success && inner.Groups[1].Value == own.Groups[1].Value
+                && Regex.IsMatch(output, @"^inner-code=200\r?$", RegexOptions.Multiline),
+            output);
+        return own.Groups[1].Value;
+    }
+
     private static bool ListsSleep(CommandResult ps, string dir)
     {
         var line = new Regex($"^{Regex.Escape(dir)} +[0-9a-f]{{8}} .*sleep 120$");
@@ -177,10 +215,21 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
     /// <summary>Adds a linked worktree in the scratch directory and, from it, runs a session of probes, a session
     /// that plants a commondir and one whose pen is killed after planting it; then, with a throwaway signing key,
-    /// sessions in parallel in the main checkout and the worktree, with pen ps, pen allow and pen sign; then a
-    /// .pen/Dockerfile in the worktree.</summary>
+    /// sessions in parallel in the main checkout and the worktree, with pen ps, pen allow and pen sign; then
+    /// --docker sessions in parallel there; then a .pen/Dockerfile in the worktree.</summary>
     public sealed class Fixture : IntegrationFixture
     {
+        /// <summary>
+        /// Prints the proxy an inner container gets and the HTTP status it gets from GitHub, then the session's own
+        /// proxy, then inner-done, and waits.
+        /// </summary>
+        internal const string InnerProxyCheck = """
+            docker run --rm --entrypoint sh curlimages/curl -c 'echo "inner-proxy=$HTTP_PROXY"; curl -s -o /dev/null -w "inner-code=%{http_code}\n" -I https://github.com' 2>&1
+            echo "own-proxy=http://$(getent ahostsv4 proxy | awk 'NR == 1 { print $1 }'):3128"
+            echo inner-done
+            sleep 120
+            """;
+
         private PenCli _pen = null!;
 
         private PenCli _worktreePen = null!;
@@ -255,6 +304,25 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
         internal bool WorktreeLayerExists { get; private set; }
 
+        internal bool DockerSessionsRunning { get; private set; }
+
+        /// <summary>Gets what the two --docker sessions printed by the time both should have been running.</summary>
+        internal string DockerSessionsOutput { get; private set; } = "";
+
+        /// <summary>Gets the containers using &lt;key&gt;_dind while both --docker sessions ran.</summary>
+        internal IReadOnlyList<string> MainDindVolumeUsers { get; private set; } = [];
+
+        /// <summary>Gets the containers using &lt;key&gt;_dind-&lt;worktree hash&gt; while both ran.</summary>
+        internal IReadOnlyList<string> WorktreeDindVolumeUsers { get; private set; } = [];
+
+        /// <summary>Gets what the worktree's --docker session printed once its inner container ran.</summary>
+        internal string WorktreeDockerOutput { get; private set; } = "";
+
+        /// <summary>Gets what the main checkout's --docker session printed once its inner container ran.</summary>
+        internal string MainDockerOutput { get; private set; } = "";
+
+        internal CommandResult SecondWorktreeDockerSession { get; private set; } = null!;
+
         private string GitDir => Path.Combine(Project.Dir, ".git");
 
         private string Commondir => Path.Combine(GitDir, "commondir");
@@ -279,6 +347,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             RunPlantedCommondir();
             RunDeadSession();
             RunInParallel(worktreeBase);
+            RunDockerInParallel();
             RunWithDockerfile();
         }
 
@@ -383,6 +452,45 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             Docker.Run("rm", "-f", MainAgent).RequireSuccess();
             mainSession.WaitForExit();
         }
+
+        /// <summary>Starts a --docker session in the worktree and one in the main checkout, records which containers
+        /// use each dir's dind volume and tries a second --docker session in the worktree; runs an inner container in
+        /// the main checkout's session, then in the worktree's, so each runs after both sessions set their proxies;
+        /// then ends both.</summary>
+        private void RunDockerInParallel()
+        {
+            var go = Path.Combine(Worktree, ".docker-go");
+            var worktreeSession = Track(_worktreePen.Start("--docker", "run", "bash", "-c",
+                "for i in $(seq 1800); do [ -e .docker-go ] && break; sleep 0.1; done\n" + InnerProxyCheck));
+            if (!Polling.WaitForContainer(AgentPattern))
+            {
+                throw new InvalidOperationException(
+                    $"the worktree's docker session didn't start: {worktreeSession.OutputSoFar}");
+            }
+            var mainSession = Track(_pen.Start("--docker", "run", "bash", "-c", InnerProxyCheck));
+            DockerSessionsRunning = Polling.WaitForContainers(AgentPattern, 2);
+            DockerSessionsOutput = $"worktree: {worktreeSession.OutputSoFar}\nmain: {mainSession.OutputSoFar}";
+            MainDindVolumeUsers = ListVolumeUsers($"{Key}_dind");
+            WorktreeDindVolumeUsers = ListVolumeUsers($"{Key}_dind-{Files.HashPath(Worktree)}");
+            SecondWorktreeDockerSession = _worktreePen.Run("--docker", "run", "true");
+
+            var done = new Regex(@"^inner-done\r?$", RegexOptions.Multiline);
+            Polling.WaitUntil(() => done.IsMatch(mainSession.OutputSoFar), TimeSpan.FromSeconds(180));
+            File.WriteAllText(go, "");
+            Polling.WaitUntil(() => done.IsMatch(worktreeSession.OutputSoFar), TimeSpan.FromSeconds(180));
+            WorktreeDockerOutput = worktreeSession.OutputSoFar;
+            MainDockerOutput = mainSession.OutputSoFar;
+            File.Delete(go);
+
+            var agent = new Regex(AgentPattern);
+            Docker.RemoveContainers(Docker.ListRunningNames().Where(name => agent.IsMatch(name)));
+            worktreeSession.WaitForExit();
+            mainSession.WaitForExit();
+        }
+
+        /// <summary>Lists the containers, running or not, that use <paramref name="volume"/>.</summary>
+        private static IReadOnlyList<string> ListVolumeUsers(string volume) =>
+            Docker.ReadLines("ps", "-a", "--filter", $"volume={volume}", "--format", "{{.Names}}");
 
         /// <summary>Reads each open session's dir (one with a compose.yaml) under the runtime dir.</summary>
         private List<OpenSession> ReadOpenSessions()

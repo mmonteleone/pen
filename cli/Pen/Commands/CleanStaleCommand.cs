@@ -370,21 +370,20 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     }
 
     /// <summary>
-    /// Finds the project key a Pen volume (&lt;key&gt;_dind, or a leftover _home or _nuget) belongs to.
+    /// Finds the project key a Pen volume (a dir's &lt;key&gt;_dind or &lt;key&gt;_dind-&lt;hash&gt;, or a leftover
+    /// &lt;key&gt;_home or &lt;key&gt;_nuget) belongs to.
     /// </summary>
     /// <returns>The key, or null for any other volume.</returns>
+    /// <remarks>Each suffix's only underscore starts it, so the key is what comes before the last underscore.</remarks>
     internal static string? FindKeyOfVolume(string volume)
     {
-        foreach (var name in CleanCommand.VolumeSuffixes)
-        {
-            var suffix = "_" + name;
-            if (volume.EndsWith(suffix, StringComparison.Ordinal))
-            {
-                var key = volume[..^suffix.Length];
-                return KeyPattern().IsMatch(key) ? key : null;
-            }
-        }
-        return null;
+        var underscore = volume.LastIndexOf('_');
+        if (underscore < 0)
+            return null;
+        var key = volume[..underscore];
+        var known = CleanCommand.IsDindVolumeOf(key, volume)
+            || CleanCommand.LegacyVolumeSuffixes.Contains(volume[(underscore + 1)..], StringComparer.Ordinal);
+        return known && KeyPattern().IsMatch(key) ? key : null;
     }
 
     /// <summary>

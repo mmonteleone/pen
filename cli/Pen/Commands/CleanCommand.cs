@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Pen.Platform;
 using Pen.Projects;
 using Pen.Sessions;
@@ -11,15 +12,15 @@ namespace Pen.Commands;
 /// the home is removed only once Docker shows none of the project's agent or dind containers is left, so nothing
 /// writes in it meanwhile.
 /// </remarks>
-internal sealed class CleanCommand(HostEnv host, Project project, Answers answers, TimeProvider clock)
+internal sealed partial class CleanCommand(HostEnv host, Project project, Answers answers, TimeProvider clock)
 {
-    /// <summary>What a project's volume names end in, after its key and an underscore.</summary>
+    /// <summary>What a project's leftover volume names end in, after its key and an underscore.</summary>
     /// <remarks>
     /// Nothing creates a home or nuget volume any more (the sandbox home is a host dir, and the NuGet cache one that
     /// every project shares), but a leftover one is still removed here and by pen clean --stale, which skips volumes
-    /// whose names it doesn't recognize.
+    /// whose names it doesn't recognize. Dind volumes, one per dir, are recognized by <see cref="IsDindVolumeOf"/>.
     /// </remarks>
-    public static readonly string[] VolumeSuffixes = ["home", "nuget", "dind"];
+    public static readonly string[] LegacyVolumeSuffixes = ["home", "nuget"];
 
     /// <summary>Removes the project's sandbox home and volumes if the user agrees.</summary>
     /// <returns>0 once removed, or when there are none; 1 when the user declines; a failure throws.</returns>
@@ -45,7 +46,7 @@ internal sealed class CleanCommand(HostEnv host, Project project, Answers answer
 
         List<string> removing = hasHome ? [host.Display(home), .. volumes] : [.. volumes];
         Out.WriteLine($"this removes {string.Join(", ", removing)}:");
-        var images = volumes.Any(volume => volume.EndsWith("_dind", StringComparison.Ordinal))
+        var images = volumes.Any(volume => IsDindVolumeOf(project.Key, volume))
             ? " and its Docker images"
             : "";
         Out.WriteRaw("  the project's sandbox home (agent logins and config, shell history)"
@@ -70,10 +71,34 @@ internal sealed class CleanCommand(HostEnv host, Project project, Answers answer
         return 0;
     }
 
-    /// <summary>Finds the project's volumes that exist.</summary>
-    private List<string> FindVolumes() =>
-        [.. VolumeSuffixes.Select(suffix => $"{project.Key}_{suffix}")
-            .Where(volume => Proc.Capture("docker", ["volume", "inspect", volume]).ExitStatus.ExitCode == 0)];
+    /// <summary>Finds the project's volumes that exist: any leftover ones, then every dir's dind volume.</summary>
+    /// <exception cref="PenException">docker volume ls failed.</exception>
+    private List<string> FindVolumes()
+    {
+        var legacy = LegacyVolumeSuffixes.Select(suffix => $"{project.Key}_{suffix}")
+            .Where(volume => Proc.Capture("docker", ["volume", "inspect", volume]).ExitStatus.ExitCode == 0);
+        // The daemon's name filter only narrows the listing: what it returns is checked exactly.
+        var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name=^{project.Key}_dind"]);
+        if (listed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker volume ls failed: is Docker running? {listed.StandardError.Trim()}");
+        var dind = listed.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(volume => IsDindVolumeOf(project.Key, volume))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+        return [.. legacy, .. dind];
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="volume"/> is the dind volume of one of <paramref name="key"/>'s dirs.
+    /// </summary>
+    /// <remarks>
+    /// That's &lt;key&gt;_dind, or &lt;key&gt;_dind-&lt;hash&gt; for a linked worktree
+    /// (<see cref="SessionRunner.GetDindVolumeName"/>). Another key's volume never matches: the suffix's only
+    /// underscore is its first character, so a name splits into key and suffix at its last underscore or not at all.
+    /// </remarks>
+    internal static bool IsDindVolumeOf(string key, string volume) =>
+        volume.StartsWith(key, StringComparison.Ordinal) && DindSuffix().IsMatch(volume[key.Length..]);
 
     /// <summary>Refuses while any of the project's agent or dind containers is left: it could write the home.</summary>
     /// <exception cref="PenException">One is, or Docker can't say.</exception>
@@ -111,4 +136,8 @@ internal sealed class CleanCommand(HostEnv host, Project project, Answers answer
             "else was removed:\n" + string.Join('\n', failures.Select(failure =>
                 $"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}")));
     }
+
+    /// <summary>What follows a key in a dind volume's name: _dind, and a linked worktree's hash if any.</summary>
+    [GeneratedRegex(@"^_dind(-[0-9a-f]{8})?\z")]
+    private static partial Regex DindSuffix();
 }
