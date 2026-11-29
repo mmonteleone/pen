@@ -22,6 +22,9 @@ internal sealed class SessionDir(string projectKey, string path)
 
     public string ProjectKey => projectKey;
 
+    /// <summary>Gets the project's runtime dir: a session's dir is &lt;runtime dir&gt;/sessions/&lt;id&gt;.</summary>
+    public string RuntimeDir => System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(Path)!)!;
+
     /// <summary>Gets the name of the session's compose project, &lt;key&gt;-&lt;id&gt;.</summary>
     public string ComposeProject => $"{projectKey}-{Id}";
 

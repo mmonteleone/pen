@@ -10,8 +10,10 @@ namespace Pen.Commands;
 /// <summary>Runs pen sign: re-creates the branch's unpushed commits on the host with the same trees, signed.</summary>
 /// <remarks>
 /// It never reads the project's .pen/config.toml. The order matters: the locks (project.lock shared, so pen clean
-/// can't run, and this dir's worktree lock exclusive, so no session runs here), then finishing dead sessions, then the
-/// session-end check of <c>.git</c>, and only then any host git, all of it through <see cref="HostGit"/>'s overrides.
+/// can't run, and this dir's worktree lock exclusive, so no session runs here), then finishing dead sessions, then
+/// worktree-admin.lock shared (so pen worktree add or remove isn't changing the repo's worktree entries meanwhile),
+/// then the session-end check of <c>.git</c>, and only then any host git, all of it through <see cref="HostGit"/>'s
+/// overrides.
 /// </remarks>
 internal sealed class SignCommand(HostEnv host, Project project, TimeProvider clock)
 {
@@ -31,6 +33,7 @@ internal sealed class SignCommand(HostEnv host, Project project, TimeProvider cl
         // that didn't finish.
         if (!SessionRecovery.FinishAbandoned(project.Key, host.GetRuntimeDir(project.Key), clock).EveryCheckFinished)
             throw new PenException("not signing: deal with the warning above first");
+        using var adminLock = SessionPause.TakeShared(host.GetRuntimeDir(project.Key), clock, "refusing to sign");
         CheckGitDir();
         var git = new HostGit(project.Dir);
         Report(new BranchSigner(git).Sign(baseArg), git);

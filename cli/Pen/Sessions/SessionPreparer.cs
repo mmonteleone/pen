@@ -35,28 +35,20 @@ internal sealed class SessionPreparer(
     /// </summary>
     /// <remarks>
     /// This creates what the mounts need in the project and its git dir, may ask for approval and save it, updates
-    /// the token notice and may build images. A refusal throws.
+    /// the token notice and may build images. A refusal throws. The repo check and the planning each hold
+    /// worktree-admin.lock shared (<see cref="SessionPause"/>), so neither reads a worktree entry pen worktree add or
+    /// remove is making or deleting; the approval prompt between them doesn't.
     /// </remarks>
     public Preparation CheckApproveAndBuild(SessionRequest request)
     {
-        RepoGuard.CheckAtStart(Project.Dir);
+        using (TakeAdminLock())
+            RepoGuard.CheckAtStart(Project.Dir);
         var flagTools = AddImpliedAgent(request);
         // Tools that can't go together stop the session, whatever's approved.
         var tools = ToolSpec.Merge(catalog, context.User.Tools, context.ProjectConfig.Tools, flagTools);
         // Before anything below uses a setting from .pen/.
         var trust = new TrustGate(context, answers, catalog, clock).RequireForSession(flagTools);
-        var mounts = new MountPlanner(Project.Dir, context.Host.Home).EnsureTargetsAndPlan();
-        // A hide or [replace] that can't be used stops the session here, before anything is made for it.
-        var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
-            [.. context.User.Hide, .. context.ProjectConfig.Hide],
-            context.ProjectConfig.Replacements)
-            .Plan();
-        // The mounts protect every module repo; the session-end check takes as the submodules' own only those
-        // listed. The open sessions are found just before the module scan.
-        var modules = Project.IsRepo
-            ? ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpen(Project.Key, RuntimeDir), Project.CommonGitDir,
-                Project.Dir)
-            : ModuleChoice.None;
+        var (mounts, masks, modules) = Plan();
         var image = EnsureImage(tools);
         // Under rootless Docker, the host user is container root: the agent runs as UID 0 (with no capabilities) on a
         // read-only root filesystem.
@@ -76,6 +68,31 @@ internal sealed class SessionPreparer(
             Egress = egress,
         };
     }
+
+    /// <summary>
+    /// Plans the git-protection mounts, what's hidden and replaced, and which module repos the session takes as the
+    /// submodules' own, holding worktree-admin.lock shared.
+    /// </summary>
+    private (IReadOnlyList<Mount> Mounts, MaskPlan Masks, ModuleChoice Modules) Plan()
+    {
+        using var adminLock = TakeAdminLock();
+        var mounts = new MountPlanner(Project.Dir, context.Host.Home).EnsureTargetsAndPlan();
+        // A hide or [replace] that can't be used stops the session here, before anything is made for it.
+        var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
+            [.. context.User.Hide, .. context.ProjectConfig.Hide],
+            context.ProjectConfig.Replacements)
+            .Plan();
+        // The mounts protect every module repo; the session-end check takes as the submodules' own only those
+        // listed. The open sessions are found just before the module scan.
+        var modules = Project.IsRepo
+            ? ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpen(Project.Key, RuntimeDir), Project.CommonGitDir,
+                Project.Dir)
+            : ModuleChoice.None;
+        return (mounts, masks, modules);
+    }
+
+    /// <summary>Takes worktree-admin.lock shared, refusing the session if it's held exclusive too long.</summary>
+    private SessionPause.AdminLock TakeAdminLock() => SessionPause.TakeShared(RuntimeDir, clock, "not starting");
 
     /// <summary>Adds the agent the command's first word names to the --tool list.</summary>
     /// <returns>

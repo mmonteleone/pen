@@ -30,14 +30,18 @@ internal static class SessionTeardown
     /// the session's files are kept for a retry and this throws, before Git is checked. Then the .git check, then
     /// the sandbox home's repo tripwire, then the stack, then the session's files except the proxy logs.</para>
     /// <para>The caller holds the session's lock and releases it after. A check that can't finish doesn't stop
-    /// any of this: it warns, and the session ends.</para>
+    /// any of this: it warns, and the session ends. A check still waiting for worktree-admin.lock after
+    /// <see cref="SessionPause.LockWait"/> isn't run: it warns, and the session's files stay for the next pen command
+    /// to end it, as when its stack won't stop.</para>
     /// </remarks>
-    internal static SessionEndResult End(SessionDir session)
+    /// <param name="session">The session.</param>
+    /// <param name="clock">The clock the wait for worktree-admin.lock is measured on.</param>
+    internal static SessionEndResult End(SessionDir session, TimeProvider clock)
     {
         var env = session.ReadEnv();
         RemoveWriters(session);
         // The .git check, now that the agent is gone and before anything runs git.
-        var check = CheckGit(session, env);
+        var check = CheckGit(session, env, clock);
         WarnOfHomeRepos(env);
         // What the session ended up allowing and denying (pen allow may have changed it), so the blocked line doesn't
         // suggest a domain that's allowed by now, and says which hosts deny blocked.
@@ -84,13 +88,28 @@ internal static class SessionTeardown
     /// session's files must stay.
     /// </returns>
     /// <remarks>
+    /// <para>
+    /// The check holds worktree-admin.lock shared, so it never runs while pen worktree add or remove changes the
+    /// repo's worktree entries. If that's still held after <see cref="SessionPause.LockWait"/>, the check isn't run
+    /// and the session's files stay, so the next pen command here ends it.
+    /// </para>
+    /// <para>
     /// Without a project dir there's nothing to check, unless the session saved protected files: then its record
     /// is damaged, so they weren't compared, and its files stay.
+    /// </para>
     /// </remarks>
-    private static EndCheck CheckGit(SessionDir session, Dictionary<string, string> env)
+    private static EndCheck CheckGit(SessionDir session, Dictionary<string, string> env, TimeProvider clock)
     {
         if (env.TryGetValue("PROJECT_DIR", out var projectDir))
         {
+            using var adminLock = SessionPause.WaitShared(session.RuntimeDir, clock);
+            if (adminLock is null)
+            {
+                Out.WriteRaw(GitCheckWording.NotCheckedWarning(projectDir, "a pen worktree add or remove in this " +
+                    "repo held its lock too long"));
+                Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks Git");
+                return new(new(false, null), KeepFiles: true);
+            }
             var check = GitCheck.RunAtSessionEnd(projectDir, session);
             GitCheckReport.Print(projectDir, check);
             var isClean = check.Failure is null && check.Moved.Count == 0 && check.Restored.Count == 0;

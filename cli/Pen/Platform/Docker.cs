@@ -22,6 +22,52 @@ internal static class Docker
             $"{removed.StandardError.Trim()} {remaining.StandardError.Trim()}").Trim());
     }
 
+    /// <summary>Checks whether <paramref name="container"/> is running: not paused, stopped or gone.</summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsRunning(string container) => HasStatus(container, "running");
+
+    /// <summary>Checks whether <paramref name="container"/> is paused.</summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsPaused(string container) => HasStatus(container, "paused");
+
+    /// <summary>Checks whether a container named exactly <paramref name="container"/> has this status.</summary>
+    private static bool HasStatus(string container, string status)
+    {
+        var listed = Proc.Capture("docker", ["ps", "-a", "--filter", $"name=^/?{container}$",
+            "--filter", $"status={status}", "--format", "{{.Names}}"]);
+        if (listed.ExitStatus.ExitCode != 0)
+            throw new PenException($"docker ps failed: is Docker running? {listed.StandardError.Trim()}");
+        return listed.StandardOutput
+            .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Contains(container, StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Pauses <paramref name="container"/>: its processes, and those of any containers it runs, are frozen where
+    /// they are until it's unpaused.
+    /// </summary>
+    /// <returns>Null once it's paused, or what docker said.</returns>
+    public static string? TryPause(string container) => TryRun("pause", container);
+
+    /// <summary>Unpauses <paramref name="container"/>, whose processes carry on where they were.</summary>
+    /// <returns>Null once it's unpaused, or what docker said.</returns>
+    public static string? TryUnpause(string container) => TryRun("unpause", container);
+
+    /// <summary>Runs <c>docker <paramref name="command"/> <paramref name="container"/></c>.</summary>
+    /// <returns>Null if it succeeded, or its stderr (or why it couldn't run).</returns>
+    private static string? TryRun(string command, string container)
+    {
+        try
+        {
+            var result = Proc.Capture("docker", [command, container]);
+            return result.ExitStatus.ExitCode == 0 ? null : $"docker {command} failed: {result.StandardError.Trim()}";
+        }
+        catch (PenException error)
+        {
+            return error.Message;
+        }
+    }
+
     /// <summary>
     /// Lists a project's agent and dind containers, running or not: the ones that can write to its sandbox home.
     /// </summary>

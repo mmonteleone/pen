@@ -29,12 +29,15 @@ internal static class SessionRecovery
     /// </summary>
     /// <returns>Whether every ended session's check finished: if not, neither the caller nor this runs git.</returns>
     /// <remarks>
-    /// An abandoned session still has a compose.yaml, but nobody holds its lock. These sessions may share a repo, so
-    /// their reminders wait until every check has finished. One whose writers can't be removed throws, keeping it
-    /// for a retry, and gives no reminders.
+    /// First, whatever a Pen that died left paused in the repo is unpaused
+    /// (<see cref="SessionPause.UnpauseLeftover"/>). An abandoned session still has a compose.yaml, but nobody holds
+    /// its lock. These sessions may share a repo, so their reminders wait until every check has finished. One whose
+    /// writers can't be removed throws, keeping it for a retry, and gives no reminders. One whose check waited too
+    /// long for worktree-admin.lock stays open for the next run.
     /// </remarks>
     internal static RecoveryResult FinishAbandoned(string projectKey, string runtimeDir, TimeProvider clock)
     {
+        SessionPause.UnpauseLeftover(projectKey, runtimeDir, clock);
         var sessions = Path.Combine(runtimeDir, "sessions");
         if (!Directory.Exists(sessions))
             return new(EveryCheckFinished: true);
@@ -44,7 +47,7 @@ internal static class SessionRecovery
             var session = new SessionDir(projectKey, path);
             if (session.IsOpen())
             {
-                if (TryEndAbandoned(session) is { } result)
+                if (TryEndAbandoned(session, clock) is { } result)
                     ended.Add(result);
             }
             else if (clock.GetUtcNow().UtcDateTime - ReadLastActivity(path) > KeepEndedSessions)
@@ -75,13 +78,13 @@ internal static class SessionRecovery
 
     /// <summary>Ends <paramref name="session"/> if its Pen is gone, holding its lock meanwhile.</summary>
     /// <returns>How ending it went, or null if it's running or ended while this looked.</returns>
-    private static SessionEndResult? TryEndAbandoned(SessionDir session)
+    private static SessionEndResult? TryEndAbandoned(SessionDir session, TimeProvider clock)
     {
         using var sessionLock = FileLock.TryTake(session.LockFile, exclusive: true);
         if (sessionLock is null || !session.IsOpen())
             return null; // running, or ended while we looked
         Out.WriteLine($"ending session {session.Id}, whose pen exited without ending it");
-        return SessionTeardown.End(session);
+        return SessionTeardown.End(session, clock);
     }
 
     /// <summary>Deletes an ended session's directory, leaving it to the next run if that fails.</summary>

@@ -93,7 +93,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             : InteractiveShell.For(context.Host.GetVariable("SHELL"));
         var exitCode = new AgentRunner(session, env, signals).Run(command, prepared.Token, context.User.Env);
 
-        EndAndRemind(session);
+        EndAndRemind(session, clock);
         return exitCode;
     }
 
@@ -283,9 +283,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <summary>Ends a session that's the only one this command is ending, and gives the signing reminder.</summary>
     /// <returns>How ending it went.</returns>
     /// <remarks>No other session's check is waiting on this one, so its own result decides the reminder.</remarks>
-    internal static SessionEndResult EndAndRemind(SessionDir session)
+    internal static SessionEndResult EndAndRemind(SessionDir session, TimeProvider clock)
     {
-        var result = SessionTeardown.End(session);
+        var result = SessionTeardown.End(session, clock);
         SessionRecovery.WriteSigningReminder(result);
         return result;
     }

@@ -312,7 +312,28 @@ internal static class ProtectedFiles
     /// <exception cref="PenException">The file on disk can't be read or saved whole.</exception>
     private static RegularFile ReadBaseline(string dir, string path, Dictionary<string, List<SavedCopy>> saved)
     {
-        foreach (var older in saved.GetValueOrDefault(path) ?? [])
+        if (ReadOldestCopy(saved.GetValueOrDefault(path) ?? []) is { } copy)
+            return copy;
+        try
+        {
+            return Native.ReadProtected(path)
+                ?? throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't save a copy " +
+                    $"of {PathChecks.FormatPath(dir, path)}: it isn't a regular file of at most 1 MB, so it " +
+                    "couldn't be restored at the end of the session. Inspect it and remove it, then rerun");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
+                $"{PathChecks.FormatPath(dir, path)} to save a copy of it: fix its permissions, then rerun");
+        }
+    }
+
+    /// <summary>Reads the oldest of <paramref name="saved"/>'s copies that's still there.</summary>
+    /// <param name="saved">One file's copies, oldest session first.</param>
+    /// <returns>The copy's bytes with the file's mode as saved, or null when every one has been put back.</returns>
+    private static RegularFile? ReadOldestCopy(IReadOnlyList<SavedCopy> saved)
+    {
+        foreach (var older in saved)
         {
             try
             {
@@ -325,17 +346,55 @@ internal static class ProtectedFiles
                 // That session has put its files back.
             }
         }
+        return null;
+    }
+
+    /// <summary>
+    /// Finds the files <paramref name="open"/> sessions saved that differ on disk, in bytes or mode, from the oldest
+    /// copy still saved: the version the session-end checks would put back.
+    /// </summary>
+    /// <returns>
+    /// The files that differ, are gone or aren't regular files any more, or whose copies are all gone, in no set order;
+    /// null when an open session has no record to go by.
+    /// </returns>
+    /// <remarks>
+    /// For host Git run while the sessions are paused, so nothing can write meanwhile. A file is read at each name
+    /// the sessions saved it under, never through a symlink, so an edit through another spelling of the name on a
+    /// case-insensitive filesystem (.git/CONFIG for .git/config) shows as a difference. A file a session adopted
+    /// (one in a module repo, or a late config.worktree) is compared with the copy taken when it was adopted, which an
+    /// agent may have written, so "unchanged" doesn't vouch for it; callers that need that (pen worktree add and
+    /// remove) rely on the vouching record and the quarantine.
+    /// </remarks>
+    internal static IReadOnlyList<string>? FindChangedSinceSaved(IReadOnlyList<SessionDir> open)
+    {
+        var older = ReadOlder(open);
+        if (older.Unrecorded)
+            return null;
+        var changed = new List<string>();
+        foreach (var saved in older.Files.Values)
+        {
+            var baseline = ReadOldestCopy(saved);
+            foreach (var path in saved.Select(copy => copy.File.Path).Distinct(StringComparer.Ordinal))
+            {
+                if (baseline is null || !Matches(path, baseline))
+                    changed.Add(path);
+            }
+        }
+        return changed;
+    }
+
+    /// <summary>Tells whether the regular file at <paramref name="path"/> has exactly this content and mode.</summary>
+    private static bool Matches(string path, RegularFile expected)
+    {
         try
         {
-            return Native.ReadProtected(path)
-                ?? throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't save a copy " +
-                    $"of {PathChecks.FormatPath(dir, path)}: it isn't a regular file of at most 1 MB, so it " +
-                    "couldn't be restored at the end of the session. Inspect it and remove it, then rerun");
+            return Native.ReadProtected(path) is { } current
+                && current.Mode == expected.Mode
+                && current.Bytes.AsSpan().SequenceEqual(expected.Bytes);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
-                $"{PathChecks.FormatPath(dir, path)} to save a copy of it: fix its permissions, then rerun");
+            return false;
         }
     }
 

@@ -49,13 +49,27 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// (<see cref="WriteOrDelete"/>).
     /// </summary>
     /// <returns>The env compose runs with.</returns>
-    /// <remarks>The caller holds the new session's lock.</remarks>
+    /// <exception cref="PenException">
+    /// pen worktree add or remove held worktree-admin.lock too long, or a file can't be written.
+    /// </exception>
+    /// <remarks>
+    /// The caller holds the new session's lock. The writing holds worktree-admin.lock shared
+    /// (<see cref="SessionPause"/>), so the protected files and module list aren't saved from a worktree entry being
+    /// made or deleted, and the session doesn't open while pen worktree add or remove has the repo's sessions paused.
+    /// </remarks>
     public IReadOnlyDictionary<string, string> Write(
         SessionDir session,
         SessionRequest request,
         Preparation prepared,
-        IReadOnlyList<int> forwarded) =>
-        WriteOrDelete(session, () => WriteAll(session, request, prepared, forwarded));
+        IReadOnlyList<int> forwarded)
+    {
+        // Inside, so a refusal at the limit deletes the session's dir too.
+        return WriteOrDelete(session, () =>
+        {
+            using var adminLock = SessionPause.TakeShared(RuntimeDir, clock, "not starting");
+            return WriteAll(session, request, prepared, forwarded);
+        });
+    }
 
     /// <summary>
     /// Writes a new session's files with <paramref name="write"/>, deleting them if that fails: without compose.yaml
