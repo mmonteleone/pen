@@ -37,7 +37,8 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
 
     [Fact(DisplayName = "...and pen clean (sign holds project.lock shared)")]
     public void CleanRefusedWhileSigning() =>
-        IntegrationAssert.StderrContains(fixture.CleanWhileSigning, "a pen sign or another pen clean is running");
+        IntegrationAssert.StderrContains(fixture.CleanWhileSigning,
+            "a pen sign, pen worktree add or remove, or another pen clean is running");
 
     [Fact(DisplayName = "a session started while pen clean runs is refused")]
     public void SessionRefusedWhileCleaning() =>

@@ -130,6 +130,81 @@ public class SeedStagingTests
         Assert.Equal("notes\n", File.ReadAllText(s.Staged(".claude/CLAUDE.md")));
     }
 
+    /// <summary>
+    /// No .git is staged, whether a directory, a file or a link, in any case, in the seed or a linked directory; one
+    /// warning names the first and counts the rest, and everything else is staged.
+    /// </summary>
+    [Fact]
+    public void GitEntriesAreSkipped_AtAnyDepth_InAnyCase_AndOfAnyType_WithOneWarning()
+    {
+        using var s = new Setup();
+        s.WriteSeed(".claude/agents/.git/config", "[remote \"origin\"]\n\turl = https://token@example.invalid/x\n");
+        s.WriteSeed(".claude/agents/agent.md", "agent\n");
+        s.WriteSeed("notes/.git", "gitdir: /elsewhere\n");
+        s.WriteSeed("notes/a.md", "a\n");
+        s.WriteSeed("upper/.GIT/HEAD", "ref: refs/heads/main\n");
+        s.Write("shared/repo/HEAD", "ref: refs/heads/main\n");
+        s.Link("tools/.git", Path.Combine(s.Temp.Path, "shared", "repo"));
+        s.Write("shared/skills/.git/config", "[core]\n");
+        s.Write("shared/skills/review/.git", "gitdir: /elsewhere\n");
+        s.Write("shared/skills/review/SKILL.md", "review\n");
+        s.Write("shared/skills/caps/.Git/HEAD", "ref: refs/heads/main\n");
+        s.Link(".claude/skills", Path.Combine(s.Temp.Path, "shared", "skills"));
+
+        var result = s.Stage();
+
+        Assert.Equal(["skipping .claude/agents/.git and 6 more .git entries from the home seed: a repo's .git never " +
+            "reaches a sandbox home"], result.Warnings);
+        foreach (var skipped in new[] { ".claude/agents/.git", "notes/.git", "upper/.GIT", "tools/.git",
+            ".claude/skills/.git", ".claude/skills/review/.git", ".claude/skills/caps/.Git" })
+        {
+            Assert.False(PathChecks.ExistsOrIsLink(s.Staged(skipped)), skipped);
+        }
+        Assert.Equal("agent\n", File.ReadAllText(s.Staged(".claude/agents/agent.md")));
+        Assert.Equal("a\n", File.ReadAllText(s.Staged("notes/a.md")));
+        Assert.Equal("review\n", File.ReadAllText(s.Staged(".claude/skills/review/SKILL.md")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(s.Staged("upper")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(s.Staged("tools")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(s.Staged(".claude/skills/caps")));
+        Assert.Equal(3, result.Files);
+    }
+
+    /// <summary>A lone .git is named without a count, and what's in it doesn't count towards the limits.</summary>
+    [Fact]
+    public void ALoneGitEntry_IsNamedAlone_AndItsContentsDontCountTowardsTheLimits()
+    {
+        using var s = new Setup();
+        for (var i = 0; i < 30; i++)
+            s.WriteSeed($".git/objects/{i}", new string('x', 100));
+        s.WriteSeed("a.md", "a\n");
+
+        var result = s.Stage(new SeedLimits(MaxBytes: 1000, MaxEntries: 2));
+
+        Assert.Equal(["skipping .git from the home seed: a repo's .git never reaches a sandbox home"], result.Warnings);
+        Assert.False(Directory.Exists(s.Staged(".git")));
+        Assert.Equal("a\n", File.ReadAllText(s.Staged("a.md")));
+    }
+
+    /// <summary>
+    /// The .git line comes before the capped warnings and outside the cap, so the count after them is only theirs.
+    /// </summary>
+    [Fact]
+    public void TheGitLine_ComesBeforeTheCappedWarnings()
+    {
+        using var s = new Setup();
+        s.WriteSeed(".git/HEAD", "ref: refs/heads/main\n");
+        for (var i = 0; i < 22; i++)
+            s.Link($"gone{i:00}", Path.Combine(s.Temp.Path, "nowhere", "file"));
+
+        var result = s.Stage();
+
+        Assert.Equal(22, result.Warnings.Count);
+        Assert.Equal(
+            "skipping .git from the home seed: a repo's .git never reaches a sandbox home", result.Warnings[0]);
+        Assert.All(result.Warnings.Skip(1).Take(20), w => Assert.StartsWith("skipping gone", w));
+        Assert.Equal("… and 2 more about the home seed", result.Warnings[^1]);
+    }
+
     [Fact]
     public void OtherProjectsSlugsAreSkipped_AndANonAsciiProjectKeepsItsOwnSlug()
     {

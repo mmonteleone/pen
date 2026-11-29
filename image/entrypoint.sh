@@ -66,11 +66,12 @@ if [ "$(id -u)" = 0 ] && [ "${PEN_PHASE:-}" != agent ]; then
     useradd -M -K UID_MIN=1 -u "$PEN_UID" -g "$PEN_GID" -d /home/agent -s /bin/bash agent
   fi
 
-  # The sandbox home is a host dir the CLI creates, so it's already the host
-  # user's (or, with rootless Docker, container root's, which maps to the host
-  # user). A new nuget volume starts out root-owned (the image has nothing at
-  # these paths). Not recursive: a new volume or home is empty, and an existing
-  # one is already ours.
+  # The sandbox home and the NuGet cache every sandbox shares are host dirs the
+  # CLI creates, so they're already the host user's (or, with rootless Docker,
+  # container root's, which maps to the host user). This chown is a fallback:
+  # when a host dir is gone by the time Docker mounts it (deleted after the CLI
+  # created it, say), Docker creates it root-owned. Not recursive: a new one is
+  # empty, and an existing one is already ours.
   for dir in /home/agent "${NUGET_PACKAGES:-}"; do
     [ -n "$dir" ] && [ -d "$dir" ] || continue
     if [ "$(stat -c %u:%g "$dir")" != "$PEN_UID:$PEN_GID" ]; then

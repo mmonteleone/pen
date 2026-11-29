@@ -36,7 +36,8 @@ namespace Pen.Configuration;
 /// </para>
 /// <para>
 /// Of .claude/projects, only the dirs Claude Code keeps for this project are staged: the project dir's and, when it
-/// differs, the main checkout's, where Claude Code keeps the auto memory a repo's worktrees share.
+/// differs, the main checkout's, where Claude Code keeps the auto memory a repo's worktrees share. No entry named
+/// .git, in any case and of any type, is staged at any depth (<see cref="IsGitEntry"/>).
 /// </para>
 /// </remarks>
 /// <param name="host">The host.</param>
@@ -89,6 +90,8 @@ internal sealed class SeedStaging(
     private FileStatus? _configDir;
     private FileStatus? _seed;
     private int _warningCount;
+    private string? _firstGitEntry;
+    private int _gitEntries;
     private int _entries;
     private int _files;
     private long _bytes;
@@ -114,7 +117,15 @@ internal sealed class SeedStaging(
             Warn($"couldn't stage all of the home seed: {Out.Describe(exception)}");
         }
 
-        var warnings = _warnings.ToList();
+        // The .git line comes first and isn't capped, so the count of capped warnings that follows them is about them.
+        List<string> warnings = [];
+        if (_firstGitEntry is not null)
+        {
+            var more = _gitEntries > 1 ? $" and {_gitEntries - 1} more .git entries" : "";
+            warnings.Add($"skipping {Out.Field(_firstGitEntry)}{more} from the home seed: a repo's .git never " +
+                "reaches a sandbox home");
+        }
+        warnings.AddRange(_warnings);
         if (_warningCount > _warnings.Count)
             warnings.Add($"… and {_warningCount - _warnings.Count} more about the home seed");
         return new(warnings, _files, _bytes);
@@ -255,6 +266,12 @@ internal sealed class SeedStaging(
                 if (_stopped)
                     return;
                 var entryRelative = relative.Length == 0 ? name : relative + "/" + name;
+                if (IsGitEntry(name))
+                {
+                    _firstGitEntry ??= entryRelative;
+                    _gitEntries++;
+                    continue;
+                }
                 if (IsFiltered(entryRelative))
                     continue;
                 if (++_entries > limits.MaxEntries)
@@ -541,6 +558,15 @@ internal sealed class SeedStaging(
     /// <summary>Whether two statuses are of the same file, by device and inode.</summary>
     private static bool IsSame(FileStatus first, FileStatus second) =>
         first.Device == second.Device && first.Inode == second.Inode;
+
+    /// <summary>Whether an entry named <paramref name="name"/> is a .git, in any case, which is never staged.</summary>
+    /// <remarks>
+    /// A seed that links in a clone (a skills dir, say) would otherwise put a repo in every sandbox home: the
+    /// session-end tripwire would take it for one the agent made, its history would use up the limits before what's
+    /// wanted, and its config (remote URLs can hold tokens) would reach every sandbox. Whatever its type: a .git file
+    /// or link makes a worktree or a repo too.
+    /// </remarks>
+    private static bool IsGitEntry(string name) => name.Equals(".git", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Whether <paramref name="relative"/> is one sync-seed.sh never copies, or a dir under .claude/projects that's

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Seed files are user-owned policy. Files absent from the seed stay in the
-# volume, so logins, history and runtime state survive. Removing a seed file
+# sandbox home, so logins, history and runtime state survive. Removing a seed file
 # stops managing it; it does not delete the sandbox copy.
 set -euo pipefail
 # The seed is the copy pen staged on the host, which already holds only this
@@ -12,7 +12,7 @@ warn() { echo "pen-entrypoint: $*" >&2; }
 [ -d "$seed" ] || exit 0
 
 shopt -s dotglob nullglob
-# The home volume is agent-writable: a target that's a symlink is never
+# The sandbox home is agent-writable: a target that's a symlink is never
 # followed, so the sync can't write outside $HOME. A seed directory whose
 # target is anything but a real directory is skipped with a warning.
 copy_tree() {

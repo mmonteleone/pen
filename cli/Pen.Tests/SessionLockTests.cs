@@ -96,7 +96,7 @@ public sealed class SessionLockTests : IDisposable
 
         Assert.Contains("another pen sign is running in this directory", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         using (SessionRegistry.TakeForSign(_host, _wt)) { }
-        Assert.Contains("a pen sign or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 
     [Fact]
@@ -121,7 +121,7 @@ public sealed class SessionLockTests : IDisposable
         Assert.Equal(2, remove.Held.Count);
         Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         using (SessionRegistry.TakeForSession(_runtime, _main)) { }
-        Assert.Contains("a pen sign or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 
     [Fact]

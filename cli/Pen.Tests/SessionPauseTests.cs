@@ -580,6 +580,113 @@ public class SessionPauseTests
         Assert.Contains("  .git/config\n", error.Message);
     }
 
+    /// <summary>
+    /// A session saved a worktree entry's files, and the worktree was removed: with the entry's directory gone they
+    /// aren't changes, so the repo can still be paused.
+    /// </summary>
+    [Fact]
+    public void AWorktreeEntrysSavedFiles_ArentChanges_OnceTheEntryIsGone()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var (session, entry, _) = OpenSavingEntry(f);
+        f.Run(session.Container);
+        Directory.Delete(entry, recursive: true);
+        using var fake = Pausing(f);
+
+        using var paused = PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal);
+
+        Assert.True(f.IsPaused(session.Container));
+    }
+
+    /// <summary>A file gone from a worktree entry that's still there is a change.</summary>
+    [Fact]
+    public void AFileGoneFromAWorktreeEntryThatsStillThere_IsAChange()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var (session, entry, _) = OpenSavingEntry(f);
+        f.Run(session.Container);
+        File.Delete(Path.Combine(entry, "commondir"));
+        using var fake = Pausing(f);
+
+        var error = Assert.Throws<PenException>(() => Pause(f));
+
+        Assert.StartsWith(
+            $"{Refusal}: these protected files differ from what the repo's sessions saved", error.Message);
+        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Message);
+        Assert.DoesNotContain("config.worktree", error.Message);
+    }
+
+    /// <summary>A removed worktree's entry doesn't hide a change to another saved file, such as .git/config.</summary>
+    [Fact]
+    public void AGoneWorktreeEntry_DoesntHideAChangedConfig()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var (session, entry, config) = OpenSavingEntry(f);
+        f.Run(session.Container);
+        Directory.Delete(entry, recursive: true);
+        File.AppendAllText(config, "[core]\n\tfsmonitor = /tmp/planted\n");
+        using var fake = Pausing(f);
+
+        var error = Assert.Throws<PenException>(() => Pause(f));
+
+        Assert.Contains("  .git/config\n", error.Message);
+        Assert.DoesNotContain(".git/worktrees/", error.Message);
+    }
+
+    /// <summary>
+    /// An entry's directory replaced by a regular file or by a symlink (here to an empty directory) isn't a removed
+    /// entry: the files saved in it are changes.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AWorktreeEntryReplacedByAFileOrLink_IsntRemoved(bool link)
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var (session, entry, _) = OpenSavingEntry(f);
+        f.Run(session.Container);
+        Directory.Delete(entry, recursive: true);
+        if (link)
+            File.CreateSymbolicLink(entry, Directory.CreateDirectory(Path.Combine(t.Path, "elsewhere")).FullName);
+        else
+            File.WriteAllText(entry, "");
+        using var fake = Pausing(f);
+
+        var error = Assert.Throws<PenException>(() => Pause(f));
+
+        Assert.StartsWith(
+            $"{Refusal}: these protected files differ from what the repo's sessions saved", error.Message);
+        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Message);
+        Assert.False(f.IsPaused(session.Container));
+    }
+
+    /// <summary>
+    /// Opens a session that saved the commondir and config.worktree of a worktree entry named wt, and the repo's
+    /// .git/config.
+    /// </summary>
+    private static (SessionDir Session, string Entry, string Config) OpenSavingEntry(Fixture f)
+    {
+        var entry = Path.Combine(f.Project.CommonGitDir!, "worktrees", "wt");
+        Directory.CreateDirectory(entry);
+        var commondir = Path.Combine(entry, "commondir");
+        var configWorktree = Path.Combine(entry, "config.worktree");
+        File.WriteAllText(commondir, "../..\n");
+        File.WriteAllText(configWorktree, "[core]\n");
+        var config = Path.Combine(f.Project.CommonGitDir!, "config");
+        var session = Open(f, "aaaa0001", record: false);
+        ProtectedFiles.Save(session, [new(commondir, ReadOnly: true, Verify: true),
+            new(configWorktree, ReadOnly: true, Verify: true), new(config, ReadOnly: true, Verify: true)],
+            f.Project.Dir, [], []);
+        return (session, entry, config);
+    }
+
+    private static PausedRepo Pause(Fixture f) =>
+        PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal);
+
     /// <summary>Saves <paramref name="path"/> in <paramref name="session"/>'s record as <paramref name="content"/>.</summary>
     private static void Save(SessionDir session, string path, string content, DateTime started)
     {
@@ -608,7 +715,7 @@ public class SessionPauseTests
         Save(older, real, "one", new(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc));
         Save(newer, real, "two", new(2026, 11, 2, 0, 0, 0, DateTimeKind.Utc));
 
-        var result = ProtectedFiles.FindChangedSinceSaved([newer, older]);
+        var result = ProtectedFiles.FindChangedSinceSaved([newer, older], f.Project.CommonGitDir);
 
         Assert.Equal(changed ? [real] : [], result);
     }
@@ -634,7 +741,7 @@ public class SessionPauseTests
         File.WriteAllText(newer.ProtectedManifest,
             ProtectedFiles.Serialize(new([new(other, "0", File.GetUnixFileMode(real), false)], [])));
 
-        var result = ProtectedFiles.FindChangedSinceSaved([older, newer]);
+        var result = ProtectedFiles.FindChangedSinceSaved([older, newer], f.Project.CommonGitDir);
 
         Assert.Equal([other], result);
     }

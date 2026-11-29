@@ -72,8 +72,8 @@ internal sealed class CommandTree
         Run = AddCommand("run", "run a command whose name matches a subcommand, e.g. pen run clean", RunDetails);
         RunOptions = CreateRunOptions(
             catalog,
-            "give the session its own Docker daemon (one per project at a time); docker = true in " +
-                ".pen/config.toml does this for every session",
+            "give the session its own Docker daemon (one per checkout at a time: the main checkout and each " +
+                "worktree can each run one); docker = true in .pen/config.toml does this for every session",
             "forward port <n> on the host's 127.0.0.1 to port <n> in the sandbox (repeatable); ports = [<n>, …] " +
                 "in .pen/config.toml does this for every session. A server in the sandbox must listen on " +
                 "0.0.0.0, not only localhost",

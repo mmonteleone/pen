@@ -58,7 +58,7 @@ public sealed class BaseRuntimeTests(BaseRuntimeTests.Fixture fixture) : IClassF
     [Fact(DisplayName = "...with nothing blocked")]
     public void PythonHasNothingBlocked() => AssertNothingBlocked(fixture.Python);
 
-    [Fact(DisplayName = "uv venv -p 3.13 downloads that Python into the home volume (~/.local/share/uv/python)")]
+    [Fact(DisplayName = "uv venv -p 3.13 downloads that Python into the sandbox home (~/.local/share/uv/python)")]
     public void UvDownloadsAnotherPython() =>
         AssertMatches(fixture.OtherPython, @"^v13=/home/agent/\.local/share/uv/python/cpython-3\.13");
 

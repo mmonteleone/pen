@@ -373,14 +373,21 @@ internal static class ProtectedFiles
     /// null when an open session has no record to go by.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// For host Git run while the sessions are paused, so nothing can write meanwhile. A file is read at each name
     /// the sessions saved it under, never through a symlink, so an edit through another spelling of the name on a
     /// case-insensitive filesystem (.git/CONFIG for .git/config) shows as a difference. A file a session adopted
     /// (one in a module repo, or a late config.worktree) is compared with the copy taken when it was adopted, which an
     /// agent may have written, so "unchanged" doesn't vouch for it; callers that need that (pen worktree add and
     /// remove) rely on the vouching record and the quarantine.
+    /// </para>
+    /// <para>
+    /// A file in a worktree's entry in <paramref name="commonGitDir"/> whose entry directory is gone (the worktree was
+    /// removed while a session that saved it was open) isn't a change: with no entry, Git reads none of it. A file
+    /// gone from an entry that's still there is.
+    /// </para>
     /// </remarks>
-    internal static IReadOnlyList<string>? FindChangedSinceSaved(IReadOnlyList<SessionDir> open)
+    internal static IReadOnlyList<string>? FindChangedSinceSaved(IReadOnlyList<SessionDir> open, string? commonGitDir)
     {
         var older = ReadOlder(open);
         if (older.Unrecorded)
@@ -391,11 +398,32 @@ internal static class ProtectedFiles
             var baseline = ReadOldestCopy(saved);
             foreach (var path in saved.Select(copy => copy.File.Path).Distinct(StringComparer.Ordinal))
             {
+                if (IsInRemovedWorktreeEntry(path, commonGitDir))
+                    continue;
                 if (baseline is null || !Matches(path, baseline))
                     changed.Add(path);
             }
         }
         return changed;
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="path"/> is below &lt;common git dir&gt;/worktrees/&lt;entry&gt; and that entry's
+    /// directory is gone, by lstat.
+    /// </summary>
+    /// <returns>False whenever the entry is there or its absence can't be established.</returns>
+    private static bool IsInRemovedWorktreeEntry(string path, string? commonGitDir)
+    {
+        if (commonGitDir is null)
+            return false;
+        var worktrees = Path.Combine(commonGitDir, "worktrees");
+        if (path == worktrees || !PathChecks.IsInside(worktrees, path))
+            return false;
+        var name = path[(worktrees.Length + 1)..].Split('/')[0];
+        var entry = Path.Combine(worktrees, name);
+        if (path == entry)
+            return false;
+        return Native.Stat(entry, follow: false, out var missing) is null && missing;
     }
 
     /// <summary>Tells whether the regular file at <paramref name="path"/> has exactly this content and mode.</summary>

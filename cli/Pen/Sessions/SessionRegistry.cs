@@ -167,8 +167,8 @@ internal static class SessionRegistry
 
     /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
     /// <remarks>
-    /// It refuses while any session (or pen sign) runs in any of the project's dirs, and none starts until it's
-    /// released.
+    /// It refuses while any session (or pen sign, or pen worktree add or remove) runs in any of the project's dirs,
+    /// and none starts until it's released.
     /// </remarks>
     public static FileLock TakeForClean(HostEnv host, Project project)
     {
@@ -179,7 +179,8 @@ internal static class SessionRegistry
 
         var running = FindRunning(project.Key, runtimeDir);
         throw new PenException(running.Count == 0
-            ? "refusing to clean: a pen sign or another pen clean is running in this project: try again once it's done"
+            ? "refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is running in this " +
+                "project: try again once it's done"
             : DescribeRefusal("clean", running, "this project"));
     }
 

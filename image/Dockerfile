@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 # Pen base image. Builds natively on arm64 (Mac/OrbStack) and amd64 (server).
-# Nothing is installed into /home/agent: all of $HOME is a per-project volume.
+# Nothing is installed into /home/agent: all of $HOME is the project's sandbox home, a host
+# dir (~/.local/state/pen/<key>/home) bound there.
 
 FROM ubuntu:26.04
 
@@ -19,7 +20,7 @@ RUN in_range() { awk -F: '$3 >= 1000 && $3 <= 60000 { print $1 }' "$1"; }; \
 
 # Base tools, with C build tools and Ubuntu's Python 3 (pip, venv, headers) for native
 # modules and C extensions, and fish and zsh for a session's shell. Node (nodejs.org's
-# build) needs libatomic1. zsh's new-user script goes: with a fresh home volume it would
+# build) needs libatomic1. zsh's new-user script goes: with a fresh sandbox home it would
 # stop a login shell at the zsh-newuser-install menu.
 RUN apt-get update; \
     apt-get install -y --no-install-recommends \
@@ -47,7 +48,7 @@ RUN install -d -m 0755 /etc/apt/keyrings; \
 
 # uv and uvx into /usr/local/bin, at the pinned version, checked against the pinned
 # checksum for this architecture. uv uses Ubuntu's python3, and downloads any other Python
-# a project asks for into the home volume.
+# a project asks for into the sandbox home.
 ARG UV_VERSION=0.13.7
 ARG UV_SHA256_X64=c5221ff41b7892bfc223543883600125f6a47fe845093e0f5bdff4f359196d83
 ARG UV_SHA256_ARM64=71279f8d3c67241e807b9d8db872d1bf541579fb9f08b7d1eb1682196d1e57dc
@@ -89,7 +90,7 @@ ENV GIT_CONFIG_COUNT=2 \
 # NODE_USE_ENV_PROXY: Node's own fetch honours those proxy variables.
 # NPM_CONFIG_UPDATE_NOTIFIER: no "new version of npm available" notices, since npm comes
 # with the image.
-# UV_LINK_MODE: uv's cache (~/.cache/uv, the home volume) and a project's .venv are never on
+# UV_LINK_MODE: uv's cache (~/.cache/uv, in the sandbox home) and a project's .venv are never on
 # the same filesystem, so uv would warn on every install that it can't hardlink, and then copy.
 ENV NODE_USE_ENV_PROXY=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false \

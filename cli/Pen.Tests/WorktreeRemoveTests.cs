@@ -604,6 +604,64 @@ public sealed class WorktreeRemoveTests : IDisposable
             Assert.Contains($"pen: removed what Git left of {wt}\n", outcome.Stderr);
     }
 
+    /// <summary>
+    /// The vouching record goes while the repo's sessions are still paused: Git reuses the entry's name, so a pen
+    /// worktree add of the same name once they run again would otherwise lose its new record.
+    /// </summary>
+    [Fact]
+    public void TheVouchingRecord_IsDeletedBeforeTheSessionsAreUnpaused()
+    {
+        var wt = At("wt");
+        var add = new WorktreeAddCommand(_host, Project.Resolve(_repo, _host), _repo, TimeProvider.System)
+        {
+            GitEnv = NoUserConfig,
+        };
+        Assert.Equal(0, add.Run(new("../wt", "feature", Detach: false, CommitIsh: null)));
+        var record = new WorktreeRecords(RuntimeDir).GetFile(Entry("wt"));
+        Assert.True(File.Exists(record));
+        var container = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", "aaaa0003")).Container;
+        File.WriteAllText(Path.Combine(_t.Path, "running-" + container), "");
+        File.WriteAllText(Path.Combine(_t.Path, "watched"), record);
+
+        using (OpenSession(_repo, "aaaa0003", record: true))
+            Removed(wt);
+
+        Assert.False(File.Exists(record));
+        Assert.Contains($"\npause {container}\n", "\n" + DockerCalls);
+        Assert.Contains($"\nunpause {container}\nwatched: gone\n", "\n" + DockerCalls);
+        Assert.DoesNotContain("watched: there", DockerCalls);
+    }
+
+    /// <summary>
+    /// A vouching record that can't be deleted while the repo's sessions are paused (a directory stands where it goes)
+    /// is reported with what to do, the command exits 1, and the sessions are unpaused all the same.
+    /// </summary>
+    [Fact]
+    public void AVouchingRecordThatCantBeDeleted_IsReported_AndExits1_AndTheSessionsAreUnpaused()
+    {
+        var wt = AddWorktree(At("wt"));
+        var record = new WorktreeRecords(RuntimeDir).GetFile(Entry("wt"));
+        var container = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", "aaaa0003")).Container;
+        File.WriteAllText(Path.Combine(_t.Path, "running-" + container), "");
+        Outcome outcome;
+
+        using (OpenSession(_repo, "aaaa0003", record: true))
+        {
+            Directory.CreateDirectory(Path.Combine(record, "inside"));
+            outcome = Remove(wt);
+        }
+
+        Assert.Null(outcome.Error);
+        Assert.Equal(1, outcome.ExitCode);
+        Assert.False(Path.Exists(wt));
+        Assert.True(Directory.Exists(record));
+        Assert.Contains($"pen: couldn't remove what pen kept for it:\n  {Out.Field(_host.Display(record))} (",
+            outcome.Stderr);
+        Assert.Contains("): delete it\n", outcome.Stderr);
+        Assert.Contains($"\npause {container}\n", "\n" + DockerCalls);
+        Assert.Contains($"\nunpause {container}\n", "\n" + DockerCalls);
+    }
+
     [Fact]
     public void AVolumeThatCantBeRemoved_IsReported_WithHowToRemoveIt_AndExits1()
     {

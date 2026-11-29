@@ -576,7 +576,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var open = projectLock is null ? [] : FindOpenSessions(entry.Key, runtimeDir);
         if (projectLock is null || open.Any(session => session.Running && !session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session (or pen sign or pen clean) is running in it");
+            Out.WriteLine($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
+                "is running in it");
             return false;
         }
         if (open.Any(session => session.Unreadable))

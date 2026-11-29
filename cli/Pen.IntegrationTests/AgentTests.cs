@@ -186,7 +186,7 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
             PsWithImpliedAgent = RunPsWithImpliedAgent();
 
             // Trivial prompts, only when credentials are in the environment. They reach the agent as [env]
-            // entries in the throwaway config, the way users pass them. The project's home volume is fresh, so
+            // entries in the throwaway config, the way users pass them. The project's sandbox home is fresh, so
             // this also shows [env] CLAUDE_CODE_OAUTH_TOKEN starts Claude logged in.
             ClaudePrompt = RunPrompt("claude", "CLAUDE_CODE_OAUTH_TOKEN", "claude", "-p", Prompt);
             CodexPrompt = RunPrompt("codex", "OPENAI_API_KEY", "codex", "exec", "--skip-git-repo-check", Prompt);

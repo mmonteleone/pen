@@ -27,7 +27,7 @@ public sealed class ToolRecipeTests(ToolRecipeTests.Fixture fixture) : IClassFix
             HasLine(fixture.Rust, "hello rust 42 5") && fixture.Rust.HasLineStartingWith("GNU Make "),
             fixture.Rust.Describe());
 
-    [Fact(DisplayName = "...with rustup in the image and cargo's cache in the home volume")]
+    [Fact(DisplayName = "...with rustup in the image and cargo's cache in the sandbox home")]
     public void RustupInImageCargoCacheInHome()
     {
         var last = fixture.Rust.OutputLines.LastOrDefault(line => !line.StartsWith("pen:", StringComparison.Ordinal));
@@ -46,8 +46,8 @@ public sealed class ToolRecipeTests(ToolRecipeTests.Fixture fixture) : IClassFix
     [Fact(DisplayName = "...with the recipe's default, JDK 21")]
     public void JavaDefaultIs21() => AssertMatches(fixture.Java, "^openjdk version \"21\\.");
 
-    [Fact(DisplayName = "...with Java's user.home the home volume, even as rootless Docker's root")]
-    public void JavaUserHomeIsTheHomeVolume() => AssertMatches(fixture.Java, @"^ +user\.home = /home/agent$");
+    [Fact(DisplayName = "...with Java's user.home the sandbox home, even as rootless Docker's root")]
+    public void JavaUserHomeIsTheSandboxHome() => AssertMatches(fixture.Java, @"^ +user\.home = /home/agent$");
 
     [Fact(DisplayName = "...with nothing blocked")]
     public void JavaHasNothingBlocked() => AssertNothingBlocked(fixture.Java);

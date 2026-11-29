@@ -27,9 +27,10 @@ namespace Pen.Commands;
 /// <para>
 /// Git still removes the entry when it can't delete the whole tree (an agent made a directory read-only, say). What's
 /// left is then removed with <see cref="TreeRemover"/> before the sessions are unpaused: a session in a checkout that
-/// holds the worktree could write there otherwise. The worktree's Docker-in-Docker volume, approvals and vouching
-/// record go once the sessions are running again. Lock files stay, and so does the branch. Pen never runs
-/// <c>git worktree prune</c>, which acts on every entry, those of worktrees on unmounted drives included.
+/// holds the worktree could write there otherwise. Its vouching record goes then too, as Git reuses a freed entry's
+/// name for the next worktree added. The worktree's Docker-in-Docker volume and approvals go once the sessions are
+/// running again. Lock files stay, and so does the branch. Pen never runs <c>git worktree prune</c>, which acts on
+/// every entry, those of worktrees on unmounted drives included.
 /// </para>
 /// <para>
 /// It doesn't read the user or project config, so it works with either broken.
@@ -61,6 +62,7 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         using var locks = SessionRegistry.TakeForWorktreeRemove(runtimeDir, project.Key, worktree.Dir);
         string branch;
         Removal removal;
+        string? recordLeft;
         using (PausedRepo.Pause(project, runtimeDir, clock, Refusal))
         {
             AfterPaused?.Invoke();
@@ -68,8 +70,13 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
             CheckGitDir(worktree, common);
             branch = WorktreeListing.ReadHead(Path.Combine(worktree.Entry, "HEAD"));
             removal = Remove(worktree, request.Force);
+            // Git reuses a freed entry's name: once the sessions run, a pen worktree add could make a new record there.
+            recordLeft = DeleteKept(new WorktreeRecords(runtimeDir).GetFile(worktree.Entry));
         }
-        var left = CleanUp(worktree, runtimeDir);
+        List<string> left = [];
+        if (recordLeft is not null)
+            left.Add(recordLeft);
+        left.AddRange(CleanUp(worktree, runtimeDir));
         return Report(worktree, branch, removal, left, shellInside);
     }
 
@@ -233,9 +240,11 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
     }
 
     /// <summary>
-    /// Removes what Pen kept for the worktree, once the sessions run again: its Docker-in-Docker volume, its
-    /// approvals and its vouching record.
+    /// Removes what Pen kept for the worktree, once the sessions run again: its Docker-in-Docker volume and its
+    /// approvals.
     /// </summary>
+    /// <param name="worktree">The worktree removed.</param>
+    /// <param name="runtimeDir">The project's runtime dir.</param>
     /// <returns>What couldn't be removed, each with what to do; the volume removed is said at once.</returns>
     /// <remarks>
     /// Their names come from the worktree's real path, as sessions there had it (<see cref="Project.Dir"/>), so the
@@ -256,21 +265,26 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
             left.Add($"its Docker-in-Docker volume {volume}, if it has one ({exception.Message}): once nothing " +
                 $"uses it, docker volume rm {volume}");
         }
-        foreach (var file in new[] { TrustStore.GetPath(runtimeDir, worktree.Dir), WorktreeRecordFile() })
-        {
-            try
-            {
-                if (PathChecks.ExistsOrIsLink(file))
-                    File.Delete(file);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                left.Add($"{Out.Field(host.Display(file))} ({Out.Describe(exception)}): delete it");
-            }
-        }
+        if (DeleteKept(TrustStore.GetPath(runtimeDir, worktree.Dir)) is { } approvalsLeft)
+            left.Add(approvalsLeft);
         return left;
+    }
 
-        string WorktreeRecordFile() => new WorktreeRecords(runtimeDir).GetFile(worktree.Entry);
+    /// <summary>Deletes <paramref name="file"/>, one of Pen's records of the worktree, if it's there.</summary>
+    /// <param name="file">The record.</param>
+    /// <returns>The file, with what to do, if it couldn't be deleted; null if it's gone or wasn't there.</returns>
+    private string? DeleteKept(string file)
+    {
+        try
+        {
+            if (PathChecks.ExistsOrIsLink(file))
+                File.Delete(file);
+            return null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return $"{Out.Field(host.Display(file))} ({Out.Describe(exception)}): delete it";
+        }
     }
 
     /// <summary>Says what was removed and what's left.</summary>

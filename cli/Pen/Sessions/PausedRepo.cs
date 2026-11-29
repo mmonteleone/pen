@@ -89,7 +89,7 @@ internal sealed class PausedRepo : IDisposable
             var containers = SessionPause.ListToPause(open, refusal);
             paused = new(adminLock, runtimeDir, open);
             paused.PauseAll(containers, refusal);
-            paused.RequireUnchanged(project.Dir, refusal);
+            paused.RequireUnchanged(project, refusal);
             return paused;
         }
         catch
@@ -143,9 +143,10 @@ internal sealed class PausedRepo : IDisposable
     /// Refuses when a file the open sessions saved differs from the oldest saved copy, or an open session has no
     /// record of what it saved.
     /// </summary>
-    private void RequireUnchanged(string dir, string refusal)
+    private void RequireUnchanged(Project project, string refusal)
     {
-        var changed = ProtectedFiles.FindChangedSinceSaved(Sessions)
+        var dir = project.Dir;
+        var changed = ProtectedFiles.FindChangedSinceSaved(Sessions, project.CommonGitDir)
             ?? throw new PenException($"{refusal}: a session open in this repo has no readable record of the files " +
                 "it protects, so pen can't tell whether its agent changed them: exit the repo's sessions first");
         if (changed.Count == 0)
