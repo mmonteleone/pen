@@ -301,7 +301,10 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             File.WriteAllText(Path.Combine(Project.Dir, "a.txt"), "committed\n");
             File.WriteAllText(Path.Combine(Project.Dir, "b.dat"), "committed\n");
             File.WriteAllText(Path.Combine(Project.Dir, "c.bin"), LfsPointer);
-            Project.RunGit("add", ".gitattributes", "a.txt", "b.dat", "c.bin");
+            Project.RunGit("add", ".gitattributes", "a.txt", "b.dat");
+            // Staged as is: a machine with git-lfs installed would turn the pointer into one for the pointer's text.
+            var pointerBlob = Project.RunGit("hash-object", "-w", "--no-filters", "c.bin").Trim();
+            Project.RunGit("update-index", "--add", "--cacheinfo", $"100644,{pointerBlob},c.bin");
             Project.RunGit([.. IntegrationGit.HostGitSettings, "commit", "-qm", "filtered files"]);
             Project.RunGit("update-ref", "refs/remotes/origin/main", "HEAD");
             Project.RunGit("config", "remote.origin.url", "file:///nonexistent");
