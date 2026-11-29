@@ -72,7 +72,7 @@ cd ../feature
 pen claude
 ```
 
-Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
+Worktrees share Git data, logins and caches. Each has its own `.pen/` settings and approvals, though Pen copies in what another checkout of the repo approved when a worktree asks for exactly that, and asks about the rest (see [approving project settings](#approving-project-settings)). Each also has its own [Docker-in-Docker](#docker-in-docker) daemon and data, and a local `pen allow` or `pen deny` updates sessions in that worktree only. Wait for **all** worktree sessions to end before running Git or `pen sign` on the host. Worktrees of bare repos are unsupported.
 
 ### Submodules
 
@@ -250,7 +250,11 @@ pen trust           # show the requests and ask for approval
 pen trust --yes     # approve all pending requests without prompting
 ```
 
-Approvals are per directory, including for linked worktrees. In a noninteractive session, Pen refuses settings that still need approval. `pen init` creates no approvals. `pen allow <domain>` without `--global` saves and approves the rule for that directory.
+Approvals are per directory, including for linked worktrees. Before asking, Pen looks for the requests among the approvals of the repo's other checkouts, including worktrees since deleted, and copies over those that are identical: the same domain (or one under an approved wildcard), `*` (which domains approved by name don't cover), tool at the same version with the same domains, `github_owner`, `docker = true`, or Dockerfile build context with the same hash. It prints `approved in <path>: …` for them and asks about the rest. It takes approvals from one checkout only, never combining two, and only from a checkout whose approvals include everything this one already has (apart from an older Dockerfile build context, which the one copied over replaces), so a worktree never gets a combination you haven't approved together in one place. If this directory's approvals change while Pen asks (a second `pen` started there, say) so that the checkout it copies from no longer includes them all, Pen approves nothing and asks you to run it again, unless this directory already approves everything asked. When several checkouts match, Pen takes the one that covers the most requests, and on a tie the path that sorts first.
+
+`pen trust --list` prints only what still needs approval. Requests that another checkout approved appear only in the `approved in <path>: …` line on stderr, so its output can be empty. Without a terminal, `pen trust` approves a request that another checkout fully covers, without `--yes`.
+
+In a noninteractive session, Pen refuses settings that still need approval. `pen init` creates no approvals. `pen allow <domain>` without `--global` saves and approves the rule for that directory.
 
 #### Extra software with a Dockerfile
 

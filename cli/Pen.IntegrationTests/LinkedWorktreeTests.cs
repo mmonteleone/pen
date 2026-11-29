@@ -163,6 +163,18 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             fixture.ApprovedLayer.ExitCode == 0 && fixture.WorktreeLayerExists,
             $"{fixture.WorktreeLayer} there: {fixture.WorktreeLayerExists}; {fixture.ApprovedLayer.Describe()}");
 
+    [Fact(DisplayName = "a second worktree with the first's .pen/ starts without a prompt in a noninteractive session")]
+    public void SameSettingsStartWithoutAPrompt() => IntegrationAssert.Succeeded(fixture.SameSettings);
+
+    [Fact(DisplayName = "...saying where its settings were approved: the Dockerfile and the domain")]
+    public void SameSettingsSayWhereTheyWereApproved() =>
+        IntegrationAssert.StderrContains(
+            fixture.SameSettings,
+            $"approved in {fixture.Worktree}: .pen/Dockerfile, allow example.org");
+
+    [Fact(DisplayName = "...and copies them into its own approvals")]
+    public void SameSettingsAreCopied() => Assert.True(fixture.SameSettingsCopied);
+
     [Fact(DisplayName = "--docker sessions run at the same time in the main checkout and the worktree")]
     public void DockerSessionsRunInParallel() =>
         Assert.True(fixture.DockerSessionsRunning, fixture.DockerSessionsOutput);
@@ -304,6 +316,12 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
         internal bool WorktreeLayerExists { get; private set; }
 
+        /// <summary>Gets the session run in a second worktree whose .pen/ is the first worktree's.</summary>
+        internal CommandResult SameSettings { get; private set; } = null!;
+
+        /// <summary>Gets whether the second worktree's own trust store names it and the domain, after.</summary>
+        internal bool SameSettingsCopied { get; private set; }
+
         internal bool DockerSessionsRunning { get; private set; }
 
         /// <summary>Gets what the two --docker sessions printed by the time both should have been running.</summary>
@@ -349,6 +367,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             RunInParallel(worktreeBase);
             RunDockerInParallel();
             RunWithDockerfile();
+            RunWithSameSettings();
         }
 
         private void RunProbes()
@@ -527,6 +546,41 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             ApprovedLayer = _worktreePen.Run("run", "true");
             WorktreeLayerExists = Docker.Run("image", "inspect", WorktreeLayer).ExitCode == 0;
             Docker.Run("image", "rm", "-f", WorktreeLayer);
+        }
+
+        /// <summary>Adds a second worktree with the first one's .pen/ (its config.toml, which pen allow approved
+        /// example.org in, and its approved Dockerfile, with the same modes) and runs a session there, which has no
+        /// terminal to ask on; then removes the layer it built.</summary>
+        private void RunWithSameSettings()
+        {
+            var second = CreateScratchProject("wt22").Dir;
+            Project.RunGit("worktree", "add", "-q", "-b", "integration-wt3", second);
+            var from = Path.Combine(Worktree, ".pen");
+            var penDir = Path.Combine(second, ".pen");
+            Directory.CreateDirectory(penDir);
+            File.SetUnixFileMode(penDir, File.GetUnixFileMode(from));
+            foreach (var name in new[] { "config.toml", "Dockerfile" })
+            {
+                var target = Path.Combine(penDir, name);
+                File.WriteAllText(target, File.ReadAllText(Path.Combine(from, name)));
+                File.SetUnixFileMode(target, File.GetUnixFileMode(Path.Combine(from, name)));
+            }
+            var layer = $"{Key}-{Files.HashPath(second)}:latest";
+            TrackImage(layer);
+            SameSettings = _pen.WithWorkingDirectory(second).Run("run", "true");
+            var store = Path.Combine(RuntimeDir, $"trust-{Files.HashPath(second)}");
+            var firstStore = Path.Combine(RuntimeDir, $"trust-{Files.HashPath(Worktree)}");
+            var firstLayerLine = File.Exists(firstStore)
+                ? File.ReadAllLines(firstStore)
+                    .FirstOrDefault(line => line.StartsWith("layer ", StringComparison.Ordinal))
+                : null;
+            SameSettingsCopied = File.Exists(store) && firstLayerLine is not null
+                && File.ReadAllLines(store) is [_, var dirLine, ..] lines
+                && dirLine == $"dir {second}"
+                && lines.Contains("allow example.org")
+                && lines.FirstOrDefault(line => line.StartsWith("layer ", StringComparison.Ordinal)) is { } layerLine
+                && layerLine == firstLayerLine;
+            Docker.Run("image", "rm", "-f", layer);
         }
     }
 }

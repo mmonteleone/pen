@@ -446,7 +446,7 @@ public class CliTests
         Assert.Contains("pen claude --help is Claude's help", root);
         Assert.Contains("pen allow --defaults lists the domains", root);
         Assert.Contains("The options go before the command", Render("run", "--help"));
-        Assert.Contains("so the two don't go\ntogether", Render("trust", "--help"));
+        Assert.Contains("the two don't go together", Render("trust", "--help"));
         Assert.DoesNotContain("<cmd>", root.Split("Commands:")[0]);
         Assert.Contains("ports = [<n>, …]", Render("run", "--help"));
         Assert.Contains("-g, --global", Render("allow", "--help"));

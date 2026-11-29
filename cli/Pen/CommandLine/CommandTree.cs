@@ -122,7 +122,7 @@ internal sealed class CommandTree
 
         Trust = AddCommand("trust", "review and approve what this project's .pen/ asks for", TrustDetails);
         TrustYes = AddFlag(Trust, "--yes", "-y", "approve without asking, for scripts");
-        TrustList = AddFlag(Trust, "--list", null, "list everything new, however long, and approve nothing");
+        TrustList = AddFlag(Trust, "--list", null, "list what needs approval, however long, and approve nothing");
         Trust.Validators.Add(result =>
         {
             if (result.GetResult(TrustYes) is not null && result.GetResult(TrustList) is not null)
@@ -631,10 +631,12 @@ internal sealed class CommandTree
         docker = true, a github_owner that differs from origin's, and a .pen/Dockerfile
         with the rest of .pen/ it builds from.
         pen trust lists what's new in this directory and asks, as a session would.
-        --yes approves it without asking and --list only lists it, so the two don't go
-        together. Approved values aren't asked about again; a changed .pen/Dockerfile
-        or other file there is. Approvals are per directory, so a new worktree starts
-        with none.
+        --yes approves it without asking and --list only lists what needs approval, so
+        the two don't go together. Approved values aren't asked about again; a changed
+        .pen/Dockerfile or other file there is. Approvals are per directory, but Pen
+        copies what one other checkout of the repo approved, when .pen/ asks for
+        exactly that, and asks about the rest. --list copies nothing and only reports
+        it on stderr.
 
         """;
 

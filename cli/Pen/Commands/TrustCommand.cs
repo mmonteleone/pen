@@ -38,7 +38,8 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
     /// <returns>0.</returns>
     /// <remarks>
     /// It approves nothing, so it needs no copy kept for an answer: only the text of one, when there's a
-    /// hash to show the Dockerfile for.
+    /// hash to show the Dockerfile for. What another directory of the repo approved is said apart, on stderr, and left
+    /// out, since a session copies it in without asking.
     /// </remarks>
     private int ListAll(TrustRequest request, TrustStore store)
     {
@@ -47,26 +48,25 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
             : null;
         if (look is not null)
             request = TrustGate.WithReviewedLayer(request, look, store, showCopy: false);
-        foreach (var line in request.FormatAllLines())
+        var rest = _gate.TakeInherited(request, store, look).Rest;
+        foreach (var line in rest.FormatAllLines())
             Out.WriteStdout(line + "\n");
         return 0;
     }
 
-    /// <summary>Shows <paramref name="request"/> and approves it if the user agrees, or with --yes.</summary>
+    /// <summary>
+    /// Shows <paramref name="request"/> and approves it if the user agrees, or with --yes, copying in first what
+    /// another directory of the repo approved.
+    /// </summary>
     /// <returns>0 once approved, or when the private copy needs nothing; 1 when the user declines.</returns>
     /// <remarks>
-    /// What's approved is exactly what was shown: the layer comes from a private copy, kept until the
-    /// answer, and the request is checked again on it.
+    /// What's approved is exactly what was shown or said to be approved elsewhere: the layer comes from a private
+    /// copy, kept until the answer, and the request is checked again on it. What's said to be approved elsewhere is
+    /// checked again on this directory's store as it is when it's recorded (<see cref="TrustGate.Record"/>).
     /// </remarks>
     private int Approve(TrustRequest request, TrustStore store, bool yes)
     {
         TrustGate.RequireCheckable(request);
-        if (!yes && !answers.IsTerminal)
-        {
-            throw new PenException(TrustGate.DescribeUnapproved(request, "no " +
-                "terminal to ask on: use pen trust --yes to approve them"));
-        }
-
         using var review = request.Layer is not null
             ? LayerContext.TakeForReviewRemovingAbandoned(context.Host, context.Project, clock)
             : null;
@@ -79,13 +79,27 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
         }
         TrustGate.RequireCheckable(request);
 
-        TrustGate.WriteRequest(request);
-        if (!yes && !Out.Confirm(request.Question, answers))
+        var inheritance = _gate.TakeInherited(request, store, review);
+        var rest = inheritance.Rest;
+        if (rest.IsEmpty)
+        {
+            TrustGate.Record(store, inheritance);
+            Out.WriteLine("approved");
+            return 0;
+        }
+        if (!yes && !answers.IsTerminal)
+        {
+            throw new PenException(TrustGate.DescribeUnapproved(rest, "no " +
+                "terminal to ask on: use pen trust --yes to approve them"));
+        }
+
+        TrustGate.WriteRequest(rest);
+        if (!yes && !Out.Confirm(rest.Question, answers))
         {
             Out.WriteLine("nothing approved");
             return 1;
         }
-        store.Approve(request);
+        TrustGate.Record(store, inheritance);
         Out.WriteLine("approved");
         return 0;
     }
