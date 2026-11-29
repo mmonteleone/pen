@@ -492,15 +492,19 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
         /// <summary>
         /// Makes a worktree inside another with host Git, as pen worktree add won't, and removes the outer one.
         /// </summary>
+        /// <remarks>
+        /// The inner one isn't checked out: the repo's stand-in LFS process filter doesn't speak Git's filter
+        /// protocol, so a checkout through it fails on Linux, and the test only needs the entry and its .git file.
+        /// </remarks>
         private void RunRemoveOfANestedWorktree()
         {
             var outer = Path.Combine(Scratch, "wt-outer");
             var inner = Path.Combine(outer, "inner");
             Cli.Run("worktree", "add", "--detach", outer).RequireSuccess();
-            IntegrationGit.RunHostGit(Project.Dir, "worktree", "add", "--detach", inner);
+            IntegrationGit.RunHostGit(Project.Dir, "worktree", "add", "--no-checkout", "--detach", inner);
 
             NestedResult = Cli.Run("worktree", "remove", "--force", outer);
-            NestedKept = Files.Exists(Path.Combine(outer, "a.txt")) && Files.Exists(Path.Combine(inner, "a.txt"));
+            NestedKept = Files.Exists(Path.Combine(outer, "a.txt")) && Files.Exists(Path.Combine(inner, ".git"));
         }
 
         /// <summary>A bash loop that waits for <paramref name="file"/> to appear in the project.</summary>
