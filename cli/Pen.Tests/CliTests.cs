@@ -544,14 +544,13 @@ public class CliTests
     }
 
     [Fact]
-    public void TheRootHelpHasNoDescriptionHeading_AndSubcommandsKeepIt()
+    public void TheRootHelpAndSubcommandsKeepTheDescriptionHeading()
     {
-        Assert.StartsWith("  pen [<options>]  ", Render("--help"), StringComparison.Ordinal);
-        Assert.DoesNotContain("Description:", Render("--help"), StringComparison.Ordinal);
+        Assert.StartsWith("Description:\n  Runs coding agents in a sandbox", Render("--help"), StringComparison.Ordinal);
         Assert.StartsWith("Description:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
-        // Apart from the heading and trailing spaces, System.CommandLine's text is kept as it is.
-        var rest = string.Join('\n', RenderSystemHelp("--help").Split('\n').Skip(1).Select(line => line.TrimEnd()));
-        Assert.StartsWith(rest, Render("--help"), StringComparison.Ordinal);
+        // Apart from trailing spaces, System.CommandLine's text is kept as it is.
+        var system = string.Join('\n', RenderSystemHelp("--help").Split('\n').Select(line => line.TrimEnd()));
+        Assert.StartsWith(system, Render("--help"), StringComparison.Ordinal);
     }
 
     [Theory]
@@ -579,11 +578,11 @@ public class CliTests
     public void TheRewriteStylesSectionTitles_OnlyWhenColored()
     {
         const string help = "Description:\n  text  \n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n";
-        Assert.Equal("  text\n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n", HelpText.Rewrite(help, isRoot: true, color: false));
+        Assert.Equal("Description:\n  text\n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n", HelpText.Rewrite(help, color: false));
         Assert.Equal(
             "\u001b[1;36mDescription:\u001b[0m\n  text\n\n\u001b[1;36mUsage:\u001b[0m\n  pen x\n" +
                 "\u001b[1;36mOptions:\u001b[0m\n  -h  Usage:\n",
-            HelpText.Rewrite(help, isRoot: false, color: true));
+            HelpText.Rewrite(help, color: true));
     }
 
     [Fact]

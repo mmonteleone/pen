@@ -625,8 +625,7 @@ internal sealed class CommandTree
         {
             var output = parseResult.InvocationConfiguration.Output;
             var command = parseResult.CommandResult.Command;
-            output.Write(HelpText.Rewrite(
-                RenderSystemHelp(parseResult), isRoot: command is RootCommand, color: Out.UsesColor(output)));
+            output.Write(HelpText.Rewrite(RenderSystemHelp(parseResult), color: Out.UsesColor(output)));
             if (details.TryGetValue(command, out var text))
                 output.Write(text);
             return 0;
@@ -673,6 +672,9 @@ internal sealed class CommandTree
     }
 
     private const string RootDescription = """
+        Runs coding agents in a sandbox: a container that sees only this project, the
+        tools it needs and the network domains you allow.
+
         pen [<options>]               interactive shell in this project's sandbox
                                       (your $SHELL if bash, zsh or fish, else bash)
         pen [<options>] <cmd…>        run a command in the sandbox, e.g. pen claude
