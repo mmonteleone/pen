@@ -68,7 +68,9 @@ public class PsTests
         Assert.Single(without);
         Assert.Contains("bbbb0001", without[0]);
         Assert.Equal(2, with.Length);
-        Assert.StartsWith("PROJECT", with[0]);
+        // Piped, the cells are separated by tabs rather than aligned.
+        Assert.Equal(string.Join('\t', PsCommand.Header), with[0]);
+        Assert.StartsWith("/srv/a\tbbbb0001\t", without[0]);
         Assert.Equal(without[0], with[1]);
     }
 

@@ -34,7 +34,6 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
         Out.WriteTable(
             Header,
             [.. listed.Worktrees.Select(worktree => DescribeRow(worktree, IsRunning(running, worktree)))],
-            Out.StdoutIsTerminal ? "  " : "\t",
             showHeader);
         var worktrees = Out.Field(Path.Combine(common, "worktrees"));
         if (listed.Truncated)

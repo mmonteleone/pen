@@ -213,7 +213,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
     private static bool ListsSleep(CommandResult ps, string dir)
     {
-        var line = new Regex($"^{Regex.Escape(dir)} +[0-9a-f]{{8}} .*sleep 120$");
+        var line = new Regex($"^{Regex.Escape(dir)}\t[0-9a-f]{{8}}\t.*\tsleep 120$");
         return ps.StdoutLines.Any(line.IsMatch);
     }
 

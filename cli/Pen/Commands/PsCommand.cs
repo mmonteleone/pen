@@ -24,7 +24,7 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
             Out.WriteLine("no sessions running");
             return 0;
         }
-        Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), "  ", showHeader);
+        Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), showHeader);
         return 0;
     }
 

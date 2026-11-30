@@ -795,7 +795,8 @@ internal sealed class CommandTree
         session's id (its containers are named pen-<dir>-<hash>-<id>-…), docker for
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
-        command. The table starts with a header row, which --no-header leaves out.
+        command, in aligned columns on a terminal and separated by tabs when piped.
+        The table starts with a header row, which --no-header leaves out.
 
         """;
 

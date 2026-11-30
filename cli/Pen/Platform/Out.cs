@@ -70,18 +70,19 @@ internal static class Out
     public static void WriteStdout(string text) => WriteToStdout(StripControls(text));
 
     /// <summary>
-    /// Writes a table to stdout (<see cref="OutputStyle.FormatTable"/>), its header row styled when stdout is.
+    /// Writes a table to stdout (<see cref="OutputStyle.FormatTable"/>), its header row styled when stdout is: in
+    /// columns aligned with spaces on a terminal, otherwise with its cells separated by tabs, so each line splits
+    /// cleanly.
     /// </summary>
     /// <param name="header">The column names, which count towards the widths even when left out.</param>
     /// <param name="rows">The rows, each with a cell per column.</param>
-    /// <param name="separator">A tab for parseable rows; anything else aligns the columns.</param>
     /// <param name="showHeader">Whether the header row is shown: false for --no-header.</param>
     public static void WriteTable(
         IReadOnlyList<string> header,
         IReadOnlyList<IReadOnlyList<string>> rows,
-        string separator,
         bool showHeader)
     {
+        var separator = StdoutIsTerminal ? "  " : "\t";
         var table = OutputStyle.FormatTable(header, rows, separator, showHeader, StdoutColor);
         if (table.Length > 0)
             WriteToStdout(table + "\n");

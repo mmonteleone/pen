@@ -16,8 +16,8 @@ public sealed class SessionLockTests(SessionLockTests.Fixture fixture) : IClassF
     {
         var project = fixture.Project.Dir;
         var line = new Regex(
-            $"^{Regex.Escape(PsTable.FormatProjectDir(project))} +[0-9a-f]{{8}} +{fixture.ToolsCell}"
-            + "[0-9]+[smh][0-9m]* +sleep 120$",
+            $"^{Regex.Escape(PsTable.FormatProjectDir(project))}\t[0-9a-f]{{8}}\t[^\t]*\t[^\t]*\t[^\t]*\t"
+            + $"{fixture.ToolsCell}\t[0-9]+[smh][0-9m]*\tsleep 120$",
             RegexOptions.Multiline);
 
         Assert.Matches(line, fixture.Ps.CapturedStdout);

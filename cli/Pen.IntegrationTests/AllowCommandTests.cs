@@ -115,7 +115,7 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
     public void PsMarksItOpen() =>
         Assert.True(
             fixture.PsWhileOpen.StdoutLines.Any(line => line.Contains(fixture.EgressSessionId, StringComparison.Ordinal)
-                && Regex.IsMatch(line, @"\sopen\s")),
+                && line.Split('\t')[3] == "open"),
             $"session {fixture.EgressSessionId}; {fixture.PsWhileOpen.Describe()}");
 
     [Fact(DisplayName = "...and once '*' is out of the config, the next pen deny closes it again")]
