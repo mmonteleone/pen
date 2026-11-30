@@ -148,7 +148,7 @@ public class SessionEndTests
             var (failed, removed) = fail == "dind"
                 ? (session.DindContainer, session.Container)
                 : (session.Container, session.DindContainer);
-            Assert.Contains($"can't establish that {failed} has stopped", error.Text());
+            Assert.Contains($"couldn't establish that {failed} has stopped", error.Text());
             Assert.DoesNotContain(removed, error.Text());
             Assert.EndsWith($"session {session.Id} is retained for retry by the next pen command here; " +
                 "Git has not been checked", error.Text());

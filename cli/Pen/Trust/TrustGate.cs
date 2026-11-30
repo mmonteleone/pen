@@ -235,7 +235,7 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
     {
         if (store.TryApprove(inheritance.Request, inheritance.HoldsFor, out var written))
             return written;
-        throw new PenException("approvals for this directory changed while pen was checking them: run this again");
+        throw new PenException("approvals for this directory changed while pen was checking them", hint: "try again");
     }
 
     /// <summary>
@@ -408,7 +408,7 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return $"(can't be read to show here: {Out.Describe(exception)})";
+            return $"(couldn't be read to show here: {Out.Describe(exception)})";
         }
         if (text is null)
             return "(too large to show here)";
@@ -436,7 +436,7 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         if (request.Layer is LayerRequest.Uncheckable(var problem))
         {
             throw new PenException("can't approve .pen/, which a .pen/Dockerfile " +
-                $"would build from: {problem}. Fix that, then rerun");
+                $"would build from: {problem}", hint: "fix that, then try again");
         }
     }
 }

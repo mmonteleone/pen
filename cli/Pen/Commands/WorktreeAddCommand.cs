@@ -122,7 +122,7 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         if (status is null ? !missing : !status.Value.IsDirectory)
         {
             throw new PenException($"{Refusal}: {Out.Field(worktrees)} isn't a directory (a symlink, say) or " +
-                "can't be looked up: inspect it, then try again");
+                "can't be looked up", hint: "inspect it, then try again");
         }
     }
 

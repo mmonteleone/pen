@@ -44,8 +44,8 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
 
         Assert.True(
             result.IsRefusal("pen: error: pen can't read the current directory: it was removed, or its permissions "
-                + "or a parent's were changed. Fix that (chmod u+rwx . if it's only this directory's) or cd to the "
-                + "project, then rerun\n") && result.ExitCode == 1,
+                + "or a parent's were changed\n  hint: fix that (chmod u+rwx . if it's only this directory's) or cd "
+                + "to the project, then try again\n") && result.ExitCode == 1,
             result.Describe());
     }
 

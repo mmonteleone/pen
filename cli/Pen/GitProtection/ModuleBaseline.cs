@@ -135,7 +135,7 @@ internal static class ModuleBaseline
             $"{(one ? "its agent" : "their agents")} could have made:",
             details: [.. unrecorded.Select(session => session.Container)],
             hint: $"exit {(one ? "it" : "them")} first (or, for one you can't reach, docker rm -f <name>: " +
-                "its pen then ends the session), then rerun");
+                "its pen then ends the session), then try again");
     }
 }
 

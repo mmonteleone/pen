@@ -139,6 +139,7 @@ public class OutputSanitizingTests
         Assert.Equal("pen: error: permission denied: /x\n", err);
         (err, _) = Capture(() => Program.RunGuarded(() => throw new IOException("IO_ResourceKey")));
         Assert.StartsWith("pen: error: a file operation failed (IOException)", err);
+        Assert.EndsWith($"\n  hint: {Program.FileFailureHint}\n", err);
     }
 
     [Theory]

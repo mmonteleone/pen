@@ -110,7 +110,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         {
             dindLock.Dispose();
             throw new PenException($"{string.Join(", ", stale)} still uses {volume}, left over from an " +
-                $"earlier session: remove it with docker rm -f {string.Join(' ', stale)}, then rerun");
+                "earlier session",
+                hint: $"remove it with docker rm -f {string.Join(' ', stale)}, then try again");
         }
         return dindLock;
     }
@@ -121,7 +122,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         var volume = GetDindVolumeName(Project);
         var result = Proc.Capture("docker", ["volume", "create", volume]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"can't create volume {volume}: {result.StandardError.Trim()}");
+            throw new PenException($"couldn't create volume {volume}: {Docker.DescribeError(result.StandardError)}");
     }
 
     /// <summary>Gets the name of the dind volume of <paramref name="project"/>'s dir.</summary>
@@ -196,7 +197,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"not starting: can't create {Out.Field(host.Display(userCache))}: " +
+            throw new PenException($"not starting: couldn't create {Out.Field(host.Display(userCache))}: " +
                 Out.Describe(exception));
         }
 
@@ -207,8 +208,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         if (createdRoot && host.ExcludeFromBackups?.Invoke(host.CacheRoot) is { } problem)
         {
-            Out.Warning($"can't exclude {Out.Field(host.Display(host.CacheRoot))} from Time Machine " +
-                $"backups ({Out.Field(problem)}): run tmutil addexclusion {Shell.Quote(host.CacheRoot)}");
+            Out.Warning($"couldn't exclude {Out.Field(host.Display(host.CacheRoot))} from Time Machine " +
+                $"backups ({Out.Field(problem)})",
+                hint: $"run tmutil addexclusion {Shell.Quote(host.CacheRoot)}");
         }
     }
 
@@ -261,7 +263,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                throw new PenException($"not starting: can't create {Out.Field(host.Display(dir))}: " +
+                throw new PenException($"not starting: couldn't create {Out.Field(host.Display(dir))}: " +
                     Out.Describe(exception));
             }
             created = true;

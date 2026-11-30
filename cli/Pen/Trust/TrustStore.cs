@@ -353,7 +353,10 @@ internal sealed class TrustStore
             if (FileLock.TryTake(path, exclusive: true) is { } held)
                 return held;
             if (tries == LockTries)
-                throw new PenException("another pen is still recording approvals for this directory: run this again");
+            {
+                throw new PenException(
+                    "another pen is still recording approvals for this directory", hint: "try again");
+            }
             Retry.Wait(LockPoll);
         }
     }

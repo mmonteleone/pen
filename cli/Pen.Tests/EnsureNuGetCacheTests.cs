@@ -145,8 +145,8 @@ public class EnsureNuGetCacheTests
         Assert.True(Directory.Exists(host.NuGetCacheDir));
         Assert.True(Directory.Exists(host.NuGetScratchDir));
         Assert.Equal(
-            "pen: warning: can't exclude ~/.cache/pen from Time Machine backups (tmutil: \\x1b[31mno): run tmutil "
-                + $"addexclusion {Shell.Quote(host.CacheRoot)}\n",
+            "pen: warning: couldn't exclude ~/.cache/pen from Time Machine backups (tmutil: \\x1b[31mno)\n"
+                + $"  hint: run tmutil addexclusion {Shell.Quote(host.CacheRoot)}\n",
             stderr);
     }
 

@@ -18,8 +18,11 @@ internal static class Docker
             ["ps", "-a", "--filter", $"name=^/{container}$", "--format", "{{.Names}}"]);
         if (remaining.ExitStatus.ExitCode == 0 && string.IsNullOrWhiteSpace(remaining.StandardOutput))
             return;
-        throw new PenException(($"can't establish that {container} has stopped: " +
-            $"{removed.StandardError.Trim()} {remaining.StandardError.Trim()}").Trim());
+        // With the daemon down both commands say so; the text reads once.
+        var said = new[] { DescribeError(removed.StandardError), DescribeError(remaining.StandardError) }
+            .Where(text => text.Length > 0)
+            .Distinct(StringComparer.Ordinal);
+        throw new PenException($"couldn't establish that {container} has stopped: {string.Join(' ', said)}".Trim());
     }
 
     /// <summary>Checks whether <paramref name="container"/> is running: not paused, stopped or gone.</summary>
@@ -36,7 +39,7 @@ internal static class Docker
         var listed = Proc.Capture("docker", ["ps", "-a", "--filter", $"name=^/?{container}$",
             "--filter", $"status={status}", "--format", "{{.Names}}"]);
         if (listed.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker ps failed: is Docker running? {listed.StandardError.Trim()}");
+            throw new PenException(DescribeFailure("ps", listed.StandardError, daemonQuery: true));
         return listed.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Contains(container, StringComparer.Ordinal);
@@ -60,7 +63,7 @@ internal static class Docker
         try
         {
             var result = Proc.Capture("docker", [command, container]);
-            return result.ExitStatus.ExitCode == 0 ? null : $"docker {command} failed: {result.StandardError.Trim()}";
+            return result.ExitStatus.ExitCode == 0 ? null : DescribeFailure(command, result.StandardError);
         }
         catch (PenException error)
         {
@@ -83,7 +86,7 @@ internal static class Docker
         var containers = Proc.Capture("docker",
             ["ps", "-a", "--filter", $"name=^/?{projectKey}-", "--format", "{{.Names}}"]);
         if (containers.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker ps failed: is Docker running? {containers.StandardError.Trim()}");
+            throw new PenException(DescribeFailure("ps", containers.StandardError, daemonQuery: true));
         return [.. containers.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(name => IsHomeWriter(projectKey, name))
@@ -105,7 +108,7 @@ internal static class Docker
     {
         var info = Proc.Capture("docker", ["info", "--format", "{{json .SecurityOptions}}"]);
         if (info.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker info failed: is Docker running? {info.StandardError.Trim()}");
+            throw new PenException(DescribeFailure("info", info.StandardError, daemonQuery: true));
         return IsRootless(info.StandardOutput);
     }
 
@@ -118,7 +121,7 @@ internal static class Docker
         var containers = Proc.Capture("docker",
             ["ps", "-a", "--filter", $"volume={volume}", "--format", "{{.Names}}"]);
         if (containers.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker ps failed: {containers.StandardError.Trim()}");
+            throw new PenException(DescribeFailure("ps", containers.StandardError, daemonQuery: true));
         return [.. containers.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
     }
@@ -132,7 +135,7 @@ internal static class Docker
     {
         var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name={volume}"]);
         if (listed.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker volume ls failed: is Docker running? {listed.StandardError.Trim()}");
+            throw new PenException(DescribeFailure("volume ls", listed.StandardError, daemonQuery: true));
         // The filter matches part of a name, so the listing is checked for the whole one.
         var names = listed.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries
             | StringSplitOptions.TrimEntries);
@@ -140,9 +143,67 @@ internal static class Docker
             return false;
         var removed = Proc.Capture("docker", ["volume", "rm", volume]);
         if (removed.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker volume rm {volume} failed: {removed.StandardError.Trim()}");
+            throw new PenException(DescribeFailure($"volume rm {volume}", removed.StandardError));
         return true;
     }
+
+    /// <summary>Words a failed docker command: what ran, then what docker said.</summary>
+    /// <param name="command">The docker subcommand and its arguments, without "docker".</param>
+    /// <param name="standardError">What docker wrote to stderr.</param>
+    /// <param name="daemonQuery">Whether the command only asks the daemon something, so any failure may mean it
+    /// isn't running.</param>
+    public static string DescribeFailure(string command, string standardError, bool daemonQuery = false) =>
+        $"docker {command} failed: {DescribeError(standardError, daemonQuery)}";
+
+    /// <summary>
+    /// Words what docker said, asking "is Docker running?" first when the daemon can't be reached.
+    /// </summary>
+    /// <param name="standardError">What docker wrote to stderr.</param>
+    /// <param name="daemonQuery">Whether the command only asks the daemon something, so a failure that neither
+    /// says the daemon refused nor that it couldn't be reached (or says nothing) may mean it isn't running.</param>
+    /// <remarks>
+    /// A refusal from a running daemon ("Error response from daemon: ...") never asks, unless it also says a
+    /// connection failed ("cannot connect", or a "dial unix ...: connect:" failure, as Docker Desktop's backend
+    /// being down shows), and a denied socket is
+    /// worded on its own: Docker is there, but the user can't use it.
+    /// </remarks>
+    public static string DescribeError(string standardError, bool daemonQuery = false)
+    {
+        var error = standardError.Trim();
+        if (IsSocketDenied(error))
+            return $"can't reach Docker's socket: {error}";
+        var asks = IsDaemonRefusal(error) ? IsUnreachable(error) : IsUnreachable(error) || daemonQuery;
+        if (!asks || AlreadyAsks(error))
+            return error;
+        return $"is Docker running? {error}".TrimEnd();
+    }
+
+    /// <summary>Checks whether docker's error text says the daemon couldn't be connected to.</summary>
+    private static bool IsUnreachable(string error) =>
+        error.Contains("cannot connect to the docker daemon", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("error during connect", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("failed to connect to the docker api", StringComparison.OrdinalIgnoreCase)
+            || AlreadyAsks(error)
+            || error.Contains("dial unix", StringComparison.OrdinalIgnoreCase)
+                && error.Contains(": connect:", StringComparison.OrdinalIgnoreCase)
+            || (error.Contains("docker.sock", StringComparison.OrdinalIgnoreCase)
+                && (error.Contains("cannot connect", StringComparison.OrdinalIgnoreCase)
+                    || error.Contains("failed to connect", StringComparison.OrdinalIgnoreCase)
+                    || error.Contains(": connect:", StringComparison.OrdinalIgnoreCase)));
+
+    /// <summary>Checks whether docker's error text is the running daemon's own refusal.</summary>
+    private static bool IsDaemonRefusal(string error) =>
+        error.Contains("error response from daemon", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Checks whether docker's error text already asks whether the daemon is running.</summary>
+    private static bool AlreadyAsks(string error) =>
+        error.Contains("is the docker daemon running", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("daemon is running", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Checks whether the docker socket exists but its use was denied.</summary>
+    private static bool IsSocketDenied(string error) =>
+        error.Contains("permission denied", StringComparison.OrdinalIgnoreCase)
+            && error.Contains("docker.sock", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Checks whether <c>docker info --format '{{json .SecurityOptions}}'</c> output names rootless

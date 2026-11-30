@@ -356,7 +356,10 @@ public class ConfigTests
         File.WriteAllText(Path.Combine(t.Path, "config"), "allow = a.com\n");
         var msg = Error(() => ConfigLoader.LoadProject(t.Path, ".pen", RecipeCatalog.Embedded));
         Assert.StartsWith(".pen/config is pen's old config format", msg);
-        Assert.Contains(".pen/config.toml", msg);
+        Assert.EndsWith("no longer read", msg);
+        var hint = Assert.Throws<PenException>(
+            () => ConfigLoader.LoadProject(t.Path, ".pen", RecipeCatalog.Embedded)).Hint;
+        Assert.Equal("move its settings to .pen/config.toml (see the README), then delete it", hint);
     }
 
     [Fact]

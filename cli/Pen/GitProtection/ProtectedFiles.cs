@@ -334,12 +334,14 @@ internal static class ProtectedFiles
             return Native.ReadProtected(path)
                 ?? throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't save a copy " +
                     $"of {PathChecks.FormatPath(dir, path)}: it isn't a regular file of at most 1 MB, so it " +
-                    "couldn't be restored at the end of the session. Inspect it and remove it, then rerun");
+                    "couldn't be restored at the end of the session",
+                    hint: "inspect it and remove it, then try again");
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
-                $"{PathChecks.FormatPath(dir, path)} to save a copy of it: fix its permissions, then rerun");
+                $"{PathChecks.FormatPath(dir, path)} to save a copy of it",
+                hint: "fix its permissions, then try again");
         }
     }
 
@@ -451,7 +453,7 @@ internal static class ProtectedFiles
         if (real is null || !string.Equals(real, path, StringComparison.OrdinalIgnoreCase))
         {
             throw new PenException($"refusing to run in {Out.Field(dir)}: {PathChecks.FormatPath(dir, path)} " +
-                "isn't where pen expected it (a symlink, or it's gone): inspect it, then rerun");
+                "isn't where pen expected it (a symlink, or it's gone)", hint: "inspect it, then try again");
         }
 
         return real;

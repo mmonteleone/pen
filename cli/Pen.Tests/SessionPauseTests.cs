@@ -211,8 +211,8 @@ public class SessionPauseTests
         PenException? error = null;
         CapturingStderr(() => error = Assert.Throws<PenException>(() => files.Write(session, new(["true"]), null!, [])));
 
-        Assert.Equal("not starting: a pen worktree add or remove is still running in this repo: try again once it's done",
-            error!.Message);
+        Assert.Equal("pen: error: not starting: a pen worktree add or remove is still running in this repo\n" +
+            "  hint: try again once it's done", error!.Text());
         Assert.Empty(Directory.GetFileSystemEntries(session.Path));
     }
 
@@ -230,8 +230,8 @@ public class SessionPauseTests
         PenException? error = null;
         CapturingStderr(() => error = Assert.Throws<PenException>(() => run.Run(new(["true"]))));
 
-        Assert.Equal("not starting: a pen worktree add or remove is still running in this repo: try again once it's done",
-            error!.Message);
+        Assert.Equal("pen: error: not starting: a pen worktree add or remove is still running in this repo\n" +
+            "  hint: try again once it's done", error!.Text());
         Assert.Empty(f.ReadCalls());
         var sessions = Path.Combine(f.Runtime, "sessions");
         Assert.True(!Directory.Exists(sessions) || Directory.GetDirectories(sessions).Length == 0);
@@ -267,8 +267,8 @@ public class SessionPauseTests
         }
 
         Assert.NotNull(held);
-        Assert.Equal("not starting: a pen worktree add or remove is still running in this repo: try again once it's done",
-            error!.Message);
+        Assert.Equal("pen: error: not starting: a pen worktree add or remove is still running in this repo\n" +
+            "  hint: try again once it's done", error!.Text());
         Assert.Empty(f.ReadCalls());
     }
 
@@ -370,8 +370,8 @@ public class SessionPauseTests
         var output = CapturingStderr(() => error = Assert.Throws<PenException>(() =>
             new SignCommand(f.Host, f.Project, new SteppingClock(TimeSpan.FromMinutes(4))).Run(null)));
 
-        Assert.Equal("refusing to sign: a pen worktree add or remove is still running in this repo: try again once it's done",
-            error!.Message);
+        Assert.Equal("pen: error: refusing to sign: a pen worktree add or remove is still running in this repo\n" +
+            "  hint: try again once it's done", error!.Text());
         Assert.Contains("waiting for pen worktree add or remove to finish in this repo", output);
         Assert.False(File.Exists(gitCalls));
     }
@@ -443,7 +443,7 @@ public class SessionPauseTests
         Assert.True(File.Exists(f.PausedFile));
         Assert.Equal(session.Container + "\n", File.ReadAllText(f.PausedFile));
         Assert.True(f.IsPaused(session.Container));
-        Assert.Contains($"can't unpause {session.Container}", output);
+        Assert.Contains($"couldn't unpause {session.Container}", output);
         Assert.Contains("the next pen command here tries again", output);
         AssertFree(f.AdminLock);
     }
@@ -498,9 +498,25 @@ public class SessionPauseTests
 
         var error = Assert.Throws<PenException>(() => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
 
-        Assert.Equal($"{Refusal}: a session is starting or ending in this repo: try again", error.Message);
+        Assert.Equal($"pen: error: {Refusal}: a session is starting or ending in this repo\n  hint: try again",
+            error.Text());
         Assert.Empty(f.ReadLog());
         Assert.False(File.Exists(f.PausedFile));
+        AssertFree(f.AdminLock);
+    }
+
+    /// <summary>A paused file that survives (here, one that can't be read) refuses, naming how to clear it.</summary>
+    [Fact]
+    public void AnUndeletablePausedFile_Refuses_WithAHintThatCoversDeletingIt()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        Directory.CreateDirectory(f.PausedFile);
+
+        var error = Assert.Throws<PenException>(() => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
+
+        Assert.Contains("couldn't all be unpaused", error.Message);
+        Assert.Equal("unpause what it lists with docker unpause and delete it, then try again", error.Hint);
         AssertFree(f.AdminLock);
     }
 
@@ -823,8 +839,8 @@ public class SessionPauseTests
 
         var output = CapturingStderr(() => SessionRecovery.FinishAbandoned(f.Project.Key, f.Runtime, TimeProvider.System));
 
-        Assert.Contains($"can't unpause {stuck.Container}", output);
-        Assert.DoesNotContain($"can't unpause {running.Container}", output);
+        Assert.Contains($"couldn't unpause {stuck.Container}", output);
+        Assert.DoesNotContain($"couldn't unpause {running.Container}", output);
         Assert.Contains("the next pen command here tries again", output);
         Assert.True(File.Exists(f.PausedFile));
 

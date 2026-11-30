@@ -74,7 +74,8 @@ internal static class RepoGuard
         if (Directory.Exists(common) && !Native.CanList(common))
         {
             throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read " +
-                $"{PathChecks.FormatPath(dir, common)}, so it can't protect it: fix its permissions, then rerun");
+                $"{PathChecks.FormatPath(dir, common)}, so it can't protect it",
+                hint: "fix its permissions, then try again");
         }
 
         return common;
@@ -88,7 +89,8 @@ internal static class RepoGuard
         if (PathChecks.ExistsOrIsLink(commondir))
         {
             throw new PenException($"{PathChecks.FormatPath(dir, commondir)} exists, which a normal repo never " +
-                "has: it makes git read config and hooks from another directory. Inspect it and remove it, then rerun");
+                "has: it makes git read config and hooks from another directory",
+                hint: "inspect it and remove it, then try again");
         }
     }
 
@@ -103,7 +105,7 @@ internal static class RepoGuard
             throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read these " +
                 "directories where git keeps submodule repos, so it can't protect what's in them:",
                 details: [.. unreadable.Select(u => PathChecks.FormatPath(dir, u))],
-                hint: "fix their permissions or remove them, then rerun");
+                hint: "fix their permissions or remove them, then try again");
         }
     }
 
@@ -138,7 +140,7 @@ internal static class RepoGuard
             "valid UTF-8, so pen can't look inside them, though git on this machine can " +
             "still enter them and run what's there (shown with octal escapes):",
             details: details,
-            hint: "rename or remove each, then rerun" + command);
+            hint: "rename or remove each, then try again" + command);
     }
 
     /// <summary>Refuses directories in the git dir or the tree that can be entered but not listed.</summary>
@@ -152,7 +154,7 @@ internal static class RepoGuard
         throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't list these directories, " +
             "though git on this machine can still enter them, so it can't see a repo inside one:",
             details: listed,
-            hint: "fix their permissions (chmod u+rx) or remove them, then rerun");
+            hint: "fix their permissions (chmod u+rx) or remove them, then try again");
     }
 
     /// <summary>
@@ -228,8 +230,8 @@ internal static class RepoGuard
         if (anyQuarantined)
             advice.Add(QuarantineAdvice);
         advice.Add(anyRefs || anyEntry
-            ? "inspect any others and remove them, then rerun"
-            : "inspect each and remove it, then rerun");
+            ? "inspect any others and remove them, then try again"
+            : "inspect each and remove it, then try again");
         throw CreateListingRefusal($"refusing to run in {Out.Field(dir)}: its git dir has repos where git " +
             "keeps none, whose config and hooks pen can't protect, and git run in their directories (through a " +
             "symlink, say) would use them:", listed, advice);
@@ -273,7 +275,7 @@ internal static class RepoGuard
                 details.AddRange(untracedLines);
             }
         }
-        throw new PenException(headline, details: details, hint: "remove them, then rerun");
+        throw new PenException(headline, details: details, hint: "remove them, then try again");
     }
 
     /// <summary>The advice for a repo found in something Pen quarantined (<see cref="IsInQuarantine"/>).</summary>
@@ -338,7 +340,7 @@ internal static class RepoGuard
             return false;
         var relative = Path.GetRelativePath(super, repoDir);
         // No advice from a file that can't be read.
-        return GitConfigFile.TryParseFile(gitmodules, out var entries, out _) && entries.Any(e =>
+        return GitConfigFile.TryParseFile(gitmodules, out var entries, out _, out _) && entries.Any(e =>
             e.Section == "submodule" && e.Key == "path" && e.Value.TrimEnd('/') == relative);
     }
 

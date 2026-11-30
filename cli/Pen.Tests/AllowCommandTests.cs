@@ -337,7 +337,7 @@ public class AllowCommandTests
 
             """);
         var err = CapturingStderr(() => Assert.False(Apply(host, s)));
-        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded; run this again", err);
+        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded\n  hint: try again", err);
         Assert.Equal((5, 0), CountProxyCalls(t));
         Assert.Equal("pastebin.com\n", File.ReadAllText(s.DenylistFile));
     }
@@ -382,7 +382,7 @@ public class AllowCommandTests
 
             """);
         var err = CapturingStderr(() => Assert.False(Apply(host, s)));
-        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: couldn't read its proxy's ACL files, so Squid wasn't reloaded; run this again: cat: /etc/squid/allowlist.txt: Permission denied", err);
+        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: couldn't read its proxy's ACL files, so Squid wasn't reloaded: cat: /etc/squid/allowlist.txt: Permission denied\n  hint: try again", err);
         Assert.Equal((1, 0), CountProxyCalls(t));
     }
 
@@ -544,7 +544,8 @@ public class AllowCommandTests
             : new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run([domain], global: true));
         Assert.Equal(1, exit);
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: {domain}\n" +
-            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded; run this again\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded\n" +
+            "  hint: try again\n", err);
         Assert.Equal((5, 0), CountProxyCalls(t));
         // The session dir's file holds what was written; only the proxy's view of it lags.
         Assert.Contains(written, File.ReadAllText(s.GetPath(stale)));
@@ -664,7 +665,8 @@ public class AllowCommandTests
             new DenyCommand(host, new StartDir(null), RecipeCatalog.Embedded, clock).Run(["pastebin.com"], global: true)));
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: pastebin.com\n" +
             $"pen: waiting for another pen allow or pen deny applying to the running session {s.ComposeProject}\n" +
-            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: another pen allow or pen deny is still applying to it; run this again\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: another pen allow or pen deny is still applying to it\n" +
+            "  hint: try again\n", err);
         // Read at the start, then after each try: at 0, 1, ... 61 seconds. 60 is a minute, not past it, so it gives up at
         // 61, the first read past a minute.
         Assert.Equal(62, clock.Reads);

@@ -293,7 +293,7 @@ public class PausedGitTests
         else File.WriteAllText(state, "");
         var warning = Warning(repo);
         Assert.Contains(".git/rebase-merge: a paused rebase", warning);
-        Assert.Contains($"couldn't read the todo in it: {problem}", warning);
+        Assert.Contains($"can't read the todo in it: {problem}", warning);
     }
 
     [Fact]

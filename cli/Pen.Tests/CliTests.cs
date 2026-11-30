@@ -43,6 +43,8 @@ public class CliTests
         var message = Program.DescribeFileFailure(new PathTooLongException("IO_PathTooLong"));
         Assert.StartsWith("a file operation failed (PathTooLongException)", message);
         Assert.DoesNotContain("IO_PathTooLong", message);
+        var text = new PenException(message, 1, hint: Program.FileFailureHint).Text();
+        Assert.EndsWith($"\n  hint: {Program.FileFailureHint}", text);
     }
 
     [Fact]

@@ -414,7 +414,7 @@ public class ScanFailClosedTests
         File.WriteAllText(file, Inc(Enumerable.Range(0, GitConfigIncludes.MaxFiles + 1).Select(i => $"f{i}.inc").ToArray()));
         var e = Within10s(() => Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan()));
         Assert.Contains(".git/config.worktree", e.Message);
-        Assert.Contains("remove it", e.Message);
+        Assert.Contains("remove it", e.Text());
     }
 
     [Theory]
@@ -432,7 +432,7 @@ public class ScanFailClosedTests
         var e = Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan());
         Assert.Contains(".git/config.worktree includes", e.Message);
         Assert.Contains(path, e.Message);
-        Assert.Contains("remove it", e.Message);
+        Assert.Contains("remove it", e.Text());
 
         File.Delete(file);
         new MountPlanner(repo, t.Path).EnsureTargetsAndPlan();

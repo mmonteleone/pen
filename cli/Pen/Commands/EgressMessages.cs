@@ -27,8 +27,8 @@ internal static class EgressMessages
     {
         switch (result)
         {
-            case AclUpdateResult.Failed { Reason: var reason }:
-                Out.Error($"couldn't apply it to the running session {session.ComposeProject}: {reason}");
+            case AclUpdateResult.Failed { Reason: var reason, Hint: var hint }:
+                Out.Error($"couldn't apply it to the running session {session.ComposeProject}: {reason}", hint: hint);
                 break;
             case AclUpdateResult.Applied { Pending: { } pending }:
                 Out.WriteLine($"the running session {session.ComposeProject} was started by an older Pen: " +

@@ -174,7 +174,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var result = Proc.Capture("docker", ["image", "rm", image]);
             if (result.ExitStatus.ExitCode != 0)
             {
-                Out.Error($"can't remove {image}: {result.StandardError.Trim()}");
+                Out.Error($"couldn't remove {image}: {Docker.DescribeError(result.StandardError)}");
                 failed++;
             }
         }
@@ -581,7 +581,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         }
         if (open.Any(session => session.Unreadable))
         {
-            Out.Warning($"skipping {entry.Key}: a session dir can't be read: check its permissions");
+            Out.Warning($"skipping {entry.Key}: a session dir can't be read", hint: "check its permissions");
             return false;
         }
         if (open.Count > 0)
@@ -601,7 +601,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         catch (DirectoryNotFoundException) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Out.Error($"can't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
+            Out.Error($"couldn't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
         if (!TryRemoveRuntimeDir(host, runtimeDir))
@@ -619,8 +619,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var writers = Docker.ListHomeWriters(key);
             if (writers.Count == 0)
                 return true;
-            Out.Warning($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home: " +
-                $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
+            Out.Warning($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home",
+                hint: $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
         }
         catch (PenException error)
         {
@@ -646,7 +646,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         }
         if (failures.Count == 0)
             return true;
-        Out.Error($"can't remove all of {Out.Field(host.Display(runtimeDir))}:",
+        Out.Error($"couldn't remove all of {Out.Field(host.Display(runtimeDir))}:",
             [
                 .. failures.Select(failure =>
                     $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
@@ -663,7 +663,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var result = Proc.Capture("docker", [kind, "rm", .. names]);
         if (result.ExitStatus.ExitCode == 0)
             return true;
-        Out.Error($"can't remove {key}'s {kind}s: {result.StandardError.Trim()}");
+        Out.Error($"couldn't remove {key}'s {kind}s: {Docker.DescribeError(result.StandardError)}");
         return false;
     }
 
@@ -672,7 +672,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     {
         var result = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", "name=^pen-"]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker volume ls failed: is Docker running? {result.StandardError.Trim()}");
+            throw new PenException(Docker.DescribeFailure("volume ls", result.StandardError, daemonQuery: true));
         return SplitLines(result.StandardOutput);
     }
 
@@ -682,7 +682,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var result = Proc.Capture("docker",
             ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=pen-*"]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker image ls failed: {result.StandardError.Trim()}");
+            throw new PenException(Docker.DescribeFailure("image ls", result.StandardError, daemonQuery: true));
         return SplitLines(result.StandardOutput);
     }
 

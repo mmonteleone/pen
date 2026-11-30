@@ -463,7 +463,7 @@ internal static class HooksPath
 
         /// <summary>Gives a config file's own entries, not its includes', or null if it can't be read.</summary>
         public IReadOnlyList<GitConfigFile.Entry>? ReadEntries(string file) =>
-            includes.TryRead(file, out var lines, out _) ? [.. lines.Select(line => line.Entry)] : null;
+            includes.TryRead(file, out var lines, out _, out _) ? [.. lines.Select(line => line.Entry)] : null;
 
         /// <summary>Reads a config file at <paramref name="depth"/> includes down, and the files it includes.</summary>
         private void Read(string? file, bool conditional, int depth)
@@ -478,7 +478,7 @@ internal static class HooksPath
                 return;
             }
 
-            if (!includes.TryRead(file, out var lines, out _))
+            if (!includes.TryRead(file, out var lines, out _, out _))
             {
                 Found.Add(new(null, file, $"it can't read the config file {Out.Field(file)}"));
                 return;

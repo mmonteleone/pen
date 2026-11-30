@@ -62,7 +62,7 @@ internal sealed class GitConfigIncludes(string home)
     /// <summary>How many config files one walk of includes follows before it's refused or given up.</summary>
     internal const int MaxFiles = 100;
 
-    private readonly Dictionary<string, (IReadOnlyList<ConfigLine>? Lines, string? Error)> _files =
+    private readonly Dictionary<string, (IReadOnlyList<ConfigLine>? Lines, string? Error, string? Hint)> _files =
         new(StringComparer.Ordinal);
 
     /// <summary>
@@ -75,17 +75,19 @@ internal sealed class GitConfigIncludes(string home)
     public bool TryRead(
         string path,
         [NotNullWhen(true)] out IReadOnlyList<ConfigLine>? lines,
-        [NotNullWhen(false)] out string? error)
+        [NotNullWhen(false)] out string? error,
+        out string? hint)
     {
         if (!_files.TryGetValue(path, out var read))
         {
-            read = GitConfigFile.TryParseFile(path, out var entries, out var parseError)
-                ? ([.. entries.Select(entry => new ConfigLine(entry, Match(path, entry)))], null)
-                : (null, parseError);
+            read = GitConfigFile.TryParseFile(path, out var entries, out var parseError, out var parseHint)
+                ? ([.. entries.Select(entry => new ConfigLine(entry, Match(path, entry)))], null, null)
+                : (null, parseError, parseHint);
             _files.Add(path, read);
         }
         lines = read.Lines;
         error = read.Error;
+        hint = read.Hint;
         return lines is not null;
     }
 

@@ -151,7 +151,7 @@ public class ProjectTests
         try
         {
             var e = Assert.Throws<PenException>(() => Project.Resolve(repo, t.Host()));
-            Assert.Contains("chmod u+rwx", e.Message);
+            Assert.Contains("chmod u+rwx", e.Text());
             Assert.Contains(repo, e.Message);
         }
         finally { File.SetUnixFileMode(repo, (UnixFileMode)0b111_101_101); }

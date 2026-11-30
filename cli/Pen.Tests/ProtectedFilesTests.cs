@@ -251,7 +251,7 @@ public class ProtectedFilesTests
         var s = NewSession(t);
         PenException? e = null;
         AssertIn10s(() => e = Assert.Throws<PenException>(() => ProtectedFiles.Save(s, mounts, repo, [], [])));
-        Assert.Contains(expected, e!.Message);
+        Assert.Contains(expected, e!.Text());
         Assert.False(Directory.Exists(s.ProtectedDir));
     }
 

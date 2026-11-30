@@ -84,7 +84,7 @@ public class GitConfigFileTests
         File.WriteAllText(bad, "[core\n");
         var dir = t.Sub("dir");
         static IReadOnlyList<GitConfigFile.Entry>? TryParseFile(string path) =>
-            GitConfigFile.TryParseFile(path, out var entries, out _) ? entries : null;
+            GitConfigFile.TryParseFile(path, out var entries, out _, out _) ? entries : null;
 
         Assert.Equal([new GitConfigFile.Entry("core", null, "bare", "false")], TryParseFile(good));
         Assert.Empty(TryParseFile(Path.Combine(t.Path, "missing"))!);
@@ -93,7 +93,7 @@ public class GitConfigFileTests
         Assert.Null(TryParseFile(dir));
         foreach (var unparseable in new[] { bad, dir })
         {
-            Assert.False(GitConfigFile.TryParseFile(unparseable, out _, out var error));
+            Assert.False(GitConfigFile.TryParseFile(unparseable, out _, out var error, out _));
             Assert.Equal(Assert.Throws<PenException>(() => GitConfigFile.ParseFile(unparseable)).Message, error);
         }
     }

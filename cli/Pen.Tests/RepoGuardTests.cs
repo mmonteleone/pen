@@ -29,7 +29,7 @@ public class RepoGuardTests
             message);
         Assert.Contains("git worktree prune removes an entry whose worktree is gone", message);
         Assert.Contains("git worktree repair mends one whose worktree moved", message);
-        Assert.EndsWith("\n  hint: inspect any others and remove them, then rerun", message);
+        Assert.EndsWith("\n  hint: inspect any others and remove them, then try again", message);
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class RepoGuardTests
         Assert.Contains("\n  .git/a (a .git dir)\n", message);
         Assert.Contains("\n  .git/b (laid out as a git dir of its own)\n", message);
         Assert.Contains("\n  .git/c/d (a .git file that isn't one of this repo's worktrees or submodules)\n", message);
-        Assert.EndsWith("\n  hint: inspect each and remove it, then rerun", message);
+        Assert.EndsWith("\n  hint: inspect each and remove it, then try again", message);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class RepoGuardTests
         Assert.Contains("these symlinks lead into its git dir (or would, once a directory they name is made), so " +
             "git run through one would use any repo the sandbox puts there", message);
         Assert.Contains("\n  src/docs\n", message);
-        Assert.EndsWith("\n  hint: remove them, then rerun", message);
+        Assert.EndsWith("\n  hint: remove them, then try again", message);
     }
 
     /// <summary>Remote branches named refs/x and objects/y beside origin/HEAD are ref names git takes for a git dir.</summary>
@@ -637,10 +637,10 @@ public class RepoGuardTests
         var repo = Git.Repo(t.Sub("repo"));
         Directory.CreateDirectory(Path.Combine(repo, made));
         File.AppendAllText(Path.Combine(repo, ".git", "config"), text);
-        var msg = Assert.Throws<PenException>(() => Mounts(repo)).Message;
-        Assert.Equal($".git/config includes {shown}, which is a directory: git can't read it as config, and the " +
-            "agent could replace it with a file that git on this machine would read. Point the include at a file or " +
-            "remove it, then rerun", msg);
+        var msg = Assert.Throws<PenException>(() => Mounts(repo)).Text();
+        Assert.Equal($"pen: error: .git/config includes {shown}, which is a directory: git can't read it as config, and the " +
+            "agent could replace it with a file that git on this machine would read\n" +
+            "  hint: point the include at a file or remove it, then try again", msg);
     }
 
     [Theory]
@@ -738,10 +738,10 @@ public class RepoGuardTests
         File.WriteAllText(Path.Combine(repo, ".git", "x"), "");
         File.WriteAllText(Path.Combine(repo, "x"), "");
         File.AppendAllText(Path.Combine(repo, ".git", "config"), text);
-        var msg = Assert.Throws<PenException>(() => Mounts(repo)).Message;
-        Assert.Equal($".git/config includes {shown}, whose \"..\" passes through a directory the agent could " +
-            "replace with a symlink, so that git on this machine would read a file pen doesn't protect. Write the " +
-            "include's path without that \"..\" or remove the include, then rerun", msg);
+        var msg = Assert.Throws<PenException>(() => Mounts(repo)).Text();
+        Assert.Equal($"pen: error: .git/config includes {shown}, whose \"..\" passes through a directory the agent " +
+            "could replace with a symlink, so that git on this machine would read a file pen doesn't protect\n" +
+            "  hint: write the include's path without that \"..\" or remove the include, then try again", msg);
         Assert.False(Directory.Exists(Path.Combine(repo, ".git", "missing")));
     }
 

@@ -196,7 +196,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
         if (PathChecks.ExistsOrIsLink(commondir))
         {
             throw new PenException($"{FormatPath(commondir)} exists, which a submodule's repo never has: it " +
-                "makes git read config and hooks from another directory. Inspect it and remove it, then rerun");
+                "makes git read config and hooks from another directory",
+                hint: "inspect it and remove it, then try again");
         }
 
         // One under a path already mounted read-only (an external worktree's entry) is left alone: it's read-only
@@ -286,8 +287,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
     /// </remarks>
     private bool FollowIncludes(string common, string configFile, string realDir, HashSet<string> visited)
     {
-        if (!_includes.TryRead(configFile, out var lines, out var error))
-            throw new PenException(error);
+        if (!_includes.TryRead(configFile, out var lines, out var error, out var hint))
+            throw new PenException(error, hint: hint);
         var worktreeConfig = false;
         foreach (var (entry, include) in lines)
         {
@@ -307,8 +308,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
             {
                 throw new PenException($"{FormatPath(configFile)} includes {Out.Field(include.Value)}, whose \"..\" " +
                     "passes through a directory the agent could replace with a symlink, so that git on this machine " +
-                    "would read a file pen doesn't protect. Write the include's path without that \"..\" or remove " +
-                    "the include, then rerun");
+                    "would read a file pen doesn't protect",
+                    hint: "write the include's path without that \"..\" or remove the include, then try again");
             }
 
             // Spelled from outside, a path can still lead through an outside symlink into the sandbox and then
@@ -321,8 +322,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
             if (visited.Count > GitConfigIncludes.MaxFiles)
             {
                 throw new PenException($"{FormatPath(configFile)} takes git config includes past " +
-                    $"{GitConfigIncludes.MaxFiles} files, more than pen will follow: remove it or the includes in " +
-                    "it, then rerun");
+                    $"{GitConfigIncludes.MaxFiles} files, more than pen will follow",
+                    hint: "remove it or the includes in it, then try again");
             }
 
             if (Directory.Exists(location.Real))
@@ -334,8 +335,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
                 {
                     throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, " +
                         "which is a directory: git can't read it as config, and the agent could replace it with a " +
-                        "file that git on this machine would read. Point the include at a file or remove it, then " +
-                        "rerun");
+                        "file that git on this machine would read",
+                        hint: "point the include at a file or remove it, then try again");
                 }
                 continue;
             }
@@ -361,17 +362,18 @@ internal sealed class MountPlanner(string dir, string hostHome)
             GitConfigFile.ExpandedPath.Expanded expanded => expanded.Path,
             GitConfigFile.ExpandedPath.Refused { Refusal: GitConfigFile.PathRefusal.NotUtf8 } =>
                 throw new PenException($"{FormatPath(configFile)} includes a path that isn't valid UTF-8, so " +
-                    "pen can't tell which file git would read: remove the include or rename the file, then rerun"),
+                    "pen can't tell which file git would read",
+                    hint: "remove the include or rename the file, then try again"),
             _ => throw new PenException($"{FormatPath(configFile)} includes {Out.Field(include.Value)}, and " +
                 "pen can't resolve that form of path, so it can't tell which file git " +
-                "would read: write the path out in full or remove the include, then rerun"),
+                "would read", hint: "write the path out in full or remove the include, then try again"),
         };
 
         if (!TryLocate(opened, canBeReplaced, out var location))
         {
             throw new PenException($"{FormatPath(configFile)} includes " +
                 $"{FormatPath(Path.GetFullPath(opened))}, and pen can't follow that path to the file git " +
-                "would read: fix its permissions or remove the include, then rerun");
+                "would read", hint: "fix its permissions or remove the include, then try again");
         }
         return location;
     }
@@ -522,7 +524,7 @@ internal sealed class MountPlanner(string dir, string hostHome)
         {
             throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, which " +
                 "doesn't exist: the agent could create it, and git on this machine would read " +
-                "it as config. Create it (it can be empty) or remove the include, then rerun");
+                "it as config", hint: "create it (it can be empty) or remove the include, then try again");
         }
 
         try
@@ -534,7 +536,7 @@ internal sealed class MountPlanner(string dir, string hostHome)
         {
             throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, " +
                 "which pen can't create to protect it (a parent is a file, the name is too " +
-                "long, or it's not writable): remove it or the include in it, then rerun");
+                "long, or it's not writable)", hint: "remove it or the include in it, then try again");
         }
     }
 

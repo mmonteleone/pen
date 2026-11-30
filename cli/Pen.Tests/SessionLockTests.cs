@@ -90,8 +90,8 @@ public sealed class SessionLockTests : IDisposable
     {
         using var sign = SessionRegistry.TakeForSign(_host, _main);
 
-        Assert.Equal("pen: error: a pen sign is running in this directory, or pen worktree remove is removing it: try again " +
-            "once it's done", Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
+        Assert.Equal("pen: error: a pen sign is running in this directory, or pen worktree remove is removing it\n" +
+            "  hint: try again once it's done", Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
         using (SessionRegistry.TakeForSession(_runtime, _wt)) { }
 
         Assert.Contains("another pen sign is running in this directory", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
@@ -110,7 +110,7 @@ public sealed class SessionLockTests : IDisposable
             Assert.Contains($"  {Key}-aaaa0002-agent", msg);
         }
         const string Held = "refusing to remove the worktree: a session is starting or running in it, or a pen sign or " +
-            "another pen worktree remove is: try again once it's done";
+            "another pen worktree remove is\n  hint: try again once it's done";
         using (SessionRegistry.TakeForSign(_host, _wt))
             Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
         // A session starting holds the lock shared before it's open.
@@ -137,7 +137,7 @@ public sealed class SessionLockTests : IDisposable
     public void WhileCleanRuns_SessionsAndSignAreRefused()
     {
         using var clean = SessionRegistry.TakeForClean(_host, _main);
-        Assert.Equal("pen: error: a pen clean is running in this project: try again once it's done",
+        Assert.Equal("pen: error: a pen clean is running in this project\n  hint: try again once it's done",
             Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         Assert.Contains("refusing to sign: a pen clean is running", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         // The refused sign released nothing it didn't take, and took nothing: the worktree lock is free.

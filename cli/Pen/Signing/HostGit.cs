@@ -265,7 +265,7 @@ internal sealed class HostGit(string? dir, IReadOnlyList<string> config, IReadOn
         catch (PenException exception)
         {
             failure = new GitResult(128, [], "pen didn't run git: it couldn't list the hooks git's config names, " +
-                $"to turn them off: {exception.Message}\n");
+                $"to turn them off: {Out.Describe(exception)}\n");
             return false;
         }
     }

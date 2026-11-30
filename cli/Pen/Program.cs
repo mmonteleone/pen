@@ -43,7 +43,7 @@ internal static class Program
         }
         catch (IOException exception)
         {
-            Out.Error(DescribeFileFailure(exception));
+            Out.Error(DescribeFileFailure(exception), hint: FileFailureHint);
             return 1;
         }
     }
@@ -53,8 +53,11 @@ internal static class Program
     /// The exception's own text can't be shown: the AOT build (UseSystemResourceKeys) has it as a resource key.
     /// </remarks>
     internal static string DescribeFileFailure(IOException exception) =>
-        $"a file operation failed ({exception.GetType().Name}): check that the disk has space " +
-            "and the files under the project and ~/.config/pen are usable, then rerun";
+        $"a file operation failed ({exception.GetType().Name})";
+
+    /// <summary>What to do about a file error that nothing handled.</summary>
+    internal const string FileFailureHint =
+        "check that the disk has space and the files under the project and ~/.config/pen are usable, then try again";
 
     /// <summary>Runs the command <paramref name="args"/> ask for.</summary>
     /// <remarks>

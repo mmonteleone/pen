@@ -472,6 +472,7 @@ public sealed class ConfigProgramsTests : IDisposable
         Assert.Equal(128, result.ExitCode);
         Assert.Contains("couldn't list the hooks", result.Stderr);
         Assert.Contains("isn't valid UTF-8", result.Stderr);
+        Assert.Contains("rename it in the config, then try again", result.Stderr);
         Assert.Empty(Ran(markers));
         Assert.Null(git.TryReadOutput("rev-parse", "--verify", "-q", "refs/heads/a"));
         Assert.Contains("isn't valid UTF-8", Assert.Throws<PenException>(() => git.ReadOutput("status")).Message);

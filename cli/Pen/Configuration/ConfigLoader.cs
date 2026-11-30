@@ -35,9 +35,8 @@ internal static class ConfigLoader
         if (File.Exists(Path.Combine(dir, LegacyName)))
         {
             throw new PenException(
-                $"{displayDir}/{LegacyName} is pen's old config format, " +
-                    "which is no longer read: move its settings to " +
-                $"{displayDir}/{FileName} (see the README), then delete it");
+                $"{displayDir}/{LegacyName} is pen's old config format, which is no longer read",
+                hint: $"move its settings to {displayDir}/{FileName} (see the README), then delete it");
         }
 
         display = $"{displayDir}/{FileName}";
@@ -55,7 +54,7 @@ internal static class ConfigLoader
         try
         {
             return Native.ReadRegularFile(path) ?? throw new PenException(
-                $"{displayPath} isn't a regular file of a reasonable size: remove it, then rerun");
+                $"{displayPath} isn't a regular file of a reasonable size", hint: "remove it, then try again");
         }
         catch (FileNotFoundException)
         {

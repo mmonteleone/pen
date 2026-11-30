@@ -359,9 +359,9 @@ internal static class PausedGit
             if (!PathChecks.ExistsOrIsLink(dir))
                 return;
             if (PathChecks.IsLink(dir))
-                _found.Add(new(dir, kind, [new("couldn't read the todo in it: it's a symlink", [])]));
+                _found.Add(new(dir, kind, [new("can't read the todo in it: it's a symlink", [])]));
             else if (!Directory.Exists(dir))
-                _found.Add(new(dir, kind, [new("couldn't read the todo in it: it isn't a directory", [])]));
+                _found.Add(new(dir, kind, [new("can't read the todo in it: it isn't a directory", [])]));
             else
                 _found.Add(new(dir, kind, [.. readNotes(dir).OfType<PausedNote>()]));
         }

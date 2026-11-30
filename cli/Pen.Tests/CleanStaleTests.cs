@@ -302,8 +302,8 @@ public class CleanStaleTests
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
-        Assert.Equal($"pen: warning: skipping {key}: {key}-s1-agent can still write to its sandbox home: remove it with "
-            + $"docker rm -f {key}-s1-agent\n", stderr);
+        Assert.Equal($"pen: warning: skipping {key}: {key}-s1-agent can still write to its sandbox home\n"
+            + $"  hint: remove it with docker rm -f {key}-s1-agent\n", stderr);
         Assert.Empty(Calls(t, "volume rm"));
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
     }

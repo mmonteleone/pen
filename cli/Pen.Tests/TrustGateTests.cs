@@ -162,10 +162,10 @@ public class TrustGateTests
         var r = Process.RunAndCaptureText(new ProcessStartInfo("ln", ["-s", "", "empty"]) { WorkingDirectory = f.Project.PenDir, RedirectStandardOutput = true, RedirectStandardError = true });
         Assert.SkipWhen(r.ExitStatus.ExitCode != 0, "the file system refuses an empty symlink target");
         Assert.IsType<PenDirHashResult.Hashed>(PenDirHash.Compute(f.Project.PenDir));
-        const string Refusal = "can't approve .pen/, which a .pen/Dockerfile would build from: part of .pen/ can't be read. Fix that, then rerun";
+        const string Refusal = "can't approve .pen/, which a .pen/Dockerfile would build from: part of .pen/ can't be read";
 
         var e = Assert.Throws<PenException>(() => new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System).Run(TrustMode.ApproveAll));
-        Assert.Equal((Refusal, 1), (e.Message, e.ExitCode));
+        Assert.Equal((Refusal, "fix that, then try again", 1), (e.Message, e.Hint, e.ExitCode));
 
         Assert.Null(TrustStore.For(f.Host, f.Project).LayerHash);
         Assert.Empty(Reviews(f));
@@ -456,7 +456,8 @@ public class TrustGateTests
         var stderr = await Task.Run(() => CapturingStderr(() => error = Assert.Throws<PenException>(() => Image.EnsureProjectLayer(f.Host, f.Project, clock, baseImage: Image.Name))), TestContext.Current.CancellationToken)
             .WaitAsync(TimeSpan.FromSeconds(20), TestContext.Current.CancellationToken);
 
-        Assert.Equal("another pen is still building this directory's project layer; run this again", error!.Message);
+        Assert.Equal(("another pen is still building this directory's project layer", "try again"),
+            (error!.Message, error.Hint));
         Assert.Contains("waiting for another pen building this directory's project layer", stderr);
         Assert.Empty(f.Calls);
         Assert.Equal(5, clock.Reads); // at 0, 20, 40, 60 and 80 minutes: it gives up at the first read past an hour
@@ -574,7 +575,7 @@ public class TrustGateTests
 
         Assert.Equal(hash, (request.Layer as LayerRequest.Unapproved)?.Hash);
         var shown = string.Join('\n', request.FormatLines());
-        Assert.Contains("can't be read to show here: permission denied", shown);
+        Assert.Contains("couldn't be read to show here: permission denied", shown);
         Assert.DoesNotContain("too large", shown);
     }
 

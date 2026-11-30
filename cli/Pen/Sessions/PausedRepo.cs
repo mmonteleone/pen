@@ -75,7 +75,7 @@ internal sealed class PausedRepo : IDisposable
             throw new PenException($"{refusal}: deal with the warning above first");
         var adminLock = SessionPause.WaitExclusive(runtimeDir, clock)
             ?? throw new PenException($"{refusal}: a session is still starting or ending, or pen sign or another " +
-                "pen worktree is still running, in this repo: try again once it's done");
+                "pen worktree is still running, in this repo", hint: "try again once it's done");
         PausedRepo? paused = null;
         try
         {
@@ -83,7 +83,8 @@ internal sealed class PausedRepo : IDisposable
             if (PathChecks.ExistsOrIsLink(file))
             {
                 throw new PenException($"{refusal}: {Out.Field(file)} lists containers a pen that exited left " +
-                    "paused, which couldn't all be unpaused: deal with the warning above, then try again");
+                    "paused, which couldn't all be unpaused",
+                    hint: "unpause what it lists with docker unpause and delete it, then try again");
             }
             var open = SessionRegistry.FindOpen(project.Key, runtimeDir);
             var containers = SessionPause.ListToPause(open, refusal);
@@ -120,7 +121,7 @@ internal sealed class PausedRepo : IDisposable
                 continue;
             // One that has stopped since it was listed is a session ending, not a daemon that can't pause.
             if (!IsRunningOrUnknown(container))
-                throw new PenException($"{refusal}: a session is starting or ending in this repo: try again");
+                throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
             throw new PenException($"{refusal}: can't pause this repo's running sessions (rootless Docker needs " +
                 "cgroup v2): exit them, or use git worktree between sessions", details: [error]);
         }
@@ -203,7 +204,7 @@ internal sealed class PausedRepo : IDisposable
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Out.WriteLine($"can't delete {Out.Field(SessionPause.GetPausedFile(_runtimeDir))}: " +
+            Out.WriteLine($"couldn't delete {Out.Field(SessionPause.GetPausedFile(_runtimeDir))}: " +
                 $"{Out.Describe(exception)} (the next pen command here unpauses what it lists, all running again)");
         }
     }

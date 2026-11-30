@@ -147,8 +147,8 @@ internal static class ToolsImage
     {
         if (tools.Count == 0)
             return Image.Name;
-        var baseId = ReadCurrentBaseId() ?? throw new PenException("can't " +
-            $"read the ID of {Image.Name}: is Docker running?");
+        var baseId = ReadCurrentBaseId() ?? throw new PenException("couldn't " +
+            $"read the ID of {Image.Name}: {Docker.DescribeError("", daemonQuery: true)}");
 
         var name = ComputeTag(baseId, tools, catalog);
         if (!noCache

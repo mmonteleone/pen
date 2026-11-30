@@ -165,7 +165,7 @@ internal static class SessionTeardown
         try
         {
             var down = new ComposeClient(session, env).Capture("down", "-t", "1", "--remove-orphans");
-            failure = down.ExitStatus.ExitCode != 0 ? down.StandardError.Trim() : null;
+            failure = down.ExitStatus.ExitCode != 0 ? Docker.DescribeError(down.StandardError) : null;
         }
         catch (PenException error)
         {

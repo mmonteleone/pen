@@ -225,8 +225,8 @@ public class CleanCommandTests
         PenException? error = null;
         var stderr = CapturingStderr(() => error = Assert.Throws<PenException>(() => Clean(host, project, "y\n")));
 
-        Assert.Equal($"refusing to clean: {agent} can still write to the sandbox home: remove it with docker rm -f "
-            + $"{agent}, then rerun", error!.Message);
+        Assert.Equal($"pen: error: refusing to clean: {agent} can still write to the sandbox home\n"
+            + $"  hint: remove it with docker rm -f {agent}, then try again", error!.Text());
         Assert.DoesNotContain("[y/N]", stderr);
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
         Assert.Empty(Calls(t, "volume rm"));
@@ -245,8 +245,8 @@ public class CleanCommandTests
         PenException? error = null;
         var stderr = CapturingStderr(() => error = Assert.Throws<PenException>(() => Clean(host, project, "y\n")));
 
-        Assert.Equal($"refusing to clean: {dind} can still write to the sandbox home: remove it with docker rm -f "
-            + $"{dind}, then rerun", error!.Message);
+        Assert.Equal($"pen: error: refusing to clean: {dind} can still write to the sandbox home\n"
+            + $"  hint: remove it with docker rm -f {dind}, then try again", error!.Text());
         Assert.DoesNotContain("[y/N]", stderr);
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
         Assert.Empty(Calls(t, "volume rm"));

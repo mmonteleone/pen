@@ -258,7 +258,7 @@ internal sealed class SeedStaging(
             var names = Native.ListNames(dir, requested);
             if (names is null)
             {
-                Skip(relative, "it can't be listed");
+                Skip(relative, "it couldn't be listed");
                 return;
             }
             foreach (var name in names.Order(StringComparer.Ordinal))
@@ -320,7 +320,7 @@ internal sealed class SeedStaging(
     {
         if (Native.Stat(path, follow: false) is not { } status)
         {
-            Skip(relative, "it can't be read");
+            Skip(relative, "it couldn't be read");
             return;
         }
         if (status.IsSymlink)

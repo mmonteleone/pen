@@ -332,11 +332,12 @@ public class TrustInheritanceTests
 
         var message = "";
         var said = CapturingStderr(() => message = Assert.Throws<PenException>(() =>
-            f.Gate(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).RequireForSession([])).Message);
+            f.Gate(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).RequireForSession([])).Text());
 
         Assert.StartsWith($"pen: approved in {a.Dir}: allow *\n", said);
         Assert.Contains("allow new.example", said);
-        Assert.Equal("approvals for this directory changed while pen was checking them: run this again", message);
+        Assert.Equal("pen: error: approvals for this directory changed while pen was checking them\n" +
+            "  hint: try again", message);
         var store = f.Store(wt);
         Assert.False(store.CoversDomain("*"));
         Assert.False(store.CoversDomain("new.example"));
