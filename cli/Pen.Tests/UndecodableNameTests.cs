@@ -48,8 +48,8 @@ public class UndecodableNameTests
         Plant(Path.Combine(repo, "sub"), PlantRepo);
 
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(@"sub/bad\377dir", e.Message);
-        Assert.Contains("rename or remove", e.Message);
+        Assert.Contains(@"sub/bad\377dir", e.Text());
+        Assert.Contains("rename or remove", e.Text());
 
         var check = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null);
         AssertCouldNotCheck(check);
@@ -64,7 +64,7 @@ public class UndecodableNameTests
         Directory.CreateDirectory(Path.Combine(repo, "bad�dir"));
         Plant(repo, PlantRepo);
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(@"bad\377dir", e.Message);
+        Assert.Contains(@"bad\377dir", e.Text());
     }
 
     [Fact]
@@ -107,7 +107,7 @@ public class UndecodableNameTests
         var name = string.Concat(Enumerable.Repeat("\\377", 200));
         Plant(repo, "mkdir \"$b\"", name);
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(name, e.Message);
+        Assert.Contains(name, e.Text());
     }
 
     [Fact]
@@ -139,7 +139,7 @@ public class UndecodableNameTests
         Plant(parent, PlantRepo);
 
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(@"bad\377dir", e.Message);
+        Assert.Contains(@"bad\377dir", e.Text());
         AssertCouldNotCheck(GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null));
     }
 
@@ -155,7 +155,7 @@ public class UndecodableNameTests
         Plant(parent, PlantRepo);
 
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains($@".git/{where}/bad\377dir", e.Message);
+        Assert.Contains($@".git/{where}/bad\377dir", e.Text());
         AssertCouldNotCheck(GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null));
     }
 
@@ -169,7 +169,7 @@ public class UndecodableNameTests
         Plant(modules, "mkdir \"$b\"");
 
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Single(Regex.Matches(e.Message, Regex.Escape(@"bad\377dir")));
+        Assert.Single(Regex.Matches(e.Text(), Regex.Escape(@"bad\377dir")));
         var check = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null);
         Assert.Single(Regex.Matches(check.Failure!, Regex.Escape(@"bad\377dir")));
     }
@@ -199,7 +199,7 @@ public class UndecodableNameTests
         var repo = FreshRepo(t);
         Plant(repo, "mkdir -- \"$b\"", @"\055x\377");
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(@"\055x\377", e.Message);
+        Assert.Contains(@"\055x\377", e.Text());
 
         // The printed remedy works.
         Plant(repo, "mv -- \"$b\" renamed", @"\055x\377");
@@ -214,9 +214,9 @@ public class UndecodableNameTests
         // The _ keeps the newline through this script's own command substitution.
         Plant(repo, "b=${b%_} && mkdir \"$b\"", @"trail\377\012_");
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains(@"trail\377\012 (it ends in a newline", e.Message);
-        Assert.Contains("rename it by hand", e.Message);
-        Assert.DoesNotContain("printf", e.Message);
+        Assert.Contains(@"trail\377\012 (it ends in a newline", e.Text());
+        Assert.Contains("rename it by hand", e.Text());
+        Assert.DoesNotContain("printf", e.Text());
         Assert.Contains("rename it by hand", GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null).Failure);
     }
 
@@ -226,13 +226,13 @@ public class UndecodableNameTests
         using var t = new TempDir();
         var repo = FreshRepo(t);
         Plant(repo, "mkdir \"$b\"");
-        Assert.DoesNotContain("prefer removing", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+        Assert.DoesNotContain("prefer removing", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
 
         var modules = Path.Combine(repo, ".git", "modules");
         Directory.CreateDirectory(modules);
         Plant(modules, "mkdir \"$b\"");
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains("inspect any under .git first and prefer removing", e.Message);
+        Assert.Contains("inspect any under .git first and prefer removing", e.Text());
     }
 
     [Fact]
