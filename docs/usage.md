@@ -422,11 +422,11 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 |---|---|
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
-| `pen ps`, `pen ls` | List sessions, ports, tools and egress mode across projects |
+| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects |
 | `pen home` | Print the path of this repo's [sandbox home](#sandbox-home) on the host and warn about Git repos in it |
-| `pen worktree list` | List this repo's main checkout and [worktrees](#worktrees), with each one's branch and whether a session runs there |
+| `pen worktree list`, `pen worktree ls` | List this repo's main checkout and [worktrees](#worktrees), with each one's branch and whether a session runs there |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](#worktrees), pausing the repo's sessions for the Git calls |
-| `pen worktree remove <path> [--force]` | Remove a linked [worktree](#worktrees) and its Docker-in-Docker volume and approvals, pausing the repo's sessions for the Git call |
+| `pen worktree remove <path> [--force]`, `pen worktree rm` | Remove a linked [worktree](#worktrees) and its Docker-in-Docker volume and approvals, pausing the repo's sessions for the Git call |
 | `pen tools` | List available tools, agents and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |

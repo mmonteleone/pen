@@ -120,7 +120,9 @@ public class CliTests
         Assert.Equal(["worktree", "--help"], R("run", "worktree", "--help").Command);
         Assert.Equal(["worktree", "add", "x"], R("-d", "run", "worktree", "add", "x").Command);
         Assert.Equal(["worktree", "remove", "x"], R("run", "worktree", "remove", "x").Command);
-        Assert.Equal(["list"], R("list").Command);
+        Assert.Equal(["worktree", "rm", "x"], R("run", "worktree", "rm", "x").Command);
+        Assert.IsType<PsInvocation>(P("list"));
+        Assert.Equal(["list"], R("run", "list").Command);
         Assert.Equal(["Worktree", "list"], R("Worktree", "list").Command);
     }
 
@@ -228,10 +230,13 @@ public class CliTests
     [InlineData(typeof(CleanInvocation), "clean")]
     [InlineData(typeof(PsInvocation), "ps")]
     [InlineData(typeof(PsInvocation), "ls")]
+    [InlineData(typeof(PsInvocation), "list")]
     [InlineData(typeof(HomeInvocation), "home")]
     [InlineData(typeof(WorktreeListInvocation), "worktree", "list")]
+    [InlineData(typeof(WorktreeListInvocation), "worktree", "ls")]
     [InlineData(typeof(WorktreeAddInvocation), "worktree", "add", "../wt")]
     [InlineData(typeof(WorktreeRemoveInvocation), "worktree", "remove", "../wt")]
+    [InlineData(typeof(WorktreeRemoveInvocation), "worktree", "rm", "../wt")]
     [InlineData(typeof(ToolsInvocation), "tools")]
     [InlineData(typeof(InitInvocation), "init")]
     public void SubcommandsAreRecognized(Type kind, params string[] args)
@@ -431,6 +436,9 @@ public class CliTests
     [InlineData("worktree add", "worktree", "add", "--help")]
     [InlineData("worktree add", "worktree", "add", "../wt", "-b", "x", "-h")]
     [InlineData("worktree remove", "worktree", "remove", "--help")]
+    [InlineData("worktree remove", "worktree", "rm", "--help")]
+    [InlineData("worktree list", "worktree", "ls", "-h")]
+    [InlineData("ps", "list", "--help")]
     [InlineData("worktree remove", "worktree", "remove", "../wt", "--force", "-h")]
     [InlineData("init", "init", "-h")]
     [InlineData("clean", "clean", "--stale", "--help")]
@@ -518,6 +526,7 @@ public class CliTests
         Assert.Equal(new PsInvocation(ShowHeader: false), P("ls", "--no-header"));
         Assert.Equal(new WorktreeListInvocation(ShowHeader: true), P("worktree", "list"));
         Assert.Equal(new WorktreeListInvocation(ShowHeader: false), P("worktree", "list", "--no-header"));
+        Assert.Equal(new WorktreeListInvocation(ShowHeader: false), P("worktree", "ls", "--no-header"));
         Assert.StartsWith("unexpected argument \"--no-header\"", Refused("home", "--no-header").Message);
         Assert.Equal(["ps", "--no-header"], R("run", "ps", "--no-header").Command);
         Assert.Contains("--no-header", Render("ps", "--help"));
@@ -608,12 +617,12 @@ public class CliTests
         Assert.Contains("asks before removing any of it", Render("clean", "--help"));
         foreach (var (name, prose) in subcommands)
         {
-            Assert.Matches($"\n  (ls, )?{name}( <[a-z]+>)? +[a-z]", root);
+            Assert.Matches($"\n  (list, ls, )?{name}( <[a-z]+>)? +[a-z]", root);
             var help = Render(name, "--help");
             Assert.Contains($"USAGE:\n  pen {name} ", help);
             Assert.Contains(prose, help);
         }
-        Assert.Contains("ls, ps", root);
+        Assert.Contains("\n  list, ls, ps ", root);
         Assert.Contains("pen <subcommand> --help", root);
         Assert.Contains("-d, --docker", root);
         Assert.Contains("-p, --port <n>", root);
@@ -626,10 +635,10 @@ public class CliTests
         Assert.Contains("ports = [<n>, …]", Render("run", "--help"));
         Assert.Contains("-g, --global", Render("allow", "--help"));
         Assert.Contains("-g, --global", Render("deny", "--help"));
-        Assert.Matches("\n  list +list the main checkout and linked worktrees", Render("worktree", "--help"));
+        Assert.Matches("\n  list, ls +list the main checkout and linked worktrees", Render("worktree", "--help"));
         Assert.Matches("\n  add <path> <commit-ish> +create a linked worktree", Render("worktree", "--help"));
         Assert.Contains("pen worktree add <path> [-b <branch> | --detach] [<commit-ish>]", Render("worktree", "--help"));
-        Assert.Matches("\n  remove <path> +remove a linked worktree", Render("worktree", "--help"));
+        Assert.Matches("\n  remove, rm <path> +remove a linked worktree", Render("worktree", "--help"));
         Assert.Contains("pen worktree remove <path> [--force]", Render("worktree", "--help"));
         Assert.Contains("The branch stays", Render("worktree", "remove", "--help"));
         Assert.Contains("Pen doesn't set up tracking", Render("worktree", "add", "--help"));
