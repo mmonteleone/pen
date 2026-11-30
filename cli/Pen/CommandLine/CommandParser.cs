@@ -243,13 +243,13 @@ internal static class CommandParser
         if (parsed == tree.Upgrade)
             return new UpgradeInvocation(result.GetValue(tree.NoCache));
         if (parsed == tree.Ps)
-            return new PsInvocation();
+            return new PsInvocation(ShowHeader: !result.GetValue(tree.PsNoHeader));
         if (parsed == tree.Home)
             return new HomeInvocation();
         if (parsed == tree.Worktree)
             throw CreateUsageError("missing the subcommand (list, add or remove)", tree.Worktree);
         if (parsed == tree.WorktreeList)
-            return new WorktreeListInvocation();
+            return new WorktreeListInvocation(ShowHeader: !result.GetValue(tree.WorktreeListNoHeader));
         if (parsed == tree.WorktreeAdd)
         {
             return new WorktreeAddInvocation(ReadTokens(result, tree.WorktreeAddPath).Single(),

@@ -110,7 +110,7 @@ pen allow example.com --global  # allow it in every project
 pen allow --defaults            # list Pen's built-in domains
 ```
 
-`pen allow`, `pen deny` and `pen tools` print their listings on stdout, and notes, hints and warnings on stderr. With nothing to list they say so on stderr, so stdout stays empty for scripts. After the blocked domains, `pen allow` prints a hint on stderr with the command that allows them.
+`pen allow`, `pen deny` and `pen tools` print their listings on stdout, and notes, hints and warnings on stderr (see [Output](#output)). After the blocked domains, `pen allow` prints a hint on stderr with the command that allows them.
 
 Then retry the request in the agent. Pen saves the rule and updates running sessions in the same directory. With `--global`, it saves the rule in your user config and updates sessions across projects. If a live update fails, repeat the command even if the rule was already saved. To remove a rule, edit the config file that contains it and restart the affected sessions.
 
@@ -446,8 +446,21 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 | `--tool <name[:version]>` | `-t` | Sessions, repeatable |
 | `--global` | `-g` | `allow`, `deny` |
 | `--yes` | `-y` | `trust` |
+| `--no-header` | | `ps`, `worktree list` |
 
 Write short options separately, as in `pen -d -p 5173 claude`.
+
+## Output
+
+Pen writes data to stdout: tables, listings, paths and help. The exception is the listing `pen clean --stale` shows before it asks to remove anything, which goes to stderr with the prompt. Errors, warnings, notes, hints and prompts go to stderr. When there's nothing to list, Pen says so on stderr and leaves stdout empty, so scripts can read stdout alone.
+
+Messages on stderr start with `pen:`. `pen: error:` means the command didn't do what you asked. `pen: warning:` means it did, but there's a risk you should know about. Other `pen:` lines are notes. Lines indented under a message give its details, and an indented line starting with `hint:` suggests what to run next.
+
+`pen ps` and `pen worktree list` print tables that start with an uppercase header row. `pen ps` aligns its columns with spaces. `pen worktree list` separates its fields with tabs and escapes control characters in paths and branches, so each line splits cleanly. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
+
+Pen exits 0 when the command did what you asked, 2 for a usage error and 1 for other failures. A session exits with its command's exit status.
+
+On a terminal, Pen colors message labels and headings: table headers, listing titles and help sections. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
 
 ## Differences from running on the host
 

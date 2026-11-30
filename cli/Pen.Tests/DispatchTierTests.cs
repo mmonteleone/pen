@@ -189,7 +189,7 @@ public class DispatchTierTests
         var result = RunPen(t, home, feature, "worktree", "list");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Equal($"{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
+        Assert.Equal($"PATH\tBRANCH\tSTATE\n{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
         Assert.Empty(result.Stderr);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
         Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))

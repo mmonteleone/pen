@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Pen.Tests;
 
 public class CliTests
@@ -509,6 +511,82 @@ public class CliTests
     }
 
     [Fact]
+    public void NoHeaderGoesWithPsAndWorktreeListOnly()
+    {
+        Assert.Equal(new PsInvocation(ShowHeader: true), P("ps"));
+        Assert.Equal(new PsInvocation(ShowHeader: false), P("ps", "--no-header"));
+        Assert.Equal(new PsInvocation(ShowHeader: false), P("ls", "--no-header"));
+        Assert.Equal(new WorktreeListInvocation(ShowHeader: true), P("worktree", "list"));
+        Assert.Equal(new WorktreeListInvocation(ShowHeader: false), P("worktree", "list", "--no-header"));
+        Assert.StartsWith("unexpected argument \"--no-header\"", Refused("home", "--no-header").Message);
+        Assert.Equal(["ps", "--no-header"], R("run", "ps", "--no-header").Command);
+        Assert.Contains("--no-header", Render("ps", "--help"));
+        Assert.Contains("--no-header", Render("worktree", "list", "--help"));
+    }
+
+    /// <summary>Renders System.CommandLine's help for <paramref name="args"/>, before Pen rewrites it.</summary>
+    private static string RenderSystemHelp(params string[] args)
+    {
+        var c = Assert.IsType<BuiltinInvocation>(P(args));
+        return Assert.IsType<CommandTree.DetailedHelpAction>(c.ParseResult.Action).RenderSystemHelp(c.ParseResult);
+    }
+
+    [Theory]
+    [InlineData("Description: Usage: Options: Commands:", "--help")]
+    [InlineData("Description: Usage: Arguments: Options:", "allow", "--help")]
+    [InlineData("Description: Usage: Options:", "ps", "--help")]
+    public void SystemCommandLineWritesTheSectionTitlesTheRewriteRelies_On(string titles, params string[] args)
+    {
+        var found = RenderSystemHelp(args).Split('\n').Where(line => line.Length > 0 && line[0] != ' ').ToList();
+        Assert.Equal(titles.Split(' '), found);
+        Assert.All(found, title => Assert.Contains(title, HelpText.SectionTitles));
+        Assert.StartsWith("Description:\n", RenderSystemHelp(args), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheRootHelpHasNoDescriptionHeading_AndSubcommandsKeepIt()
+    {
+        Assert.StartsWith("  pen [<options>]  ", Render("--help"), StringComparison.Ordinal);
+        Assert.DoesNotContain("Description:", Render("--help"), StringComparison.Ordinal);
+        Assert.StartsWith("Description:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
+        // Apart from the heading and trailing spaces, System.CommandLine's text is kept as it is.
+        var rest = string.Join('\n', RenderSystemHelp("--help").Split('\n').Skip(1).Select(line => line.TrimEnd()));
+        Assert.StartsWith(rest, Render("--help"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("allow", "--help")]
+    [InlineData("clean", "--help")]
+    [InlineData("worktree", "add", "--help")]
+    [InlineData("run", "--help")]
+    public void NoHelpLineEndsInWhitespace(params string[] args)
+    {
+        Assert.Contains(" \n", RenderSystemHelp(args), StringComparison.Ordinal);
+        Assert.DoesNotMatch("[ \t]\n", Render(args));
+    }
+
+    [Theory]
+    [InlineData("allow", "allow domains in this project's sessions; with none, list blocked domains")]
+    [InlineData("clean", "start this project's sandbox fresh; with --stale, clean up what's left behind")]
+    public void TheAllowAndCleanDescriptionsFitOnTheirFirstLine(string name, string description)
+    {
+        Assert.StartsWith($"Description:\n  {description}\n\nUsage:", Render(name, "--help"), StringComparison.Ordinal);
+        Assert.Matches($"\n  {name}( <[a-z]+>)? +{Regex.Escape(description[..20])}", Render("--help"));
+    }
+
+    [Fact]
+    public void TheRewriteStylesSectionTitles_OnlyWhenColored()
+    {
+        const string help = "Description:\n  text  \n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n";
+        Assert.Equal("  text\n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n", HelpText.Rewrite(help, isRoot: true, color: false));
+        Assert.Equal(
+            "\u001b[1;36mDescription:\u001b[0m\n  text\n\n\u001b[1;36mUsage:\u001b[0m\n  pen x\n" +
+                "\u001b[1;36mOptions:\u001b[0m\n  -h  Usage:\n",
+            HelpText.Rewrite(help, isRoot: false, color: true));
+    }
+
+    [Fact]
     public void TheHelpListsEverySubcommand_WithItsDescription_AndEachHasItsOwn()
     {
         var root = Render("--help");
@@ -527,6 +605,7 @@ public class CliTests
             ["sign"] = "Re-creates the commits in <base>..HEAD",
             ["clean"] = "projects still in use are listed and left alone",
         };
+        Assert.Contains("asks before removing any of it", Render("clean", "--help"));
         foreach (var (name, prose) in subcommands)
         {
             Assert.Matches($"\n  (ls, )?{name}( <[a-z]+>)? +[a-z]", root);

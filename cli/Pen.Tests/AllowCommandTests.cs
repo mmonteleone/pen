@@ -744,9 +744,10 @@ public class AllowCommandTests
         finally { Console.SetOut(stdout); }
         Assert.Equal(
             "blocked in this project's sessions, newest first:\n" +
-            $"  {"example.com",-40} {new DateTimeOffset(2026, 11, 1, 10, 0, 1, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n" +
+            $"  example.com  {new DateTimeOffset(2026, 11, 1, 10, 0, 1, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n" +
+            "\n" +
             "blocked in this project's sessions (raw IP), newest first:\n" +
-            $"  {"1.2.3.4",-40} {new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n",
+            $"  1.2.3.4  {new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n",
             captured.ToString());
     }
 

@@ -139,17 +139,27 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
             return 0;
         }
 
+        List<ListingSection> sections = [];
         List<string> allowable = [];
         if (found.NotAllowed.Count > 0)
-            allowable = WriteBlocked(found.NotAllowed);
+        {
+            var (section, shown) = ListHosts("blocked in this project's sessions, newest first:", found.NotAllowed);
+            sections.Add(section);
+            allowable = [.. shown.Select(entry => entry.Host).Where(Allowlist.IsValidDomain)];
+        }
         if (found.Unreachable.Count > 0)
         {
-            WriteHosts(
+            sections.Add(ListHosts(
                 $"blocked in this project's sessions ({Allowlist.DescribeUnreachable(found.Open)}), newest first:",
-                found.Unreachable);
+                found.Unreachable).Section);
         }
+        // No pen allow line for these: deny beats every allow, so it wouldn't let them through.
         if (found.Denied.Count > 0)
-            WriteDenied(found.Denied);
+        {
+            sections.Add(ListHosts("denied by config, blocked in this project's sessions, newest first:", found.Denied)
+                .Section);
+        }
+        Out.WriteListing(sections);
         if (allowable.Count > 0)
         {
             Out.Note("to allow the blocked domains listed:",
@@ -158,38 +168,28 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         return 0;
     }
 
-    /// <summary>Writes the newest of <paramref name="blocked"/> to stdout.</summary>
-    /// <returns>Those shown that pen allow can take, for the hint after the listing.</returns>
+    /// <summary>
+    /// Lists the newest of <paramref name="hosts"/> under <paramref name="title"/>, each with when it was last blocked.
+    /// </summary>
+    /// <returns>The section, and the hosts it shows.</returns>
     /// <remarks>Only the newest few: the agent decides how many there are.</remarks>
-    private static List<string> WriteBlocked(IReadOnlyList<BlockedHost> blocked) =>
-        [
-            .. WriteHosts("blocked in this project's sessions, newest first:", blocked)
-                .Select(entry => entry.Host)
-                .Where(Allowlist.IsValidDomain),
-        ];
-
-    /// <summary>Writes the newest of <paramref name="denied"/>, which deny covers now, to stdout.</summary>
-    /// <remarks>No pen allow line: deny beats every allow, so it wouldn't let them through.</remarks>
-    private static void WriteDenied(IReadOnlyList<BlockedHost> denied) =>
-        WriteHosts("denied by config, blocked in this project's sessions, newest first:", denied);
-
-    /// <summary>Writes <paramref name="heading"/> and the newest of <paramref name="hosts"/> to stdout.</summary>
-    /// <returns>The ones shown.</returns>
-    /// <remarks>Only the newest few: the agent decides how many there are.</remarks>
-    private static List<BlockedHost> WriteHosts(string heading, IReadOnlyList<BlockedHost> hosts)
+    private static (ListingSection Section, List<BlockedHost> Shown) ListHosts(
+        string title, IReadOnlyList<BlockedHost> hosts)
     {
         var shown = hosts.Take(Allowlist.MaxListed).ToList();
-        Out.WriteStdout(heading + "\n");
-        foreach (var entry in shown)
-        {
-            var when = entry.Last == DateTimeOffset.MinValue
-                ? ""
-                : entry.Last.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture);
-            Out.WriteStdout($"  {Allowlist.FormatShownHost(entry.Host),-40} {when}\n");
-        }
+        List<ListingItem> items =
+        [
+            .. shown.Select(entry => new ListingItem(
+            [
+                Allowlist.FormatShownHost(entry.Host),
+                entry.Last == DateTimeOffset.MinValue
+                    ? ""
+                    : entry.Last.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture),
+            ])),
+        ];
         if (hosts.Count > shown.Count)
-            Out.WriteStdout($"  … and {hosts.Count - shown.Count} more\n");
-        return shown;
+            items.Add(new([$"… and {hosts.Count - shown.Count} more"]));
+        return (new(title, items), shown);
     }
 }
 

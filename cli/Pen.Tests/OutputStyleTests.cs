@@ -116,4 +116,83 @@ public class OutputStyleTests
         Assert.Equal(OutputStyle.FormatPrefix(color) + "x\n  pen: error: forged", message);
         Assert.DoesNotContain("\npen:", message, StringComparison.Ordinal);
     }
+
+    private static readonly IReadOnlyList<IReadOnlyList<string>> Rows = [["a", "", "x"], ["long-name", "y", ""]];
+
+    [Fact]
+    public void ATableAlignsItsColumns_WithTwoSpaces_AndNoTrailingSpaces()
+    {
+        var table = OutputStyle.FormatTable(["NAME", "B", "C"], Rows, "  ", showHeader: true, color: false);
+        Assert.Equal("NAME       B  C\na             x\nlong-name  y", table);
+        Assert.DoesNotContain(" \n", table + "\n", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NoHeaderLeavesOutOnlyTheHeaderRow_WhichStillSetsTheWidths()
+    {
+        var table = OutputStyle.FormatTable(["NAME-WIDER-THAN-ALL", "B", "C"], Rows, "  ", showHeader: true, false);
+        var noHeader = OutputStyle.FormatTable(["NAME-WIDER-THAN-ALL", "B", "C"], Rows, "  ", showHeader: false, false);
+        Assert.Equal(table[(table.IndexOf('\n') + 1)..], noHeader);
+        Assert.StartsWith("a                    ", noHeader, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ATabSeparatedTableKeepsItsCells_AndEscapesTabsAndNewlinesInThem()
+    {
+        Assert.Equal("PATH\tBRANCH\n/a\tmain\n/b\\tc\tx\\ny",
+            OutputStyle.FormatTable(["PATH", "BRANCH"], [["/a", "main"], ["/b\tc", "x\ny"]], "\t", true, false));
+        Assert.Equal("/a\tmain", OutputStyle.FormatTable(["PATH", "BRANCH"], [["/a", "main"]], "\t", false, false));
+    }
+
+    [Fact]
+    public void ATablesHeaderRowIsAHeading_WhenColored_AndNothingElseIs()
+    {
+        var table = OutputStyle.FormatTable(["A", "B"], [["x" + Esc + "[31m", "y"]], "  ", true, color: true);
+        Assert.Equal(Esc + "[1;36mA          B" + Reset + "\nx\\x1b[31m  y", table);
+        Assert.Equal("x\\x1b[31m  y", OutputStyle.FormatTable(["A", "B"], [["x" + Esc + "[31m", "y"]], "  ", false, true));
+    }
+
+    private static readonly IReadOnlyList<ListingSection> Sections =
+    [
+        new("first:", [new(["a", "one"]), new(["longer", "two", "more"], ["nested"]), new(["… and 3 more, at length"])]),
+        new("second, with a title\non two lines:", [new(["b"])]),
+    ];
+
+    [Fact]
+    public void AListingIndentsItsItems_AlignsTheirColumns_AndNestsLinesUnderThem()
+    {
+        var listing = OutputStyle.FormatListing(Sections, color: false);
+        Assert.Equal(
+            "first:\n  a       one\n  longer  two  more\n    nested\n  … and 3 more, at length\n\n" +
+                "second, with a title\non two lines:\n  b",
+            listing);
+        Assert.DoesNotContain(" \n", listing + "\n", StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AListingsTitlesAreHeadings_WhenColored_AndItsItemsArent()
+    {
+        var listing = OutputStyle.FormatListing(Sections, color: true);
+        Assert.StartsWith(Esc + "[1;36mfirst:" + Reset + "\n  a       one\n", listing, StringComparison.Ordinal);
+        Assert.Contains("\n" + Esc + "[1;36msecond, with a title" + Reset + "\n" + Esc + "[1;36mon two lines:" + Reset,
+            listing, StringComparison.Ordinal);
+        Assert.Equal(6, listing.Split(Esc).Length - 1);
+    }
+
+    [Fact]
+    public void AListingWithoutATitle_IsItsItems_AndAnEmptyOneIsNothing()
+    {
+        Assert.Equal("  x\n    y", OutputStyle.FormatListing([new(null, [new(["x"], ["y"])])], false));
+        Assert.Equal("", OutputStyle.FormatListing([], false));
+        Assert.Equal("", OutputStyle.FormatListing([new(null, [])], false));
+    }
+
+    [Fact]
+    public void AListingsPartsAreSanitized_AndCantStartALineOfTheirOwn()
+    {
+        var listing = OutputStyle.FormatListing(
+            [new("t" + Esc + ":", [new(["a\npen: error: forged", "b" + Esc + "[2J"], ["c\nd"])])], color: true);
+        Assert.Equal(
+            Esc + "[1;36mt:" + Reset + "\n  a\n    pen: error: forged  b[2J\n    c\n    d", listing);
+    }
 }

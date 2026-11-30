@@ -80,8 +80,8 @@ internal static class Program
                 CommandTree.InvokeBuiltin(builtin.ParseResult, Console.Out);
                 return 0;
             case ToolsInvocation:
-                if (catalog.FormatListing() is { } listing)
-                    Out.WriteStdout(listing);
+                if (catalog.CreateListing() is { Count: > 0 } listing)
+                    Out.WriteListing(listing);
                 else
                     Out.Note(RecipeCatalog.NoneAvailable);
                 return 0;
@@ -94,12 +94,12 @@ internal static class Program
         var startDir = new StartDir(host.LeaveWorkingDirectory());
         switch (invocation)
         {
-            case PsInvocation:
-                return new PsCommand(host, clock).Run();
+            case PsInvocation ps:
+                return new PsCommand(host, clock).Run(ps.ShowHeader);
             case HomeInvocation:
                 return new HomeCommand(host, Project.Resolve(startDir.Get(), host)).Run();
-            case WorktreeListInvocation:
-                return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run();
+            case WorktreeListInvocation list:
+                return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run(list.ShowHeader);
             case WorktreeAddInvocation add:
                 return new WorktreeAddCommand(host, Project.Resolve(startDir.Get(), host), startDir.Get(), clock)
                     .Run(add);

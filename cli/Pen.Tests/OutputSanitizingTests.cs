@@ -121,6 +121,39 @@ public class OutputSanitizingTests
     }
 
     [Fact]
+    public void TablesAndListingsGoToStdout_OrAListingToStderr_EachStyledAsItsStreamIs()
+    {
+        ListingSection[] listing = [new("title:", [new(["item"])])];
+        try
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: null, term: null);
+            var (err, stdout) = Capture(() =>
+            {
+                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteListing(listing);
+            });
+            Assert.Equal(("", "A\nx\ntitle:\n  item\n"), (err, stdout));
+            (err, stdout) = Capture(() => Out.WriteListing(listing, toStderr: true));
+            Assert.Equal((Esc + "[1;36mtitle:" + Esc + "[0m\n  item\n", ""), (err, stdout));
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: null, term: null);
+            (err, stdout) = Capture(() =>
+            {
+                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteListing(listing, toStderr: true);
+                Out.WriteListing([]);
+            });
+            Assert.Equal(("title:\n  item\n", Esc + "[1;36mA" + Esc + "[0m\nx\n"), (err, stdout));
+            Assert.True(Out.UsesColor(Console.Out));
+            Assert.False(Out.UsesColor(new StringWriter()));
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Fact]
     public void UncaughtFailuresAreErrors_AndAUsageErrorsHintFollowsIt()
     {
         var exit = 0;

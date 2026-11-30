@@ -49,8 +49,7 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
         if (look is not null)
             request = TrustGate.WithReviewedLayer(request, look, store, showCopy: false);
         var rest = _gate.TakeInherited(request, store, look).Rest;
-        foreach (var line in rest.FormatAllLines())
-            Out.WriteStdout("  " + line + "\n");
+        Out.WriteListing([new(null, [.. rest.FormatAllLines().Select(line => new ListingItem([line]))])]);
         return 0;
     }
 

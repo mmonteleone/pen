@@ -67,15 +67,47 @@ internal static class Out
     public static void WriteRaw(string message) => WriteStderrLine(StripControls(message));
 
     /// <summary>Writes text to stdout, as given: no newline is added.</summary>
-    public static void WriteStdout(string text)
+    public static void WriteStdout(string text) => WriteToStdout(StripControls(text));
+
+    /// <summary>
+    /// Writes a table to stdout (<see cref="OutputStyle.FormatTable"/>), its header row styled when stdout is.
+    /// </summary>
+    /// <param name="header">The column names, which count towards the widths even when left out.</param>
+    /// <param name="rows">The rows, each with a cell per column.</param>
+    /// <param name="separator">A tab for parseable rows; anything else aligns the columns.</param>
+    /// <param name="showHeader">Whether the header row is shown: false for --no-header.</param>
+    public static void WriteTable(
+        IReadOnlyList<string> header,
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        string separator,
+        bool showHeader)
     {
-        try
-        {
-            Console.Out.Write(StripControls(text));
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        var table = OutputStyle.FormatTable(header, rows, separator, showHeader, StdoutColor);
+        if (table.Length > 0)
+            WriteToStdout(table + "\n");
     }
+
+    /// <summary>
+    /// Writes a listing (<see cref="OutputStyle.FormatListing"/>) to stdout, or to stderr when it comes before a
+    /// prompt, its titles styled when that stream is.
+    /// </summary>
+    /// <remarks>An empty listing writes nothing.</remarks>
+    public static void WriteListing(IReadOnlyList<ListingSection> sections, bool toStderr = false)
+    {
+        var listing = OutputStyle.FormatListing(sections, toStderr ? StderrColor : StdoutColor);
+        if (listing.Length == 0)
+            return;
+        if (toStderr)
+            WriteStderrLine(listing);
+        else
+            WriteToStdout(listing + "\n");
+    }
+
+    /// <summary>
+    /// Checks whether text written to <paramref name="output"/> is styled: only when that's the process's stdout
+    /// and <see cref="StdoutColor"/> is on.
+    /// </summary>
+    public static bool UsesColor(TextWriter output) => output == Console.Out && StdoutColor;
 
     /// <summary>
     /// Reads the terminal's width when <paramref name="output"/> is the process's stdout and that goes to one
@@ -226,6 +258,18 @@ internal static class Out
         try
         {
             Console.Error.WriteLine(text);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Writes text to stdout as given.</summary>
+    /// <param name="text">Already sanitized, with only Pen's own escape sequences added.</param>
+    private static void WriteToStdout(string text)
+    {
+        try
+        {
+            Console.Out.Write(text);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

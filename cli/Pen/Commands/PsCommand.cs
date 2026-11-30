@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Pen.Platform;
 using Pen.Sessions;
@@ -10,9 +9,14 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
 {
     private const int MaxCommand = 80;
 
+    /// <summary>The table's column names.</summary>
+    internal static readonly IReadOnlyList<string> Header =
+        ["PROJECT", "SESSION", "DOCKER", "EGRESS", "PORTS", "TOOLS", "AGE", "COMMAND"];
+
     /// <summary>Writes the table of running sessions to stdout, or a note that there are none.</summary>
+    /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0.</returns>
-    public int Run()
+    public int Run(bool showHeader)
     {
         var sessions = SessionRegistry.FindRunningEverywhere(host);
         if (sessions.Count == 0)
@@ -20,7 +24,7 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
             Out.WriteLine("no sessions running");
             return 0;
         }
-        Out.WriteStdout(Render(host, sessions, clock.GetUtcNow().UtcDateTime));
+        Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), "  ", showHeader);
         return 0;
     }
 
@@ -30,28 +34,17 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     /// <param name="Cells">The row's cells after the project's.</param>
     private sealed record Row(string Project, DateTime? Started, string[] Cells);
 
-    /// <summary>Renders the table: one row per session, by project, oldest first.</summary>
-    /// <returns>The table, with a header row, each line ending in a newline.</returns>
-    internal static string Render(HostEnv host, IEnumerable<SessionDir> sessions, DateTime now)
-    {
-        var rows = sessions
-            .Select(session => DescribeRow(host, session, now))
-            .OrderBy(row => row.Project, StringComparer.Ordinal)
-            .ThenBy(row => row.Started ?? DateTime.MaxValue)
-            .Select(row => row.Cells.Prepend(row.Project).ToArray())
-            .Prepend(["PROJECT", "SESSION", "DOCKER", "EGRESS", "PORTS", "TOOLS", "AGE", "COMMAND"])
-            .ToList();
-
-        var widths = Enumerable.Range(0, rows[0].Length).Select(i => rows.Max(row => row[i].Length)).ToArray();
-        var table = new StringBuilder();
-        foreach (var row in rows)
-        {
-            var cells = row.Select((cell, i) => i < row.Length - 1 ? cell.PadRight(widths[i]) : cell);
-            table.Append(string.Join("  ", cells).TrimEnd()).Append('\n');
-        }
-
-        return table.ToString();
-    }
+    /// <summary>Lists the table's rows: one per session, by project, oldest first.</summary>
+    /// <returns>The rows, each with a cell per column of <see cref="Header"/>.</returns>
+    internal static IReadOnlyList<IReadOnlyList<string>> ListRows(
+        HostEnv host, IEnumerable<SessionDir> sessions, DateTime now) =>
+        [
+            .. sessions
+                .Select(session => DescribeRow(host, session, now))
+                .OrderBy(row => row.Project, StringComparer.Ordinal)
+                .ThenBy(row => row.Started ?? DateTime.MaxValue)
+                .Select(row => (IReadOnlyList<string>)[row.Project, .. row.Cells]),
+        ];
 
     /// <summary>Describes <paramref name="session"/>'s row, from the files its Pen recorded.</summary>
     /// <remarks>

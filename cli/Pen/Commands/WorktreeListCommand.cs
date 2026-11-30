@@ -16,16 +16,26 @@ namespace Pen.Commands;
 /// </remarks>
 internal sealed class WorktreeListCommand(HostEnv host, Project project)
 {
-    /// <summary>Writes one line per worktree to stdout: path, branch and state, separated by tabs.</summary>
+    /// <summary>The table's column names.</summary>
+    internal static readonly IReadOnlyList<string> Header = ["PATH", "BRANCH", "STATE"];
+
+    /// <summary>
+    /// Writes a table to stdout: a header row, then one row per worktree with its path, branch and state, separated
+    /// by tabs.
+    /// </summary>
+    /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0, or 1 when the worktrees dir couldn't be listed (the main checkout is still printed).</returns>
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
-    public int Run()
+    public int Run(bool showHeader)
     {
         var common = RequireRepo(project);
         var listed = WorktreeListing.Read(common, project.RepoDir);
         var running = FindRunningDirs();
-        foreach (var worktree in listed.Worktrees)
-            Out.WriteStdout(FormatLine(worktree, IsRunning(running, worktree)) + "\n");
+        Out.WriteTable(
+            Header,
+            [.. listed.Worktrees.Select(worktree => DescribeRow(worktree, IsRunning(running, worktree)))],
+            "\t",
+            showHeader);
         var worktrees = Out.Field(Path.Combine(common, "worktrees"));
         if (listed.Truncated)
             Out.Warning($"{worktrees} has more than {WorktreeListing.MaxEntries} entries: only that many were read");
@@ -35,12 +45,12 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
         return 1;
     }
 
-    /// <summary>Formats one line of the listing: path, branch and state, with agent-written text escaped.</summary>
+    /// <summary>Describes one row of the table: path, branch and state, with agent-written text escaped.</summary>
     /// <remarks>
     /// <see cref="Out.Field"/> escapes tabs and newlines, so neither the path nor the branch can add a field or a
     /// line.
     /// </remarks>
-    internal static string FormatLine(ListedWorktree worktree, bool running)
+    internal static IReadOnlyList<string> DescribeRow(ListedWorktree worktree, bool running)
     {
         var state = running ? "running" : worktree.State switch
         {
@@ -48,7 +58,7 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
             ListedWorktreeState.Prunable => "prunable",
             _ => "unreadable",
         };
-        return $"{Out.Field(worktree.Path)}\t{Out.Field(worktree.Head)}\t{state}";
+        return [Out.Field(worktree.Path), Out.Field(worktree.Head), state];
     }
 
     /// <summary>Finds the common git dir of the repo <paramref name="project"/> is a checkout of.</summary>

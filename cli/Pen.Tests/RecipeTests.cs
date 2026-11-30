@@ -29,7 +29,7 @@ public class RecipeTests
     {
         Assert.True(RecipeCatalog.Embedded.TryGet("pen-test", out var recipe));
         Assert.True(recipe.Hidden);
-        Assert.DoesNotContain("pen-test", RecipeCatalog.Embedded.FormatListing());
+        Assert.DoesNotContain("pen-test", Listing(RecipeCatalog.Embedded));
         Assert.DoesNotContain("pen-test", RecipeCatalog.Embedded.DescribeAvailable());
     }
 
@@ -401,6 +401,10 @@ public class RecipeTests
         Assert.Contains("not part of a recipe", Error(() => Load(("elsewhere/x/tool.toml", Good))));
     }
 
+    /// <summary>Formats what pen tools prints for <paramref name="catalog"/>, without color.</summary>
+    private static string Listing(RecipeCatalog catalog) =>
+        OutputStyle.FormatListing(catalog.CreateListing(), color: false) + "\n";
+
     private static RecipeCatalog LoadWith(string extra) =>
         Load(("tools/x/tool.toml", Good), ("tools/x/install.sh", "#!/bin/sh\n"), (extra, ""));
 
@@ -414,7 +418,7 @@ public class RecipeTests
             ("tools/go/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("dotnet  default 10, several versions can be installed together\ngo      default 1.24\n", catalog.FormatListing());
+        Assert.Equal("tools:\n  dotnet  default 10, several versions can be installed together\n  go      default 1.24\n", Listing(catalog));
         Assert.Equal("available: dotnet, go", catalog.DescribeAvailable());
     }
 
@@ -447,7 +451,7 @@ public class RecipeTests
             ("tools/go/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nkind = \"agent\"\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("agents:\nai     default latest\nrobot  default 2\n\ntools:\ngo  default 1.24\n", catalog.FormatListing());
+        Assert.Equal("agents:\n  ai     default latest\n  robot  default 2\n\ntools:\n  go  default 1.24\n", Listing(catalog));
         Assert.Equal("available: ai, go, robot", catalog.DescribeAvailable());
     }
 
@@ -455,20 +459,20 @@ public class RecipeTests
     public void AnEmptyGroupIsLeftOut()
     {
         var agents = LoadToml(Good + "kind = \"agent\"\n");
-        Assert.Equal("agents:\nx  default 10\n", agents.FormatListing());
+        Assert.Equal("agents:\n  x  default 10\n", Listing(agents));
         var hiddenTools = Load(
             ("tools/ai/tool.toml", "default = \"latest\"\nversion = '.*'\nkind = \"agent\"\n"),
             ("tools/ai/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("agents:\nai  default latest\n", hiddenTools.FormatListing());
+        Assert.Equal("agents:\n  ai  default latest\n", Listing(hiddenTools));
     }
 
     [Fact]
     public void WithOnlyHiddenRecipesTheListingSaysSo()
     {
         var catalog = LoadToml(Good + "hidden = true\n");
-        Assert.Null(catalog.FormatListing());
+        Assert.Empty(catalog.CreateListing());
         Assert.Equal("none are available yet", catalog.DescribeAvailable());
     }
 }

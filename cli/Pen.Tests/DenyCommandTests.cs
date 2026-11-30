@@ -3,6 +3,12 @@ namespace Pen.Tests;
 [Collection(nameof(LockAndProcessTests))]
 public class DenyCommandTests
 {
+    /// <summary>Formats what pen deny lists, without color.</summary>
+    private static string Listing(
+        UserConfiguration user, string userConfigPath, ProjectConfiguration projectConfig, RecipeCatalog catalog) =>
+        OutputStyle.FormatListing([DenyCommand.CreateListing(user, userConfigPath, projectConfig, catalog)!], false)
+            + "\n";
+
     private static readonly RecipeCatalog Catalog = RecipeCatalog.FromFiles(new Dictionary<string, string>
     {
         ["tools/agent/tool.toml"] = "default = \"1\"\nversion = '^\\d+$'\nkind = \"agent\"\nallow = [\".anthropic.com\", \"api.github.com\"]\n",
@@ -84,7 +90,7 @@ public class DenyCommandTests
               api.anthropic.com  .pen/config.toml           takes part of .anthropic.com (agent)
               .anthropic.com     .pen/config.toml           takes .anthropic.com (agent)
 
-            """, DenyCommand.FormatListing(user, "~/.config/pen/config.toml", project, Catalog));
+            """, Listing(user, "~/.config/pen/config.toml", project, Catalog));
     }
 
     [Fact]
@@ -132,11 +138,11 @@ public class DenyCommandTests
               .github.com      ~/.config/pen/config.toml  takes github.com (default), api.github.com (default, agent), codeload.github.com (default), cli.github.com (default), docs.github.com (default)
               x.anthropic.com  ~/.config/pen/config.toml  takes part of .anthropic.com (agent)
 
-            """, DenyCommand.FormatListing(user, "~/.config/pen/config.toml", ProjectConfiguration.Empty, Catalog));
+            """, Listing(user, "~/.config/pen/config.toml", ProjectConfiguration.Empty, Catalog));
     }
 
     [Fact]
     public void ListingWithNothingDenied() =>
         Assert.Null(
-            DenyCommand.FormatListing(UserConfiguration.Empty, "~/.config/pen/config.toml", ProjectConfiguration.Empty, Catalog));
+            DenyCommand.CreateListing(UserConfiguration.Empty, "~/.config/pen/config.toml", ProjectConfiguration.Empty, Catalog));
 }

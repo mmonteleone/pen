@@ -1,4 +1,3 @@
-using System.Text;
 using Pen.Configuration;
 using Pen.Platform;
 using Pen.Projects;
@@ -50,10 +49,10 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
     /// <returns>0.</returns>
     public int List(ProjectContext context)
     {
-        if (FormatListing(context.User, host.Display(host.UserConfigPath), context.ProjectConfig, catalog)
+        if (CreateListing(context.User, host.Display(host.UserConfigPath), context.ProjectConfig, catalog)
             is { } listing)
         {
-            Out.WriteStdout(listing);
+            Out.WriteListing([listing]);
         }
         else
         {
@@ -63,14 +62,13 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
     }
 
     /// <summary>
-    /// Formats the listing of what both config files deny, naming the user's config.toml as
-    /// <paramref name="userConfigPath"/>.
+    /// Lists what both config files deny, naming the user's config.toml as <paramref name="userConfigPath"/>.
     /// </summary>
     /// <returns>
-    /// One line per entry, user's first: the domain, its file, and which default or recipe domains it takes, in
-    /// whole or in part; null when nothing is denied.
+    /// The section, with an item per entry, user's first: the domain, its file, and which default or recipe domains
+    /// it takes, in whole or in part; null when nothing is denied.
     /// </returns>
-    internal static string? FormatListing(
+    internal static ListingSection? CreateListing(
         UserConfiguration user,
         string userConfigPath,
         ProjectConfiguration projectConfig,
@@ -90,16 +88,12 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
                 .OrderBy(recipe => recipe.Name, StringComparer.Ordinal)
                 .Select(recipe => (recipe.Name, (IEnumerable<string>)recipe.Allow)),
         ];
-        var domainWidth = entries.Max(entry => Out.Field(entry.Domain).Length);
-        var whereWidth = entries.Max(entry => entry.Where.Length);
-        var listing = new StringBuilder("denied (deny wins over every allow):\n");
-        foreach (var (domain, where) in entries)
-        {
-            var line = $"  {Out.Field(domain).PadRight(domainWidth)}  {where.PadRight(whereWidth)}";
-            var taken = DescribeTaken(domain, sources);
-            listing.Append((taken.Length > 0 ? $"{line}  takes {taken}" : line).TrimEnd()).Append('\n');
-        }
-        return listing.ToString();
+        return new("denied (deny wins over every allow):",
+        [
+            .. entries.Select(entry => DescribeTaken(entry.Domain, sources) is { Length: > 0 } taken
+                ? new ListingItem([Out.Field(entry.Domain), entry.Where, "takes " + taken])
+                : new ListingItem([Out.Field(entry.Domain), entry.Where])),
+        ]);
     }
 
     /// <summary>Describes what the deny entry <paramref name="denied"/> takes from the allow sources.</summary>

@@ -31,6 +31,9 @@ internal static class OutputStyle
     /// <summary>The indent of detail and hint lines.</summary>
     private const string Indent = "  ";
 
+    /// <summary>The indent of lines nested under a listing's item.</summary>
+    private const string NestedIndent = "    ";
+
     /// <summary>Decides whether a stream gets color.</summary>
     /// <param name="isTerminal">Whether the stream is a terminal.</param>
     /// <param name="noColor">NO_COLOR, or null when it's unset: any non-empty value turns color off.</param>
@@ -73,6 +76,93 @@ internal static class OutputStyle
 
     /// <summary>Formats a heading: a table header, a listing's section title or a help section title.</summary>
     public static string FormatHeading(string text, bool color) => Paint(Out.StripControls(text), BoldCyan, color);
+
+    /// <summary>
+    /// Formats a table: the header row (unless <paramref name="showHeader"/> is false) in the heading style, then
+    /// one line per row. No newline follows the last line.
+    /// </summary>
+    /// <param name="header">The column names. They count towards the widths even when left out.</param>
+    /// <param name="rows">The rows, each with a cell per column.</param>
+    /// <param name="separator">
+    /// What goes between cells. A tab leaves the cells as they are, so the rows stay parseable; anything else pads
+    /// each cell but the last to its column's width, with no trailing spaces.
+    /// </param>
+    /// <param name="showHeader">Whether the header row is shown.</param>
+    /// <param name="color">Whether the header row is styled.</param>
+    /// <remarks>
+    /// Each cell is escaped (<see cref="Out.Field"/>), which leaves escaped text as it is, so no cell can add a column
+    /// or a line.
+    /// </remarks>
+    public static string FormatTable(
+        IReadOnlyList<string> header,
+        IReadOnlyList<IReadOnlyList<string>> rows,
+        string separator,
+        bool showHeader,
+        bool color)
+    {
+        List<IReadOnlyList<string>> cells = [.. rows.Prepend(header).Select(row => row.Select(Out.Field).ToList())];
+        var lines = separator == "\t"
+            ? [.. cells.Select(row => string.Join(separator, row))]
+            : AlignColumns(cells, separator);
+        if (!showHeader)
+            return string.Join('\n', lines.Skip(1));
+        lines[0] = Paint(lines[0], BoldCyan, color);
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Formats a listing: each section's title in the heading style, then its items indented 2 spaces with their
+    /// columns aligned, and the lines nested under an item indented 4. A blank line goes between sections, and no
+    /// newline follows the last line.
+    /// </summary>
+    /// <remarks>
+    /// Each part is sanitized first. A newline within an item or a nested line continues at the nested indent, so no
+    /// part can start a line of its own. No line ends in whitespace.
+    /// </remarks>
+    public static string FormatListing(IReadOnlyList<ListingSection> sections, bool color)
+    {
+        var lines = new List<string>();
+        foreach (var section in sections)
+        {
+            if (lines.Count > 0)
+                lines.Add("");
+            if (section.Title is not null)
+            {
+                lines.AddRange(Out.StripControls(section.Title).Split('\n')
+                    .Select(line => Paint(line.TrimEnd(), BoldCyan, color)));
+            }
+            List<IReadOnlyList<string>> columns =
+                [.. section.Items.Select(item => item.Columns.Select(CleanListingPart).ToList())];
+            var aligned = AlignColumns(columns, Indent);
+            for (var i = 0; i < section.Items.Count; i++)
+            {
+                lines.Add(Indent + aligned[i]);
+                foreach (var nested in section.Items[i].Nested ?? [])
+                    lines.Add(NestedIndent + CleanListingPart(nested));
+            }
+        }
+        return string.Join('\n', lines.SelectMany(line => line.Split('\n')).Select(line => line.TrimEnd()));
+    }
+
+    /// <summary>Joins each row's cells with <paramref name="separator"/>, padding all but a row's last cell.</summary>
+    /// <returns>One line per row, with no trailing whitespace.</returns>
+    /// <remarks>A column's width is the widest of its cells that another cell follows.</remarks>
+    private static List<string> AlignColumns(List<IReadOnlyList<string>> rows, string separator)
+    {
+        var columnCount = rows.Count == 0 ? 0 : rows.Max(row => row.Count);
+        var widths = Enumerable.Range(0, columnCount)
+            .Select(i => rows.Where(row => i < row.Count - 1).Select(row => row[i].Length).DefaultIfEmpty(0).Max())
+            .ToArray();
+        return
+        [
+            .. rows.Select(row => string.Join(
+                separator, row.Select((cell, i) => i < row.Count - 1 ? cell.PadRight(widths[i]) : cell)).TrimEnd()),
+        ];
+    }
+
+    /// <summary>Sanitizes a part of a listing item, indenting any line within it to the nested indent.</summary>
+    private static string CleanListingPart(string part) =>
+        Out.StripControls(part).Replace("\n", "\n" + NestedIndent, StringComparison.Ordinal);
 
     private static string Paint(string text, string style, bool color) => color ? style + text + Reset : text;
 

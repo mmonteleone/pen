@@ -34,7 +34,7 @@ public sealed class WorktreeListTests : IDisposable
 
     private sealed record Listing(int ExitCode, string Stdout, string Stderr);
 
-    private Listing List(string dir)
+    private Listing List(string dir, bool showHeader = false)
     {
         var project = Project.Resolve(dir, _host);
         var (stdout, stderr) = (Console.Out, Console.Error);
@@ -43,7 +43,7 @@ public sealed class WorktreeListTests : IDisposable
         Console.SetError(errors);
         try
         {
-            var code = new WorktreeListCommand(_host, project).Run();
+            var code = new WorktreeListCommand(_host, project).Run(showHeader);
             return new(code, output.ToString(), errors.ToString());
         }
         finally
@@ -89,6 +89,15 @@ public sealed class WorktreeListTests : IDisposable
             $"{Entry("bad")}\t(unknown)\tunreadable\n",
             listing.Stdout);
         Assert.True(Directory.Exists(bad));
+    }
+
+    [Fact]
+    public void TheTableStartsWithItsHeader_UnlessItsLeftOut()
+    {
+        var feat = AddWorktree("feat", "-b", "feat");
+
+        Assert.Equal($"PATH\tBRANCH\tSTATE\n{_repo}\tmain\tidle\n{feat}\tfeat\tidle\n", List(_repo, showHeader: true).Stdout);
+        Assert.Equal($"{_repo}\tmain\tidle\n{feat}\tfeat\tidle\n", List(_repo, showHeader: false).Stdout);
     }
 
     [Fact]
