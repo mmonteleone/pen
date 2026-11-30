@@ -13,8 +13,6 @@ pen claude
 
 Agents run with permission prompts off, so they can install dependencies, run tests and make commits without approval for each command. You choose which files, credentials and network destinations they can reach. Pen builds the environment, installs the agent and manages the containers and proxy. No project config or Dockerfile is needed to start.
 
-**The checkout is live:** the agent can change or delete your work. Keep host Git, including IDE Git integrations and Git-aware shell prompts, out of the repo and its worktrees until every session ends. Pen protects Git config and hooks and checks for known hazards at session end. Read its warnings and review the result. See the [limitations](docs/limitations.md) before relying on the sandbox.
-
 ## What you get
 
 - **A containerized agent on your live checkout.** Run [Claude Code, Codex, OpenCode or Pi](docs/tools.md#agents) with your project mounted read-write. Changes appear immediately in your host development environment.
