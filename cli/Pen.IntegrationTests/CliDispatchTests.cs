@@ -68,7 +68,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.Contains("\n  deny <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  upgrade ", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  tools ", help, StringComparison.Ordinal),
-            () => Assert.Contains("\n  ls, ps ", help, StringComparison.Ordinal),
+            () => Assert.Contains("\n  list, ls, ps ", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  home ", help, StringComparison.Ordinal));
     }
 

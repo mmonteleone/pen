@@ -130,6 +130,7 @@ internal sealed class CommandTree
 
         Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
+        Ps.Aliases.Add("list");
         PsNoHeader = AddFlag(Ps, "--no-header", null, "leave out the table's header row");
 
         Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
@@ -140,6 +141,7 @@ internal sealed class CommandTree
         Worktree.SetAction(_ => 0);
         WorktreeList = AddCommand(Worktree, "list",
             "list the main checkout and linked worktrees, with their branches and sessions", WorktreeListDetails);
+        WorktreeList.Aliases.Add("ls");
         WorktreeListNoHeader = AddFlag(WorktreeList, "--no-header", null, "leave out the table's header row");
         WorktreeAdd = AddCommand(Worktree, "add",
             "create a linked worktree, pausing this repo's sessions for the Git calls", WorktreeAddDetails);
@@ -169,6 +171,7 @@ internal sealed class CommandTree
         WorktreeAdd.Validators.Add(ValidateWorktreeAdd);
         WorktreeRemove = AddCommand(Worktree, "remove",
             "remove a linked worktree, pausing this repo's sessions for the Git call", WorktreeRemoveDetails);
+        WorktreeRemove.Aliases.Add("rm");
         WorktreeRemovePath = new Argument<string?>("path")
         {
             Arity = ArgumentArity.ZeroOrOne,
@@ -255,7 +258,7 @@ internal sealed class CommandTree
 
     public Option<bool> TrustList { get; }
 
-    /// <summary>Gets pen ps, also called pen ls.</summary>
+    /// <summary>Gets pen ps, also called pen ls and pen list.</summary>
     public SclCommand Ps { get; }
 
     public Option<bool> PsNoHeader { get; }
@@ -266,7 +269,7 @@ internal sealed class CommandTree
     /// <summary>Gets pen worktree, which only groups its subcommands.</summary>
     public SclCommand Worktree { get; }
 
-    /// <summary>Gets pen worktree list: listing this repo's checkouts without running Git.</summary>
+    /// <summary>Gets pen worktree list (or ls): listing this repo's checkouts without running Git.</summary>
     public SclCommand WorktreeList { get; }
 
     public Option<bool> WorktreeListNoHeader { get; }
@@ -285,7 +288,7 @@ internal sealed class CommandTree
 
     public Option<bool> WorktreeAddDetach { get; }
 
-    /// <summary>Gets pen worktree remove: removing a linked worktree with the repo's sessions paused.</summary>
+    /// <summary>Gets pen worktree remove (or rm): removing a linked worktree with the repo's sessions paused.</summary>
     public SclCommand WorktreeRemove { get; }
 
     /// <summary>Gets pen worktree remove's path: required, though the parser takes none so Pen can say so.</summary>
