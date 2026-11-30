@@ -84,7 +84,7 @@ public class DenyCommandTests
         var user = ConfigParser.ParseUser("deny = [\"pastebin.com\", \"api.github.com\"]\n", "u", RecipeCatalog.Embedded);
         var project = ConfigParser.ParseProject("deny = [\"api.anthropic.com\", \".anthropic.com\"]\n", "p", RecipeCatalog.Embedded);
         Assert.Equal("""
-            denied (deny wins over every allow):
+            DENIED (DENY WINS OVER EVERY ALLOW):
               pastebin.com       ~/.config/pen/config.toml
               api.github.com     ~/.config/pen/config.toml  takes api.github.com (default, agent)
               api.anthropic.com  .pen/config.toml           takes part of .anthropic.com (agent)
@@ -134,7 +134,7 @@ public class DenyCommandTests
     {
         var user = ConfigParser.ParseUser("deny = [\".github.com\", \"x.anthropic.com\", \".github.com\"]\n", "u", RecipeCatalog.Embedded);
         Assert.Equal("""
-            denied (deny wins over every allow):
+            DENIED (DENY WINS OVER EVERY ALLOW):
               .github.com      ~/.config/pen/config.toml  takes github.com (default), api.github.com (default, agent), codeload.github.com (default), cli.github.com (default), docs.github.com (default)
               x.anthropic.com  ~/.config/pen/config.toml  takes part of .anthropic.com (agent)
 

@@ -35,7 +35,7 @@ public class InitCommandTests
         Assert.IsType<InitInvocation>(CommandParser.Parse(["init"], () => null, RecipeCatalog.Embedded));
 
         var help = CliTests.Render("init", "--help");
-        Assert.Contains("Usage:\n  pen init [options]", help);
+        Assert.Contains("USAGE:\n  pen init [options]", help);
         Assert.Contains("It never overwrites", help);
         Assert.Contains("\n  init  ", CliTests.Render("--help"));
 

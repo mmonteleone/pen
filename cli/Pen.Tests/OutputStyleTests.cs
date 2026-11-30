@@ -34,11 +34,11 @@ public class OutputStyleTests
             OutputStyle.FormatMessage(Enum.Parse<MessageLevel>(level), "text", ["detail"], "next", color: true));
 
     [Fact]
-    public void HeadingsAreBoldCyan_WhenColored()
+    public void HeadingsAreCapitals_AndCyanWhenColored()
     {
-        Assert.Equal(Esc + "[1;36mPATH" + Reset, OutputStyle.FormatHeading("PATH", color: true));
-        Assert.Equal("PATH", OutputStyle.FormatHeading("PATH", color: false));
-        Assert.Equal(Esc + "[1;36mab" + Reset, OutputStyle.FormatHeading("a" + Esc + "b", color: true));
+        Assert.Equal(Esc + "[36mPATH" + Reset, OutputStyle.FormatHeading("Path", color: true));
+        Assert.Equal("PATH", OutputStyle.FormatHeading("Path", color: false));
+        Assert.Equal(Esc + "[36mAB" + Reset, OutputStyle.FormatHeading("a" + Esc + "b", color: true));
     }
 
     [Fact]
@@ -147,8 +147,8 @@ public class OutputStyleTests
     [Fact]
     public void ATablesHeaderRowIsAHeading_WhenColored_AndNothingElseIs()
     {
-        var table = OutputStyle.FormatTable(["A", "B"], [["x" + Esc + "[31m", "y"]], "  ", true, color: true);
-        Assert.Equal(Esc + "[1;36mA          B" + Reset + "\nx\\x1b[31m  y", table);
+        var table = OutputStyle.FormatTable(["a", "B"], [["x" + Esc + "[31m", "y"]], "  ", true, color: true);
+        Assert.Equal(Esc + "[36mA          B" + Reset + "\nx\\x1b[31m  y", table);
         Assert.Equal("x\\x1b[31m  y", OutputStyle.FormatTable(["A", "B"], [["x" + Esc + "[31m", "y"]], "  ", false, true));
     }
 
@@ -163,8 +163,8 @@ public class OutputStyleTests
     {
         var listing = OutputStyle.FormatListing(Sections, color: false);
         Assert.Equal(
-            "first:\n  a       one\n  longer  two  more\n    nested\n  … and 3 more, at length\n\n" +
-                "second, with a title\non two lines:\n  b",
+            "FIRST:\n  a       one\n  longer  two  more\n    nested\n  … and 3 more, at length\n\n" +
+                "SECOND, WITH A TITLE\nON TWO LINES:\n  b",
             listing);
         Assert.DoesNotContain(" \n", listing + "\n", StringComparison.Ordinal);
     }
@@ -173,8 +173,8 @@ public class OutputStyleTests
     public void AListingsTitlesAreHeadings_WhenColored_AndItsItemsArent()
     {
         var listing = OutputStyle.FormatListing(Sections, color: true);
-        Assert.StartsWith(Esc + "[1;36mfirst:" + Reset + "\n  a       one\n", listing, StringComparison.Ordinal);
-        Assert.Contains("\n" + Esc + "[1;36msecond, with a title" + Reset + "\n" + Esc + "[1;36mon two lines:" + Reset,
+        Assert.StartsWith(Esc + "[36mFIRST:" + Reset + "\n  a       one\n", listing, StringComparison.Ordinal);
+        Assert.Contains("\n" + Esc + "[36mSECOND, WITH A TITLE" + Reset + "\n" + Esc + "[36mON TWO LINES:" + Reset,
             listing, StringComparison.Ordinal);
         Assert.Equal(6, listing.Split(Esc).Length - 1);
     }
@@ -193,6 +193,6 @@ public class OutputStyleTests
         var listing = OutputStyle.FormatListing(
             [new("t" + Esc + ":", [new(["a\npen: error: forged", "b" + Esc + "[2J"], ["c\nd"])])], color: true);
         Assert.Equal(
-            Esc + "[1;36mt:" + Reset + "\n  a\n    pen: error: forged  b[2J\n    c\n    d", listing);
+            Esc + "[36mT:" + Reset + "\n  a\n    pen: error: forged  b[2J\n    c\n    d", listing);
     }
 }

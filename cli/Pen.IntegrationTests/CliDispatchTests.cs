@@ -63,7 +63,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var help = Cli.Run("--help").Stdout;
 
         Assert.Multiple(
-            () => Assert.Contains("Usage:\n  pen ", help, StringComparison.Ordinal),
+            () => Assert.Contains("USAGE:\n  pen ", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  allow <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  deny <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  upgrade ", help, StringComparison.Ordinal),
@@ -80,7 +80,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
 
         Assert.Multiple(
             () => Assert.True(
-                help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen deny ", StringComparison.Ordinal),
+                help.ExitCode == 0 && help.Stdout.Contains("USAGE:\n  pen deny ", StringComparison.Ordinal),
                 help.Describe()),
             () => Assert.True(star.IsUsageError("pen: error: \"*\" would block everything"), star.Describe()));
     }
@@ -117,7 +117,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var help = Cli.Run("init", "--help");
 
         Assert.True(
-            help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen init ", StringComparison.Ordinal),
+            help.ExitCode == 0 && help.Stdout.Contains("USAGE:\n  pen init ", StringComparison.Ordinal),
             help.Describe());
     }
 

@@ -26,7 +26,7 @@ internal static class OutputStyle
     private const string Red = "\e[31m";
     private const string Yellow = "\e[33m";
     private const string Dim = "\e[2m";
-    private const string BoldCyan = "\e[1;36m";
+    private const string Cyan = "\e[36m";
 
     /// <summary>The indent of detail and hint lines.</summary>
     private const string Indent = "  ";
@@ -74,8 +74,12 @@ internal static class OutputStyle
     /// <summary>Formats the "pen: " prefix every message and prompt starts with.</summary>
     public static string FormatPrefix(bool color) => Paint("pen:", Dim, color) + " ";
 
-    /// <summary>Formats a heading: a table header, a listing's section title or a help section title.</summary>
-    public static string FormatHeading(string text, bool color) => Paint(Out.StripControls(text), BoldCyan, color);
+    /// <summary>
+    /// Formats a heading: a table header, a listing's section title or a help section title, in capitals whether or
+    /// not it's colored.
+    /// </summary>
+    public static string FormatHeading(string text, bool color) =>
+        Paint(Out.StripControls(text).ToUpperInvariant(), Cyan, color);
 
     /// <summary>
     /// Formats a table: the header row (unless <paramref name="showHeader"/> is false) in the heading style, then
@@ -100,13 +104,15 @@ internal static class OutputStyle
         bool showHeader,
         bool color)
     {
-        List<IReadOnlyList<string>> cells = [.. rows.Prepend(header).Select(row => row.Select(Out.Field).ToList())];
+        IReadOnlyList<string> headerCells = [.. header.Select(name => name.ToUpperInvariant())];
+        List<IReadOnlyList<string>> cells =
+            [.. rows.Prepend(headerCells).Select(row => row.Select(Out.Field).ToList())];
         var lines = separator == "\t"
             ? [.. cells.Select(row => string.Join(separator, row))]
             : AlignColumns(cells, separator);
         if (!showHeader)
             return string.Join('\n', lines.Skip(1));
-        lines[0] = Paint(lines[0], BoldCyan, color);
+        lines[0] = Paint(lines[0], Cyan, color);
         return string.Join('\n', lines);
     }
 
@@ -128,8 +134,8 @@ internal static class OutputStyle
                 lines.Add("");
             if (section.Title is not null)
             {
-                lines.AddRange(Out.StripControls(section.Title).Split('\n')
-                    .Select(line => Paint(line.TrimEnd(), BoldCyan, color)));
+                lines.AddRange(Out.StripControls(section.Title).ToUpperInvariant().Split('\n')
+                    .Select(line => Paint(line.TrimEnd(), Cyan, color)));
             }
             List<IReadOnlyList<string>> columns =
                 [.. section.Items.Select(item => item.Columns.Select(CleanListingPart).ToList())];

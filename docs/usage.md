@@ -460,7 +460,7 @@ Messages on stderr start with `pen:`. `pen: error:` means the command didn't do 
 
 Pen exits 0 when the command did what you asked, 2 for a usage error and 1 for other failures. A session exits with its command's exit status.
 
-On a terminal, Pen colors message labels and headings: table headers, listing titles and help sections. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
+Headings (table headers, listing titles and help sections) are in capitals. On a terminal, Pen also colors them and message labels. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
 
 ## Differences from running on the host
 

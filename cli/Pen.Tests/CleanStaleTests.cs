@@ -239,14 +239,14 @@ public class CleanStaleTests
         var text = Render(host, CleanStaleCommand.Find(host,
             [$"{liveKey}_home", $"{goneKey}_home", $"{goneKey}_nuget", "pen-old-0123abcd_home"], [$"{goneKey}:latest"]));
 
-        Assert.Contains($"kept, in use:\n  {live}  ({liveKey})", text);
-        Assert.Contains("kept, project unknown", text);
+        Assert.Contains($"KEPT, IN USE:\n  {live}  ({liveKey})", text);
+        Assert.Contains("KEPT, PROJECT UNKNOWN", text);
         Assert.Contains("    docker volume rm pen-old-0123abcd_home", text);
-        Assert.Contains("to remove, missing", text);
-        Assert.Contains("isn't mounted", text);
+        Assert.Contains("TO REMOVE, MISSING", text);
+        Assert.Contains("ISN'T MOUNTED", text);
         Assert.Contains($"  {gone}  ({goneKey})\n    {goneKey}_home, {goneKey}_nuget; {goneKey}:latest", text);
         Assert.DoesNotContain("moved", text);
-        Assert.True(text.IndexOf("kept, in use", StringComparison.Ordinal) < text.IndexOf("to remove", StringComparison.Ordinal));
+        Assert.True(text.IndexOf("KEPT, IN USE", StringComparison.Ordinal) < text.IndexOf("TO REMOVE", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -373,8 +373,8 @@ public class CleanStaleTests
         return (dir, key);
     }
 
-    private const string KeptHeading = "kept, sessions that haven't ended (their protected copies may be the only good ones of the\n"
-        + "project's git files):";
+    private const string KeptHeading = "KEPT, SESSIONS THAT HAVEN'T ENDED (THEIR PROTECTED COPIES MAY BE THE ONLY GOOD ONES OF THE\n"
+        + "PROJECT'S GIT FILES):";
 
     private static string CapturingStderr(Action action)
     {
@@ -641,11 +641,11 @@ public class CleanStaleTests
         var (goneDir, goneKey) = RecordMissing(t, host, "gone");
         var text = Render(host, CleanStaleCommand.Find(host, ["pen-old-0123abcd_home"], []));
 
-        Assert.StartsWith($"kept, in use:\n  {live}  ({liveKey})\n", text);
-        var unknown = text.IndexOf("kept, project unknown", StringComparison.Ordinal);
+        Assert.StartsWith($"KEPT, IN USE:\n  {live}  ({liveKey})\n", text);
+        var unknown = text.IndexOf("KEPT, PROJECT UNKNOWN", StringComparison.Ordinal);
         var kept = text.IndexOf(KeptHeading, StringComparison.Ordinal);
         var keptAt = text.IndexOf($"({keptKey})", StringComparison.Ordinal);
-        var missing = text.IndexOf("to remove, missing", StringComparison.Ordinal);
+        var missing = text.IndexOf("TO REMOVE, MISSING", StringComparison.Ordinal);
         Assert.True(unknown > 0 && kept > unknown && keptAt > kept && missing > keptAt, text);
         Assert.True(text.IndexOf($"\n  {goneDir}  ({goneKey})", StringComparison.Ordinal) > missing, text);
         Assert.Equal(keptAt + 1, text.LastIndexOf(keptKey + ")", StringComparison.Ordinal)); // listed once only
