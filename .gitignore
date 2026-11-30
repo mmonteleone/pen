@@ -484,6 +484,7 @@ $RECYCLE.BIN/
 # Local agent and planning files
 .claude/
 docs/plans/
+.codegraph/
 PLAN*.md
 progress*.md
 REVIEW.md
