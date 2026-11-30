@@ -84,11 +84,11 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         }
         catch (PenException exception)
         {
-            throw new PenException($"{exception.Message} ({Changed})");
+            throw exception.WithHeadline($"{exception.Message} ({Changed})");
         }
         if (again != path)
         {
-            throw new PenException($"pen worktree add: refusing {Out.Field(path)}: it now resolves to " +
+            throw new PenException($"refusing to add the worktree {Out.Field(path)}: it now resolves to " +
                 $"{Out.Field(again)} ({Changed})");
         }
     }
@@ -96,10 +96,10 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
     /// <summary>Requires a repo with a main checkout, and gets its common git dir.</summary>
     private string RequireRepo()
     {
-        var common = WorktreeListCommand.RequireRepo(project, "pen worktree add");
+        var common = WorktreeListCommand.RequireRepo(project);
         if (!RepoGuard.IsMainCheckoutGitDir(common))
         {
-            throw new PenException($"pen worktree add: {Out.Field(common)} isn't a main checkout's git dir " +
+            throw new PenException($"{Out.Field(common)} isn't a main checkout's git dir " +
                 "(core.bare is set), which pen doesn't support");
         }
         return common;
@@ -113,7 +113,7 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
     private void CheckCommonGitDir(string common)
     {
         var check = GitCheck.RunOnCommonGitDir(project.RepoDir, common);
-        GitCheckReport.Print(project.RepoDir, check);
+        GitCheckReport.Print(project.RepoDir, check, afterSession: false);
         if (check.Moved.Count > 0 || check.Failure is not null)
             throw new PenException($"{Refusal}: deal with the files above first");
         // The check doesn't flag a symlink there, which would make Git write the new entry somewhere else.
@@ -122,7 +122,7 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         if (status is null ? !missing : !status.Value.IsDirectory)
         {
             throw new PenException($"{Refusal}: {Out.Field(worktrees)} isn't a directory (a symlink, say) or " +
-                "can't be looked up: inspect it, then try again");
+                "can't be looked up", hint: "inspect it, then try again");
         }
     }
 
@@ -150,8 +150,11 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         var result = git.WithoutFilters(git.FindFilterDrivers()).Run(args);
         if (result.Ok)
             return;
-        var error = $"git worktree add failed:\n{FormatGitError(result.Stderr)}";
-        throw new PenException(PathChecks.ExistsOrIsLink(path) ? $"{error}\n{DescribeHalfMade(path)}" : error);
+        var details = FormatGitError(result.Stderr);
+        if (!PathChecks.ExistsOrIsLink(path))
+            throw new PenException("git worktree add failed:", details: details);
+        throw new PenException("git worktree add failed:", details: [.. details, DescribeHalfMade(path)],
+            hint: DescribeRemoval(path));
     }
 
     /// <summary>
@@ -170,7 +173,17 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         }
         catch (Exception exception) when (exception is PenException or IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"{Out.Describe(exception)}\n{DescribeHalfMade(path)}");
+            // What the step said comes first, its own hint among the details; the hint is how to remove what's left.
+            List<string> details = [];
+            if (exception is PenException { Details: var stepDetails, Hint: var stepHint })
+            {
+                details.AddRange(stepDetails ?? []);
+                if (stepHint is not null)
+                    details.Add(stepHint);
+            }
+            details.Add(DescribeHalfMade(path));
+            var headline = exception is PenException ? exception.Message : Out.Describe(exception);
+            throw new PenException(headline, details: details, hint: DescribeRemoval(path));
         }
     }
 
@@ -210,15 +223,15 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         var result = git.WithoutFilters(drivers).Run("reset", "--hard", "--no-recurse-submodules");
         if (result.Ok)
             return drivers;
-        var error = $"checking it out failed (git reset --hard):\n{FormatGitError(result.Stderr)}";
+        List<string> details = [.. FormatGitError(result.Stderr)];
         if (result.Stderr.Contains("promisor remote", StringComparison.Ordinal)
             || result.Stderr.Contains("lazy fetching disabled", StringComparison.Ordinal))
         {
-            error += "\nthis is a partial (blobless) clone that lacks objects the checkout needs, and pen's Git " +
+            details.Add("this is a partial (blobless) clone that lacks objects the checkout needs, and pen's Git " +
                 "never fetches on the host (GIT_NO_LAZY_FETCH), since a promisor remote's settings could run a " +
-                "program: fetch them between sessions, or use git worktree add between sessions";
+                "program: fetch them between sessions, or use git worktree add between sessions");
         }
-        throw new PenException(error);
+        throw new PenException("checking it out failed (git reset --hard):", details: details);
     }
 
     /// <summary>Says what was made and how to start there, and what was off for its checkout.</summary>
@@ -239,12 +252,14 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
             $"cd {Shell.Quote(path)} && pen claude");
     }
 
-    /// <summary>Says that a half-made worktree is left at <paramref name="path"/> and how to remove it.</summary>
-    private static string DescribeHalfMade(string path) =>
-        $"a half-made worktree is left at {Out.Field(path)}: remove it with pen worktree remove --force " +
-            Shell.Quote(path);
+    /// <summary>Says that a half-made worktree is left at <paramref name="path"/>.</summary>
+    private static string DescribeHalfMade(string path) => $"a half-made worktree is left at {Out.Field(path)}";
 
-    /// <summary>Formats Git's error output, a line at a time, escaped: it can name refs an agent made.</summary>
-    private static string FormatGitError(string stderr) =>
-        string.Join('\n', stderr.Trim().Split('\n').Select(line => "  " + Out.Field(line.TrimEnd('\r'))));
+    /// <summary>Says how to remove the half-made worktree at <paramref name="path"/>.</summary>
+    private static string DescribeRemoval(string path) =>
+        $"remove it with pen worktree remove --force {Shell.Quote(path)}";
+
+    /// <summary>Formats Git's error output as lines, each escaped: it can name refs and files an agent made.</summary>
+    internal static IReadOnlyList<string> FormatGitError(string stderr) =>
+        [.. stderr.Trim().Split('\n').Select(line => Out.Field(line.TrimEnd('\r')))];
 }

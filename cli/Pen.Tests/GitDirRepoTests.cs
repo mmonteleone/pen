@@ -226,7 +226,7 @@ public class GitDirRepoTests
         Assert.Null(check.Failure);
         Assert.Contains(check.Moved, q => q.From == plant && q is Quarantined.Moved);
         AssertDoesntFire(dir, marker);
-        Assert.Contains("inside the git dir", GitCheckWording.Warning(repo, check.Moved));
+        Assert.Contains("inside the git dir", GitCheckWording.Warning(repo, check.Moved, afterSession: true).Format(MessageLevel.Warning));
         RepoGuard.CheckAtStart(repo);
     }
 
@@ -239,7 +239,7 @@ public class GitDirRepoTests
         Assert.Contains("a symlink into the git dir", removed.Why);
         Assert.False(PathChecks.ExistsOrIsLink(link));
         Assert.Empty(Directory.GetFileSystemEntries(Path.GetDirectoryName(link)!, Path.GetFileName(link) + "*"));
-        var warning = GitCheckWording.Warning(dir, check.Moved);
+        var warning = GitCheckWording.Warning(dir, check.Moved, afterSession: true).Format(MessageLevel.Warning);
         Assert.Contains($"{PathChecks.FormatPath(dir, link)} (a symlink to {target}) removed", warning);
         Assert.Contains($"  ln -s {Shell.Quote(target)} {Shell.Quote(link)}\n", warning + "\n");
         return removed;
@@ -260,7 +260,7 @@ public class GitDirRepoTests
         Directory.CreateSymbolicLink(docs, to);
         // The link alone is refused.
         Assert.Contains("these symlinks lead into its git dir", Assert.Throws<PenException>(() =>
-            RepoGuard.CheckAtStart(repo)).Message);
+            RepoGuard.CheckAtStart(repo)).Text());
         var plant = Plant(t, git, "git dir", target, hook);
         AssertFires(docs, marker);
 
@@ -306,7 +306,7 @@ public class GitDirRepoTests
         var gitRunsIn = Path.GetFileName(link) == ".git" ? Path.GetDirectoryName(path)! : path;
         AssertFires(gitRunsIn, marker);
         // What it reaches is named at the start too.
-        var refusal = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+        var refusal = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
         Assert.Contains(PathChecks.FormatPath(repo, Path.GetDirectoryName(plant)!), refusal);
 
         var check = GitCheck.RunAtSessionEnd(repo, s);
@@ -332,7 +332,7 @@ public class GitDirRepoTests
         var head = OtherLayout(sub, form, PlantConfig(hook, t.Sub("plant-worktree")));
         AssertFires(sub, marker);
 
-        Assert.Contains("p/sub (a bare repo)", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+        Assert.Contains("p/sub (a bare repo)", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
         var check = GitCheck.RunAtSessionEnd(repo, s);
 
         Assert.Null(check.Failure);
@@ -615,8 +615,8 @@ public class GitDirRepoTests
         Assert.True(Assert.IsType<Quarantined.LinkRemoved>(removed).LinkTargetEscaped);
         Assert.Equal(@".git/objects/\377x", ((Quarantined.LinkRemoved)removed).LinkTarget);
         Assert.False(PathChecks.ExistsOrIsLink(link));
-        var warning = GitCheckWording.Warning(project, [removed]);
-        Assert.Contains("pen: They've been moved out of git's way, or removed:", warning);
+        var warning = GitCheckWording.Warning(project, [removed], afterSession: true).Format(MessageLevel.Warning);
+        Assert.Contains("\n  They've been moved out of git's way, or removed:\n", warning);
         Assert.Contains(@"docs (a symlink to .git/objects/\377x) removed", warning);
         Assert.Contains("since what it held isn't valid UTF-8 (shown above with octal escapes): make it again by hand",
             warning);
@@ -696,7 +696,7 @@ public class GitDirRepoTests
         try
         {
             Assert.Equal([shut], RepoScan.ScanGitDir(git, RepoScan.FindModuleRepos(git), tryMakeListable: null).UnlistableDirs);
-            Assert.Contains(".git/foo", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+            Assert.Contains(".git/foo", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
             var check = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null);
             Assert.Contains("pen can't list these directories", check.Failure);
             Assert.Contains(".git/foo", check.Failure);
@@ -775,7 +775,7 @@ public class GitDirRepoTests
         Directory.CreateSymbolicLink(Path.Combine(wt, "to-checkout"), Path.Combine(git, ".."));
 
         Assert.Equal(["to-entry", "to-main"], NestedScans.Scan(wt, git).GitDirLinks.Select(l => Path.GetFileName(l)));
-        Assert.Contains("to-entry", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Message);
+        Assert.Contains("to-entry", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Text());
     }
 
     /// <summary>
@@ -819,7 +819,7 @@ public class GitDirRepoTests
         Assert.Empty(Links(repo));
         Assert.Equal(["docs"], Untraced(repo));
         Assert.Contains("pen can't tell where these symlinks lead",
-            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
     }
 
     /// <summary>
@@ -1000,7 +1000,7 @@ public class GitDirRepoTests
             Assert.SkipWhen(Directory.Exists(Path.Combine(shut, "in")), "the shut directory can still be searched");
             Assert.Empty(Links(repo));
             Assert.Equal(["docs"], Untraced(repo));
-            var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+            var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
             Assert.Contains("pen can't tell where these symlinks lead (a directory on the way can't be searched", message);
             Assert.DoesNotContain("lead into its git dir (or would", message);
 
@@ -1031,7 +1031,7 @@ public class GitDirRepoTests
         var repo = Git.Repo(t.Sub("repo"));
         Layout(Path.Combine(repo, position), "[core]\n\tbare = true\n");
 
-        var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+        var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
 
         Assert.Contains(position, message);
         Assert.Contains("inside what pen put aside at the end of an earlier session", message);
@@ -1051,7 +1051,7 @@ public class GitDirRepoTests
         Git.Run(repo, "worktree", "add", "-q", "--detach", wt);
         Layout(Path.Combine(repo, ".git", "foo"), "[core]\n\tbare = true\n");
 
-        var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Message;
+        var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Text();
 
         Assert.Contains("foo", message);
         Assert.DoesNotContain("inside what pen put aside", message);
@@ -1090,7 +1090,7 @@ public class GitDirRepoTests
         Assert.False(Directory.Exists(docs));
         Assert.Equal(["docs"], Links(repo));
         Assert.Contains(".git/objects/zz (laid out as a git dir of its own)",
-            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
 
         var check = GitCheck.RunAtSessionEnd(repo, s);
 
@@ -1119,7 +1119,7 @@ public class GitDirRepoTests
         var docs = Path.Combine(repo, "docs");
         Directory.CreateSymbolicLink(docs, "/System/Volumes/Data" + Path.Combine(git, "refs"));
         Assert.Contains("these symlinks lead into its git dir", Assert.Throws<PenException>(() =>
-            RepoGuard.CheckAtStart(repo)).Message);
+            RepoGuard.CheckAtStart(repo)).Text());
         File.Delete(docs);
         var plant = Plant(t, git, "bare", "objects/zz", hook);
         Directory.CreateSymbolicLink(docs, "/System/Volumes/Data" + Path.Combine(git, "objects", "zz"));
@@ -1158,7 +1158,7 @@ public class GitDirRepoTests
         Git.Run(repo, "checkout", "-q", "main");
         Assert.False(PathChecks.ExistsOrIsLink(docs));
         Assert.Contains(".git/objects/zz (laid out as a git dir of its own)",
-            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+            Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
 
         var check = GitCheck.RunAtSessionEnd(repo, s);
 

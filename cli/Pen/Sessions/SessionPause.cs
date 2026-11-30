@@ -64,7 +64,7 @@ internal static class SessionPause
     /// <exception cref="PenException">It's still held exclusive after <see cref="LockWait"/>.</exception>
     public static AdminLock TakeShared(string runtimeDir, TimeProvider clock, string refusal) =>
         WaitShared(runtimeDir, clock) ?? throw new PenException($"{refusal}: a pen worktree add or remove is " +
-            "still running in this repo: try again once it's done");
+            "still running in this repo", hint: "try again once it's done");
 
     /// <summary>Takes the lock exclusive, waiting for its shared holders, and saying so.</summary>
     /// <returns>The lock, or null if it's still held after <see cref="LockWait"/>.</returns>
@@ -134,7 +134,7 @@ internal static class SessionPause
         var failures = Unpause([.. names.Where(own.Contains)]);
         if (failures.Count > 0)
         {
-            Out.WriteLine($"{string.Join("\n", failures)}\nthe next pen command here tries again");
+            ReportUnpauseFailures(failures);
             return;
         }
         try
@@ -143,7 +143,7 @@ internal static class SessionPause
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Out.WriteLine($"can't delete {Out.Field(file)}: {Out.Describe(exception)}");
+            Out.WriteLine($"couldn't delete {Out.Field(file)}: {Out.Describe(exception)}");
         }
     }
 
@@ -189,7 +189,7 @@ internal static class SessionPause
         foreach (var session in open)
         {
             if (!Docker.IsRunning(session.Container))
-                throw new PenException($"{refusal}: a session is starting or ending in this repo: try again");
+                throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
             containers.Add(session.Container);
             if (File.Exists(session.DockerMarker) && Docker.IsRunning(session.DindContainer))
                 containers.Add(session.DindContainer);
@@ -229,9 +229,18 @@ internal static class SessionPause
             {
                 error += $" ({query.Message})";
             }
-            failures.Add($"can't unpause {container}: {error} (docker unpause {container} lets it carry on)");
+            failures.Add($"couldn't unpause {container}: {error} (docker unpause {container} lets it carry on)");
         }
         return failures;
+    }
+
+    /// <summary>
+    /// Warns of each container <see cref="Unpause"/> left paused, and that the next pen command tries again.
+    /// </summary>
+    internal static void ReportUnpauseFailures(IReadOnlyList<string> failures)
+    {
+        for (var i = 0; i < failures.Count; i++)
+            Out.Warning(failures[i], hint: i == failures.Count - 1 ? "the next pen command here tries again" : null);
     }
 
     /// <summary>

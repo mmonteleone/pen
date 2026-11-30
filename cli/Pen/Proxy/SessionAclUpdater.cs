@@ -68,17 +68,18 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
 
         using var aclLock = TakeAclLock(session);
         if (aclLock is null)
-            return new AclUpdateResult.Failed("another pen allow or pen deny is still applying to it; run this again");
+            return new AclUpdateResult.Failed("another pen allow or pen deny is still applying to it", "try again");
         var policy = EgressPolicyResolver.ForRunningSession(host, session, projectDir, catalog);
         var written = WriteAclFiles(session, policy);
         var compose = new ComposeClient(session, env);
         if (AwaitProxyView(compose, written.Files) is { } notSeen)
-            return new AclUpdateResult.Failed(notSeen);
+            return notSeen;
         var result = compose.ExecInProxy("squid", "-k", "reconfigure");
         if (result.ExitStatus.ExitCode != 0)
         {
             return new AclUpdateResult.Failed(
-                $"squid -k reconfigure failed: {(result.StandardError + result.StandardOutput).Trim()}");
+                "squid -k reconfigure failed: " +
+                Docker.DescribeError(result.StandardError + result.StandardOutput));
         }
         return new AclUpdateResult.Applied(written.Pending);
     }
@@ -106,8 +107,8 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
     /// <param name="compose">The session's compose calls.</param>
     /// <param name="files">Each ACL file written, by name, with its text.</param>
     /// <returns>
-    /// Null once the proxy sees every file as written; otherwise why Squid mustn't be reloaded: reading them failed,
-    /// or they still differ after <see cref="ProxyReadAttempts"/> reads.
+    /// Null once the proxy sees every file as written; otherwise the failure saying why Squid mustn't be reloaded:
+    /// reading them failed, or they still differ after <see cref="ProxyReadAttempts"/> reads.
     /// </returns>
     /// <remarks>
     /// A VM's file sharing (seen with OrbStack) can show the proxy a host-written file as it was a moment ago, empty
@@ -116,7 +117,7 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
     /// After a failed check the session dir's files hold the new lists while Squid still enforces the old ones, so
     /// pen ps and the session-end lines report from the new files until an apply succeeds.
     /// </remarks>
-    private static string? AwaitProxyView(ComposeClient compose, IReadOnlyList<AclFile> files)
+    private static AclUpdateResult.Failed? AwaitProxyView(ComposeClient compose, IReadOnlyList<AclFile> files)
     {
         var paths = files.Select(file => ProxyAclDir + file.Name).ToList();
         var expected = FormatProxyView(files);
@@ -126,15 +127,15 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
             // A failed read isn't retried.
             if (result.ExitStatus.ExitCode != 0)
             {
-                return "couldn't read its proxy's ACL files, so Squid wasn't reloaded; run this again: " +
-                    (result.StandardError + result.StandardOutput).Trim();
+                return new AclUpdateResult.Failed("couldn't read its proxy's ACL files, so Squid wasn't reloaded: " +
+                    Docker.DescribeError(result.StandardError + result.StandardOutput), "try again");
             }
             if (result.StandardOutput == expected)
                 return null;
             if (attempt >= ProxyReadAttempts)
             {
-                return "its proxy still sees other ACL files than were written, so Squid wasn't reloaded; " +
-                    "run this again";
+                return new AclUpdateResult.Failed(
+                    "its proxy still sees other ACL files than were written, so Squid wasn't reloaded", "try again");
             }
             Retry.Wait(ProxyReadDelay);
         }
@@ -218,5 +219,6 @@ internal abstract record AclUpdateResult
 
     /// <summary>The session wasn't updated, or its Squid wasn't reloaded.</summary>
     /// <param name="Reason">Why, worded for the line naming the session.</param>
-    public sealed record Failed(string Reason) : AclUpdateResult;
+    /// <param name="Hint">What to do next, if there's advice.</param>
+    public sealed record Failed(string Reason, string? Hint = null) : AclUpdateResult;
 }

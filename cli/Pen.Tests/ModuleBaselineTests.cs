@@ -333,8 +333,8 @@ public sealed class ModuleBaselineTests : IDisposable
 
         var e = Assert.Throws<PenException>(() => Start(repo, git, "bbbbbbbb"));
 
-        Assert.Contains("refusing to run in", e.Message);
-        Assert.Contains($"\n  {Key}-aaaaaaaa-agent\nexit it first", e.Message);
+        Assert.Contains("refusing to run in", e.Text());
+        Assert.Contains($"\n  {Key}-aaaaaaaa-agent\n  hint: exit it first", e.Text());
     }
 
     [Theory]
@@ -358,7 +358,7 @@ public sealed class ModuleBaselineTests : IDisposable
 
         var e = Assert.Throws<PenException>(() => ModuleBaseline.ReadOpenLists([s], git, _t.Path));
 
-        Assert.Contains($"{Key}-aaaaaaaa-agent", e.Message);
+        Assert.Contains($"{Key}-aaaaaaaa-agent", e.Text());
     }
 
     [Fact]
@@ -380,7 +380,7 @@ public sealed class ModuleBaselineTests : IDisposable
 
         var e = Assert.Throws<PenException>(() => ModuleBaseline.ReadOpenLists(open, git, _t.Path));
 
-        Assert.Contains($"\n  {Key}-aaaaaaaa-agent\n  {Key}-cccccccc-agent\nexit them first", e.Message);
+        Assert.Contains($"\n  {Key}-aaaaaaaa-agent\n  {Key}-cccccccc-agent\n  hint: exit them first", e.Text());
     }
 
     [Fact]

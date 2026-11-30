@@ -32,6 +32,7 @@ Pen's host CLI lives in `cli/Pen/` and ships as a .NET Native AOT binary. See [C
 ### Pen's runtime conventions
 
 - Keep the CLI AOT- and trim-safe. Use source-generated serialization and put native imports in `Platform/Native.cs`.
+- Write every message and listing through `Out`, following the [message conventions](CONTRIBUTING.md#messages-and-output).
 - Keep CLI code synchronous. Handle cancellation through POSIX signals in `SessionSignals`. Use `Proc` for process calls and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the `TimeProvider` supplied by `Program` for the clock. `Program` loads and passes the embedded recipe catalog. See `cli/Pen/BannedSymbols.txt` and `.editorconfig` for the enforced API boundaries.
 
 ## Prose

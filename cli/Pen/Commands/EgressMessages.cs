@@ -20,15 +20,15 @@ internal static class EgressMessages
     }
 
     /// <summary>
-    /// Says how applying the change to the running <paramref name="session"/> went: why it failed, or what a session
-    /// started by an older Pen can't take; nothing when it took everything.
+    /// Says how applying the change to the running <paramref name="session"/> went: an error saying why it failed, or
+    /// what a session started by an older Pen can't take; nothing when it took everything.
     /// </summary>
     public static void WriteUpdate(SessionDir session, AclUpdateResult result)
     {
         switch (result)
         {
-            case AclUpdateResult.Failed { Reason: var reason }:
-                Out.WriteLine($"couldn't apply it to the running session {session.ComposeProject}: {reason}");
+            case AclUpdateResult.Failed { Reason: var reason, Hint: var hint }:
+                Out.Error($"couldn't apply it to the running session {session.ComposeProject}: {reason}", hint: hint);
                 break;
             case AclUpdateResult.Applied { Pending: { } pending }:
                 Out.WriteLine($"the running session {session.ComposeProject} was started by an older Pen: " +

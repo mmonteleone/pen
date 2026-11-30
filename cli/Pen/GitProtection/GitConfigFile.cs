@@ -61,13 +61,17 @@ internal static class GitConfigFile
     /// It isn't what git would read; the message names <paramref name="source"/>.
     /// </exception>
     public static IReadOnlyList<Entry> Parse(byte[] bytes, string source) =>
-        TryParse(bytes, source, out var entries, out var error) ? entries : throw new PenException(error);
+        TryParse(bytes, source, out var entries, out var error, out var hint)
+            ? entries
+            : throw new PenException(error, hint: hint);
 
     /// <summary>Parses the entries of the file at <paramref name="path"/>.</summary>
     /// <returns>The entries, in file order; none if the file is missing.</returns>
     /// <exception cref="PenException">The file can't be read or parsed.</exception>
     public static IReadOnlyList<Entry> ParseFile(string path) =>
-        TryParseFile(path, out var entries, out var error) ? entries : throw new PenException(error);
+        TryParseFile(path, out var entries, out var error, out var hint)
+            ? entries
+            : throw new PenException(error, hint: hint);
 
     /// <summary>
     /// Parses the entries of the file at <paramref name="path"/>, as <see cref="ParseFile"/> does, giving none if
@@ -78,7 +82,8 @@ internal static class GitConfigFile
     public static bool TryParseFile(
         string path,
         [NotNullWhen(true)] out IReadOnlyList<Entry>? entries,
-        [NotNullWhen(false)] out string? error)
+        [NotNullWhen(false)] out string? error,
+        out string? hint)
     {
         byte[]? bytes;
         try
@@ -89,12 +94,14 @@ internal static class GitConfigFile
         {
             entries = [];
             error = null;
+            hint = null;
             return true;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             entries = null;
-            error = $"can't read the git config file {Out.Field(path)}: fix its permissions, then rerun";
+            error = $"can't read the git config file {Out.Field(path)}";
+            hint = "fix its permissions, then try again";
             return false;
         }
         if (bytes is null)
@@ -102,9 +109,10 @@ internal static class GitConfigFile
             entries = null;
             error = "can't read the git config file " +
                 $"{Out.Field(path)}: it isn't a regular file of a reasonable size";
+            hint = null;
             return false;
         }
-        return TryParse(bytes, $"the git config file {Out.Field(path)}", out entries, out error);
+        return TryParse(bytes, $"the git config file {Out.Field(path)}", out entries, out error, out hint);
     }
 
     /// <summary>Parses the entries in a file's bytes, as <see cref="Parse(byte[], string)"/> does.</summary>
@@ -113,19 +121,22 @@ internal static class GitConfigFile
         byte[] bytes,
         string source,
         [NotNullWhen(true)] out IReadOnlyList<Entry>? entries,
-        [NotNullWhen(false)] out string? error)
+        [NotNullWhen(false)] out string? error,
+        out string? hint)
     {
         var reader = new Reader(bytes);
         if (reader.Read() is { } why)
         {
             entries = null;
             error = $"can't parse {source} at line {reader.Line} ({why}), so " +
-                "pen can't tell what git would read from it: fix or remove it, then rerun";
+                "pen can't tell what git would read from it";
+            hint = "fix or remove it, then try again";
             return false;
         }
 
         entries = reader.Entries;
         error = null;
+        hint = null;
         return true;
     }
 

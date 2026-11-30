@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
+using Pen.Platform;
 
 namespace Pen.Tools;
 
@@ -84,28 +85,25 @@ internal sealed partial class RecipeCatalog
         ? $"available: {string.Join(", ", Offered.Select(r => r.Name))}"
         : "none are available yet";
 
-    /// <summary>Formats what pen tools prints: the offered agents and tools, each with its default.</summary>
-    public string FormatListing()
+    /// <summary>What pen tools says when no recipe is offered.</summary>
+    internal const string NoneAvailable = "no tools are available yet";
+
+    /// <summary>Lists what pen tools prints: the offered agents, then tools, each with its default.</summary>
+    /// <returns>A section for each group that has any, or none when no recipe is offered.</returns>
+    public IReadOnlyList<ListingSection> CreateListing()
     {
-        if (!Offered.Any())
-            return "no tools are available yet\n";
-        var agents = Offered.Where(r => r.IsAgent).ToList();
-        var tools = Offered.Where(r => !r.IsAgent).ToList();
-        if (agents.Count == 0)
-            return FormatGroup(tools);
-        if (tools.Count == 0)
-            return $"agents:\n{FormatGroup(agents)}";
-        return $"agents:\n{FormatGroup(agents)}\ntools:\n{FormatGroup(tools)}";
+        List<ListingSection> sections = [];
+        if (Offered.Where(r => r.IsAgent).ToList() is { Count: > 0 } agents)
+            sections.Add(new("agents:", [.. agents.Select(DescribeItem)]));
+        if (Offered.Where(r => !r.IsAgent).ToList() is { Count: > 0 } tools)
+            sections.Add(new("tools:", [.. tools.Select(DescribeItem)]));
+        return sections;
     }
 
-    /// <summary>Formats one line per recipe in <paramref name="group"/>, with the names padded to one width.</summary>
-    private static string FormatGroup(List<Recipe> group)
-    {
-        var width = group.Max(r => r.Name.Length);
-        return string.Concat(group.Select(r =>
-            $"{r.Name.PadRight(width)}  default " +
-                $"{r.Default}{(r.Multiple ? ", several versions can be installed together" : "")}\n"));
-    }
+    /// <summary>Describes a recipe for pen tools: its name and its default.</summary>
+    private static ListingItem DescribeItem(Recipe recipe) =>
+        new([recipe.Name,
+            $"default {recipe.Default}{(recipe.Multiple ? ", several versions can be installed together" : "")}"]);
 
     [GeneratedRegex(@"^[a-z0-9][a-z0-9-]*\z")]
     private static partial Regex NameRegex();

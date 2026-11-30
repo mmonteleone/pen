@@ -50,7 +50,7 @@ public sealed class WorktreeToRemoveTests : IDisposable
         WorktreeToRemove.Find(given, start ?? _repo, _host, Project);
 
     private string Refused(string given, string? start = null) =>
-        Assert.Throws<PenException>(() => Find(given, start)).Message;
+        Assert.Throws<PenException>(() => Find(given, start)).Text();
 
     /// <summary>Finds <paramref name="given"/> and runs both checks of what's around it, as the command does.</summary>
     private WorktreeToRemove Checked(string given)
@@ -61,7 +61,7 @@ public sealed class WorktreeToRemoveTests : IDisposable
         return worktree;
     }
 
-    private string RefusedAround(string given) => Assert.Throws<PenException>(() => Checked(given)).Message;
+    private string RefusedAround(string given) => Assert.Throws<PenException>(() => Checked(given)).Text();
 
     /// <summary>Records <paramref name="dirs"/> as the sandbox dirs of the project <paramref name="key"/>.</summary>
     private void RecordSandboxDirs(string key, params string[] dirs)
@@ -105,7 +105,7 @@ public sealed class WorktreeToRemoveTests : IDisposable
 
         var message = Refused("../link");
 
-        Assert.Contains($"refusing {At("link")}: it's a symlink: name the worktree itself ({wt})", message);
+        Assert.Contains($"refusing to remove the worktree {At("link")}: it's a symlink: name the worktree itself ({wt})", message);
     }
 
     [Fact]

@@ -76,7 +76,7 @@ public class SessionEndTests
             esac
             """);
         var error = Assert.Throws<PenException>(() => SessionTeardown.End(session, TimeProvider.System));
-        Assert.Contains("retained for retry", error.Message);
+        Assert.Contains("retained for retry", error.Text());
         Assert.True(session.IsOpen());
         Assert.True(File.Exists(session.EnvFile));
         Assert.True(File.Exists(session.ModulesFile));
@@ -148,10 +148,10 @@ public class SessionEndTests
             var (failed, removed) = fail == "dind"
                 ? (session.DindContainer, session.Container)
                 : (session.Container, session.DindContainer);
-            Assert.Contains($"can't establish that {failed} has stopped", error.Message);
-            Assert.DoesNotContain(removed, error.Message);
+            Assert.Contains($"couldn't establish that {failed} has stopped", error.Text());
+            Assert.DoesNotContain(removed, error.Text());
             Assert.EndsWith($"session {session.Id} is retained for retry by the next pen command here; " +
-                "Git has not been checked", error.Message);
+                "Git has not been checked", error.Text());
             Assert.True(session.IsOpen());
             Assert.True(File.Exists(session.EnvFile));
         }
@@ -435,7 +435,7 @@ public class SessionEndTests
         CapturingStderr(() => stdout = CapturingStdout(() =>
             error = Assert.Throws<PenException>(() => RunCommandWithoutGit(command, host, project))));
 
-        Assert.Contains($"session {dead.Id} is retained for retry", error!.Message);
+        Assert.Contains($"session {dead.Id} is retained for retry", error!.Text());
         Assert.True(dead.IsOpen());
         Assert.False(File.Exists(gitCalls));
         Assert.All(File.ReadAllLines(Path.Combine(t.Path, "calls")),
@@ -616,7 +616,7 @@ public class SessionEndTests
         var error = Assert.Throws<PenException>(() =>
             SessionRecovery.FinishAbandoned("pen-test-12345678", Path.Combine(t.Path, "runtime"), TimeProvider.System));
 
-        Assert.Contains($"session {failing} is retained for retry", error.Message);
+        Assert.Contains($"session {failing} is retained for retry", error.Text());
         Assert.True((failing == first.Id ? first : second).IsOpen());
         Assert.False(File.Exists(gitCalls));
     }
@@ -727,7 +727,7 @@ public class SessionEndTests
 
         var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
-        Assert.Contains($"pen: WARNING: the sandbox home {home} has Git repos the agent may have made:\n"
+        Assert.Contains($"pen: warning: the sandbox home {home} has Git repos the agent may have made:\n"
             + "  .claude/plugins/x/.git\n", output);
         Assert.True(Directory.Exists(repo));
         Assert.False(session.IsOpen());
@@ -848,7 +848,7 @@ public class SessionEndTests
         var output = CapturingStderr(() => SessionRunner.EndAndRemind(session, TimeProvider.System));
 
         Assert.Equal(original, File.ReadAllText(config));
-        Assert.Contains("WARNING", output);
+        Assert.Contains("pen: warning: this session left git files", output);
         Assert.Contains("config.pen-quarantine", output);
         Assert.False(Directory.Exists(session.ProtectedDir));
         Assert.Empty(RepoGitCalls(gitCalls));
@@ -1057,12 +1057,12 @@ public class SessionEndTests
     [Fact]
     public void TheWayOut_QuotesAndSanitizesPaths()
     {
-        var advice = GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/x\u001b[2Jy"), ["/p/a b'\n\u001b[2J"]);
+        var advice = GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/x\u001b[2Jy"), ["/p/a b'\n\u001b[2J"]).Format(MessageLevel.Note);
         Assert.DoesNotContain('\u001b', advice);
         Assert.Contains("printf", advice);
-        var plain = GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/1"), ["/p/a b"]);
+        var plain = GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/1"), ["/p/a b"]).Format(MessageLevel.Note);
         Assert.Contains("chmod u+rwx '/p/a b' && pen true", plain);
-        Assert.Contains("deal with what's named above", GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/1"), []));
+        Assert.Contains("deal with what's named above", GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/1"), []).Format(MessageLevel.Note));
     }
 
     [Fact]
@@ -1324,7 +1324,7 @@ public class SessionEndTests
         // No known file-system state stops the walk midway, so this covers only
         // the printing: both warnings, what moved first.
         var moved = new List<Quarantined> { new Quarantined.Moved("/p/.git/commondir", "/p/.git/commondir.pen-quarantine", "why") };
-        var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason" }));
+        var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason" }, afterSession: true));
         Assert.Contains("mv '/p/.git/commondir.pen-quarantine' '/p/.git/commondir'", output);
         Assert.Contains("git wasn't checked: don't run git here (/p)", output);
         Assert.Contains("reason", output);

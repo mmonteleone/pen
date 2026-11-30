@@ -12,7 +12,7 @@ internal static class MaskMessages
     /// The warning given where a hidden or replaced file may be reached under another spelling: the probe found the
     /// filesystem ignores case, or couldn't tell.
     /// </summary>
-    internal const string CaseWarning = "warning: this project's filesystem isn't known to be case-sensitive: the " +
+    internal const string CaseWarning = "this project's filesystem isn't known to be case-sensitive: the " +
         "agent may read a hidden or replaced file under another spelling (.ENV for .env); hide its directory to " +
         "keep it out of reach";
 
@@ -20,11 +20,11 @@ internal static class MaskMessages
     /// The warning given on macOS where a hidden or replaced file's name isn't ASCII: another Unicode spelling (NFC
     /// or NFD) of it reaches the file past its mount on any APFS volume, and the case probe can't see that.
     /// </summary>
-    internal const string UnicodeWarning = "warning: on macOS, another Unicode spelling of a hidden or replaced " +
+    internal const string UnicodeWarning = "on macOS, another Unicode spelling of a hidden or replaced " +
         "file's name reaches the file: hide its directory to keep it out of reach";
 
     /// <summary>The warning given in a docker session that hides or replaces anything.</summary>
-    internal const string DockerWarning = "warning: hidden and replaced files aren't enforced with --docker: " +
+    internal const string DockerWarning = "hidden and replaced files aren't enforced with --docker: " +
         "the agent can use the privileged Docker daemon to undo their mounts";
 
     /// <summary>Formats the line saying what the agent doesn't see and what it sees replaced.</summary>

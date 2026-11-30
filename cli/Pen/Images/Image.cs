@@ -113,8 +113,8 @@ internal static class Image
             case PenDirHashResult.NoHash(var problem):
                 throw new PenException($"can't build from .pen/: {problem}");
             case PenDirHashResult.Hashed(var hash) when hash != TrustStore.For(host, project).LayerHash:
-                throw new PenException(".pen/ isn't what was approved (it may " +
-                    "have just changed): review it with pen trust, then rerun");
+                throw new PenException(".pen/ isn't what was approved (it may have just changed)",
+                    hint: "review it with pen trust, then try again");
             case PenDirHashResult.Hashed:
                 return;
             default:

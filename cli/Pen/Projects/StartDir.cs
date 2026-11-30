@@ -13,6 +13,6 @@ internal sealed record StartDir(string? Dir)
     /// The directory couldn't be read; the message says why and how to fix it.
     /// </exception>
     public string Get() => Dir ?? throw new PenException("pen can't read the current directory: it " +
-        "was removed, or its permissions or a parent's were changed. Fix that (chmod " +
-        "u+rwx . if it's only this directory's) or cd to the project, then rerun");
+        "was removed, or its permissions or a parent's were changed",
+        hint: "fix that (chmod u+rwx . if it's only this directory's) or cd to the project, then try again");
 }

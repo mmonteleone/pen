@@ -16,31 +16,41 @@ namespace Pen.Commands;
 /// </remarks>
 internal sealed class WorktreeListCommand(HostEnv host, Project project)
 {
-    /// <summary>Writes one line per worktree to stdout: path, branch and state, separated by tabs.</summary>
+    /// <summary>The table's column names.</summary>
+    internal static readonly IReadOnlyList<string> Header = ["PATH", "BRANCH", "STATE"];
+
+    /// <summary>
+    /// Writes a table to stdout: a header row, then one row per worktree with its path, branch and state, separated
+    /// by tabs.
+    /// </summary>
+    /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0, or 1 when the worktrees dir couldn't be listed (the main checkout is still printed).</returns>
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
-    public int Run()
+    public int Run(bool showHeader)
     {
-        var common = RequireRepo(project, "pen worktree list");
+        var common = RequireRepo(project);
         var listed = WorktreeListing.Read(common, project.RepoDir);
         var running = FindRunningDirs();
-        foreach (var worktree in listed.Worktrees)
-            Out.WriteStdout(FormatLine(worktree, IsRunning(running, worktree)) + "\n");
+        Out.WriteTable(
+            Header,
+            [.. listed.Worktrees.Select(worktree => DescribeRow(worktree, IsRunning(running, worktree)))],
+            "\t",
+            showHeader);
         var worktrees = Out.Field(Path.Combine(common, "worktrees"));
         if (listed.Truncated)
-            Out.WriteLine($"{worktrees} has more than {WorktreeListing.MaxEntries} entries: only that many were read");
+            Out.Warning($"{worktrees} has more than {WorktreeListing.MaxEntries} entries: only that many were read");
         if (listed.Listable)
             return 0;
-        Out.WriteLine($"{worktrees} isn't a directory pen can list, so only the main checkout is shown");
+        Out.Error($"{worktrees} isn't a directory pen can list, so only the main checkout is shown");
         return 1;
     }
 
-    /// <summary>Formats one line of the listing: path, branch and state, with agent-written text escaped.</summary>
+    /// <summary>Describes one row of the table: path, branch and state, with agent-written text escaped.</summary>
     /// <remarks>
     /// <see cref="Out.Field"/> escapes tabs and newlines, so neither the path nor the branch can add a field or a
     /// line.
     /// </remarks>
-    internal static string FormatLine(ListedWorktree worktree, bool running)
+    internal static IReadOnlyList<string> DescribeRow(ListedWorktree worktree, bool running)
     {
         var state = running ? "running" : worktree.State switch
         {
@@ -48,27 +58,26 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
             ListedWorktreeState.Prunable => "prunable",
             _ => "unreadable",
         };
-        return $"{Out.Field(worktree.Path)}\t{Out.Field(worktree.Head)}\t{state}";
+        return [Out.Field(worktree.Path), Out.Field(worktree.Head), state];
     }
 
     /// <summary>Finds the common git dir of the repo <paramref name="project"/> is a checkout of.</summary>
     /// <param name="project">The project.</param>
-    /// <param name="command">The command, such as "pen worktree list", which messages start with.</param>
     /// <returns>The main checkout's .git.</returns>
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
-    internal static string RequireRepo(Project project, string command)
+    internal static string RequireRepo(Project project)
     {
         if (!project.IsRepo)
         {
             throw new PenException(File.Exists(project.GitDir)
-                ? $"{command}: {Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
+                ? $"{Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
                     "git worktree repair in the main checkout may fix it"
-                : $"{command}: {Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
+                : $"{Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
                     "or one of its worktrees");
         }
         if (project.IsWorktree && !RepoGuard.IsMainCheckoutGitDir(project.CommonGitDir))
         {
-            throw new PenException($"{command}: this is a worktree of the bare repo " +
+            throw new PenException($"this is a worktree of the bare repo " +
                 $"{Out.Field(project.CommonGitDir)}, which pen doesn't support");
         }
         return project.CommonGitDir;

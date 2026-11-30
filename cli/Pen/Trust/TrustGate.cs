@@ -209,8 +209,8 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
             return Record(store, inheritance);
         if (!answers.IsTerminal)
         {
-            throw new PenException(DescribeUnapproved(rest, "not starting without " +
-                "a terminal to ask on: review them with pen trust, or approve them with pen trust --yes"));
+            throw CreateUnapprovedRefusal(rest, "not starting without a terminal to ask on",
+                "review them with pen trust, or approve them with pen trust --yes");
         }
 
         WriteRequest(rest);
@@ -235,7 +235,7 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
     {
         if (store.TryApprove(inheritance.Request, inheritance.HoldsFor, out var written))
             return written;
-        throw new PenException("approvals for this directory changed while pen was checking them: run this again");
+        throw new PenException("approvals for this directory changed while pen was checking them", hint: "try again");
     }
 
     /// <summary>
@@ -345,21 +345,21 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         return new(other.Dir, inherited, rest);
     }
 
-    /// <summary>Describes <paramref name="request"/> for an error, ending with <paramref name="ending"/>.</summary>
+    /// <summary>
+    /// Makes the refusal of <paramref name="request"/>: <paramref name="refusal"/> and what isn't approved, then
+    /// <paramref name="hint"/>.
+    /// </summary>
     /// <remarks>A layer's Dockerfile isn't in it: pen trust shows that.</remarks>
-    internal static string DescribeUnapproved(TrustRequest request, string ending)
+    internal static PenException CreateUnapprovedRefusal(TrustRequest request, string refusal, string hint)
     {
         if (request.Layer is LayerRequest.Unapproved { Hash: var hash })
             request = request with { Layer = new LayerRequest.Unapproved(hash) };
-        return $"{UnapprovedHeading}\n{string.Join('\n', request.FormatLines())}\n{ending}";
+        return new($"{refusal}: {UnapprovedHeading}", details: [.. request.FormatLines()], hint: hint);
     }
 
     /// <summary>Writes <paramref name="request"/> to stderr, ahead of the question that approves it.</summary>
-    internal static void WriteRequest(TrustRequest request)
-    {
-        Out.WriteLine(UnapprovedHeading);
-        Out.WriteRaw(string.Join('\n', request.FormatLines()));
-    }
+    internal static void WriteRequest(TrustRequest request) =>
+        Out.Note(UnapprovedHeading, [.. request.FormatLines()]);
 
     /// <summary>Takes <paramref name="request"/>'s layer from the private copy in <paramref name="review"/>.</summary>
     /// <returns>The request with the copy's hash, its Dockerfile to show, or no layer if the copy's approved.</returns>
@@ -408,15 +408,15 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            return $"    (can't be read to show here: {Out.Describe(exception)})";
+            return $"(couldn't be read to show here: {Out.Describe(exception)})";
         }
         if (text is null)
-            return "    (too large to show here)";
+            return "(too large to show here)";
 
         var lines = text.TrimEnd('\n').Split('\n');
         var shown = lines.Take(MaxShownLines).Select(FormatDockerfileLine).ToList();
         if (lines.Length > MaxShownLines)
-            shown.Add($"    ...cut: {lines.Length - MaxShownLines} more lines");
+            shown.Add($"… and {lines.Length - MaxShownLines} more lines");
         return string.Join('\n', shown);
     }
 
@@ -424,8 +424,8 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
     private static string FormatDockerfileLine(string line)
     {
         if (line.Length <= MaxShownLineLength)
-            return "    | " + Out.Field(line);
-        return $"    | {Out.Field(line[..MaxShownLineLength])} ...cut: " +
+            return "| " + Out.Field(line);
+        return $"| {Out.Field(line[..MaxShownLineLength])} ...cut: " +
             $"{line.Length - MaxShownLineLength} more characters on this line";
     }
 
@@ -436,7 +436,7 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
         if (request.Layer is LayerRequest.Uncheckable(var problem))
         {
             throw new PenException("can't approve .pen/, which a .pen/Dockerfile " +
-                $"would build from: {problem}. Fix that, then rerun");
+                $"would build from: {problem}", hint: "fix that, then try again");
         }
     }
 }

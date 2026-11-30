@@ -57,9 +57,10 @@ public class DispatchTierTests
 
     public static TheoryData<string, string> BrokenProjectConfigs => new()
     {
-        { "allow = [\n", "pen: .pen/config.toml:2: " },
-        { "[github]\nme = \"github_pat_x\"\n", "pen: .pen/config.toml: \"github\" belongs in ~/.config/pen/config.toml" },
-        { "docker = \"yes\"\n", "pen: .pen/config.toml: docker must be true or false" },
+        { "allow = [\n", "pen: error: .pen/config.toml:2: " },
+        { "[github]\nme = \"github_pat_x\"\n",
+            "pen: error: .pen/config.toml: \"github\" belongs in ~/.config/pen/config.toml" },
+        { "docker = \"yes\"\n", "pen: error: .pen/config.toml: docker must be true or false" },
     };
 
     [Theory]
@@ -131,7 +132,7 @@ public class DispatchTierTests
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal(sandboxHome + "\n", result.Stdout);
-        Assert.StartsWith($"pen: WARNING: the sandbox home {sandboxHome} has Git repos the agent may have made:\n" +
+        Assert.StartsWith($"pen: warning: the sandbox home {sandboxHome} has Git repos the agent may have made:\n" +
             "  .claude/x/.git\n", result.Stderr);
         Assert.Equal([".claude"], Directory.EnumerateFileSystemEntries(sandboxHome).Select(Path.GetFileName));
         Assert.False(File.Exists(gitCalls));
@@ -168,7 +169,7 @@ public class DispatchTierTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.Stdout);
-        Assert.Equal($"pen: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
+        Assert.Equal($"pen: error: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
             result.Stderr);
     }
 
@@ -188,7 +189,7 @@ public class DispatchTierTests
         var result = RunPen(t, home, feature, "worktree", "list");
 
         Assert.True(result.ExitCode == 0, result.Stderr);
-        Assert.Equal($"{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
+        Assert.Equal($"PATH\tBRANCH\tSTATE\n{project}\tmain\tidle\n{feature}\tfeature\tidle\n", result.Stdout);
         Assert.Empty(result.Stderr);
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
         Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))

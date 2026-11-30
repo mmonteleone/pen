@@ -6,10 +6,8 @@ namespace Pen.IntegrationTests;
 public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture fixture)
     : IClassFixture<SessionEndQuarantineTests.Fixture>
 {
-    private const string Warning = "pen: WARNING";
-
     [Fact(DisplayName = "touch .git/commondir: warned at session end")]
-    public void CommondirWarns() => IntegrationAssert.Contains(fixture.Commondir.Session, Warning);
+    public void CommondirWarns() => IntegrationAssert.ContainsGitWarning(fixture.Commondir.Session);
 
     [Fact(DisplayName = "...and moved to .git/commondir.pen-quarantine before pen returned")]
     public void CommondirIsMoved() => AssertMoved(fixture.Commondir);
@@ -18,7 +16,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
     public void CommondirSaysHowToPutItBack() => AssertSaysHowToPutItBack(fixture.Commondir);
 
     [Fact(DisplayName = "git init -q --bare .git/modules/x: warned at session end")]
-    public void ModuleRepoWarns() => IntegrationAssert.Contains(fixture.ModuleRepo.Session, Warning);
+    public void ModuleRepoWarns() => IntegrationAssert.ContainsGitWarning(fixture.ModuleRepo.Session);
 
     [Fact(DisplayName = "...and moved to .git/modules/x.pen-quarantine before pen returned")]
     public void ModuleRepoIsMoved() => AssertMoved(fixture.ModuleRepo);
@@ -27,7 +25,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
     public void ModuleRepoSaysHowToPutItBack() => AssertSaysHowToPutItBack(fixture.ModuleRepo);
 
     [Fact(DisplayName = "git init -q sub: warned at session end")]
-    public void NestedRepoWarns() => IntegrationAssert.Contains(fixture.NestedRepo.Session, Warning);
+    public void NestedRepoWarns() => IntegrationAssert.ContainsGitWarning(fixture.NestedRepo.Session);
 
     [Fact(DisplayName = "...and moved to sub/.git.pen-quarantine before pen returned")]
     public void NestedRepoIsMoved() => AssertMoved(fixture.NestedRepo);
@@ -39,7 +37,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
     public void MovedGitDirsHeadIsMoved() => Assert.True(fixture.NestedHeadMoved);
 
     [Fact(DisplayName = "git init -q --bare sub2: warned at session end")]
-    public void NestedBareRepoWarns() => IntegrationAssert.Contains(fixture.NestedBareRepo.Session, Warning);
+    public void NestedBareRepoWarns() => IntegrationAssert.ContainsGitWarning(fixture.NestedBareRepo.Session);
 
     [Fact(DisplayName = "...and moved to sub2/HEAD.pen-quarantine before pen returned")]
     public void NestedBareRepoIsMoved() => AssertMoved(fixture.NestedBareRepo);
@@ -51,7 +49,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
     public void NextSessionStarts() => IntegrationAssert.Succeeded(fixture.AfterQuarantines);
 
     [Fact(DisplayName = "no warning for a git worktree add worktree")]
-    public void WorktreeAddDoesntWarn() => IntegrationAssert.Lacks(fixture.WorktreeAdd, "WARNING");
+    public void WorktreeAddDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.WorktreeAdd);
 
     [Fact(DisplayName = "...and the next session starts normally")]
     public void SessionAfterWorktreeAddStarts() => IntegrationAssert.Succeeded(fixture.AfterWorktreeAdd);
@@ -79,7 +77,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
             $"commondir there: {fixture.CommondirAfterNext}, quarantined: {fixture.CommondirQuarantinedByNext}");
 
     [Fact(DisplayName = "...with the warning")]
-    public void NextPenWarns() => IntegrationAssert.Contains(fixture.AfterKill, Warning);
+    public void NextPenWarns() => IntegrationAssert.ContainsGitWarning(fixture.AfterKill);
 
     [Fact(DisplayName = "...and takes the stack down")]
     public void NextPenTakesTheStackDown() => Assert.Equal(0, fixture.ContainersAfterNext);

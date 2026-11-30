@@ -1,4 +1,3 @@
-using System.Text;
 using System.Text.RegularExpressions;
 using Pen.Images;
 using Pen.Platform;
@@ -126,7 +125,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             return 0;
         }
         if (entries.Count > 0)
-            Out.WriteRaw(Render(host, entries));
+            Out.WriteListing(CreateListing(host, entries), toStderr: true);
 
         var removable = entries.Where(entry => entry.Removable).ToList();
         if (removable.Count == 0 && staleTools.Count == 0)
@@ -148,14 +147,13 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     private static void WriteWhatGoes(List<Entry> removable, IReadOnlyList<string> staleTools)
     {
         if (staleTools.Count > 0)
-            Out.WriteRaw($"to remove, tools images on an old base image:\n  {string.Join("\n  ", staleTools)}");
+            Out.Note("to remove, tools images on an old base image:", staleTools);
         if (removable.Count > 0)
         {
-            Out.WriteRaw("Removing deletes " +
+            Out.Note("removing deletes " +
                 $"{(removable.Count == 1 ? "that project's" : $"those {removable.Count} projects'")} " +
-                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history),\n"
-                    + "Docker-in-Docker images, project layers and pen's state for them. No project files are\n"
-                    + "touched.");
+                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history), " +
+                "Docker-in-Docker images, project layers and pen's state for them. No project files are touched.");
         }
     }
 
@@ -175,7 +173,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var result = Proc.Capture("docker", ["image", "rm", image]);
             if (result.ExitStatus.ExitCode != 0)
             {
-                Out.WriteLine($"can't remove {image}: {result.StandardError.Trim()}");
+                Out.Error($"couldn't remove {image}: {Docker.DescribeError(result.StandardError)}");
                 failed++;
             }
         }
@@ -416,31 +414,28 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     }
 
     /// <summary>
-    /// Renders the listing: one line per key, grouped by status, with how to remove an unknown one by hand and how
-    /// to have a moved or missing one's open sessions ended.
+    /// Lists every key, grouped by status, with how to remove an unknown one by hand and how to have a moved or
+    /// missing one's open sessions ended.
     /// </summary>
-    internal static string Render(HostEnv host, IReadOnlyList<Entry> entries)
+    internal static IReadOnlyList<ListingSection> CreateListing(HostEnv host, IReadOnlyList<Entry> entries)
     {
-        var listing = new StringBuilder();
+        var sections = new List<ListingSection>();
         var removable = entries.Where(entry => entry.Removable).ToList();
-        void Group<T>(string heading, IReadOnlyList<Entry> from, Func<Entry, T, string> describe)
+        void Group<T>(string title, IReadOnlyList<Entry> from, Func<Entry, T, ListingItem> describe)
             where T : Fate
         {
-            var group = new List<(Entry Entry, T Fate)>();
+            var items = new List<ListingItem>();
             foreach (var entry in from)
             {
                 if (entry.Fate is T fate)
-                    group.Add((entry, fate));
+                    items.Add(describe(entry, fate));
             }
-            if (group.Count == 0)
-                return;
-            listing.Append(heading).Append('\n');
-            foreach (var (entry, fate) in group)
-                listing.Append("  ").Append(describe(entry, fate)).Append('\n');
+            if (items.Count > 0)
+                sections.Add(new(title, items));
         }
 
         Group<Fate.Live>("kept, in use:", entries,
-            (entry, live) => $"{Out.Field(host.Display(live.Dir))}  ({entry.Key})");
+            (entry, live) => new([Out.Field(host.Display(live.Dir)), $"({entry.Key})"]));
         Group<Fate.Unknown>("kept, project unknown (pen hasn't run there since it began recording projects; run any\n"
                                 + "pen command in it to record it, or remove it by hand):", entries,
             (entry, _) => DescribeUnknown(host, entry));
@@ -449,25 +444,26 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             [.. entries.Where(entry => !entry.Removable && entry.Status is Status.Moved or Status.Missing)],
             (entry, fate) => DescribeUnended(host, entry, fate));
         Group<Fate.Moved>("to remove, moved (the dir now belongs to another project):", removable,
-            (entry, moved) => $"{Out.Field(host.Display(moved.Dir))}  ({entry.Key}, now {moved.CurrentKey})"
-                + DescribeContents(entry));
+            (entry, moved) => new(
+                [Out.Field(host.Display(moved.Dir)), $"({entry.Key}, now {moved.CurrentKey})"],
+                DescribeContents(entry)));
         Group<Fate.Missing>("to remove, missing (the dir is gone: if it's on a volume that isn't mounted, mount it\n"
                                 + "and run pen clean --stale again instead):", removable,
-            (entry, missing) => $"{Out.Field(host.Display(missing.Dir))}  ({entry.Key}){DescribeContents(entry)}");
-        return listing.ToString().TrimEnd('\n');
+            (entry, missing) => new([Out.Field(host.Display(missing.Dir)), $"({entry.Key})"], DescribeContents(entry)));
+        return sections;
     }
 
     /// <summary>Describes an unknown key, with the commands that remove what it has by hand.</summary>
-    private static string DescribeUnknown(HostEnv host, Entry entry)
+    private static ListingItem DescribeUnknown(HostEnv host, Entry entry)
     {
-        var description = entry.Key;
+        var commands = new List<string>();
         if (entry.Volumes.Count > 0)
-            description += $"\n    docker volume rm {string.Join(' ', entry.Volumes)}";
+            commands.Add($"docker volume rm {string.Join(' ', entry.Volumes)}");
         if (entry.Images.Count > 0)
-            description += $"\n    docker image rm {string.Join(' ', entry.Images)}";
+            commands.Add($"docker image rm {string.Join(' ', entry.Images)}");
         if (entry.RuntimeDir is not null)
-            description += $"\n    rm -r {Quote(host.Display(entry.RuntimeDir))}";
-        return description;
+            commands.Add($"rm -r {Quote(host.Display(entry.RuntimeDir))}");
+        return new([entry.Key], commands);
     }
 
     /// <summary>
@@ -485,25 +481,26 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     /// compose.yaml, but leaves the agent, which compose run started, so that goes first by name. Each line but the
     /// last ends in &amp;&amp;, so pasted it runs as one command that stops at the first failure.</para>
     /// </remarks>
-    private static string DescribeUnended(HostEnv host, Entry entry, Fate fate)
+    private static ListingItem DescribeUnended(HostEnv host, Entry entry, Fate fate)
     {
-        var (line, advice) = fate switch
+        var (columns, advice) = fate switch
         {
-            Fate.Moved moved => ($"{Out.Field(host.Display(moved.Dir))}  ({entry.Key}, now {moved.CurrentKey})",
+            Fate.Moved moved => (
+                (string[])[Out.Field(host.Display(moved.Dir)), $"({entry.Key}, now {moved.CurrentKey})"],
                 "make its old dir the project again (move what's there now aside, and the project back) and run\n"
-                    + "    pen clean there, which ends its sessions and restores the files (answer n to keep its\n"
-                    + "    sandbox); or remove the sessions' containers and files (copy what you need from any\n"
-                    + "    protected copies first; this skips Pen's check of the project's .git) and run pen clean\n"
-                    + "    --stale again, as one command:"),
-            Fate.Missing missing => ($"{Out.Field(host.Display(missing.Dir))}  ({entry.Key})",
+                    + "pen clean there, which ends its sessions and restores the files (answer n to keep its\n"
+                    + "sandbox); or remove the sessions' containers and files (copy what you need from any\n"
+                    + "protected copies first; this skips Pen's check of the project's .git) and run pen clean\n"
+                    + "--stale again, as one command:"),
+            Fate.Missing missing => ((string[])[Out.Field(host.Display(missing.Dir)), $"({entry.Key})"],
                 "if you moved the project, move it back (or if it's on a volume that isn't mounted, mount it) and\n"
-                    + "    run pen clean there, which ends its sessions and restores the files (answer n to keep its\n"
-                    + "    sandbox); if it's really gone, remove the sessions' containers and files (copy what you\n"
-                    + "    need from any protected copies first; this skips Pen's check of the project's .git) and\n"
-                    + "    run pen clean --stale again, as one command:"),
+                    + "run pen clean there, which ends its sessions and restores the files (answer n to keep its\n"
+                    + "sandbox); if it's really gone, remove the sessions' containers and files (copy what you\n"
+                    + "need from any protected copies first; this skips Pen's check of the project's .git) and\n"
+                    + "run pen clean --stale again, as one command:"),
             _ => throw new ArgumentException("only a moved or missing key is kept for its sessions", nameof(fate)),
         };
-        var lines = new List<string> { line };
+        var lines = new List<string>();
         var stacks = new List<string>();
         var abandoned = new List<string>();
         foreach (var open in entry.OpenSessions)
@@ -532,19 +529,19 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             lines.AddRange(stacks);
             lines.Add($"rm -rf {string.Join(' ', abandoned)} && pen clean --stale");
         }
-        return string.Join("\n    ", lines);
+        return new(columns, lines);
     }
 
-    /// <summary>Describes the volumes and images a key to remove has, on a line of its own.</summary>
-    /// <returns>The line, or "" when it has neither.</returns>
-    private static string DescribeContents(Entry entry)
+    /// <summary>Describes the volumes and images a key to remove has, as a line nested under it.</summary>
+    /// <returns>The line, or none when it has neither.</returns>
+    private static IReadOnlyList<string> DescribeContents(Entry entry)
     {
         var parts = new List<string>();
         if (entry.Volumes.Count > 0)
             parts.Add(string.Join(", ", entry.Volumes));
         if (entry.Images.Count > 0)
             parts.Add(string.Join(", ", entry.Images));
-        return parts.Count == 0 ? "" : "\n    " + string.Join("; ", parts);
+        return parts.Count == 0 ? [] : [string.Join("; ", parts)];
     }
 
     /// <summary>Quotes <paramref name="text"/> for a shell, unless it needs none.</summary>
@@ -576,18 +573,18 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var open = projectLock is null ? [] : FindOpenSessions(entry.Key, runtimeDir);
         if (projectLock is null || open.Any(session => session.Running && !session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
+            Out.Warning($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
                 "is running in it");
             return false;
         }
         if (open.Any(session => session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session dir can't be read: check its permissions");
+            Out.Warning($"skipping {entry.Key}: a session dir can't be read", hint: "check its permissions");
             return false;
         }
         if (open.Count > 0)
         {
-            Out.WriteLine($"skipping {entry.Key}: it has a session that hasn't ended");
+            Out.Warning($"skipping {entry.Key}: it has a session that hasn't ended");
             return false;
         }
 
@@ -602,7 +599,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         catch (DirectoryNotFoundException) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Out.WriteLine($"can't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
+            Out.Error($"couldn't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
         if (!TryRemoveRuntimeDir(host, runtimeDir))
@@ -620,12 +617,12 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var writers = Docker.ListHomeWriters(key);
             if (writers.Count == 0)
                 return true;
-            Out.WriteLine($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home: " +
-                $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
+            Out.Warning($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home",
+                hint: $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
         }
         catch (PenException error)
         {
-            Out.WriteLine($"skipping {key}: {error.Message}");
+            Out.Warning($"skipping {key}: {error.Message}", error.Details, error.Hint);
         }
         return false;
     }
@@ -641,15 +638,17 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         }
         catch (ArgumentException refused)
         {
-            Out.WriteLine(
+            Out.Error(
                 $"can't remove {Out.Field(host.Display(runtimeDir))}: {TreeRemover.DescribeRefusal(refused)}");
             return false;
         }
         if (failures.Count == 0)
             return true;
-        Out.WriteLine($"can't remove all of {Out.Field(host.Display(runtimeDir))}:");
-        foreach (var failure in failures)
-            Out.WriteRaw($"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}");
+        Out.Error($"couldn't remove all of {Out.Field(host.Display(runtimeDir))}:",
+            [
+                .. failures.Select(failure =>
+                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
+            ]);
         return false;
     }
 
@@ -662,7 +661,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var result = Proc.Capture("docker", [kind, "rm", .. names]);
         if (result.ExitStatus.ExitCode == 0)
             return true;
-        Out.WriteLine($"can't remove {key}'s {kind}s: {result.StandardError.Trim()}");
+        Out.Error($"couldn't remove {key}'s {kind}s: {Docker.DescribeError(result.StandardError)}");
         return false;
     }
 
@@ -671,7 +670,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     {
         var result = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", "name=^pen-"]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker volume ls failed: is Docker running? {result.StandardError.Trim()}");
+            throw new PenException(Docker.DescribeFailure("volume ls", result.StandardError, daemonQuery: true));
         return SplitLines(result.StandardOutput);
     }
 
@@ -681,7 +680,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var result = Proc.Capture("docker",
             ["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "--filter", "reference=pen-*"]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker image ls failed: {result.StandardError.Trim()}");
+            throw new PenException(Docker.DescribeFailure("image ls", result.StandardError, daemonQuery: true));
         return SplitLines(result.StandardOutput);
     }
 

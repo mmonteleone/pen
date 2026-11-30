@@ -52,7 +52,7 @@ internal sealed class SignatureVerifier(HostGit git)
     /// Until it's fixed, each pen sign re-signs them. It never throws: the signing is done by now, and this is
     /// advice.
     /// </remarks>
-    public string? FormatHint(IReadOnlyList<string> created)
+    public MessageParts? FormatWarning(IReadOnlyList<string> created)
     {
         try
         {
@@ -106,30 +106,35 @@ internal sealed class SignatureVerifier(HostGit git)
     private static int RankTrust(string level) => Array.IndexOf(TrustLevels, level.ToLowerInvariant());
 
     /// <summary>Formats the warning that the new signatures don't verify, with the fix for the user's setup.</summary>
-    private string FormatAdvice()
+    private MessageParts FormatAdvice()
     {
-        var warning = "warning: git can't verify the signatures just made, so " +
-            "each pen sign will re-sign these commits and change their hashes.\n";
+        const string Headline = "git can't verify the signatures just made, so " +
+            "each pen sign will re-sign these commits and change their hashes.";
         if (git.ReadGlobalValue("gpg.format") != "ssh")
-            return warning + "  Check that your key is in your keyring, and that you trust it.";
+            return new(Headline, [], "Check that your key is in your keyring, and that you trust it.");
 
         var signers = git.ReadGlobalValue("gpg.ssh.allowedSignersFile");
         var addKey = $"echo \"{FormatEmailForHint()} {FormatPublicKeyForHint()}\" >> ";
         if (SignatureConfig.KeepIfOutsideTheRepo(signers) is { } kept)
         {
-            return warning + $"  Your key may not be listed in \"{Out.Field(kept)}\". To add " +
-                $"it:\n    {addKey}\"$(git config --global --type=path gpg.ssh.allowedSignersFile)\"";
+            return new(Headline,
+            [
+                $"Your key may not be listed in \"{Out.Field(kept)}\". To add it:",
+                $"  {addKey}\"$(git config --global --type=path gpg.ssh.allowedSignersFile)\"",
+            ]);
         }
 
         var reason = signers is null
             ? "gpg.ssh.allowedSignersFile isn't set in your global git config"
             : $"gpg.ssh.allowedSignersFile (\"{Out.Field(signers)}\") is a relative " +
                 "path, which pen ignores since the project could write to it";
-        return warning
-            + $"  {reason}. To set it up:\n"
-            + "    mkdir -p ~/.config/git\n"
-            + $"    {addKey}~/.config/git/allowed_signers\n"
-            + "    git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers";
+        return new(Headline,
+        [
+            $"{reason}. To set it up:",
+            "  mkdir -p ~/.config/git",
+            $"  {addKey}~/.config/git/allowed_signers",
+            "  git config --global gpg.ssh.allowedSignersFile ~/.config/git/allowed_signers",
+        ]);
     }
 
     /// <summary>Formats shell text that gives the user's email in an allowed-signers line.</summary>

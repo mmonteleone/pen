@@ -235,7 +235,7 @@ public class MaskPlannerTests
         Assert.True(plan.IsEmpty);
         // Into .pen is left alone quietly; into a git dir is said, since the user may expect it hidden.
         string[] warned = ["a.env", "b.env", "d.env", "e.env", "f.env"];
-        Assert.Equal(warned.Select(link => $"couldn't hide {link}: it leads into the repo's git dir, which pen doesn't hide"), plan.Warnings.Order(StringComparer.Ordinal));
+        Assert.Equal(warned.Select(link => $"can't hide {link}: it leads into the repo's git dir, which pen doesn't hide"), plan.Warnings.Order(StringComparer.Ordinal));
     }
 
     [Fact]
@@ -416,8 +416,8 @@ public class MaskPlannerTests
         var plan = Plan(t.Path, "*.env");
 
         Assert.Equal(["ok.env"], Files(plan));
-        Assert.Contains("couldn't hide bad\uFFFD.env: its name isn't valid UTF-8", plan.Warnings);
-        Assert.Contains("couldn't look in bad\uFFFD for files to hide: its name isn't valid UTF-8", plan.Warnings);
+        Assert.Contains("can't hide bad\uFFFD.env: its name isn't valid UTF-8", plan.Warnings);
+        Assert.Contains("can't look in bad\uFFFD for files to hide: its name isn't valid UTF-8", plan.Warnings);
     }
 
     [Fact]
@@ -520,7 +520,7 @@ public class MaskPlannerTests
         Assert.Equal(["real/other.env"], Files(fast));
         Assert.Empty(Dirs(fast));
         // Only the symlink on the way is warned about: one followed would hide real/secret.env, or warn of it.
-        const string Warning = "couldn't hide link/secret.env: link on the way is a symlink, which pen doesn't follow; hide the path it leads to";
+        const string Warning = "can't hide link/secret.env: link on the way is a symlink, which pen doesn't follow; hide the path it leads to";
         Assert.Equal([Warning], fast.Warnings);
         Assert.Equal([Warning], walked.Warnings);
     }
@@ -1107,12 +1107,12 @@ public class MaskPlannerTests
         var missing = Refused(() => Replace(t.Path, [], ("README.md", "m\nissing")));
         var hardLinked = Refused(() => Replace(t.Path, [], ("README.md", "h\nl")));
 
-        Assert.Contains("couldn't hide p\\nq: the repo's git dir is in it, which pen doesn't hide", walked.Warnings);
+        Assert.Contains("can't hide p\\nq: the repo's git dir is in it, which pen doesn't hide", walked.Warnings);
         Assert.Contains("s\\nelf leads to the project dir itself, which can't be hidden", walked.Warnings);
-        Assert.Contains("couldn't hide g\\nit.env: it leads into the repo's git dir, which pen doesn't hide", walked.Warnings);
-        const string Through = "couldn't hide l\\nink/secret.env: l\\nink on the way is a symlink, which pen doesn't follow; hide the path it leads to";
+        Assert.Contains("can't hide g\\nit.env: it leads into the repo's git dir, which pen doesn't hide", walked.Warnings);
+        const string Through = "can't hide l\\nink/secret.env: l\\nink on the way is a symlink, which pen doesn't follow; hide the path it leads to";
         Assert.Contains(Through, walked.Warnings);
-        Assert.Equal(["couldn't hide p\\nq: the repo's git dir is in it, which pen doesn't hide", Through], literal.Warnings);
+        Assert.Equal(["can't hide p\\nq: the repo's git dir is in it, which pen doesn't hide", Through], literal.Warnings);
         Assert.Equal("hide \"c\\nf/\" matches c\\nf, which holds c\\nf/git.inc, which pen mounts read-only to protect git's config, so it can't be hidden as well: anchor or narrow the pattern so it leaves c\\nf out (hide has no negation)", protectedMount.Message);
         Assert.Equal("replace: source \"s\\nk\" (for \"README.md\") is hidden: hide \"s\\nk\" matches s\\nk, and [replace] can't show the agent what hide keeps from it", hiddenSource.Message);
         Assert.Equal("replace: source \"a\\nb/.git/config\" (for \"README.md\") can't be in .git", inGit.Message);
@@ -1146,8 +1146,8 @@ public class MaskPlannerTests
         var plan = Plan(t.Path, "*.env");
 
         Assert.True(plan.IsEmpty);
-        Assert.Contains("couldn't hide b\\nad\uFFFD.env: its name isn't valid UTF-8", plan.Warnings);
-        Assert.Contains("couldn't look in b\\nad\uFFFD for files to hide: its name isn't valid UTF-8", plan.Warnings);
+        Assert.Contains("can't hide b\\nad\uFFFD.env: its name isn't valid UTF-8", plan.Warnings);
+        Assert.Contains("can't look in b\\nad\uFFFD for files to hide: its name isn't valid UTF-8", plan.Warnings);
         Assert.Contains("couldn't hide l\\nink.env: pen can't look at what it leads to", plan.Warnings);
         Assert.All(plan.Warnings, warning => Assert.DoesNotContain('\n', warning));
     }
@@ -1164,7 +1164,7 @@ public class MaskPlannerTests
         Assert.Equal(25, Files(plan).Length);
         Assert.Equal(21, plan.Warnings.Count);
         Assert.Equal("f19.env has 2 hard links: the agent may read it under another name", plan.Warnings[19]);
-        Assert.Equal("and 5 more warnings", plan.Warnings[20]);
+        Assert.Equal("… and 5 more about hidden and replaced files", plan.Warnings[20]);
     }
 
     [Fact]
@@ -1237,7 +1237,7 @@ public class MaskPlannerTests
         var plan = Plan(t.Path, "*.env");
 
         Assert.Equal(["bad�.env"], Files(plan));
-        Assert.Equal(["couldn't hide bad�.env: its name isn't valid UTF-8"], plan.Warnings);
+        Assert.Equal(["can't hide bad�.env: its name isn't valid UTF-8"], plan.Warnings);
     }
 
     [Fact]
@@ -1250,7 +1250,7 @@ public class MaskPlannerTests
         var plan = Plan(t.Path, "*.env");
 
         Assert.Empty(Files(plan));
-        Assert.Equal(["couldn't look in bad� for files to hide: its name isn't valid UTF-8"], plan.Warnings);
+        Assert.Equal(["can't look in bad� for files to hide: its name isn't valid UTF-8"], plan.Warnings);
     }
 
     [Fact]
@@ -1278,9 +1278,9 @@ public class MaskPlannerTests
 
         Assert.Empty(Dirs(plan));
         Assert.Equal(["parent/sub/y.env", "parent/x.env"], Files(plan));
-        Assert.Equal(["couldn't hide parent: the repo's git dir is in it, which pen doesn't hide"], plan.Warnings);
+        Assert.Equal(["can't hide parent: the repo's git dir is in it, which pen doesn't hide"], plan.Warnings);
         Assert.Equal(["parent/x.env"], Files(literal));
-        Assert.Equal(["couldn't hide parent: the repo's git dir is in it, which pen doesn't hide"], literal.Warnings);
+        Assert.Equal(["can't hide parent: the repo's git dir is in it, which pen doesn't hide"], literal.Warnings);
     }
 
     [Fact]

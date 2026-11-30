@@ -140,7 +140,7 @@ internal sealed class MaskPlanner
         }
         List<string> warnings = [.. _warnings];
         if (_moreWarnings > 0)
-            warnings.Add($"and {_moreWarnings} more warning{(_moreWarnings == 1 ? "" : "s")}");
+            warnings.Add($"… and {_moreWarnings} more about hidden and replaced files");
         return new MaskPlan(ToMasked(files), ToMasked(dirs), replacements, warnings);
     }
 
@@ -355,7 +355,7 @@ internal sealed class MaskPlanner
         if (isDirectory && _commonGitDir is not null && PathChecks.IsInside(path, _commonGitDir))
         {
             // Hiding it would hide the git dir, so it's looked in instead, for what else matches.
-            Warn($"couldn't hide {Out.Field(relative)}: the repo's git dir is in it, which pen doesn't hide");
+            Warn($"can't hide {Out.Field(relative)}: the repo's git dir is in it, which pen doesn't hide");
             return Enter(path, relative);
         }
 
@@ -420,7 +420,7 @@ internal sealed class MaskPlanner
             real ??= Native.RealPath(path) ?? "";
             if (real.Length == 0 || !PathChecks.IsInside(_projectDir, real))
                 return;
-            Warn($"couldn't hide {Out.Field(literal)}: {Out.Field(relative)} on the way is a symlink, which pen " +
+            Warn($"can't hide {Out.Field(literal)}: {Out.Field(relative)} on the way is a symlink, which pen " +
                 "doesn't follow; hide the path it leads to");
         }
     }
@@ -430,9 +430,9 @@ internal sealed class MaskPlanner
     {
         var isDirectory = entry.IsDirectory && !entry.IsLink;
         if ((entry.IsLink ? FindMatch(relative, isDirectory: true) : FindMatch(relative, isDirectory)) is not null)
-            Warn($"couldn't hide {Out.Field(relative)}: its name isn't valid UTF-8");
+            Warn($"can't hide {Out.Field(relative)}: its name isn't valid UTF-8");
         else if (isDirectory)
-            Warn($"couldn't look in {Out.Field(relative)} for files to hide: its name isn't valid UTF-8");
+            Warn($"can't look in {Out.Field(relative)} for files to hide: its name isn't valid UTF-8");
     }
 
     /// <summary>Gets the first pattern that matches an entry.</summary>
@@ -475,7 +475,7 @@ internal sealed class MaskPlanner
                 Warn($"{Out.Field(relative)} leads to the project dir itself, which can't be hidden");
             if (real is not null && IsInGitDir(real))
             {
-                Warn($"couldn't hide {Out.Field(relative)}: it leads into the repo's git dir, which pen doesn't hide");
+                Warn($"can't hide {Out.Field(relative)}: it leads into the repo's git dir, which pen doesn't hide");
                 return;
             }
 

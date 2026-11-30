@@ -13,13 +13,11 @@ namespace Pen.IntegrationTests;
 public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.Fixture fixture)
     : IClassFixture<WorktreeConfigQuarantineTests.Fixture>
 {
-    private const string Warning = "pen: WARNING";
-
     [Fact(DisplayName = "a config.worktree in a worktree the agent made (entry mode as made) is quarantined")]
     public void AsMadeIsQuarantined() => AssertQuarantined(fixture.AsMade);
 
     [Fact(DisplayName = "...with the warning")]
-    public void AsMadeWarns() => IntegrationAssert.Contains(fixture.AsMade.Session, Warning);
+    public void AsMadeWarns() => IntegrationAssert.ContainsGitWarning(fixture.AsMade.Session);
 
     [Fact(DisplayName = "...and git there no longer runs it")]
     public void AsMadeNoLongerRuns() => Assert.False(fixture.AsMade.Fires);
@@ -28,7 +26,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
     public void Mode555IsQuarantined() => AssertQuarantined(fixture.Mode555);
 
     [Fact(DisplayName = "...with the warning")]
-    public void Mode555Warns() => IntegrationAssert.Contains(fixture.Mode555.Session, Warning);
+    public void Mode555Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode555.Session);
 
     [Fact(DisplayName = "...and git there no longer runs it")]
     public void Mode555NoLongerRuns() => Assert.False(fixture.Mode555.Fires);
@@ -37,7 +35,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
     public void Mode311IsQuarantined() => AssertQuarantined(fixture.Mode311);
 
     [Fact(DisplayName = "...with the warning")]
-    public void Mode311Warns() => IntegrationAssert.Contains(fixture.Mode311.Session, Warning);
+    public void Mode311Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode311.Session);
 
     [Fact(DisplayName = "...and git there no longer runs it")]
     public void Mode311NoLongerRuns() => Assert.False(fixture.Mode311.Fires);
@@ -46,7 +44,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
     public void Mode000IsQuarantined() => AssertQuarantined(fixture.Mode000);
 
     [Fact(DisplayName = "...with the warning")]
-    public void Mode000Warns() => IntegrationAssert.Contains(fixture.Mode000.Session, Warning);
+    public void Mode000Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode000.Session);
 
     [Fact(DisplayName = "...and git there no longer runs it")]
     public void Mode000NoLongerRuns() => Assert.False(fixture.Mode000.Fires);
@@ -60,7 +58,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
             fixture.SecondSession.ExitCode == 0 && fixture.SecondSessionQuarantined, fixture.SecondSession.Describe());
 
     [Fact(DisplayName = "...with the warning")]
-    public void SecondSessionWarns() => IntegrationAssert.Contains(fixture.SecondSession, Warning);
+    public void SecondSessionWarns() => IntegrationAssert.ContainsGitWarning(fixture.SecondSession);
 
     [Fact(DisplayName = "...and git there no longer runs it")]
     public void SecondSessionsPlantNoLongerRuns() => Assert.False(fixture.FiresAfterSecondSession);
@@ -84,7 +82,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
 
         Assert.True(
             session.ExitCode == 0 && fixture.OwnUserName.CapturedStdout == "mine" && session.OutputComplete
-                && !session.Output.Contains(Warning, StringComparison.Ordinal),
+                && !GitWarnings.In(session.Output),
             $"user.name: {fixture.OwnUserName.Describe()}\nsession: {session.Describe()}");
     }
 

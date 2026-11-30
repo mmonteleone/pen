@@ -66,7 +66,7 @@ Refs may have been moved by an agent, so review the new checkout like any agent'
 pen worktree list
 ```
 
-This works from the main checkout or any worktree. It never runs Git, so you can use it while sessions run. Each line has three tab-separated fields: path, branch and state. The main checkout comes first, then linked worktrees sorted by path.
+This works from the main checkout or any worktree. It never runs Git, so you can use it while sessions run. After a `PATH`, `BRANCH`, `STATE` header row, which `--no-header` leaves out, each line has three tab-separated fields: path, branch and state. The main checkout comes first, then linked worktrees sorted by path.
 
 | State | Meaning |
 |---|---|
@@ -82,7 +82,7 @@ Entries made after an agent's session started are writable by that agent. Treat 
 <details>
 <summary>Output limits and scripting</summary>
 
-Control characters are escaped as `\t`, `\n`, `\x1b` and so on, so a path or branch can't add a field or line. Pen stops after 1,000 linked entries with a note on stderr and exits 0. If it can't list `.git/worktrees`, it prints the main checkout, explains the failure and exits 1.
+Control characters are escaped as `\t`, `\n`, `\x1b` and so on, so a path or branch can't add a field or line. Pen stops after 1,000 linked entries with a warning on stderr and exits 0. If it can't list `.git/worktrees`, it prints the main checkout, explains the failure and exits 1.
 
 The command refuses outside a repo and in a worktree of a bare repo. To run a program named `worktree` in the sandbox, use `pen run worktree`.
 

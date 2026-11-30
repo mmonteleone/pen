@@ -89,7 +89,7 @@ internal sealed class CommandTree
         Run.Validators.Add(result =>
         {
             if (result.GetResult(RunCommandLine) is not { Tokens.Count: > 0 })
-                result.AddError("pen run: missing the command to run");
+                result.AddError("missing the command to run");
         });
 
         Tools = AddCommand("tools", "list the agents and tools pen can install", ToolsDetails);
@@ -99,8 +99,7 @@ internal sealed class CommandTree
         NoCache = AddFlag(Upgrade, "--no-cache", null, "rebuild without the build cache");
 
         Allow = AddCommand("allow",
-            "allow domains, applied to running sessions too; pen allow '*' (quoted) allows any domain; " +
-                "with none, list recently blocked domains", AllowDetails);
+            "allow domains in this project's sessions; with none, list blocked domains", AllowDetails);
         AllowDomains = AddDomains(Allow,
             "a domain to allow; .example.com also allows its subdomains, and '*' (quoted) any domain",
             allowStar: true, startDir);
@@ -126,11 +125,12 @@ internal sealed class CommandTree
         Trust.Validators.Add(result =>
         {
             if (result.GetResult(TrustYes) is not null && result.GetResult(TrustList) is not null)
-                result.AddError("pen trust: --yes and --list don't go together");
+                result.AddError("--yes and --list don't go together");
         });
 
         Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
+        PsNoHeader = AddFlag(Ps, "--no-header", null, "leave out the table's header row");
 
         Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
 
@@ -140,6 +140,7 @@ internal sealed class CommandTree
         Worktree.SetAction(_ => 0);
         WorktreeList = AddCommand(Worktree, "list",
             "list the main checkout and linked worktrees, with their branches and sessions", WorktreeListDetails);
+        WorktreeListNoHeader = AddFlag(WorktreeList, "--no-header", null, "leave out the table's header row");
         WorktreeAdd = AddCommand(Worktree, "add",
             "create a linked worktree, pausing this repo's sessions for the Git calls", WorktreeAddDetails);
         WorktreeAddPath = new Argument<string?>("path")
@@ -188,12 +189,11 @@ internal sealed class CommandTree
         Sign.Validators.Add(result =>
         {
             if (result.GetResult(SignBase) is { Tokens: [{ Value: var value }] } && value.StartsWith('-'))
-                result.AddError($"pen sign: unknown option \"{value}\"");
+                result.AddError($"unknown option \"{value}\"");
         });
 
         Clean = AddCommand("clean",
-            "start this project's sandbox fresh: logins, caches (asks first); with --stale, remove what moved or " +
-                "deleted projects and old upgrades left behind, in every project (asks first)", CleanDetails);
+            "start this project's sandbox fresh; with --stale, clean up what's left behind", CleanDetails);
         CleanStale = AddFlag(Clean, "--stale", null, "instead, across every project, remove what projects you " +
             "have moved or deleted left behind (sandbox, project-layer images, approvals and logs) and tools " +
             "images built on an old base image");
@@ -258,6 +258,8 @@ internal sealed class CommandTree
     /// <summary>Gets pen ps, also called pen ls.</summary>
     public SclCommand Ps { get; }
 
+    public Option<bool> PsNoHeader { get; }
+
     /// <summary>Gets pen home: printing this repo's sandbox home on the host.</summary>
     public SclCommand Home { get; }
 
@@ -266,6 +268,8 @@ internal sealed class CommandTree
 
     /// <summary>Gets pen worktree list: listing this repo's checkouts without running Git.</summary>
     public SclCommand WorktreeList { get; }
+
+    public Option<bool> WorktreeListNoHeader { get; }
 
     /// <summary>Gets pen worktree add: making a linked worktree with the repo's sessions paused.</summary>
     public SclCommand WorktreeAdd { get; }
@@ -350,7 +354,7 @@ internal sealed class CommandTree
         {
             if (result.GetResult(argument) is { Tokens: [{ Value: var value }] } && value.StartsWith('-'))
             {
-                result.AddError($"pen worktree add: unknown option \"{value}\"");
+                result.AddError($"unknown option \"{value}\"");
                 return;
             }
         }
@@ -358,22 +362,22 @@ internal sealed class CommandTree
         {
             if (branch.Tokens is not [{ Value: var name }])
             {
-                result.AddError("pen worktree add: -b: missing the branch");
+                result.AddError("-b: missing the branch");
                 return;
             }
             if (name.StartsWith('-'))
             {
-                result.AddError($"pen worktree add: -b: a branch name can't start with -: \"{name}\"");
+                result.AddError($"-b: a branch name can't start with -: \"{name}\"");
                 return;
             }
             if (result.GetResult(WorktreeAddDetach) is not null)
             {
-                result.AddError("pen worktree add: -b and --detach don't go together");
+                result.AddError("-b and --detach don't go together");
                 return;
             }
         }
         if (result.GetResult(WorktreeAddPath) is not { Tokens.Count: > 0 })
-            result.AddError("pen worktree add: missing the path");
+            result.AddError("missing the path");
     }
 
     /// <summary>
@@ -383,9 +387,9 @@ internal sealed class CommandTree
     private void ValidateWorktreeRemove(CommandResult result)
     {
         if (result.GetResult(WorktreeRemovePath) is not { Tokens: [{ Value: var path }] })
-            result.AddError("pen worktree remove: missing the path");
+            result.AddError("missing the path");
         else if (path.StartsWith('-'))
-            result.AddError($"pen worktree remove: unknown option \"{path}\"");
+            result.AddError($"unknown option \"{path}\"");
     }
 
     /// <summary>Creates --docker, --port and --tool for one place they can go.</summary>
@@ -553,14 +557,14 @@ internal sealed class CommandTree
         error = null;
         if (arg.StartsWith('-'))
         {
-            error = $"pen {name}: unknown option \"{arg}\"";
+            error = $"unknown option \"{arg}\"";
             return false;
         }
         if (arg == Allowlist.AnyDomain)
         {
             if (!allowStar)
             {
-                error = $"pen {name}: \"*\" would block everything; remove the allow entries instead";
+                error = "\"*\" would block everything; remove the allow entries instead";
                 return false;
             }
             domain = arg;
@@ -573,7 +577,7 @@ internal sealed class CommandTree
             domain = lowered;
             return true;
         }
-        error = $"pen {name}: \"{arg}\" isn't a domain (use " +
+        error = $"\"{arg}\" isn't a domain (use " +
             "example.com, or .example.com to include its subdomains)";
         if (startDir() is { } dir && ShellGlob.NamesEntry(dir, arg))
             error += "; " + ShellGlob.FormatAdvice(name);
@@ -588,7 +592,7 @@ internal sealed class CommandTree
             var alone = defaults.IdentifierTokenCount == 1 && result.GetResult(AllowGlobal) is null
                 && result.GetResult(AllowDomains) is not { Tokens.Count: > 0 };
             if (!alone)
-                result.AddError("pen allow --defaults takes nothing else");
+                result.AddError("--defaults takes nothing else");
             return;
         }
         ValidateGlobal(result, "allow", AllowGlobal, AllowDomains);
@@ -602,16 +606,17 @@ internal sealed class CommandTree
         Argument<string[]> domains)
     {
         if (result.GetResult(global) is not null && result.GetResult(domains) is not { Tokens.Count: > 0 })
-            result.AddError($"pen {name} --global: missing the domains to {name}");
+            result.AddError($"--global: missing the domains to {name}");
     }
 
-    /// <summary>Writes System.CommandLine's help for the command, then the command's longer help.</summary>
+    /// <summary>Writes System.CommandLine's help for the command, rewritten, then the command's longer help.</summary>
     /// <remarks>
     /// The width is the terminal's when the help goes to one (<see cref="ChooseHelpWidth"/>), otherwise
     /// <see cref="DefaultHelpWidth"/>, so help that's redirected or captured always looks the same. The longer help
-    /// is wrapped at <see cref="DefaultHelpWidth"/> already.
+    /// is wrapped at <see cref="DefaultHelpWidth"/> already. System.CommandLine's part is rendered into a buffer and
+    /// rewritten (<see cref="HelpText.Rewrite"/>), its section titles styled when stdout is.
     /// </remarks>
-    private sealed class DetailedHelpAction(HelpAction help, IReadOnlyDictionary<SclCommand, string> details)
+    internal sealed class DetailedHelpAction(HelpAction help, IReadOnlyDictionary<SclCommand, string> details)
         : SynchronousCommandLineAction
     {
         public override bool ClearsParseErrors => true;
@@ -619,11 +624,30 @@ internal sealed class CommandTree
         public override int Invoke(ParseResult parseResult)
         {
             var output = parseResult.InvocationConfiguration.Output;
-            help.MaxWidth = ChooseHelpWidth(Out.ReadTerminalWidth(output));
-            help.Invoke(parseResult);
-            if (details.TryGetValue(parseResult.CommandResult.Command, out var text))
+            var command = parseResult.CommandResult.Command;
+            output.Write(HelpText.Rewrite(RenderSystemHelp(parseResult), color: Out.UsesColor(output)));
+            if (details.TryGetValue(command, out var text))
                 output.Write(text);
             return 0;
+        }
+
+        /// <summary>Renders System.CommandLine's help for the command, at the width it's written at.</summary>
+        internal string RenderSystemHelp(ParseResult parseResult)
+        {
+            var configuration = parseResult.InvocationConfiguration;
+            var output = configuration.Output;
+            help.MaxWidth = ChooseHelpWidth(Out.ReadTerminalWidth(output));
+            using var buffer = new StringWriter();
+            configuration.Output = buffer;
+            try
+            {
+                help.Invoke(parseResult);
+            }
+            finally
+            {
+                configuration.Output = output;
+            }
+            return buffer.ToString();
         }
     }
 
@@ -648,6 +672,9 @@ internal sealed class CommandTree
     }
 
     private const string RootDescription = """
+        Runs coding agents in a sandbox: a container that sees only this project, the
+        tools it needs and the network domains you allow.
+
         pen [<options>]               interactive shell in this project's sandbox
                                       (your $SHELL if bash, zsh or fish, else bash)
         pen [<options>] <cmd…>        run a command in the sandbox, e.g. pen claude
@@ -768,7 +795,7 @@ internal sealed class CommandTree
         session's id (its containers are named pen-<dir>-<hash>-<id>-…), docker for
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
-        command.
+        command. The table starts with a header row, which --no-header leaves out.
 
         """;
 
@@ -832,8 +859,9 @@ internal sealed class CommandTree
         """;
 
     private const string WorktreeListDetails = """
-        Prints a line for each checkout of this repo, the main checkout first, then its
-        linked worktrees by path. Each line has the path, the branch ((detached) for a
+        Prints a header row (PATH, BRANCH, STATE; --no-header leaves it out), then a
+        line for each checkout of this repo, the main checkout first, then its linked
+        worktrees by path. Each line has the path, the branch ((detached) for a
         commit, (unknown) when HEAD can't be read) and the state, separated by tabs:
 
           running     a session runs there, under a live pen (an open session
@@ -849,7 +877,7 @@ internal sealed class CommandTree
         A session can rewrite the entries of worktrees made after it started, so treat
         what's shown as the agent's word. Control characters are shown escaped (\t,
         \n, \x1b), so a path or branch can't add a field or a line. Past 1000 entries
-        it stops with a note on stderr and still exits 0.
+        it stops with a warning on stderr and still exits 0.
 
         """;
 
@@ -883,7 +911,8 @@ internal sealed class CommandTree
         directory is gone may be on a volume that isn't mounted: mount it first.
         Projects pen hasn't run in since it began recording their directories are
         listed with the commands to remove them by hand, never removed. A project with
-        an open session is skipped.
+        an open session is skipped. What it would remove is listed on stderr, and it
+        asks before removing any of it.
 
         """;
 }

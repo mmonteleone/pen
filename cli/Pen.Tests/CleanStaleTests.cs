@@ -17,6 +17,10 @@ public class CleanStaleTests
         return p.Key;
     }
 
+    /// <summary>Formats the pen clean --stale listing as it's written without color.</summary>
+    private static string Render(HostEnv host, IReadOnlyList<CleanStaleCommand.Entry> entries) =>
+        OutputStyle.FormatListing(CleanStaleCommand.CreateListing(host, entries), color: false);
+
     private static CleanStaleCommand.Entry Only(IReadOnlyList<CleanStaleCommand.Entry> entries, string key) => Assert.Single(entries, e => e.Key == key);
 
     [Fact]
@@ -232,7 +236,7 @@ public class CleanStaleTests
         var gone = Git.Repo(t.Sub("gone"));
         var goneKey = Record(host, gone);
         Directory.Delete(gone, recursive: true);
-        var text = CleanStaleCommand.Render(host, CleanStaleCommand.Find(host,
+        var text = Render(host, CleanStaleCommand.Find(host,
             [$"{liveKey}_home", $"{goneKey}_home", $"{goneKey}_nuget", "pen-old-0123abcd_home"], [$"{goneKey}:latest"]));
 
         Assert.Contains($"kept, in use:\n  {live}  ({liveKey})", text);
@@ -302,8 +306,8 @@ public class CleanStaleTests
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
-        Assert.Equal($"pen: skipping {key}: {key}-s1-agent can still write to its sandbox home: remove it with "
-            + $"docker rm -f {key}-s1-agent\n", stderr);
+        Assert.Equal($"pen: warning: skipping {key}: {key}-s1-agent can still write to its sandbox home\n"
+            + $"  hint: remove it with docker rm -f {key}-s1-agent\n", stderr);
         Assert.Empty(Calls(t, "volume rm"));
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
     }
@@ -326,7 +330,7 @@ public class CleanStaleTests
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
-        Assert.StartsWith($"pen: skipping {key}: docker ps failed", stderr);
+        Assert.StartsWith($"pen: warning: skipping {key}: docker ps failed", stderr);
         Assert.True(Directory.Exists(host.GetSandboxHomeDir(key)));
     }
 
@@ -425,7 +429,7 @@ public class CleanStaleTests
         Assert.True(open.HasProtectedCopies);
         Assert.False(e.Removable);
 
-        var text = CleanStaleCommand.Render(host, [e]);
+        var text = Render(host, [e]);
         Assert.Equal(
             KeptHeading + $"\n  {dir}  ({key})"
                 + $"\n    ~/.local/state/pen/{key}/sessions/s1/protected (manifest.json lists them)"
@@ -449,7 +453,7 @@ public class CleanStaleTests
 
         var e = Only(CleanStaleCommand.Find(host, [], []), key);
         Assert.Equal(CleanStaleCommand.Status.Missing, e.Status);
-        Assert.Contains("if you moved the project, move it back", CleanStaleCommand.Render(host, [e]));
+        Assert.Contains("if you moved the project, move it back", Render(host, [e]));
     }
 
     [Fact]
@@ -472,7 +476,7 @@ public class CleanStaleTests
                 + MissingAdvice
                 + StackLine(key, "s2")
                 + $"\n    rm -rf ~/.local/state/pen/{key}/sessions/s2 && pen clean --stale",
-            CleanStaleCommand.Render(host, [e]));
+            Render(host, [e]));
     }
 
     [Fact]
@@ -487,7 +491,7 @@ public class CleanStaleTests
 
         var e = Only(CleanStaleCommand.Find(host, [], []), key);
         Assert.False(e.Removable);
-        var text = CleanStaleCommand.Render(host, [e]);
+        var text = Render(host, [e]);
         Assert.Equal(
             KeptHeading + $"\n  {dir}  ({key})"
                 + $"\n    {key}-s1-agent is still running: exit it first"
@@ -516,7 +520,7 @@ public class CleanStaleTests
                 + MissingAdvice
                 + StackLine(key, "s1")
                 + $"\n    rm -rf ~/.local/state/pen/{key}/sessions/s1 && pen clean --stale",
-            CleanStaleCommand.Render(host, [e]));
+            Render(host, [e]));
     }
 
     [Fact]
@@ -587,7 +591,7 @@ public class CleanStaleTests
         Assert.Contains(KeptHeading, stderr);
         Assert.Contains("pen: nothing stale to clean", stderr);
         Assert.DoesNotContain("[y/N]", stderr);
-        Assert.DoesNotContain("Removing deletes", stderr);
+        Assert.DoesNotContain("removing deletes", stderr);
         Assert.Empty(Calls(t, "volume rm"));
         Assert.True(File.Exists(session.ProtectedManifest));
         Assert.True(File.Exists(Path.Combine(host.GetRuntimeDir(key), ProjectRuntime.ProjectDirFile)));
@@ -621,7 +625,7 @@ public class CleanStaleTests
                 + StackLine(key, "s1")
                 + StackLine(key, "s2")
                 + $"\n    rm -rf ~/.local/state/pen/{key}/sessions/s1 ~/.local/state/pen/{key}/sessions/s2 && pen clean --stale",
-            CleanStaleCommand.Render(host, [e]));
+            Render(host, [e]));
     }
 
     [Fact]
@@ -635,7 +639,7 @@ public class CleanStaleTests
         var (_, keptKey) = RecordMissing(t, host, "kept");
         OpenSession(host, keptKey, "s1");
         var (goneDir, goneKey) = RecordMissing(t, host, "gone");
-        var text = CleanStaleCommand.Render(host, CleanStaleCommand.Find(host, ["pen-old-0123abcd_home"], []));
+        var text = Render(host, CleanStaleCommand.Find(host, ["pen-old-0123abcd_home"], []));
 
         Assert.StartsWith($"kept, in use:\n  {live}  ({liveKey})\n", text);
         var unknown = text.IndexOf("kept, project unknown", StringComparison.Ordinal);
@@ -661,7 +665,7 @@ public class CleanStaleTests
         var code = 1;
         var stderr = CapturingStderr(() => code = new CleanStaleCommand(host, new Answers(new StringReader("y\n"), IsTerminal: false)).Run());
         Assert.Equal(0, code);
-        Assert.Contains("Removing deletes that project's", stderr);
+        Assert.Contains("removing deletes that project's", stderr);
         Assert.Contains("pen: remove it? [y/N] y", stderr);
         Assert.Contains($"pen: removed {goneKey}", stderr);
         Assert.DoesNotContain($"removed {keptKey}", stderr);
@@ -684,7 +688,7 @@ public class CleanStaleTests
         var e = Only(CleanStaleCommand.Find(host, [], []), key);
         Assert.Empty(e.OpenSessions);
         Assert.True(e.Removable);
-        Assert.DoesNotContain("haven't ended", CleanStaleCommand.Render(host, [e]));
+        Assert.DoesNotContain("haven't ended", Render(host, [e]));
         Assert.True(CleanStaleCommand.Remove(host, e));
         Assert.False(Directory.Exists(host.GetRuntimeDir(key)));
     }
@@ -705,7 +709,7 @@ public class CleanStaleTests
         var removed = true;
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
         Assert.False(removed);
-        Assert.Equal($"pen: skipping {key}: it has a session that hasn't ended\n", stderr);
+        Assert.Equal($"pen: warning: skipping {key}: it has a session that hasn't ended\n", stderr);
         // The re-check comes before anything goes: the volumes and images stay too.
         Assert.Empty(Calls(t, "volume rm"));
         Assert.Empty(Calls(t, "image rm"));
@@ -723,7 +727,7 @@ public class CleanStaleTests
         OpenSession(host, key, "s1");
         OpenSession(host, key, "s2");
 
-        var text = CleanStaleCommand.Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
+        var text = Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
         var first = text.IndexOf($"docker rm -f {key}-s1-agent && docker compose -p {key}-s1 down", StringComparison.Ordinal);
         var second = text.IndexOf($"docker rm -f {key}-s2-agent && docker compose -p {key}-s2 down", StringComparison.Ordinal);
         var files = text.IndexOf("\n    rm -rf ", StringComparison.Ordinal);
@@ -749,7 +753,7 @@ public class CleanStaleTests
             var open = Assert.Single(e.OpenSessions);
             Assert.True(open.Running);
             Assert.False(e.Removable);
-            var text = CleanStaleCommand.Render(host, [e]);
+            var text = Render(host, [e]);
             Assert.True(open.Unreadable);
             Assert.Contains(
                 $"~/.local/state/pen/{key}/sessions/s1 can't be read: check its permissions, then run "
@@ -781,7 +785,7 @@ public class CleanStaleTests
             var removed = true;
             var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
             Assert.False(removed);
-            Assert.StartsWith($"pen: skipping {key}: ", stderr);
+            Assert.StartsWith($"pen: warning: skipping {key}: ", stderr);
             Assert.Empty(Calls(t, "volume rm"));
             Assert.True(File.Exists(Path.Combine(host.GetRuntimeDir(key), ProjectRuntime.ProjectDirFile)));
         }
@@ -809,7 +813,7 @@ public class CleanStaleTests
             var open = Assert.Single(e.OpenSessions);
             Assert.True(open.Running);
             Assert.False(e.Removable);
-            var text = CleanStaleCommand.Render(host, [e]);
+            var text = Render(host, [e]);
             Assert.True(open.Unreadable);
             Assert.Contains(
                 $"~/.local/state/pen/{key}/sessions/s1 can't be read: check its permissions, then run "
@@ -832,7 +836,7 @@ public class CleanStaleTests
         var (_, key) = RecordMissing(t, host, "gone");
         OpenSession(host, key, "a b");
 
-        var text = CleanStaleCommand.Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
+        var text = Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
         Assert.Contains($"\n    rm -rf ~/'.local/state/pen/{key}/sessions/a b' && pen clean --stale", text);
         Assert.Contains($"docker rm -f '{key}-a b-agent' && docker compose -p '{key}-a b' down", text);
     }

@@ -44,24 +44,8 @@ internal sealed class HomeCommand(HostEnv host, Project project)
                 "session creates an empty home");
             return 0;
         }
-        WarnOfRepos(home);
+        // The path is printed already, so a scan that fails only warns.
+        HomeRepoScan.Warn(home);
         return 0;
-    }
-
-    /// <summary>Writes the warning about what the repo scan finds in <paramref name="home"/>, if anything.</summary>
-    /// <remarks>A scan that fails only warns: the path is printed already, and the scan is only a tripwire.</remarks>
-    private static void WarnOfRepos(string home)
-    {
-        IReadOnlyList<string> lines;
-        try
-        {
-            lines = HomeRepoScan.FormatWarning(home, HomeRepoScan.Scan(home));
-        }
-        catch (Exception error)
-        {
-            lines = [$"pen: the sandbox home's repo check couldn't finish: {Out.Describe(error)}"];
-        }
-        foreach (var line in lines)
-            Out.WriteRaw(line);
     }
 }

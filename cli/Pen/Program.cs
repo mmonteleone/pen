@@ -13,9 +13,13 @@ namespace Pen;
 /// <summary>Pen's entry point: parses the command line and runs the command it asks for.</summary>
 internal static class Program
 {
-    private static int Main(string[] args) => RunGuarded(() => Run(args));
+    private static int Main(string[] args)
+    {
+        Out.DetectTerminals();
+        return RunGuarded(() => Run(args));
+    }
 
-    /// <summary>Runs <paramref name="run"/>, showing expected failures as one line.</summary>
+    /// <summary>Runs <paramref name="run"/>, showing expected failures as errors.</summary>
     /// <returns>The exit code <paramref name="run"/> returned, or the failure's.</returns>
     /// <remarks>
     /// Only what no caller handled gets here; a session it interrupts is finished by the next run, as when Pen dies.
@@ -29,17 +33,17 @@ internal static class Program
         }
         catch (PenException exception)
         {
-            Out.WriteLine(exception.Message);
+            Out.Error(exception.Message, exception.Details, exception.Hint);
             return exception.ExitCode;
         }
         catch (UnauthorizedAccessException exception)
         {
-            Out.WriteLine(Out.DescribePermissionDenied(exception));
+            Out.Error(Out.DescribePermissionDenied(exception));
             return 1;
         }
         catch (IOException exception)
         {
-            Out.WriteLine(DescribeFileFailure(exception));
+            Out.Error(DescribeFileFailure(exception), hint: FileFailureHint);
             return 1;
         }
     }
@@ -49,8 +53,11 @@ internal static class Program
     /// The exception's own text can't be shown: the AOT build (UseSystemResourceKeys) has it as a resource key.
     /// </remarks>
     internal static string DescribeFileFailure(IOException exception) =>
-        $"a file operation failed ({exception.GetType().Name}): check that the disk has space " +
-            "and the files under the project and ~/.config/pen are usable, then rerun";
+        $"a file operation failed ({exception.GetType().Name})";
+
+    /// <summary>What to do about a file error that nothing handled.</summary>
+    internal const string FileFailureHint =
+        "check that the disk has space and the files under the project and ~/.config/pen are usable, then try again";
 
     /// <summary>Runs the command <paramref name="args"/> ask for.</summary>
     /// <remarks>
@@ -73,10 +80,13 @@ internal static class Program
                 CommandTree.InvokeBuiltin(builtin.ParseResult, Console.Out);
                 return 0;
             case ToolsInvocation:
-                Console.Out.Write(catalog.FormatListing());
+                if (catalog.CreateListing() is { Count: > 0 } listing)
+                    Out.WriteListing(listing);
+                else
+                    Out.Note(RecipeCatalog.NoneAvailable);
                 return 0;
             case ListDefaultDomainsInvocation:
-                Console.Out.Write(AllowCommand.FormatDefaults());
+                Out.WriteStdout(AllowCommand.FormatDefaults());
                 return 0;
         }
 
@@ -84,12 +94,12 @@ internal static class Program
         var startDir = new StartDir(host.LeaveWorkingDirectory());
         switch (invocation)
         {
-            case PsInvocation:
-                return new PsCommand(host, clock).Run();
+            case PsInvocation ps:
+                return new PsCommand(host, clock).Run(ps.ShowHeader);
             case HomeInvocation:
                 return new HomeCommand(host, Project.Resolve(startDir.Get(), host)).Run();
-            case WorktreeListInvocation:
-                return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run();
+            case WorktreeListInvocation list:
+                return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run(list.ShowHeader);
             case WorktreeAddInvocation add:
                 return new WorktreeAddCommand(host, Project.Resolve(startDir.Get(), host), startDir.Get(), clock)
                     .Run(add);

@@ -80,7 +80,7 @@ internal sealed class UpgradeCommand(
         }
         catch (PenException exception)
         {
-            Out.WriteLine($"skipping this project's tools: {exception.Message}");
+            Out.Warning($"skipping this project's tools: {exception.Message}", exception.Details, exception.Hint);
             return user.Tools;
         }
         var store = TrustStore.For(host, project);
@@ -89,14 +89,16 @@ internal sealed class UpgradeCommand(
             .ToList();
         if (unapproved.Count > 0)
         {
-            Out.WriteLine("skipping tools that .pen/ asks for and aren't approved (pen trust reviews " +
-                $"them): {string.Join(' ', unapproved.Select(tool => Out.Field(tool.ToString())))}");
+            var one = unapproved.Count == 1;
+            Out.Note($"skipping {string.Join(' ', unapproved.Select(tool => Out.Field(tool.ToString())))}: " +
+                $".pen/ asks for {(one ? "it" : "them")}, and {(one ? "it isn't" : "they aren't")} approved",
+                hint: $"review {(one ? "it" : "them")} with pen trust");
         }
 
         var approved = user.Tools.Concat(context.ProjectConfig.Tools.Except(unapproved));
         if (!ToolSpec.TryCanonicalize(approved, catalog, out var tools, out var conflict))
         {
-            Out.WriteLine($"skipping this project's tools: {conflict}");
+            Out.Warning($"skipping this project's tools: {conflict}");
             return user.Tools;
         }
         return tools;
@@ -113,7 +115,7 @@ internal sealed class UpgradeCommand(
             return;
         if (TrustGate.FindUnapprovedLayer(project, TrustStore.For(host, project)) is not null)
         {
-            Out.WriteLine("skipping the project layer: .pen/ isn't approved (pen trust reviews it)");
+            Out.Note("skipping the project layer: .pen/ isn't approved", hint: "review it with pen trust");
             return;
         }
         Out.WriteLine($"rebuilding the project layer {Image.GetProjectLayerName(project, baseImage)}");

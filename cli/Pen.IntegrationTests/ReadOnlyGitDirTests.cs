@@ -12,7 +12,7 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
     public void BranchWorkWorks() => IntegrationAssert.HasLine(fixture.Probes, "ok: branchwork");
 
     [Fact(DisplayName = "the session that only committed printed no warning")]
-    public void NoWarning() => IntegrationAssert.Lacks(fixture.Probes.Session, "WARNING");
+    public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = ".git/hooks is created when missing")]
     public void HooksDirIsCreated() => Assert.True(fixture.HooksDirMade);

@@ -9,10 +9,15 @@ internal static class GitCheckReport
     /// Prints what a check found: first what it renamed, put back and made listable, then any paused operations,
     /// then that it didn't finish. Paths are shown relative to the directory checked.
     /// </summary>
-    public static void Print(string dir, CheckResult check)
+    /// <param name="dir">The directory checked.</param>
+    /// <param name="check">What the check found and changed.</param>
+    /// <param name="afterSession">
+    /// Whether a session just ended there, rather than a command checking before it runs git.
+    /// </param>
+    public static void Print(string dir, CheckResult check, bool afterSession)
     {
         if (check.Moved.Count > 0)
-            Out.WriteRaw(GitCheckWording.Warning(dir, check.Moved));
+            Out.Warning(GitCheckWording.Warning(dir, check.Moved, afterSession));
         foreach (var restored in check.Restored)
             Out.WriteLine($"{PathChecks.FormatPath(dir, restored.Path)}: {restored.What}");
         foreach (var change in check.ModeChanges)
@@ -23,8 +28,8 @@ internal static class GitCheckReport
         }
 
         if (check.Paused.Count > 0)
-            Out.WriteRaw(PausedGit.Warning(dir, check.Paused));
+            Out.Warning(PausedGit.Warning(dir, check.Paused));
         if (check.Failure is not null)
-            Out.WriteRaw(GitCheckWording.NotCheckedWarning(dir, check.Failure));
+            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
     }
 }

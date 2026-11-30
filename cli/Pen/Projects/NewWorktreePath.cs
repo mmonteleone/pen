@@ -73,5 +73,5 @@ internal static class NewWorktreePath
     }
 
     private static PenException Refuse(string path, string why) =>
-        new($"pen worktree add: refusing {Out.Field(path)}: {why}");
+        new($"refusing to add the worktree {Out.Field(path)}: {why}");
 }

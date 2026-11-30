@@ -38,12 +38,12 @@ internal sealed record Project(string Dir, string Key, string? CommonGitDir, str
     {
         var dir = Native.RealPath(cwd) ?? throw new PenException("can't resolve the " +
             $"current directory {Out.Field(cwd)}: it was removed, or a parent's " +
-            "permissions were changed. Fix that or cd to the project, then rerun");
+            "permissions were changed", hint: "fix that or cd to the project, then try again");
         // Everything in it would look absent: a repo would pass for a plain directory.
         if (!Native.CanList(dir))
         {
-            throw new PenException($"pen can't read {Out.Field(dir)}: fix its " +
-                $"permissions (chmod u+rwx {Shell.Quote(dir)}), then rerun");
+            throw new PenException($"pen can't read {Out.Field(dir)}",
+                hint: $"fix its permissions (chmod u+rwx {Shell.Quote(dir)}), then try again");
         }
 
         CheckAllowed(dir, host);

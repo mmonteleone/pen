@@ -62,8 +62,8 @@ public class ScanFailClosedTests
         var repo = RepoWithHiddenRepo(t, out var sub);
         using var _ = new Chmod(sub, Mode311);
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains("can't list", e.Message);
-        Assert.Contains("\n  sub\n", e.Message);
+        Assert.Contains("can't list", e.Text());
+        Assert.Contains("\n  sub\n", e.Text());
     }
 
     [Fact]
@@ -92,7 +92,7 @@ public class ScanFailClosedTests
         var stderr = Console.Error;
         var captured = new StringWriter();
         Console.SetError(captured);
-        try { GitCheckReport.Print("/p", new CheckResult { Moved = [], Failure = null, ModeChanges = opened }); }
+        try { GitCheckReport.Print("/p", new CheckResult { Moved = [], Failure = null, ModeChanges = opened }, afterSession: true); }
         finally { Console.SetError(stderr); }
         Assert.Contains("changed sub from mode 311 to 711", captured.ToString());
     }
@@ -174,7 +174,7 @@ public class ScanFailClosedTests
         var repo = Git.Repo(t.Sub("repo"));
         MkFifo(Path.Combine(t.Sub("repo", "sub"), ".git"));
         var e = Within10s(() => Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)));
-        Assert.Contains("sub", e.Message);
+        Assert.Contains("sub", e.Text());
     }
 
     [Fact]
@@ -229,7 +229,7 @@ public class ScanFailClosedTests
         var repo = Git.Repo(t.Sub("repo"));
         Sparse(Path.Combine(t.Sub("repo", "sub"), ".git"), ThreeGb);
         var e = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
-        Assert.Contains("  sub (a .git file", e.Message);
+        Assert.Contains("  sub (a .git file", e.Text());
     }
 
     [Fact]
@@ -414,7 +414,7 @@ public class ScanFailClosedTests
         File.WriteAllText(file, Inc(Enumerable.Range(0, GitConfigIncludes.MaxFiles + 1).Select(i => $"f{i}.inc").ToArray()));
         var e = Within10s(() => Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan()));
         Assert.Contains(".git/config.worktree", e.Message);
-        Assert.Contains("remove it", e.Message);
+        Assert.Contains("remove it", e.Text());
     }
 
     [Theory]
@@ -432,7 +432,7 @@ public class ScanFailClosedTests
         var e = Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan());
         Assert.Contains(".git/config.worktree includes", e.Message);
         Assert.Contains(path, e.Message);
-        Assert.Contains("remove it", e.Message);
+        Assert.Contains("remove it", e.Text());
 
         File.Delete(file);
         new MountPlanner(repo, t.Path).EnsureTargetsAndPlan();

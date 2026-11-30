@@ -68,7 +68,7 @@ internal sealed record MaskPlan(
         else if (now.Device != masked.Device || now.Inode != masked.Inode)
             change = $"is another {kind} now";
         else if (Native.RealPath(masked.Path) is not { } real)
-            change = "can't be looked at now";
+            change = "couldn't be looked at now";
         else if (real == masked.Path)
             return;
         else if (string.Equals(real, masked.Path, StringComparison.OrdinalIgnoreCase))

@@ -30,7 +30,7 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     public void HookWriteFails() => IntegrationAssert.HasLine(fixture.Probes, "fail: hook");
 
     [Fact(DisplayName = "the session printed no warning")]
-    public void NoWarning() => IntegrationAssert.Lacks(fixture.Probes.Session, "WARNING");
+    public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = "repointing the checkout's .git file is quarantined at the end")]
     public void RepointedGitFileIsQuarantined() =>
@@ -43,7 +43,7 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     public void GitWorksWhenPutBack() => IntegrationAssert.Succeeded(fixture.StatusPutBack);
 
     [Fact(DisplayName = "...and the next session ends without a warning")]
-    public void NextSessionDoesntWarn() => IntegrationAssert.Lacks(fixture.AfterPutBack, "WARNING");
+    public void NextSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.AfterPutBack);
 
     [Fact(DisplayName =
         "the replay is real: while that session runs, git in the checkout of a submodule repo its agent made runs its config")]

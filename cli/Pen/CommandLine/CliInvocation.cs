@@ -73,13 +73,15 @@ internal sealed record SignInvocation(string? Base) : CliInvocation;
 internal sealed record UpgradeInvocation(bool NoCache) : CliInvocation;
 
 /// <summary>pen ps, or pen ls: lists running sessions in every project.</summary>
-internal sealed record PsInvocation : CliInvocation;
+/// <param name="ShowHeader">Whether the table starts with its header row: false for --no-header.</param>
+internal sealed record PsInvocation(bool ShowHeader = true) : CliInvocation;
 
 /// <summary>pen home: prints this repo's sandbox home on the host.</summary>
 internal sealed record HomeInvocation : CliInvocation;
 
 /// <summary>pen worktree list: lists this repo's main checkout and linked worktrees.</summary>
-internal sealed record WorktreeListInvocation : CliInvocation;
+/// <param name="ShowHeader">Whether the table starts with its header row: false for --no-header.</param>
+internal sealed record WorktreeListInvocation(bool ShowHeader = true) : CliInvocation;
 
 /// <summary>pen worktree add: makes a linked worktree of this repo, pausing its sessions for Git.</summary>
 /// <param name="Path">Where to make it, as given.</param>

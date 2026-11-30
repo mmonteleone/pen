@@ -318,14 +318,14 @@ public class TrustTests
     }
 
     private const string PinnedLines =
-        "  allow *: open egress. * allows ANY domain for this project's sessions (raw IPs and names that resolve to private addresses stay blocked)\n"
-            + "  .pen/Dockerfile (new or changed): sessions run in the image it builds, and its build steps can use everything in .pen/ except config.toml and reach the network directly, past the proxy. pen trust shows it.\n"
-            + "  docker = true: sessions get their own Docker daemon, running privileged\n"
-            + "  github_owner = Fork: sessions get this owner's GitHub token (origin's owner is Acme)\n"
-            + "  tool pen-test:1: sessions run with it installed, and the sandbox can reach example.org\n"
-            + "  allow b.example: the sandbox can reach it\n"
-            + "  allow .a.example: the sandbox can reach it\n"
-            + "  domains allowed by name reach private addresses too, which * alone doesn't";
+        "allow *: open egress. * allows ANY domain for this project's sessions (raw IPs and names that resolve to private addresses stay blocked)\n"
+            + ".pen/Dockerfile (new or changed): sessions run in the image it builds, and its build steps can use everything in .pen/ except config.toml and reach the network directly, past the proxy. pen trust shows it.\n"
+            + "docker = true: sessions get their own Docker daemon, running privileged\n"
+            + "github_owner = Fork: sessions get this owner's GitHub token (origin's owner is Acme)\n"
+            + "tool pen-test:1: sessions run with it installed, and the sandbox can reach example.org\n"
+            + "allow b.example: the sandbox can reach it\n"
+            + "allow .a.example: the sandbox can reach it\n"
+            + "domains allowed by name reach private addresses too, which * alone doesn't";
 
     private const string PinnedApproval =
         "pen: .pen/ asks for things you haven't approved:\n"
@@ -647,8 +647,8 @@ public class TrustTests
         Assert.Equal(5, lines.Count);
         Assert.Equal(TrustRequest.AnyDomainLine, lines[0]);
         Assert.Contains("docker = true", lines[1]);
-        Assert.Equal("  allow a.example: the sandbox can reach it", lines[2]);
-        Assert.Equal("  allow b.example: the sandbox can reach it", lines[3]);
+        Assert.Equal("allow a.example: the sandbox can reach it", lines[2]);
+        Assert.Equal("allow b.example: the sandbox can reach it", lines[3]);
         Assert.Equal(TrustRequest.NamedBesideAnyLine, lines[4]);
         Assert.Contains("private addresses", lines[4]);
         Assert.DoesNotContain(TrustRequest.NamedBesideAnyLine, new TrustRequest(["*"], false, null, null, null).FormatLines());

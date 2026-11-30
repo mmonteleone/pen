@@ -115,7 +115,7 @@ public class TrustInheritanceTests
     }
 
     private static string RefusalOf(Fixture f, Project project) =>
-        Assert.Throws<PenException>(() => f.Gate(project, NoTerminal).RequireForSession([])).Message;
+        Assert.Throws<PenException>(() => f.Gate(project, NoTerminal).RequireForSession([])).Text();
 
     [Fact]
     public void IdenticalSettings_StartANoninteractiveSessionWithoutAsking_AndAreCopiedIntoTheWorktreesOwnStore()
@@ -183,7 +183,8 @@ public class TrustInheritanceTests
         Assert.Contains(Refusal, message);
         Assert.Contains(asked, message);
         var items = message.Split('\n').Where(line => line.StartsWith("  ", StringComparison.Ordinal))
-            .Where(line => line != TrustRequest.NamedBesideAnyLine) // b.example still goes beside the "*" carried over
+            .Where(line => line != "  " + TrustRequest.NamedBesideAnyLine) // b.example still beside the "*" carried over
+            .Where(line => !line.StartsWith("  hint: ", StringComparison.Ordinal))
             .ToList();
         Assert.Single(items, line => !line.StartsWith("    ", StringComparison.Ordinal));
         Assert.StartsWith($"pen: approved in {f.Main.Dir}: ", said);
@@ -331,11 +332,12 @@ public class TrustInheritanceTests
 
         var message = "";
         var said = CapturingStderr(() => message = Assert.Throws<PenException>(() =>
-            f.Gate(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).RequireForSession([])).Message);
+            f.Gate(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).RequireForSession([])).Text());
 
         Assert.StartsWith($"pen: approved in {a.Dir}: allow *\n", said);
         Assert.Contains("allow new.example", said);
-        Assert.Equal("approvals for this directory changed while pen was checking them: run this again", message);
+        Assert.Equal("pen: error: approvals for this directory changed while pen was checking them\n" +
+            "  hint: try again", message);
         var store = f.Store(wt);
         Assert.False(store.CoversDomain("*"));
         Assert.False(store.CoversDomain("new.example"));
@@ -354,7 +356,7 @@ public class TrustInheritanceTests
 
         var message = "";
         var said = CapturingStderr(() => message = Assert.Throws<PenException>(() =>
-            f.Command(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).Run(TrustMode.Review)).Message);
+            f.Command(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).Run(TrustMode.Review)).Text());
 
         Assert.Contains($"approved in {a.Dir}: allow *", said);
         Assert.Contains("changed while pen was checking them", message);

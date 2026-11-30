@@ -197,7 +197,7 @@ public class ModuleRepoTests
         var super = Super(t);
         var other = Git.Repo(t.Sub("other"));
         File.WriteAllText(Path.Combine(super, "libs", "mid", ".git"), $"gitdir: {Path.Combine(other, ".git")}\n");
-        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Message;
+        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Text();
         Assert.Contains("\n  libs/mid (a .git file that isn't one of this repo's worktrees or submodules)", msg);
         Assert.DoesNotContain("absorbgitdirs", msg);
     }
@@ -214,14 +214,14 @@ public class ModuleRepoTests
         Git.Run(super, "commit", "-q", "-m", "x");
         Assert.True(Directory.Exists(Path.Combine(super, "libs", "x", ".git")));
 
-        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Message;
+        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Text();
         Assert.Contains("\n  libs/x (a submodule with its own .git dir)", msg);
         Assert.Contains("git submodule absorbgitdirs", msg);
         Assert.DoesNotContain("run pen in each repo instead", msg);
 
         // With a plain nested repo too, both pieces of advice.
         Git.Run(super, "init", "-q", "other");
-        msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Message;
+        msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Text();
         Assert.Contains("\n  other\n", msg);
         Assert.Contains("git submodule absorbgitdirs", msg);
         Assert.Contains("run pen in each repo instead", msg);

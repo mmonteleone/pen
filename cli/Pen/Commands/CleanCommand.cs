@@ -45,14 +45,15 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
             RefuseWhileWritersRemain();
 
         List<string> removing = hasHome ? [host.Display(home), .. volumes] : [.. volumes];
-        Out.WriteLine($"this removes {string.Join(", ", removing)}:");
         var images = volumes.Any(volume => IsDindVolumeOf(project.Key, volume))
             ? " and its Docker images"
             : "";
-        Out.WriteRaw("  the project's sandbox home (agent logins and config, shell history)"
-                + images
-                + ".\n  The project's files, your ~/.config/pen, this project's approvals (pen trust) and"
-                + "\n  blocked-domain logs (pen allow), and the NuGet cache all projects share are kept.");
+        Out.Note($"this removes {string.Join(", ", removing)}:",
+        [
+            $"the project's sandbox home (agent logins and config, shell history){images}.",
+            "The project's files, your ~/.config/pen, this project's approvals (pen trust) and blocked-domain logs " +
+                "(pen allow), and the NuGet cache all projects share are kept.",
+        ]);
         if (!Out.Confirm("remove them?", answers))
         {
             Out.WriteLine("nothing removed");
@@ -65,7 +66,7 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         {
             var result = Proc.Capture("docker", ["volume", "rm", .. volumes]);
             if (result.ExitStatus.ExitCode != 0)
-                throw new PenException($"docker volume rm failed: {result.StandardError.Trim()}");
+                throw new PenException(Docker.DescribeFailure("volume rm", result.StandardError));
         }
         Out.WriteLine($"removed {string.Join(", ", removing)}");
         return 0;
@@ -80,7 +81,7 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         // The daemon's name filter only narrows the listing: what it returns is checked exactly.
         var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name=^{project.Key}_dind"]);
         if (listed.ExitStatus.ExitCode != 0)
-            throw new PenException($"docker volume ls failed: is Docker running? {listed.StandardError.Trim()}");
+            throw new PenException(Docker.DescribeFailure("volume ls", listed.StandardError, daemonQuery: true));
         var dind = listed.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Where(volume => IsDindVolumeOf(project.Key, volume))
@@ -112,8 +113,9 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         if (writers.Count == 0)
             return;
         throw new PenException($"refusing to clean: {string.Join(", ", writers)} can still write to the sandbox " +
-            $"home: remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}, " +
-            "then rerun");
+            "home",
+            hint: $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}, " +
+                "then try again");
     }
 
     /// <summary>Removes the sandbox home <paramref name="home"/> with <see cref="TreeRemover"/>.</summary>
@@ -132,9 +134,13 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         }
         if (failures.Count == 0)
             return;
-        throw new PenException($"can't remove all of the sandbox home {Out.Field(host.Display(home))}; nothing " +
-            "else was removed:\n" + string.Join('\n', failures.Select(failure =>
-                $"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}")));
+        throw new PenException($"couldn't remove all of the sandbox home {Out.Field(host.Display(home))}; nothing " +
+            "else was removed:",
+            details:
+            [
+                .. failures.Select(failure =>
+                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
+            ]);
     }
 
     /// <summary>What follows a key in a dind volume's name: _dind, and a linked worktree's hash if any.</summary>

@@ -78,7 +78,7 @@ public class AgentRunnerTests
                 new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
 
             Assert.Equal(1, exit);
-            Assert.Equal("pen: docker not found: is it installed and on PATH?\n", stderr);
+            Assert.Equal("pen: error: docker not found: is it installed and on PATH?\n", stderr);
         }
         finally
         {
@@ -105,7 +105,7 @@ public class AgentRunnerTests
             new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
 
         Assert.Equal(1, exit);
-        Assert.Equal(proxyExited ? "pen: Squid proxy diagnostics:\nsquid failed to start\n" : "", stderr);
+        Assert.Equal(proxyExited ? "pen: Squid proxy diagnostics:\n  squid failed to start\n" : "", stderr);
     }
 
     [Fact]

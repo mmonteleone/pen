@@ -34,6 +34,18 @@ internal static class IntegrationAssert
             result.OutputComplete && !result.Output.Contains(text, StringComparison.Ordinal),
             $"\"{text}\" is there, or the output was cut short; {result.Describe()}");
 
+    /// <summary>Asserts that the combined output has one of the Git protection warnings in it.</summary>
+    /// <param name="result">The command's result.</param>
+    public static void ContainsGitWarning(CommandResult result) =>
+        Assert.True(GitWarnings.In(result.Output), $"no Git protection warning; {result.Describe()}");
+
+    /// <summary>Asserts that the combined output is all there and has none of the Git protection warnings.</summary>
+    /// <param name="result">The command's result.</param>
+    public static void LacksGitWarning(CommandResult result) =>
+        Assert.True(
+            result.OutputComplete && !GitWarnings.In(result.Output),
+            $"a Git protection warning is there, or the output was cut short; {result.Describe()}");
+
     /// <summary>Asserts that a probe session's output has exactly this line (has).</summary>
     /// <param name="probes">The probe session's result.</param>
     /// <param name="line">The whole line, e.g. "fail: hook".</param>

@@ -4,7 +4,7 @@ namespace Pen.IntegrationTests;
 /// alongside it, and the end check names a repo the agent made in the dirs it scans.</summary>
 public sealed class SandboxHomeTests(SandboxHomeTests.Fixture fixture) : IClassFixture<SandboxHomeTests.Fixture>
 {
-    private const string Warning = "pen: WARNING: the sandbox home ";
+    private const string Warning = "pen: warning: the sandbox home ";
 
     [Fact(DisplayName = "a file a session writes to ~/x is in the sandbox home on the host")]
     public void WrittenFileIsOnTheHost() => Assert.Equal("from-first", fixture.OnHost);

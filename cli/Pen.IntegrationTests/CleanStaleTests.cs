@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
@@ -25,7 +26,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     public void ListsTheDeletedProject() =>
         Assert.Multiple(
             () => AssertHas(fixture.AnsweredNo, "to remove, missing"),
-            () => AssertHas(fixture.AnsweredNo, $"  {fixture.GoneDir}  ({GoneKey})"),
+            () => AssertHasItem(fixture.AnsweredNo, fixture.GoneDir, $"({GoneKey})"),
             () => AssertHas(
                 fixture.AnsweredNo,
                 $"{GoneKey}_home, {GoneKey}_nuget; {GoneKey}:{fixture.GoneToolsHash}, {GoneKey}:latest"));
@@ -37,7 +38,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     public void ListsTheLiveOneAsKept() =>
         Assert.Multiple(
             () => Assert.True(fixture.AnsweredNo.HasLineStartingWith("kept, in use:"), fixture.AnsweredNo.Describe()),
-            () => AssertHas(fixture.AnsweredNo, $"  {fixture.LiveDir}  ({fixture.LiveKey})"));
+            () => AssertHasItem(fixture.AnsweredNo, fixture.LiveDir, $"({fixture.LiveKey})"));
 
     [Fact(DisplayName = "...and the tools image on an old base")]
     public void ListsTheStaleToolsImage() =>
@@ -113,7 +114,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     public void KeyWithAnOpenSessionIsKept() =>
         Assert.Multiple(
             () => AssertHas(fixture.WithOpenSession, "kept, sessions that haven't ended"),
-            () => AssertHas(fixture.WithOpenSession, $"  {fixture.GoneDir}  ({GoneKey})"),
+            () => AssertHasItem(fixture.WithOpenSession, fixture.GoneDir, $"({GoneKey})"),
             () => AssertHas(
                 fixture.WithOpenSession,
                 $"    ~/.local/state/pen/{GoneKey}/sessions/{Fixture.OpenId}/protected (manifest.json lists them)"),
@@ -143,6 +144,13 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
 
     private static void AssertHas(CommandResult result, string text) =>
         Assert.True(result.Output.Contains(text, StringComparison.Ordinal), $"no \"{text}\"; {result.Describe()}");
+
+    /// <summary>Checks that the listing has an item with these columns, aligned with the others in its group.</summary>
+    private static void AssertHasItem(CommandResult result, string first, string second)
+    {
+        var pattern = $"(?m)^  {Regex.Escape(first)}  +{Regex.Escape(second)}$";
+        Assert.True(Regex.IsMatch(result.Output, pattern), $"no \"{first}  {second}\"; {result.Describe()}");
+    }
 
     /// <summary>Makes a project with a layer and a tools layer, which it then deletes, a live one, and
     /// tools images on an old base and on it, then runs pen clean --stale answering no, with a held lock, yes,

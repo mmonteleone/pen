@@ -1,3 +1,5 @@
+using System.Text.RegularExpressions;
+
 namespace Pen.Tests;
 
 public class CliTests
@@ -24,6 +26,13 @@ public class CliTests
         return e;
     }
 
+    /// <summary>Gets the usage error <paramref name="args"/> are refused with: its message and hint.</summary>
+    private static (string Message, string? Hint) Usage(params string[] args)
+    {
+        var e = Refused(args);
+        return (e.Message, e.Hint);
+    }
+
     [Fact]
     public void AnIOExceptionNothingHandledIsOneCleanLine_AndBugsStillThrow()
     {
@@ -36,6 +45,8 @@ public class CliTests
         var message = Program.DescribeFileFailure(new PathTooLongException("IO_PathTooLong"));
         Assert.StartsWith("a file operation failed (PathTooLongException)", message);
         Assert.DoesNotContain("IO_PathTooLong", message);
+        var text = new PenException(message, 1, hint: Program.FileFailureHint).Text();
+        Assert.EndsWith($"\n  hint: {Program.FileFailureHint}", text);
     }
 
     [Fact]
@@ -45,8 +56,8 @@ public class CliTests
         Assert.Equal(new TrustInvocation(TrustMode.ApproveAll), P("trust", "--yes"));
         Assert.Equal(new TrustInvocation(TrustMode.ApproveAll), P("trust", "-y"));
         Assert.Equal(new TrustInvocation(TrustMode.List), P("trust", "--list"));
-        Assert.StartsWith("pen trust: --yes and --list don't go together", Refused("trust", "--yes", "--list").Message);
-        Assert.StartsWith("pen trust: unexpected argument \"-n\"", Refused("trust", "-n").Message);
+        Assert.StartsWith("--yes and --list don't go together", Refused("trust", "--yes", "--list").Message);
+        Assert.StartsWith("unexpected argument \"-n\"", Refused("trust", "-n").Message);
         Assert.IsType<RunInvocation>(P("run", "trust"));
         Assert.Contains("trust", Render("--help"));
         Assert.Contains("-y, --yes", Render("trust", "--help"));
@@ -117,17 +128,17 @@ public class CliTests
     public void WorktreeNeedsASubcommand_AndListTakesNothingElse()
     {
         Assert.Equal(
-            "pen worktree: missing the subcommand (list, add or remove)\nRun 'pen worktree --help' for usage.",
-            Refused("worktree").Message);
-        Assert.Equal("pen worktree: unexpected argument \"prune\"\nRun 'pen worktree --help' for usage.",
-            Refused("worktree", "prune").Message);
+            ("missing the subcommand (list, add or remove)", "Run 'pen worktree --help' for usage."),
+            Usage("worktree"));
+        Assert.Equal(("unexpected argument \"prune\"", "Run 'pen worktree --help' for usage."),
+            Usage("worktree", "prune"));
         Assert.Equal(
-            "pen worktree list: unexpected argument \"--all\"\nRun 'pen worktree list --help' for usage.",
-            Refused("worktree", "list", "--all").Message);
+            ("unexpected argument \"--all\"", "Run 'pen worktree list --help' for usage."),
+            Usage("worktree", "list", "--all"));
         Assert.Equal(
-            "--port goes only with a command to run, not pen worktree list\nRun 'pen --help' for usage.",
-            Refused("--port", "3000", "worktree", "list").Message);
-        Assert.StartsWith("--docker goes only with a command to run, not pen worktree\n",
+            ("--port goes only with a command to run, not pen worktree list", "Run 'pen --help' for usage."),
+            Usage("--port", "3000", "worktree", "list"));
+        Assert.Equal("--docker goes only with a command to run, not pen worktree",
             Refused("-d", "worktree").Message);
         Assert.Equal(2, Refused("worktree", "list", "x").ExitCode);
     }
@@ -146,19 +157,19 @@ public class CliTests
             Assert.IsType<WorktreeAddInvocation>(P(["worktree", "add", .. args])));
 
     [Theory]
-    [InlineData("pen worktree add: missing the path", "worktree", "add")]
-    [InlineData("pen worktree add: missing the path", "worktree", "add", "--detach")]
-    [InlineData("pen worktree add: -b: missing the branch", "worktree", "add", "../wt", "-b")]
-    [InlineData("pen worktree add: -b and --detach don't go together", "worktree", "add", "-b", "x", "--detach", "../wt")]
-    [InlineData("pen worktree add: unknown option \"--force\"", "worktree", "add", "--force", "../wt")]
-    [InlineData("pen worktree add: unknown option \"-B\"", "worktree", "add", "../wt", "-B")]
-    [InlineData("pen worktree add: unknown option \"--orphan\"", "worktree", "add", "../wt", "--orphan")]
-    [InlineData("pen worktree add: unknown option \"-x\"", "worktree", "add", "../wt", "--", "-x")]
-    [InlineData("pen worktree add: -b: a branch name can't start with -: \"--x\"", "worktree", "add", "-b=--x", "../wt")]
-    [InlineData("pen worktree add: unexpected argument \"c\"", "worktree", "add", "a", "b", "c")]
+    [InlineData("missing the path", "worktree", "add")]
+    [InlineData("missing the path", "worktree", "add", "--detach")]
+    [InlineData("-b: missing the branch", "worktree", "add", "../wt", "-b")]
+    [InlineData("-b and --detach don't go together", "worktree", "add", "-b", "x", "--detach", "../wt")]
+    [InlineData("unknown option \"--force\"", "worktree", "add", "--force", "../wt")]
+    [InlineData("unknown option \"-B\"", "worktree", "add", "../wt", "-B")]
+    [InlineData("unknown option \"--orphan\"", "worktree", "add", "../wt", "--orphan")]
+    [InlineData("unknown option \"-x\"", "worktree", "add", "../wt", "--", "-x")]
+    [InlineData("-b: a branch name can't start with -: \"--x\"", "worktree", "add", "-b=--x", "../wt")]
+    [InlineData("unexpected argument \"c\"", "worktree", "add", "a", "b", "c")]
     [InlineData("--docker goes only with a command to run, not pen worktree add", "-d", "worktree", "add", "../wt")]
     public void WorktreeAddRefusesWhatItDoesntTake(string message, params string[] args) =>
-        Assert.StartsWith(message + "\n", Refused(args).Message);
+        Assert.Equal(message, Refused(args).Message);
 
     [Theory]
     [InlineData(new[] { "../wt" }, "../wt", false)]
@@ -170,14 +181,14 @@ public class CliTests
             Assert.IsType<WorktreeRemoveInvocation>(P(["worktree", "remove", .. args])));
 
     [Theory]
-    [InlineData("pen worktree remove: missing the path", "worktree", "remove")]
-    [InlineData("pen worktree remove: missing the path", "worktree", "remove", "--force")]
-    [InlineData("pen worktree remove: unknown option \"-f\"", "worktree", "remove", "-f")]
-    [InlineData("pen worktree remove: unknown option \"-x\"", "worktree", "remove", "--", "-x")]
-    [InlineData("pen worktree remove: unexpected argument \"b\"", "worktree", "remove", "a", "b")]
+    [InlineData("missing the path", "worktree", "remove")]
+    [InlineData("missing the path", "worktree", "remove", "--force")]
+    [InlineData("unknown option \"-f\"", "worktree", "remove", "-f")]
+    [InlineData("unknown option \"-x\"", "worktree", "remove", "--", "-x")]
+    [InlineData("unexpected argument \"b\"", "worktree", "remove", "a", "b")]
     [InlineData("--docker goes only with a command to run, not pen worktree remove", "-d", "worktree", "remove", "a")]
     public void WorktreeRemoveRefusesWhatItDoesntTake(string message, params string[] args) =>
-        Assert.StartsWith(message + "\n", Refused(args).Message);
+        Assert.Equal(message, Refused(args).Message);
 
     [Fact]
     public void RunAcceptsADoubleDash()
@@ -207,7 +218,7 @@ public class CliTests
     [InlineData("run", "--docker")]
     [InlineData("run", "-d", "-p", "80")]
     public void RunNeedsACommand(params string[] args) =>
-        Assert.Equal("pen run: missing the command to run\nRun 'pen run --help' for usage.", Refused(args).Message);
+        Assert.Equal(("missing the command to run", "Run 'pen run --help' for usage."), Usage(args));
 
     [Theory]
     [InlineData(typeof(ListBlockedInvocation), "allow")]
@@ -259,7 +270,7 @@ public class CliTests
         Assert.True(Assert.IsType<AllowDomainsInvocation>(P("allow", "--global", "*")).Global);
         var e = Assert.Throws<PenException>(() => P("deny", "a.io", "*"));
         Assert.Equal(2, e.ExitCode);
-        Assert.StartsWith("pen deny: \"*\" would block everything; remove the allow entries instead", e.Message);
+        Assert.StartsWith("\"*\" would block everything; remove the allow entries instead", e.Message);
     }
 
     [Theory]
@@ -272,7 +283,7 @@ public class CliTests
     public void OnlyTheExactStarIsntADomain(string command, string arg)
     {
         var e = Assert.Throws<PenException>(() => P(command, arg));
-        Assert.StartsWith($"pen {command}: \"{arg}\" isn't a domain", e.Message);
+        Assert.StartsWith($"\"{arg}\" isn't a domain", e.Message);
     }
 
     [Theory]
@@ -284,7 +295,7 @@ public class CliTests
         var dir = t.Sub("cwd");
         File.WriteAllText(Path.Combine(dir, entry), "");
         var e = Assert.Throws<PenException>(() => CommandParser.Parse([command, arg], () => dir, RecipeCatalog.Embedded));
-        Assert.StartsWith($"pen {command}: \"{arg}\" isn't a domain", e.Message);
+        Assert.StartsWith($"\"{arg}\" isn't a domain", e.Message);
         Assert.Contains("; " + advice, e.Message);
     }
 
@@ -307,45 +318,45 @@ public class CliTests
     public void BadDenyArgumentsAreUsageErrors_WordedForDeny(params string[] args)
     {
         var e = Refused(args);
-        Assert.StartsWith("pen deny", e.Message);
-        Assert.EndsWith("\nRun 'pen deny --help' for usage.", e.Message);
+        Assert.DoesNotContain("allow", e.Message);
+        Assert.Equal("Run 'pen deny --help' for usage.", e.Hint);
     }
 
     [Fact]
     public void GlobalNeedsDomains_AndDefaultsTakesNothingElse()
     {
-        Assert.StartsWith("pen allow --global: missing the domains to allow", Refused("allow", "--global").Message);
-        Assert.StartsWith("pen deny --global: missing the domains to deny", Refused("deny", "-g").Message);
-        Assert.StartsWith("pen allow --defaults takes nothing else", Refused("allow", "--defaults", "--global").Message);
-        Assert.StartsWith("pen allow --defaults takes nothing else",
+        Assert.StartsWith("--global: missing the domains to allow", Refused("allow", "--global").Message);
+        Assert.StartsWith("--global: missing the domains to deny", Refused("deny", "-g").Message);
+        Assert.StartsWith("--defaults takes nothing else", Refused("allow", "--defaults", "--global").Message);
+        Assert.StartsWith("--defaults takes nothing else",
             Refused("allow", "--defaults", "--defaults").Message);
-        Assert.StartsWith("pen allow: unknown option \"--globl\"", Refused("allow", "--globl", "a.io").Message);
-        Assert.StartsWith("pen allow: unknown option \"--docker\"", Refused("allow", "a.io", "--docker").Message);
-        Assert.StartsWith("pen allow: unknown option \"--global\"", Refused("allow", "--", "--global").Message);
+        Assert.StartsWith("unknown option \"--globl\"", Refused("allow", "--globl", "a.io").Message);
+        Assert.StartsWith("unknown option \"--docker\"", Refused("allow", "a.io", "--docker").Message);
+        Assert.StartsWith("unknown option \"--global\"", Refused("allow", "--", "--global").Message);
     }
 
     [Theory]
-    [InlineData("pen tools", "tools", "tools", "x")]
-    [InlineData("pen ls", "ps", "ls", "x")]
-    [InlineData("pen ps", "ps", "ps", "-a")]
-    [InlineData("pen ps", "ps", "ps", "all")]
-    [InlineData("pen home", "home", "home", "x")]
-    [InlineData("pen worktree", "worktree", "worktree", "x")]
-    [InlineData("pen worktree list", "worktree list", "worktree", "list", "x")]
-    [InlineData("pen init", "init", "init", "--force")]
-    [InlineData("pen upgrade", "upgrade", "upgrade", "--clean")]
-    [InlineData("pen upgrade", "upgrade", "upgrade", "--no-cache", "--cleen")]
-    [InlineData("pen clean", "clean", "clean", "now")]
-    [InlineData("pen clean", "clean", "clean", "--stale", "all")]
-    [InlineData("pen sign", "sign", "sign", "a", "b")]
-    [InlineData("pen trust", "trust", "trust", "--yes", "--list", "x")]
-    public void AnUnexpectedArgumentIsNamed_WithTheSubcommandsHelp(string name, string help, params string[] args) =>
-        Assert.Equal($"{name}: unexpected argument \"{args[^1]}\"\nRun 'pen {help} --help' for usage.",
-            Refused(args).Message);
+    [InlineData("tools", "tools", "x")]
+    [InlineData("ps", "ls", "x")]
+    [InlineData("ps", "ps", "-a")]
+    [InlineData("ps", "ps", "all")]
+    [InlineData("home", "home", "x")]
+    [InlineData("worktree", "worktree", "x")]
+    [InlineData("worktree list", "worktree", "list", "x")]
+    [InlineData("init", "init", "--force")]
+    [InlineData("upgrade", "upgrade", "--clean")]
+    [InlineData("upgrade", "upgrade", "--no-cache", "--cleen")]
+    [InlineData("clean", "clean", "now")]
+    [InlineData("clean", "clean", "--stale", "all")]
+    [InlineData("sign", "sign", "a", "b")]
+    [InlineData("trust", "trust", "--yes", "--list", "x")]
+    public void AnUnexpectedArgumentIsNamed_WithTheSubcommandsHelp(string help, params string[] args) =>
+        Assert.Equal(($"unexpected argument \"{args[^1]}\"", $"Run 'pen {help} --help' for usage."),
+            Usage(args));
 
     [Theory]
-    [InlineData("pen sign: unknown option \"--force\"", "sign", "--force")]
-    [InlineData("pen sign: unknown option \"-x\"", "sign", "--", "-x")]
+    [InlineData("unknown option \"--force\"", "sign", "--force")]
+    [InlineData("unknown option \"-x\"", "sign", "--", "-x")]
     public void SignsBaseCantLookLikeAnOption(string message, params string[] args) =>
         Assert.StartsWith(message, Refused(args).Message);
 
@@ -363,7 +374,7 @@ public class CliTests
     [InlineData("--no-cache", "upgrade", "--no-cache=1")]
     [InlineData("--stale", "clean", "--stale=1")]
     public void AnOnOrOffOptionTakesNoValue(string name, params string[] args) =>
-        Assert.StartsWith($"{name} takes no value\n", Refused(args).Message);
+        Assert.Equal($"{name} takes no value", Refused(args).Message);
 
     [Theory]
     [InlineData("--help", "--help=1")]
@@ -377,7 +388,7 @@ public class CliTests
     [InlineData("--version", "--version=1")]
     [InlineData("--version", "-d", "--version:x")]
     public void HelpAndVersionTakeNoValue(string name, params string[] args) =>
-        Assert.StartsWith($"{name} takes no value\n", Refused(args).Message);
+        Assert.Equal($"{name} takes no value", Refused(args).Message);
 
     [Fact]
     public void HelpAndVersionValuesAfterTheCommandBoundaryAreTheCommands()
@@ -395,7 +406,7 @@ public class CliTests
         Assert.True(c.Docker);
         Assert.Equal(["false", "claude"], c.Command);
         Assert.Equal(["true"], R("--docker", "true").Command);
-        Assert.StartsWith("pen allow: \"true\" isn't a domain", Refused("allow", "-g", "true").Message);
+        Assert.StartsWith("\"true\" isn't a domain", Refused("allow", "-g", "true").Message);
     }
 
     [Theory]
@@ -454,7 +465,7 @@ public class CliTests
     [InlineData("--dockr", "--dockr", "--version", "--help")]
     [InlineData("-", "-", "--help")]
     public void AnUnknownOptionBeforeTheCommandIsRefused_EvenWithHelp(string opt, params string[] args) =>
-        Assert.Equal($"unknown option \"{opt}\"\nRun 'pen --help' for usage.", Refused(args).Message);
+        Assert.Equal(($"unknown option \"{opt}\"", "Run 'pen --help' for usage."), Usage(args));
 
     [Fact]
     public void TheCommandToRunTakesUpToTheParsersMostArguments()
@@ -462,10 +473,10 @@ public class CliTests
         var most = Enumerable.Repeat("x", 100_000).ToArray();
         Assert.Equal(most, R(most).Command);
         Assert.Equal(most, R(["run", .. most]).Command);
-        Assert.Equal("too many arguments (at most 100,000)\nRun 'pen --help' for usage.",
-            Refused([.. most, "x"]).Message);
-        Assert.Equal("pen run: too many arguments (at most 100,000)\nRun 'pen run --help' for usage.",
-            Refused(["run", .. most, "x"]).Message);
+        Assert.Equal(("too many arguments (at most 100,000)", "Run 'pen --help' for usage."),
+            Usage([.. most, "x"]));
+        Assert.Equal(("too many arguments (at most 100,000)", "Run 'pen run --help' for usage."),
+            Usage(["run", .. most, "x"]));
         Assert.StartsWith("too many arguments", Refused(["-d", .. most, "x", "y"]).Message);
     }
 
@@ -500,6 +511,81 @@ public class CliTests
     }
 
     [Fact]
+    public void NoHeaderGoesWithPsAndWorktreeListOnly()
+    {
+        Assert.Equal(new PsInvocation(ShowHeader: true), P("ps"));
+        Assert.Equal(new PsInvocation(ShowHeader: false), P("ps", "--no-header"));
+        Assert.Equal(new PsInvocation(ShowHeader: false), P("ls", "--no-header"));
+        Assert.Equal(new WorktreeListInvocation(ShowHeader: true), P("worktree", "list"));
+        Assert.Equal(new WorktreeListInvocation(ShowHeader: false), P("worktree", "list", "--no-header"));
+        Assert.StartsWith("unexpected argument \"--no-header\"", Refused("home", "--no-header").Message);
+        Assert.Equal(["ps", "--no-header"], R("run", "ps", "--no-header").Command);
+        Assert.Contains("--no-header", Render("ps", "--help"));
+        Assert.Contains("--no-header", Render("worktree", "list", "--help"));
+    }
+
+    /// <summary>Renders System.CommandLine's help for <paramref name="args"/>, before Pen rewrites it.</summary>
+    private static string RenderSystemHelp(params string[] args)
+    {
+        var c = Assert.IsType<BuiltinInvocation>(P(args));
+        return Assert.IsType<CommandTree.DetailedHelpAction>(c.ParseResult.Action).RenderSystemHelp(c.ParseResult);
+    }
+
+    [Theory]
+    [InlineData("Description: Usage: Options: Commands:", "--help")]
+    [InlineData("Description: Usage: Arguments: Options:", "allow", "--help")]
+    [InlineData("Description: Usage: Options:", "ps", "--help")]
+    public void SystemCommandLineWritesTheSectionTitlesTheRewriteRelies_On(string titles, params string[] args)
+    {
+        var found = RenderSystemHelp(args).Split('\n').Where(line => line.Length > 0 && line[0] != ' ').ToList();
+        Assert.Equal(titles.Split(' '), found);
+        Assert.All(found, title => Assert.Contains(title, HelpText.SectionTitles));
+        Assert.StartsWith("Description:\n", RenderSystemHelp(args), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheRootHelpAndSubcommandsKeepTheDescriptionHeading()
+    {
+        Assert.StartsWith("Description:\n  Runs coding agents in a sandbox", Render("--help"), StringComparison.Ordinal);
+        Assert.StartsWith("Description:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
+        // Apart from trailing spaces, System.CommandLine's text is kept as it is.
+        var system = string.Join('\n', RenderSystemHelp("--help").Split('\n').Select(line => line.TrimEnd()));
+        Assert.StartsWith(system, Render("--help"), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("--help")]
+    [InlineData("allow", "--help")]
+    [InlineData("clean", "--help")]
+    [InlineData("worktree", "add", "--help")]
+    [InlineData("run", "--help")]
+    public void NoHelpLineEndsInWhitespace(params string[] args)
+    {
+        Assert.Contains(" \n", RenderSystemHelp(args), StringComparison.Ordinal);
+        Assert.DoesNotMatch("[ \t]\n", Render(args));
+    }
+
+    [Theory]
+    [InlineData("allow", "allow domains in this project's sessions; with none, list blocked domains")]
+    [InlineData("clean", "start this project's sandbox fresh; with --stale, clean up what's left behind")]
+    public void TheAllowAndCleanDescriptionsFitOnTheirFirstLine(string name, string description)
+    {
+        Assert.StartsWith($"Description:\n  {description}\n\nUsage:", Render(name, "--help"), StringComparison.Ordinal);
+        Assert.Matches($"\n  {name}( <[a-z]+>)? +{Regex.Escape(description[..20])}", Render("--help"));
+    }
+
+    [Fact]
+    public void TheRewriteStylesSectionTitles_OnlyWhenColored()
+    {
+        const string help = "Description:\n  text  \n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n";
+        Assert.Equal("Description:\n  text\n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n", HelpText.Rewrite(help, color: false));
+        Assert.Equal(
+            "\u001b[1;36mDescription:\u001b[0m\n  text\n\n\u001b[1;36mUsage:\u001b[0m\n  pen x\n" +
+                "\u001b[1;36mOptions:\u001b[0m\n  -h  Usage:\n",
+            HelpText.Rewrite(help, color: true));
+    }
+
+    [Fact]
     public void TheHelpListsEverySubcommand_WithItsDescription_AndEachHasItsOwn()
     {
         var root = Render("--help");
@@ -518,6 +604,7 @@ public class CliTests
             ["sign"] = "Re-creates the commits in <base>..HEAD",
             ["clean"] = "projects still in use are listed and left alone",
         };
+        Assert.Contains("asks before removing any of it", Render("clean", "--help"));
         foreach (var (name, prose) in subcommands)
         {
             Assert.Matches($"\n  (ls, )?{name}( <[a-z]+>)? +[a-z]", root);
@@ -695,8 +782,8 @@ public class CliTests
         Assert.Equal(["allow", "x.com"], R("run", "-d", "allow", "x.com").Command);
         Assert.StartsWith("--tool: pen-test:1 and pen-test:2 can't be used together",
             Refused("-t", "pen-test", "run", "-t", "pen-test:2", "claude").Message);
-        Assert.Equal("--port: \"0\" isn't a port number (1 to 65535)\nRun 'pen run --help' for usage.",
-            Refused("run", "-p", "0", "claude").Message);
+        Assert.Equal(("--port: \"0\" isn't a port number (1 to 65535)", "Run 'pen run --help' for usage."),
+            Usage("run", "-p", "0", "claude"));
     }
 
     [Theory]
@@ -761,16 +848,16 @@ public class CliTests
     [Fact]
     public void AMissingValueIsSaidSo()
     {
-        Assert.StartsWith("--port: missing the port number\n", Refused("--port").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("-p", "80", "-p", "--", "x").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n", Refused("--tool=").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("--port=", "80", "claude").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("-p:", "80", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n",
+        Assert.Equal("--port: missing the port number", Refused("--port").Message);
+        Assert.Equal("--port: missing the port number", Refused("-p", "80", "-p", "--", "x").Message);
+        Assert.Equal("--tool: missing the tool (name or name:version)", Refused("--tool=").Message);
+        Assert.Equal("--port: missing the port number", Refused("--port=", "80", "claude").Message);
+        Assert.Equal("--port: missing the port number", Refused("-p:", "80", "claude").Message);
+        Assert.Equal("--tool: missing the tool (name or name:version)",
             Refused("--tool=", "pen-test", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\nRun 'pen run --help'",
-            Refused("run", "-t=", "pen-test", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n", Refused("run", "-t").Message);
+        Assert.Equal(("--tool: missing the tool (name or name:version)", "Run 'pen run --help' for usage."),
+            Usage("run", "-t=", "pen-test", "claude"));
+        Assert.Equal("--tool: missing the tool (name or name:version)", Refused("run", "-t").Message);
     }
 
     [Theory]
@@ -788,22 +875,22 @@ public class CliTests
     [InlineData("trust", "--yes")]
     public void PortWithAnythingButRunningIsAnError(params string[] what)
     {
-        Assert.Equal($"--port goes only with a command to run, not pen {what[0]}\nRun 'pen --help' for usage.",
-            Refused(["--port", "3000", .. what]).Message);
+        Assert.Equal(($"--port goes only with a command to run, not pen {what[0]}", "Run 'pen --help' for usage."),
+            Usage(["--port", "3000", .. what]));
         Assert.StartsWith("--docker goes only", Refused(["--docker", "--port", "3000", .. what]).Message);
         Assert.StartsWith("--tool goes only", Refused(["-t", "pen-test", "-d", .. what]).Message);
     }
 
     [Fact]
     public void ASubcommandsOwnErrorComesBeforeTheRunOptionsPlace() =>
-        Assert.StartsWith("pen allow: \"bad\" isn't a domain", Refused("--port", "3000", "allow", "bad").Message);
+        Assert.StartsWith("\"bad\" isn't a domain", Refused("--port", "3000", "allow", "bad").Message);
 
     [Fact]
     public void ARunOptionWithHelpIsHelp_AndWithVersionAnError()
     {
         Assert.Contains("Usage:", Render("--port", "3000", "--help"));
-        Assert.Equal("--version option cannot be combined with other arguments.\nRun 'pen --help' for usage.",
-            Refused("--port", "3000", "--version").Message);
+        Assert.Equal(("--version option cannot be combined with other arguments.", "Run 'pen --help' for usage."),
+            Usage("--port", "3000", "--version"));
     }
 
     [Fact]
@@ -825,7 +912,7 @@ public class CliTests
     [InlineData("-tgo")]
     [InlineData("-")]
     public void UnknownOptionsAreErrors(string opt) =>
-        Assert.Equal($"unknown option \"{opt}\"\nRun 'pen --help' for usage.", Refused(opt, "claude").Message);
+        Assert.Equal(($"unknown option \"{opt}\"", "Run 'pen --help' for usage."), Usage(opt, "claude"));
 
     [Theory]
     [InlineData("-dp", "-dp", "3000")]
@@ -836,7 +923,7 @@ public class CliTests
     [InlineData("--dockr", "--dockr", "--", "claude")]
     [InlineData("-x/pen", "-x/pen", "claude")]
     public void AnUnknownOptionIsRefused_WhereverItIsBeforeTheCommand(string opt, params string[] args) =>
-        Assert.StartsWith($"unknown option \"{opt}\"\n", Refused(args).Message);
+        Assert.Equal($"unknown option \"{opt}\"", Refused(args).Message);
 
     [Fact]
     public void HelpAndVersion()
@@ -863,7 +950,7 @@ public class CliTests
             var c = R(args);
             Assert.Equal(args.SkipWhile(a => a is "run" or "--" or "-d"), c.Command);
         }
-        Assert.StartsWith($"pen allow: \"{at}\" isn't a domain", Refused("allow", at).Message);
+        Assert.StartsWith($"\"{at}\" isn't a domain", Refused("allow", at).Message);
     }
 
     [Fact]

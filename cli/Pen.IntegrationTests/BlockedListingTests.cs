@@ -17,8 +17,12 @@ public sealed class BlockedListingTests(BlockedListingTests.Fixture fixture)
     public void ListsNewestFirst() =>
         Assert.Equal("example.org", Regex.Match(fixture.WhileRunning.Stdout, @"example\.(org|edu)").Value);
 
-    [Fact(DisplayName = "...with the line to paste")]
-    public void ListsTheLineToPaste() => AssertStdoutHas(fixture.WhileRunning, "pen allow example.org example.edu");
+    [Fact(DisplayName = "...with the line to paste, as a hint on stderr")]
+    public void ListsTheLineToPaste() =>
+        Assert.True(
+            fixture.WhileRunning.Stderr.Contains("  hint: pen allow example.org example.edu", StringComparison.Ordinal)
+                && !fixture.WhileRunning.Stdout.Contains("pen allow ", StringComparison.Ordinal),
+            fixture.WhileRunning.Describe());
 
     [Fact(DisplayName = "...leaving out domains allowed since (example.com, by AllowCommandTests)")]
     public void LeavesOutDomainsAllowedSince() =>

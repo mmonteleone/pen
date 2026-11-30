@@ -452,5 +452,5 @@ internal sealed record WorktreeToRemove(string Dir, string Entry, bool IsGone)
     private bool Holds(string path) => path.StartsWith(Dir + "/", StringComparison.OrdinalIgnoreCase);
 
     private static PenException Refuse(string path, string why) =>
-        new($"pen worktree remove: refusing {Out.Field(path)}: {why}");
+        new($"refusing to remove the worktree {Out.Field(path)}: {why}");
 }

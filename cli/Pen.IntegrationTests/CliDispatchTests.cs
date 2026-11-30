@@ -43,9 +43,9 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var result = RunFromRemovedDirectory("init");
 
         Assert.True(
-            result.IsRefusal("pen: pen can't read the current directory: it was removed, or its permissions or a "
-                + "parent's were changed. Fix that (chmod u+rwx . if it's only this directory's) or cd to the "
-                + "project, then rerun\n") && result.ExitCode == 1,
+            result.IsRefusal("pen: error: pen can't read the current directory: it was removed, or its permissions "
+                + "or a parent's were changed\n  hint: fix that (chmod u+rwx . if it's only this directory's) or cd "
+                + "to the project, then try again\n") && result.ExitCode == 1,
             result.Describe());
     }
 
@@ -82,7 +82,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.True(
                 help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen deny ", StringComparison.Ordinal),
                 help.Describe()),
-            () => Assert.True(star.IsUsageError("pen deny: \"*\" would block everything"), star.Describe()));
+            () => Assert.True(star.IsUsageError("pen: error: \"*\" would block everything"), star.Describe()));
     }
 
     [Fact(DisplayName = "pen init writes .pen/config.toml with the go tool and .env hidden, and says so")]
@@ -262,13 +262,13 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
     {
         var result = Cli.Run(args);
 
-        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: --port: "), result.Describe());
+        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: error: --port: "), result.Describe());
     }
 
     private void AssertBadTool(params string[] args)
     {
         var result = Cli.Run(args);
 
-        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: --tool"), result.Describe());
+        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: error: --tool"), result.Describe());
     }
 }

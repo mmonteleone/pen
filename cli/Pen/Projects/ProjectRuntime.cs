@@ -90,10 +90,11 @@ internal static class ProjectRuntime
         var lockPath = Path.Combine(runtimeDir, SandboxDirsFile + ".lock");
         using var held = Retry.Poll(() => FileLock.TryTake(lockPath, exclusive: true), SandboxDirsPoll,
                 SandboxDirsWait, clock)
-            ?? throw new PenException("another pen is still recording where this repo's sessions run: run this again");
+            ?? throw new PenException(
+                "another pen is still recording where this repo's sessions run", hint: "try again");
         var path = Path.Combine(runtimeDir, SandboxDirsFile);
         var recorded = ReadRecordLines(path)
-            ?? throw new PenException($"can't read {Out.Field(path)}: move it aside, then rerun");
+            ?? throw new PenException($"can't read {Out.Field(path)}", hint: "move it aside, then try again");
         // A newline would split the path into two lines; Project.CheckAllowed refuses such a project dir anyway.
         var missing = dirs.Where(dir => !dir.Contains('\n'))
             .Select(FormatRecordedDir)

@@ -84,10 +84,10 @@ internal static class SessionRegistry
         try
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-                ?? throw new PenException("a pen clean is running in this project: try again once it's done"));
+                ?? throw new PenException("a pen clean is running in this project", hint: "try again once it's done"));
             locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, project.Dir), exclusive: false)
                 ?? throw new PenException("a pen sign is running in this directory, or pen worktree remove is " +
-                    "removing it: try again once it's done"));
+                    "removing it", hint: "try again once it's done"));
             return locks;
         }
         catch
@@ -129,14 +129,15 @@ internal static class SessionRegistry
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
                 ?? throw new PenException($"refusing to {refusal.What}: a pen clean " +
-                    "is running in this project: try again once it's done"));
+                    "is running in this project", hint: "try again once it's done"));
             var worktreeLock = FileLock.TryTake(GetWorktreeLockFile(runtimeDir, dir), exclusive: true);
             if (worktreeLock is null)
             {
                 var running = FindRunningIn(projectKey, runtimeDir, dir);
-                throw new PenException(running.Count == 0
-                    ? $"refusing to {refusal.What}: {refusal.OtherHolder}: try again once it's done"
-                    : DescribeRefusal(refusal.What, running, refusal.Where));
+                throw running.Count == 0
+                    ? new PenException(
+                        $"refusing to {refusal.What}: {refusal.OtherHolder}", hint: "try again once it's done")
+                    : CreateRefusal(refusal.What, running, refusal.Where);
             }
             locks.Add(worktreeLock);
             return locks;
@@ -163,7 +164,8 @@ internal static class SessionRegistry
     /// <exception cref="PenException">A pen clean holds it.</exception>
     public static FileLock TakeForWorktreeAdmin(string runtimeDir, string refusal) =>
         FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-            ?? throw new PenException($"{refusal}: a pen clean is running in this project: try again once it's done");
+            ?? throw new PenException(
+                $"{refusal}: a pen clean is running in this project", hint: "try again once it's done");
 
     /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
     /// <remarks>
@@ -178,18 +180,18 @@ internal static class SessionRegistry
             return projectLock;
 
         var running = FindRunning(project.Key, runtimeDir);
-        throw new PenException(running.Count == 0
-            ? "refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is running in this " +
-                "project: try again once it's done"
-            : DescribeRefusal("clean", running, "this project"));
+        throw running.Count == 0
+            ? new PenException("refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is " +
+                "running in this project", hint: "try again once it's done")
+            : CreateRefusal("clean", running, "this project");
     }
 
-    /// <summary>Describes why <paramref name="what"/> is refused while <paramref name="running"/> run.</summary>
-    private static string DescribeRefusal(string what, IReadOnlyList<SessionDir> running, string where) =>
-        $"refusing to {what} while {(running.Count == 1 ? "a session is" : $"{running.Count} sessions are")} " +
-            $"running in {where}:\n"
-        + string.Join('\n', running.Select(session => "  " + session.Container))
-        + "\nexit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)";
+    /// <summary>Makes the refusal of <paramref name="what"/> while <paramref name="running"/> run.</summary>
+    private static PenException CreateRefusal(string what, IReadOnlyList<SessionDir> running, string where) =>
+        new($"refusing to {what} while {(running.Count == 1 ? "a session is" : $"{running.Count} sessions are")} " +
+                $"running in {where}:",
+            details: [.. running.Select(session => session.Container)],
+            hint: "exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)");
 
     /// <summary>Several locks held together, released in reverse order.</summary>
     internal sealed class Locks : IDisposable

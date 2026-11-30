@@ -52,7 +52,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
         // compose run fails the run.
-        var forwarded = Port.Choose(request.Ports, Port.IsTakenOnHost, Out.WriteLine);
+        var forwarded = Port.Choose(request.Ports, Port.IsTakenOnHost, warning => Out.Warning(warning));
         if (request.Docker)
             CreateDindVolume();
         EnsureSandboxHome(context.Host, Project.Key);
@@ -65,10 +65,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
-        RepoGuard.WarnIfCaseMayFold(Project, Out.WriteLine, PathChecks.MayFoldCase);
-        HooksPath.WarnIfWritable(Project, context.Host, Out.WriteLine, context.Host.GetVariable);
+        RepoGuard.WarnIfCaseMayFold(Project, warning => Out.Warning(warning), PathChecks.MayFoldCase);
+        HooksPath.WarnIfWritable(Project, context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
         foreach (var warning in EgressWarnings.ListForSession(context, catalog, prepared.Tools, prepared.Egress.Deny))
-            Out.WriteLine(warning);
+            Out.Warning(warning);
         // The case probe goes in .pen, so it too waits for the signals to be held.
         if (MaskMessages.FormatSummary(prepared.Masks) is { } summary)
             Out.WriteLine(summary);
@@ -76,7 +76,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             MaskMessages.ListWarnings(prepared.Masks, Project.PenDir, request.Docker, OperatingSystem.IsMacOS(),
                 PathChecks.MayFoldCase);
         foreach (var warning in maskWarnings)
-            Out.WriteLine(warning);
+            Out.Warning(warning);
         // Last of the messages, past the refusals in the preparation and the locks, so a session that won't start
         // rarely uses up the hint.
         if (InitHint.TryClaim(Project.PenDir, RuntimeDir))
@@ -110,7 +110,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         {
             dindLock.Dispose();
             throw new PenException($"{string.Join(", ", stale)} still uses {volume}, left over from an " +
-                $"earlier session: remove it with docker rm -f {string.Join(' ', stale)}, then rerun");
+                "earlier session",
+                hint: $"remove it with docker rm -f {string.Join(' ', stale)}, then try again");
         }
         return dindLock;
     }
@@ -121,7 +122,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         var volume = GetDindVolumeName(Project);
         var result = Proc.Capture("docker", ["volume", "create", volume]);
         if (result.ExitStatus.ExitCode != 0)
-            throw new PenException($"can't create volume {volume}: {result.StandardError.Trim()}");
+            throw new PenException($"couldn't create volume {volume}: {Docker.DescribeError(result.StandardError)}");
     }
 
     /// <summary>Gets the name of the dind volume of <paramref name="project"/>'s dir.</summary>
@@ -196,7 +197,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"not starting: can't create {Out.Field(host.Display(userCache))}: " +
+            throw new PenException($"not starting: couldn't create {Out.Field(host.Display(userCache))}: " +
                 Out.Describe(exception));
         }
 
@@ -207,8 +208,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         if (createdRoot && host.ExcludeFromBackups?.Invoke(host.CacheRoot) is { } problem)
         {
-            Out.WriteLine($"warning: can't exclude {Out.Field(host.Display(host.CacheRoot))} from Time Machine " +
-                $"backups ({Out.Field(problem)}): run tmutil addexclusion {Shell.Quote(host.CacheRoot)}");
+            Out.Warning($"couldn't exclude {Out.Field(host.Display(host.CacheRoot))} from Time Machine " +
+                $"backups ({Out.Field(problem)})",
+                hint: $"run tmutil addexclusion {Shell.Quote(host.CacheRoot)}");
         }
     }
 
@@ -261,7 +263,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                throw new PenException($"not starting: can't create {Out.Field(host.Display(dir))}: " +
+                throw new PenException($"not starting: couldn't create {Out.Field(host.Display(dir))}: " +
                     Out.Describe(exception));
             }
             created = true;

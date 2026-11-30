@@ -56,7 +56,10 @@ internal sealed record TrustRequest(
     private int HiddenDomainCount => Math.Max(NamedDomains.Count - MaxListedDomains, 0);
     private int HiddenToolCount => Math.Max(Tools.Count - MaxListedTools, 0);
 
-    /// <summary>Formats one indented line for each item, saying what it grants, for a prompt.</summary>
+    /// <summary>
+    /// Formats one line for each item, saying what it grants, for a prompt, with what's nested under an item (a
+    /// layer's Dockerfile) on lines of its own indented 2 spaces.
+    /// </summary>
     /// <remarks>
     /// The values come from .pen/, so they're escaped. Tools and domains come last, each with a limit, so a
     /// long list can't push another item out of sight; past it there's a count, and how to see them.
@@ -68,16 +71,16 @@ internal sealed record TrustRequest(
         foreach (var tool in Tools.Take(MaxListedTools))
             yield return FormatToolLine(tool);
         if (HiddenToolCount > 0)
-            yield return $"  ...and {HiddenToolCount} more tools: pen trust --list shows them all";
+            yield return $"… and {HiddenToolCount} more tools: pen trust --list shows them all";
         foreach (var domain in NamedDomains.Take(MaxListedDomains))
             yield return FormatDomainLine(domain);
         if (HiddenDomainCount > 0)
-            yield return $"  ...and {HiddenDomainCount} more domains: pen trust --list shows them all";
+            yield return $"… and {HiddenDomainCount} more domains: pen trust --list shows them all";
         if (HasNamedDomainBesideAny)
             yield return NamedBesideAnyLine;
     }
 
-    /// <summary>Formats every item, with no limit, for pen trust --list.</summary>
+    /// <summary>Formats every item, with no limit, for pen trust --list, as <see cref="FormatLines"/> does.</summary>
     public IEnumerable<string> FormatAllLines()
     {
         foreach (var line in DescribeGrants())
@@ -143,12 +146,12 @@ internal sealed record TrustRequest(
 
     /// <summary>Said after the domains when <see cref="Allowlist.AnyDomain"/> is requested beside named ones.</summary>
     internal const string NamedBesideAnyLine =
-        "  domains allowed by name reach private addresses too, which * alone doesn't";
+        "domains allowed by name reach private addresses too, which * alone doesn't";
 
-    private static string FormatDomainLine(string domain) => $"  allow {Out.Field(domain)}: the sandbox can reach it";
+    private static string FormatDomainLine(string domain) => $"allow {Out.Field(domain)}: the sandbox can reach it";
 
     /// <summary>The line for <see cref="Allowlist.AnyDomain"/>, which isn't a domain the sandbox can reach.</summary>
-    internal const string AnyDomainLine = "  allow *: open egress. * allows ANY domain for this project's sessions "
+    internal const string AnyDomainLine = "allow *: open egress. * allows ANY domain for this project's sessions "
         + "(raw IPs and names that resolve to private addresses stay blocked)";
 
     private static string FormatToolLine(ToolRequest request)
@@ -156,15 +159,15 @@ internal sealed record TrustRequest(
         var domains = string.Join(", ", request.Domains.Select(Out.Field));
         var name = Out.Field(request.Tool.ToString());
         if (!request.IsNew)
-            return $"  tool {name} now brings more domains: the sandbox can reach {domains}";
+            return $"tool {name} now brings more domains: the sandbox can reach {domains}";
         if (domains.Length == 0)
-            return $"  tool {name}: sessions run with it installed";
-        return $"  tool {name}: sessions run with it installed, and the sandbox can reach {domains}";
+            return $"tool {name}: sessions run with it installed";
+        return $"tool {name}: sessions run with it installed, and the sandbox can reach {domains}";
     }
 
     /// <summary>
     /// Describes <see cref="Allowlist.AnyDomain"/> and the items other than tools and domains, one line each (the
-    /// layer's has its text).
+    /// layer's followed by its text, indented).
     /// </summary>
     /// <remarks>"*" comes first, never among the domains a long list cuts.</remarks>
     private IEnumerable<string> DescribeGrants()
@@ -172,46 +175,50 @@ internal sealed record TrustRequest(
         if (AnyDomain)
             yield return AnyDomainLine;
         if (Layer is not null)
-            yield return DescribeLayer(Layer);
+        {
+            foreach (var line in DescribeLayer(Layer))
+                yield return line;
+        }
         if (Docker)
-            yield return "  docker = true: sessions get their own Docker daemon, running privileged";
+            yield return "docker = true: sessions get their own Docker daemon, running privileged";
         if (GitHubOwner is not null)
         {
             var origin = OriginOwner is not null
                 ? $"origin's owner is {Out.Field(OriginOwner)})"
                 : "origin has no GitHub owner)";
-            yield return $"  github_owner = {Out.Field(GitHubOwner)}: sessions get this owner's GitHub token ("
+            yield return $"github_owner = {Out.Field(GitHubOwner)}: sessions get this owner's GitHub token ("
                 + origin;
         }
     }
 
-    /// <summary>Describes what approving <paramref name="layer"/> grants, with its Dockerfile if known.</summary>
-    private static string DescribeLayer(LayerRequest layer)
+    /// <summary>
+    /// Describes what approving <paramref name="layer"/> grants, then, indented, where its copy is and its Dockerfile
+    /// if known.
+    /// </summary>
+    /// <remarks>The live .pen/ may already say something else than the copy, which was hashed.</remarks>
+    private static List<string> DescribeLayer(LayerRequest layer)
     {
         switch (layer)
         {
             case LayerRequest.Uncheckable(var problem):
-                return $"  .pen/Dockerfile can't be approved: {Out.Field(problem)}";
+                return [$".pen/Dockerfile can't be approved: {Out.Field(problem)}"];
             case LayerRequest.Unapproved unapproved:
-                var grant = "  .pen/Dockerfile (new or changed): sessions run in " +
+                var grant = ".pen/Dockerfile (new or changed): sessions run in " +
                     "the image it builds, and its build steps can use "
                     + "everything in .pen/ except config.toml and reach the network directly, past the proxy.";
                 if (unapproved.Dockerfile is null)
-                    return grant + " pen trust shows it.";
-                return grant + "\n" + FormatLayerBody(unapproved.Dockerfile, unapproved.CopyDir);
+                    return [grant + " pen trust shows it."];
+                List<string> lines = [grant];
+                if (unapproved.CopyDir is { } copyDir)
+                {
+                    lines.Add($"  The rest of what's being approved is in {Out.Field(copyDir)} " +
+                        "until you answer, a copy made with this hash. " +
+                        "Read that, not .pen/, which may have changed since.");
+                }
+                lines.AddRange(unapproved.Dockerfile.Split('\n').Select(line => "  " + line));
+                return lines;
             default:
                 throw new UnreachableException();
         }
-    }
-
-    /// <summary>Formats what's being approved, as it was hashed: the Dockerfile, after where its copy is.</summary>
-    /// <remarks>The live .pen/ may already say something else.</remarks>
-    private static string FormatLayerBody(string dockerfile, string? copyDir)
-    {
-        if (copyDir is null)
-            return dockerfile;
-        return $"    The rest of what's being approved is in {Out.Field(copyDir)} " +
-            "until you answer, a copy made with this hash. "
-            + "Read that, not .pen/, which may have changed since.\n" + dockerfile;
     }
 }

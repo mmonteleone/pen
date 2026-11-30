@@ -142,7 +142,7 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
     public void SessionEndAfterRemoveIsClean() =>
         Assert.Multiple(
             () => IntegrationAssert.Succeeded(fixture.SessionEndAfterRemove),
-            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "WARNING"),
+            () => IntegrationAssert.LacksGitWarning(fixture.SessionEndAfterRemove),
             () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "pen-quarantine"),
             () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "COULD NOT"),
             () => Assert.True(

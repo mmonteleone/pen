@@ -111,7 +111,7 @@ internal sealed record ConfigPrograms(IReadOnlyList<string> FilterDrivers, IRead
                 continue;
             var key = StrictUtf8.DecodeOrNull(rawKey)
                 ?? throw new PenException("a filter driver or hook is named in git's config by a name that isn't " +
-                    "valid UTF-8, so pen can't turn it off: rename it in the config, then try again");
+                    "valid UTF-8, so pen can't turn it off", hint: "rename it in the config, then try again");
             if (FindName(key) is { } name && !names.Contains(name, StringComparer.Ordinal))
                 names.Add(name);
         }

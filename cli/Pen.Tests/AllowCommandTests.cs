@@ -337,7 +337,7 @@ public class AllowCommandTests
 
             """);
         var err = CapturingStderr(() => Assert.False(Apply(host, s)));
-        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded; run this again", err);
+        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded\n  hint: try again", err);
         Assert.Equal((5, 0), CountProxyCalls(t));
         Assert.Equal("pastebin.com\n", File.ReadAllText(s.DenylistFile));
     }
@@ -382,7 +382,7 @@ public class AllowCommandTests
 
             """);
         var err = CapturingStderr(() => Assert.False(Apply(host, s)));
-        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: couldn't read its proxy's ACL files, so Squid wasn't reloaded; run this again: cat: /etc/squid/allowlist.txt: Permission denied", err);
+        Assert.Contains($"couldn't apply it to the running session {s.ComposeProject}: couldn't read its proxy's ACL files, so Squid wasn't reloaded: cat: /etc/squid/allowlist.txt: Permission denied\n  hint: try again", err);
         Assert.Equal((1, 0), CountProxyCalls(t));
     }
 
@@ -544,7 +544,8 @@ public class AllowCommandTests
             : new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run([domain], global: true));
         Assert.Equal(1, exit);
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: {domain}\n" +
-            $"pen: couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded; run this again\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: its proxy still sees other ACL files than were written, so Squid wasn't reloaded\n" +
+            "  hint: try again\n", err);
         Assert.Equal((5, 0), CountProxyCalls(t));
         // The session dir's file holds what was written; only the proxy's view of it lags.
         Assert.Contains(written, File.ReadAllText(s.GetPath(stale)));
@@ -607,7 +608,7 @@ public class AllowCommandTests
             : new AllowCommand(host, new StartDir(dir), RecipeCatalog.Embedded, TimeProvider.System).Run(["pastebin.com"], global: false));
         Assert.Equal(1, exit);
         Assert.Equal("pen: added to .pen/config.toml: pastebin.com\n" +
-            $"pen: couldn't apply it to the running session {second.ComposeProject}: FileNotFoundException\n" +
+            $"pen: error: couldn't apply it to the running session {second.ComposeProject}: FileNotFoundException\n" +
             "pen: applied to 2 running sessions in this directory\n", err);
         Assert.False(File.Exists(second.OpenEgressFile));
         Assert.Equal((2, 2), CountProxyCalls(t));
@@ -632,7 +633,7 @@ public class AllowCommandTests
         var err = CapturingStderr(() => Assert.Equal(1,
             new DenyCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run(["pastebin.com"], global: true)));
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: pastebin.com\n" +
-            $"pen: couldn't apply it to the running session {s.ComposeProject}: its session.env is missing\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: its session.env is missing\n", err);
         Assert.Equal("", File.ReadAllText(s.DenylistFile));
         Assert.False(File.Exists(Path.Combine(t.Path, "calls")));
         Assert.False(File.Exists(s.AclLockFile));
@@ -664,7 +665,8 @@ public class AllowCommandTests
             new DenyCommand(host, new StartDir(null), RecipeCatalog.Embedded, clock).Run(["pastebin.com"], global: true)));
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: pastebin.com\n" +
             $"pen: waiting for another pen allow or pen deny applying to the running session {s.ComposeProject}\n" +
-            $"pen: couldn't apply it to the running session {s.ComposeProject}: another pen allow or pen deny is still applying to it; run this again\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: another pen allow or pen deny is still applying to it\n" +
+            "  hint: try again\n", err);
         // Read at the start, then after each try: at 0, 1, ... 61 seconds. 60 is a minute, not past it, so it gives up at
         // 61, the first read past a minute.
         Assert.Equal(62, clock.Reads);
@@ -686,7 +688,7 @@ public class AllowCommandTests
             new DenyCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run(["pastebin.com"], global: true)));
         // The older Pen's notice is for a reload that worked, so it isn't given.
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: pastebin.com\n" +
-            $"pen: couldn't apply it to the running session {s.ComposeProject}: squid -k reconfigure failed: FATAL: bad acl and more\n", err);
+            $"pen: error: couldn't apply it to the running session {s.ComposeProject}: squid -k reconfigure failed: FATAL: bad acl and more\n", err);
         Assert.Equal((1, 1), CountProxyCalls(t));
     }
 
@@ -742,10 +744,10 @@ public class AllowCommandTests
         finally { Console.SetOut(stdout); }
         Assert.Equal(
             "blocked in this project's sessions, newest first:\n" +
-            $"  {"example.com",-40} {new DateTimeOffset(2026, 11, 1, 10, 0, 1, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n" +
-            "pen allow example.com   (add --global for all projects)\n" +
+            $"  example.com  {new DateTimeOffset(2026, 11, 1, 10, 0, 1, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n" +
+            "\n" +
             "blocked in this project's sessions (raw IP), newest first:\n" +
-            $"  {"1.2.3.4",-40} {new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n",
+            $"  1.2.3.4  {new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n",
             captured.ToString());
     }
 
@@ -765,10 +767,13 @@ public class AllowCommandTests
         var stdout = Console.Out;
         var captured = new StringWriter();
         Console.SetOut(captured);
-        try { new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, user, ProjectConfiguration.Empty)); }
-        finally { Console.SetOut(stdout); }
+        var stderr = CapturingStderr(() =>
+        {
+            try { new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, user, ProjectConfiguration.Empty)); }
+            finally { Console.SetOut(stdout); }
+        });
         var text = captured.ToString();
-        Assert.Contains("pen allow example.com   (add --global for all projects)\n", text);
+        Assert.Equal("pen: to allow the blocked domains listed:\n  hint: pen allow example.com   (add --global for all projects)\n", stderr);
         Assert.Contains("denied by config, blocked in this project's sessions, newest first:\n  api.github.com ", text);
         Assert.DoesNotContain("pen allow api.github.com", text);
     }
@@ -866,7 +871,7 @@ public class AllowCommandTests
         Directory.CreateDirectory(host.ConfigDir);
         File.WriteAllText(host.UserConfigPath, "deny = [\".pastebin.com\"]\n");
         var err = CapturingStderr(() => Assert.Equal(0, new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run(["api.pastebin.com", "ok.example"], global: true)));
-        Assert.Contains($"pen: api.pastebin.com is also denied by {host.Display(host.UserConfigPath)}; deny wins\n", err);
+        Assert.Contains($"pen: warning: api.pastebin.com is also denied by {host.Display(host.UserConfigPath)}; deny wins\n", err);
         Assert.DoesNotContain("ok.example is also", err);
         Assert.Equal(["api.pastebin.com", "ok.example"], ConfigLoader.LoadUser(host.ConfigDir, "x", RecipeCatalog.Embedded).Allow);
     }
@@ -883,7 +888,7 @@ public class AllowCommandTests
         File.WriteAllText(project.ProjectConfigPath, "deny = [\"x.example\"]\n");
         var err = CapturingStderr(() => Assert.Equal(0, new AllowCommand(host, new StartDir(dir), RecipeCatalog.Embedded, TimeProvider.System).Run(["x.example"], global: true)));
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: x.example\n" +
-            "pen: x.example is also denied by .pen/config.toml; deny wins\n", err);
+            "pen: warning: x.example is also denied by .pen/config.toml; deny wins\n", err);
         Assert.Equal(project.RepoDir + "\n", File.ReadAllText(Path.Combine(host.GetRuntimeDir(project.Key), ProjectRuntime.ProjectDirFile)));
         Assert.Equal(["x.example"], ConfigLoader.LoadUser(host.ConfigDir, "x", RecipeCatalog.Embedded).Allow);
         Assert.Equal("deny = [\"x.example\"]\n", File.ReadAllText(project.ProjectConfigPath));

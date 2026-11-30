@@ -22,7 +22,7 @@ internal static class CommandParser
 
     /// <summary>Parses the arguments Pen was started with into what they ask Pen to do.</summary>
     /// <exception cref="PenException">
-    /// The arguments aren't valid; exit code 2, with the help command to run for usage.
+    /// The arguments aren't valid; exit code 2, with the help command to run for usage as the hint.
     /// </exception>
     /// <remarks>
     /// A first argument that's a subcommand selects it; any other first argument that isn't an option is the command
@@ -182,7 +182,6 @@ internal static class CommandParser
         var parsed = result.CommandResult.Command;
         if (result.UnmatchedTokens.Count > 0)
         {
-            var name = parsed == tree.Root ? "" : $"pen {FormatName(result)}: ";
             // The command to run takes every argument after it, up to the most the parser allows.
             var commandLine = parsed == tree.Run ? tree.RunCommandLine : tree.RootCommandLine;
             var most = commandLine.Arity.MaximumNumberOfValues;
@@ -191,7 +190,7 @@ internal static class CommandParser
             var problem = full
                 ? string.Create(CultureInfo.InvariantCulture, $"too many arguments (at most {most:N0})")
                 : $"unexpected argument \"{result.UnmatchedTokens[0]}\"";
-            throw CreateUsageError(name + problem, parsed);
+            throw CreateUsageError(problem, parsed);
         }
         if (parsed == tree.Run)
             ThrowIfRunOptionInvalid(result, tree.RunOptions, tree.Run);
@@ -244,13 +243,13 @@ internal static class CommandParser
         if (parsed == tree.Upgrade)
             return new UpgradeInvocation(result.GetValue(tree.NoCache));
         if (parsed == tree.Ps)
-            return new PsInvocation();
+            return new PsInvocation(ShowHeader: !result.GetValue(tree.PsNoHeader));
         if (parsed == tree.Home)
             return new HomeInvocation();
         if (parsed == tree.Worktree)
-            throw CreateUsageError("pen worktree: missing the subcommand (list, add or remove)", tree.Worktree);
+            throw CreateUsageError("missing the subcommand (list, add or remove)", tree.Worktree);
         if (parsed == tree.WorktreeList)
-            return new WorktreeListInvocation();
+            return new WorktreeListInvocation(ShowHeader: !result.GetValue(tree.WorktreeListNoHeader));
         if (parsed == tree.WorktreeAdd)
         {
             return new WorktreeAddInvocation(ReadTokens(result, tree.WorktreeAddPath).Single(),
@@ -336,12 +335,12 @@ internal static class CommandParser
             : command.Name;
 
     /// <summary>
-    /// Creates the error for an invalid command line: the message, then the help of <paramref name="command"/> to run
-    /// for usage.
+    /// Creates the error for an invalid command line: the message, with the help of <paramref name="command"/> to run
+    /// for usage as its hint.
     /// </summary>
     private static PenException CreateUsageError(string message, SclCommand command)
     {
         var help = command is RootCommand ? "pen --help" : $"pen {FormatPath(command)} --help";
-        return new($"{message}\nRun '{help}' for usage.", exitCode: 2);
+        return new(message, exitCode: 2, hint: $"Run '{help}' for usage.");
     }
 }

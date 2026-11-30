@@ -100,7 +100,8 @@ internal sealed class LayerContext : IDisposable
             return heldLock;
         Out.WriteLine("waiting for another pen building this directory's project layer");
         return Retry.Poll(() => FileLock.TryTake(path, exclusive: true), LockPoll, LockWait, clock)
-            ?? throw new PenException("another pen is still building this directory's project layer; run this again");
+            ?? throw new PenException(
+                "another pen is still building this directory's project layer", hint: "try again");
     }
 
     /// <summary>Removes the copy and releases the lock, if it holds one.</summary>

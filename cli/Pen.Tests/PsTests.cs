@@ -4,6 +4,15 @@ namespace Pen.Tests;
 [Collection(nameof(LockAndProcessTests))]
 public class PsTests
 {
+    /// <summary>Formats pen ps's table as it's written without color, header first.</summary>
+    private static string Render(HostEnv host, IEnumerable<SessionDir> sessions, DateTime now) =>
+        OutputStyle.FormatTable(PsCommand.Header, PsCommand.ListRows(host, sessions, now), "  ", true, false) + "\n";
+
+    private sealed class FixedClock(DateTime now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => new(now);
+    }
+
     private static readonly DateTime Now = new(2026, 11, 6, 12, 0, 0, DateTimeKind.Utc);
 
     /// <summary>An open session under <paramref name="key"/>; its lock is held (running) unless dead.</summary>
@@ -39,6 +48,31 @@ public class PsTests
     }
 
     [Fact]
+    public void RunHonorsShowHeader()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var lease = Session(host, "pen-a-11111111", "bbbb0001", "/srv/a", ["claude"], Now.AddMinutes(-5));
+        string Capture(bool showHeader)
+        {
+            var stdout = Console.Out;
+            var captured = new StringWriter();
+            Console.SetOut(captured);
+            try { new PsCommand(host, new FixedClock(Now)).Run(showHeader); }
+            finally { Console.SetOut(stdout); }
+            return captured.ToString();
+        }
+
+        var without = Capture(false).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        var with = Capture(true).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Single(without);
+        Assert.Contains("bbbb0001", without[0]);
+        Assert.Equal(2, with.Length);
+        Assert.StartsWith("PROJECT", with[0]);
+        Assert.Equal(without[0], with[1]);
+    }
+
+    [Fact]
     public void ListsRunningSessionsOfEveryProject_ByProjectThenAge()
     {
         using var t = new TempDir();
@@ -57,7 +91,7 @@ public class PsTests
             ~/src/b  aaaa0002  docker                     a:1,b:2  3h07m  (shell)
             ~/src/b  aaaa0001                                      5m     claude
 
-            """, PsCommand.Render(host, sessions, Now));
+            """, Render(host, sessions, Now));
     }
 
     [Fact]
@@ -66,7 +100,7 @@ public class PsTests
         using var t = new TempDir();
         var host = t.Host();
         using var l = Session(host, "pen-a-11111111", "cccc0001", "/srv/a", command: null, started: null);
-        Assert.EndsWith("/srv/a   cccc0001                                ?    ?\n", PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now));
+        Assert.EndsWith("/srv/a   cccc0001                                ?    ?\n", Render(host, SessionRegistry.FindRunningEverywhere(host), Now));
     }
 
     [Fact]
@@ -77,7 +111,7 @@ public class PsTests
         using var closed = Session(host, "pen-a-11111111", "dddd0001", "/srv/a", ["a"], Now, openEgress: "");
         using var open = Session(host, "pen-a-11111111", "dddd0002", "/srv/a", ["b"], Now.AddSeconds(1), openEgress: ".\n");
         using var old = Session(host, "pen-a-11111111", "dddd0003", "/srv/a", ["c"], Now.AddSeconds(2));
-        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
         Assert.Equal("PROJECT  SESSION   DOCKER  EGRESS  PORTS  TOOLS  AGE  COMMAND", rows[0]);
         Assert.Equal("/srv/a   dddd0001                                5s   a", rows[1]);
         Assert.Equal("/srv/a   dddd0002          open                  4s   b", rows[2]);
@@ -99,7 +133,7 @@ public class PsTests
         File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
             "pen-a-11111111-eeee0001-agent\npen-a-11111111-eeee0002-dind\npen-b-22222222-eeee0003-agent\n");
         using var docker = new FakeDocker(t, PausedBody("pen-a-11111111-eeee0001-agent"));
-        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
         Assert.Equal("PROJECT  SESSION            DOCKER  EGRESS  PORTS  TOOLS  AGE  COMMAND", rows[0]);
         Assert.Equal("/srv/a   eeee0001 (paused)                                5s   a", rows[1]);
         Assert.Equal("/srv/a   eeee0002           docker                        4s   b", rows[2]);
@@ -125,7 +159,7 @@ public class PsTests
         File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
             "pen-a-11111111-ffff0001-agent\n");
         using var docker = new FakeDocker(t, PausedBody());
-        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
         Assert.Equal("/srv/a   ffff0001                                5s   a", rows[1]);
     }
 
@@ -139,7 +173,7 @@ public class PsTests
         File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
             "pen-a-11111111-ffff0001-agent\n");
         using var docker = new FakeDocker(t, "exit 1\n");
-        var rows = PsCommand.Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
         Assert.Equal("/srv/a   ffff0001                                5s   a", rows[1]);
     }
 

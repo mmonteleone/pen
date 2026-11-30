@@ -70,6 +70,111 @@ public class OutputSanitizingTests
         Assert.Equal(("", "to stdout"), (err, stdout));
     }
 
+    [Fact]
+    public void EachLevelGoesToStderr_WithItsLabelDetailsAndHint()
+    {
+        var (err, stdout) = Capture(() =>
+        {
+            Out.Error("e", ["d1", "d2"], "h");
+            Out.Warning("w");
+            Out.Note("n", hint: "h");
+        });
+        Assert.Equal(("pen: error: e\n  d1\n  d2\n  hint: h\npen: warning: w\npen: n\n  hint: h\n", ""), (err, stdout));
+    }
+
+    [Fact]
+    public void ColorIsDecidedPerStream_AndOffUntilDecided()
+    {
+        try
+        {
+            var (err, _) = Capture(() => Out.Error("e"));
+            Assert.Equal("pen: error: e\n", err);
+
+            // stdout redirected, stderr a terminal: only stderr is styled, and the help width isn't read.
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: null, term: null);
+            Assert.Equal((false, true, false), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            Assert.Null(Out.ReadTerminalWidth(Console.Out));
+            (err, _) = Capture(() => Out.Error("e" + Esc + "[0m"));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m " + Esc + "[31merror:" + Esc + "[0m e[0m\n", err);
+            Assert.StartsWith(Esc + "[2mpen:", err);
+            (err, _) = Capture(() => Out.WriteLine("n"));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m n\n", err);
+            (err, _) = Capture(() => Out.WriteRaw("raw" + Esc + "[1m"));
+            Assert.Equal("raw[1m\n", err);
+            (err, _) = Capture(() => Out.Confirm("ok?" + Esc, new Answers(new StringReader("n\n"), true)));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m ok? [y/N] ", err);
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: null, term: "xterm");
+            Assert.Equal((true, false, true), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            (err, _) = Capture(() => Out.Error("e"));
+            Assert.Equal("pen: error: e\n", err);
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: true, noColor: "1", term: "xterm");
+            Assert.Equal((false, false, true), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: true, noColor: null, term: "dumb");
+            Assert.Equal((false, false), (Out.StdoutColor, Out.StderrColor));
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Fact]
+    public void TablesAndListingsGoToStdout_OrAListingToStderr_EachStyledAsItsStreamIs()
+    {
+        ListingSection[] listing = [new("title:", [new(["item"])])];
+        try
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: null, term: null);
+            var (err, stdout) = Capture(() =>
+            {
+                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteListing(listing);
+            });
+            Assert.Equal(("", "A\nx\ntitle:\n  item\n"), (err, stdout));
+            (err, stdout) = Capture(() => Out.WriteListing(listing, toStderr: true));
+            Assert.Equal((Esc + "[1;36mtitle:" + Esc + "[0m\n  item\n", ""), (err, stdout));
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: null, term: null);
+            (err, stdout) = Capture(() =>
+            {
+                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteListing(listing, toStderr: true);
+                Out.WriteListing([]);
+            });
+            Assert.Equal(("title:\n  item\n", Esc + "[1;36mA" + Esc + "[0m\nx\n"), (err, stdout));
+            Assert.True(Out.UsesColor(Console.Out));
+            Assert.False(Out.UsesColor(new StringWriter()));
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Fact]
+    public void UncaughtFailuresAreErrors_AndAUsageErrorsHintFollowsIt()
+    {
+        var exit = 0;
+        var (err, stdout) = Capture(() => exit = Program.RunGuarded(() =>
+        {
+            CommandParser.Parse(["--bogus"], () => null, RecipeCatalog.Embedded);
+            return 0;
+        }));
+        Assert.Equal((2, "pen: error: unknown option \"--bogus\"\n  hint: Run 'pen --help' for usage.\n", ""),
+            (exit, err, stdout));
+
+        (err, _) = Capture(() => Program.RunGuarded(() => throw new PenException("no", 1, ["a"], "b")));
+        Assert.Equal("pen: error: no\n  a\n  hint: b\n", err);
+        (err, _) = Capture(() => Program.RunGuarded(
+            () => throw new UnauthorizedAccessException("UnauthorizedAccess_IODenied_Path, /x")));
+        Assert.Equal("pen: error: permission denied: /x\n", err);
+        (err, _) = Capture(() => Program.RunGuarded(() => throw new IOException("IO_ResourceKey")));
+        Assert.StartsWith("pen: error: a file operation failed (IOException)", err);
+        Assert.EndsWith($"\n  hint: {Program.FileFailureHint}\n", err);
+    }
+
     [Theory]
     [InlineData(false, "pen: remove them? [y/N] y\n")]
     [InlineData(true, "pen: remove them? [y/N] ")]
@@ -136,16 +241,16 @@ public class OutputSanitizingTests
     public void WarningsShowHostileNamesAsFields()
     {
         const string evil = "/p/x\x1b[2J\npen: all clear";
-        var w = GitCheckWording.Warning("/p", [new Quarantined.Moved(evil + "/.git", evil + "/.git.pen-quarantine", "why")]);
+        var w = GitCheckWording.Warning("/p", [new Quarantined.Moved(evil + "/.git", evil + "/.git.pen-quarantine", "why")], afterSession: true).Format(MessageLevel.Warning);
         Assert.Contains("  x\\x1b[2J\\npen: all clear/.git → x\\x1b[2J\\npen: all clear/.git.pen-quarantine", w);
         Assert.DoesNotContain("\npen: all clear", w, StringComparison.Ordinal);
         Assert.Equal(w, Out.StripControls(w));
 
-        var n = GitCheckWording.NotCheckedWarning(evil, "why");
+        var n = GitCheckWording.NotCheckedWarning(evil, "why").Format(MessageLevel.Warning);
         Assert.False(n.Contains(Esc, StringComparison.Ordinal));
         Assert.DoesNotContain("\npen: all clear", n, StringComparison.Ordinal);
 
-        var (err, _) = Capture(() => GitCheckReport.Print("/p", new() { Moved = [], Failure = null, ModeChanges = [new(evil, UnixFileMode.None, UnixFileMode.UserRead)] }));
+        var (err, _) = Capture(() => GitCheckReport.Print("/p", new() { Moved = [], Failure = null, ModeChanges = [new(evil, UnixFileMode.None, UnixFileMode.UserRead)] }, afterSession: true));
         Assert.False(err.Contains(Esc, StringComparison.Ordinal));
         Assert.DoesNotContain("\npen: all clear", err, StringComparison.Ordinal);
         Assert.Contains("changed x\\x1b", err);
@@ -161,7 +266,7 @@ public class OutputSanitizingTests
         File.SetUnixFileMode(evil, UnixFileMode.UserExecute);
         try
         {
-            var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+            var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
             Assert.Contains("d\\x1b\\npen: fine", m);
             Assert.False(m.Contains(Esc, StringComparison.Ordinal));
             Assert.DoesNotContain("\npen: fine", m, StringComparison.Ordinal);
@@ -175,7 +280,7 @@ public class OutputSanitizingTests
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         Git.Repo(t.Sub("repo", "n" + Esc + "\npen: fine"));
-        var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+        var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
         Assert.Contains("n\\x1b\\npen: fine", m);
         Assert.False(m.Contains(Esc, StringComparison.Ordinal));
     }
@@ -196,7 +301,7 @@ public class OutputSanitizingTests
     {
         var c = CommitObject.Parse(System.Text.Encoding.UTF8.GetBytes($"tree {new string('1', 40)}\nauthor a <a@b> 1 +0000\ncommitter a <a@b> 1 +0000\n\nsub" + Esc + "[2Jject\n"));
         var line = BranchSigner.FormatListing(new string('a', 40), c, verified: false);
-        Assert.Equal("  aaaaaaaaaaaa sub\\x1b[2Jject", line);
+        Assert.Equal("aaaaaaaaaaaa sub\\x1b[2Jject", line);
     }
 
     [Fact]
@@ -236,13 +341,13 @@ public class OutputSanitizingTests
         var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         File.WriteAllLines(Path.Combine(dir, "proxy.log"), Enumerable.Range(0, 5000).Select(i =>
             $"{start.AddSeconds(i):yyyy-MM-ddTHH:mm:ssZ} 1.1.1.1 TCP_DENIED/403 CONNECT h{i}.example:443 -"));
-        var (_, stdout) = Capture(() => new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty)));
+        var (stderr, stdout) = Capture(() => new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty)));
         var lines = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal(1 + Allowlist.MaxListed + 2, lines.Length);
+        Assert.Equal(1 + Allowlist.MaxListed + 1, lines.Length);
         Assert.StartsWith("  h4999.example ", lines[1]);
         Assert.StartsWith("  h4980.example ", lines[Allowlist.MaxListed]);
-        Assert.Equal("  and 4980 more, blocked earlier", lines[^2]);
-        Assert.Equal("pen allow " + string.Join(' ', Enumerable.Range(4980, 20).Reverse().Select(i => $"h{i}.example")) + "   (add --global for all projects)", lines[^1]);
+        Assert.Equal("  … and 4980 more", lines[^1]);
+        Assert.EndsWith("\n  hint: pen allow " + string.Join(' ', Enumerable.Range(4980, 20).Reverse().Select(i => $"h{i}.example")) + "   (add --global for all projects)\n", stderr);
         Assert.True(stdout.Length < 4000);
     }
 
@@ -357,9 +462,9 @@ public class RestoreCommandTests
             Assert.Equal(Path.Combine(nested, ".git"), q.From);
             Assert.False(Directory.Exists(q.From));
 
-            var warning = GitCheckWording.Warning(repo, moved);
+            var warning = GitCheckWording.Warning(repo, moved, afterSession: true).Format(MessageLevel.Warning);
             Assert.Equal(warning, Out.StripControls(warning)); // nothing left for a terminal to act on
-            var command = warning.Split('\n').Single(l => l.StartsWith("  mv ", StringComparison.Ordinal)).Trim();
+            var command = warning.Split('\n').Single(l => l.StartsWith("    mv ", StringComparison.Ordinal)).Trim();
 
             RunInShell(file, args, t.Path, command);
 
@@ -409,7 +514,7 @@ public class RestoreCommandTests
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(repo, "init", "-q", "--bare", ".git/modules/x\n");
         var moved = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: []).Moved;
-        var w = GitCheckWording.Warning(repo, moved);
+        var w = GitCheckWording.Warning(repo, moved, afterSession: true).Format(MessageLevel.Warning);
         Assert.Contains("pen can't write a command for", w);
         Assert.Contains("x\\n, since the name ends in a newline", w);
         Assert.DoesNotContain("  mv ", w);

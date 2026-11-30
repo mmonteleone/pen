@@ -836,7 +836,7 @@ public class SignTests
         var signed = f.Head();
         Assert.NotEqual(first, signed);
         Assert.True(f.HasSignatureHeader(signed));
-        var hint = new SignatureVerifier(f.Git).FormatHint([signed]);
+        var hint = new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning);
         Assert.Contains("re-sign", hint);
         Assert.Contains("gpg.ssh.allowedSignersFile isn't set", hint);
         Assert.Contains("git config --global gpg.ssh.allowedSignersFile", hint);
@@ -844,7 +844,7 @@ public class SignTests
         Assert.Empty(new SignatureVerifier(f.Git).FindVerified([signed])); // so the next pen sign re-signs it
 
         f.Global("gpg.ssh.allowedSignersFile", f.Signers);
-        Assert.Null(new SignatureVerifier(f.Git).FormatHint([f.Head()]));
+        Assert.Null(new SignatureVerifier(f.Git).FormatWarning([f.Head()])?.Format(MessageLevel.Warning));
     }
 
     [Fact]
@@ -854,12 +854,12 @@ public class SignTests
         var signed = f.SignedBy(f.Key, "signed");
 
         f.Global("gpg.ssh.allowedSignersFile", "signers");
-        Assert.Contains("relative path", new SignatureVerifier(f.Git).FormatHint([signed]));
+        Assert.Contains("relative path", new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning));
 
         var other = Path.Combine(f.T.Path, "other_signers");
         File.WriteAllText(other, "someone@example.invalid " + File.ReadAllText(f.AgentKey + ".pub"));
         f.Global("gpg.ssh.allowedSignersFile", other);
-        var hint = new SignatureVerifier(f.Git).FormatHint([signed]);
+        var hint = new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning);
         Assert.Contains($"may not be listed in \"{other}\"", hint);
         Assert.Contains(">> \"$(git config --global --type=path gpg.ssh.allowedSignersFile)\"", hint);
     }
@@ -868,7 +868,7 @@ public class SignTests
     public void TheHintDoesntThrow_OnAnObjectGitCantRead()
     {
         using var f = new Fixture(trustKey: false);
-        Assert.Null(new SignatureVerifier(f.Git).FormatHint([new string('1', 40)]));
+        Assert.Null(new SignatureVerifier(f.Git).FormatWarning([new string('1', 40)])?.Format(MessageLevel.Warning));
     }
 
     public static TheoryData<string> KeyForms() => new("private", "public", "key::", "ssh-");
@@ -890,7 +890,7 @@ public class SignTests
         f.Global("user.email", "signer@example.invalid");
         f.Global("user.signingkey", KeyInForm(f, form));
 
-        f.RunHintCommands(new SignatureVerifier(f.Git).FormatHint([signed])!);
+        f.RunHintCommands(new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning)!);
 
         Assert.Equal([signed], new SignatureVerifier(f.Git).FindVerified([signed]));
     }
@@ -906,7 +906,7 @@ public class SignTests
         f.Global("gpg.ssh.allowedSignersFile", "~/signers with space");
         f.Global("user.signingkey", KeyInForm(f, form)); // and no user.email
 
-        f.RunHintCommands(new SignatureVerifier(f.Git).FormatHint([signed])!);
+        f.RunHintCommands(new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning)!);
 
         Assert.Equal([signed], new SignatureVerifier(f.Git).FindVerified([signed]));
     }
@@ -918,7 +918,7 @@ public class SignTests
         var signed = f.SignedBy(f.Key, "signed");
         TestSupport.Git.Run(f.T.Path, "config", "--file", f.Env["GIT_CONFIG_GLOBAL"], "--unset", "user.signingkey");
         f.Global("gpg.ssh.defaultKeyCommand", "ssh-add -L");
-        Assert.Contains("<your public key>", new SignatureVerifier(f.Git).FormatHint([signed]));
+        Assert.Contains("<your public key>", new SignatureVerifier(f.Git).FormatWarning([signed])?.Format(MessageLevel.Warning));
     }
 
     /// <summary>ssh-keygen gives up on these before reading the message, and git dies of the SIGPIPE.</summary>

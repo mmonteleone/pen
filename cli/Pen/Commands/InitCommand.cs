@@ -44,10 +44,7 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
         MountPlanner.RequireNotLink(project.Dir, project.ProjectConfigPath);
         Create(project.ProjectConfigPath, text);
 
-        Out.WriteLine($"created {Where}");
-        foreach (var line in FormatFound(detection))
-            Out.WriteRaw(line);
-        Out.WriteLine(FormatNextStep(detection));
+        Out.Note($"created {Where}", FormatFound(detection), FormatNextStep(detection));
         return 0;
     }
 
@@ -132,7 +129,7 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
     }
 
     /// <summary>Formats the lines listing the tools and hide patterns turned on, with their sources.</summary>
-    /// <returns>A tools line and a hide line, each left out when there's nothing; indented, with no prefix.</returns>
+    /// <returns>A tools line and a hide line, each left out when there's nothing, as details of a note.</returns>
     /// <remarks>Every path and pattern comes from the repo, so each is shown through <see cref="Out.Field"/>.</remarks>
     internal static IReadOnlyList<string> FormatFound(ProjectDetection detection)
     {
@@ -142,11 +139,11 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
             var tools = detection.Tools.Select(tool => tool.Sources.Count == 0
                 ? ProjectTemplate.FormatTool(tool)
                 : $"{ProjectTemplate.FormatTool(tool)} ({ListFields(tool.Sources)})");
-            lines.Add($"  tools: {string.Join(", ", tools)}");
+            lines.Add($"tools: {string.Join(", ", tools)}");
         }
         if (detection.Hide.Count > 0)
         {
-            var line = $"  hide: {ListFields([.. detection.Hide.Select(pattern => pattern.Pattern)])}";
+            var line = $"hide: {ListFields([.. detection.Hide.Select(pattern => pattern.Pattern)])}";
             var found = detection.Hide.SelectMany(pattern => pattern.Sources).Distinct(StringComparer.Ordinal).ToList();
             if (found.Count > 0)
                 line += $" (found {ListFields(found)})";
