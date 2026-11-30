@@ -101,6 +101,27 @@ public sealed class WorktreeListTests : IDisposable
     }
 
     [Fact]
+    public void OnATerminal_TheColumnsAreAligned_UnderTheirHeadings()
+    {
+        var feat = AddWorktree("feat", "-b", "feat");
+        var width = Math.Max(_repo.Length, feat.Length);
+
+        Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: "1", term: null);
+        try
+        {
+            Assert.Equal(
+                $"{"PATH".PadRight(width)}  BRANCH  STATE\n" +
+                $"{_repo.PadRight(width)}  main    idle\n" +
+                $"{feat.PadRight(width)}  feat    idle\n",
+                List(_repo, showHeader: true).Stdout);
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Fact]
     public void FromALinkedWorktree_ListsTheSameRepo()
     {
         var feat = AddWorktree("feat", "-b", "feat");

@@ -456,7 +456,7 @@ Pen writes data to stdout: tables, listings, paths and help. The exception is th
 
 Messages on stderr start with `pen:`. `pen: error:` means the command didn't do what you asked. `pen: warning:` means it did, but there's a risk you should know about. The exception is a skipped item: `pen clean --stale` warns for each project it skips, and exits 1 if it skipped any. Other `pen:` lines are notes. Lines indented under a message give its details, and an indented line starting with `hint:` suggests what to run next.
 
-`pen ps` and `pen worktree list` print tables that start with an uppercase header row. `pen ps` aligns its columns with spaces. `pen worktree list` separates its fields with tabs and escapes control characters in paths and branches, so each line splits cleanly. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
+`pen ps` and `pen worktree list` print tables that start with an uppercase header row. `pen ps` aligns its columns with spaces. `pen worktree list` aligns its columns on a terminal, and when its output goes to a file or another program it separates its fields with tabs instead, so each line splits cleanly. Either way it escapes control characters in paths and branches. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
 
 Pen exits 0 when the command did what you asked, 2 for a usage error and 1 for other failures. A session exits with its command's exit status.
 

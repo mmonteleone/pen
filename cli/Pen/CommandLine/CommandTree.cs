@@ -862,7 +862,8 @@ internal sealed class CommandTree
         Prints a header row (PATH, BRANCH, STATE; --no-header leaves it out), then a
         line for each checkout of this repo, the main checkout first, then its linked
         worktrees by path. Each line has the path, the branch ((detached) for a
-        commit, (unknown) when HEAD can't be read) and the state, separated by tabs:
+        commit, (unknown) when HEAD can't be read) and the state, in aligned columns
+        on a terminal and separated by tabs when piped:
 
           running     a session runs there, under a live pen (an open session
                       whose pen died, as pen ps shows, doesn't count)
