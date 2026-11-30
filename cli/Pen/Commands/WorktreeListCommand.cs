@@ -20,8 +20,8 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
     internal static readonly IReadOnlyList<string> Header = ["PATH", "BRANCH", "STATE"];
 
     /// <summary>
-    /// Writes a table to stdout: a header row, then one row per worktree with its path, branch and state, separated
-    /// by tabs.
+    /// Writes a table to stdout: a header row, then one row per worktree with its path, branch and state, in aligned
+    /// columns on a terminal and separated by tabs otherwise, so piped lines split cleanly.
     /// </summary>
     /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0, or 1 when the worktrees dir couldn't be listed (the main checkout is still printed).</returns>
@@ -34,7 +34,6 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
         Out.WriteTable(
             Header,
             [.. listed.Worktrees.Select(worktree => DescribeRow(worktree, IsRunning(running, worktree)))],
-            "\t",
             showHeader);
         var worktrees = Out.Field(Path.Combine(common, "worktrees"));
         if (listed.Truncated)

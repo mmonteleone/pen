@@ -63,7 +63,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var help = Cli.Run("--help").Stdout;
 
         Assert.Multiple(
-            () => Assert.Contains("Usage:\n  pen ", help, StringComparison.Ordinal),
+            () => Assert.Contains("USAGE:\n  pen ", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  allow <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  deny <domain>", help, StringComparison.Ordinal),
             () => Assert.Contains("\n  upgrade ", help, StringComparison.Ordinal),
@@ -80,7 +80,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
 
         Assert.Multiple(
             () => Assert.True(
-                help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen deny ", StringComparison.Ordinal),
+                help.ExitCode == 0 && help.Stdout.Contains("USAGE:\n  pen deny ", StringComparison.Ordinal),
                 help.Describe()),
             () => Assert.True(star.IsUsageError("pen: error: \"*\" would block everything"), star.Describe()));
     }
@@ -117,7 +117,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var help = Cli.Run("init", "--help");
 
         Assert.True(
-            help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen init ", StringComparison.Ordinal),
+            help.ExitCode == 0 && help.Stdout.Contains("USAGE:\n  pen init ", StringComparison.Ordinal),
             help.Describe());
     }
 
@@ -191,16 +191,12 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         Assert.Equal(WithoutAge(ps.Stdout), WithoutAge(ls.Stdout));
     }
 
-    /// <summary>Drops the AGE column from pen ps's table, whose lines pad each cell to the column's width.</summary>
-    private static string[] WithoutAge(string table)
-    {
-        var lines = table.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        if (lines.Length == 0)
-            return [];
-        var start = lines[0].IndexOf("AGE", StringComparison.Ordinal);
-        var end = lines[0].IndexOf("COMMAND", StringComparison.Ordinal);
-        return [.. lines.Select(line => line.Length > end ? line[..start] + line[end..] : line)];
-    }
+    /// <summary>Drops the AGE column, the seventh, from pen ps's tab-separated table.</summary>
+    private static string[] WithoutAge(string table) =>
+    [
+        .. table.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => string.Join('\t', line.Split('\t').Where((_, i) => i != 6))),
+    ];
 
     [Fact(DisplayName = "pen home prints the repo's sandbox home, which the first session made")]
     public void HomePrintsTheSandboxHome()

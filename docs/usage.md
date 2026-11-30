@@ -456,11 +456,11 @@ Pen writes data to stdout: tables, listings, paths and help. The exception is th
 
 Messages on stderr start with `pen:`. `pen: error:` means the command didn't do what you asked. `pen: warning:` means it did, but there's a risk you should know about. The exception is a skipped item: `pen clean --stale` warns for each project it skips, and exits 1 if it skipped any. Other `pen:` lines are notes. Lines indented under a message give its details, and an indented line starting with `hint:` suggests what to run next.
 
-`pen ps` and `pen worktree list` print tables that start with an uppercase header row. `pen ps` aligns its columns with spaces. `pen worktree list` separates its fields with tabs and escapes control characters in paths and branches, so each line splits cleanly. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
+`pen ps` and `pen worktree list` print tables that start with an uppercase header row. On a terminal they align their columns with spaces. When their output goes to a file or another program they separate fields with tabs instead, so each line splits cleanly. Either way they escape control characters in paths, branches and commands. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
 
 Pen exits 0 when the command did what you asked, 2 for a usage error and 1 for other failures. A session exits with its command's exit status.
 
-On a terminal, Pen colors message labels and headings: table headers, listing titles and help sections. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
+Headings (table headers, listing titles and help sections) are in capitals. On a terminal, Pen also colors them and message labels. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
 
 ## Differences from running on the host
 

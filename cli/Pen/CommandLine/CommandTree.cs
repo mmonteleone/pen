@@ -795,7 +795,8 @@ internal sealed class CommandTree
         session's id (its containers are named pen-<dir>-<hash>-<id>-…), docker for
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
-        command. The table starts with a header row, which --no-header leaves out.
+        command, in aligned columns on a terminal and separated by tabs when piped.
+        The table starts with a header row, which --no-header leaves out.
 
         """;
 
@@ -862,7 +863,8 @@ internal sealed class CommandTree
         Prints a header row (PATH, BRANCH, STATE; --no-header leaves it out), then a
         line for each checkout of this repo, the main checkout first, then its linked
         worktrees by path. Each line has the path, the branch ((detached) for a
-        commit, (unknown) when HEAD can't be read) and the state, separated by tabs:
+        commit, (unknown) when HEAD can't be read) and the state, in aligned columns
+        on a terminal and separated by tabs when piped:
 
           running     a session runs there, under a live pen (an open session
                       whose pen died, as pen ps shows, doesn't count)

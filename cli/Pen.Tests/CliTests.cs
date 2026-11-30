@@ -439,7 +439,7 @@ public class CliTests
     [InlineData("run", "-d", "run", "--help")]
     [InlineData("run", "run", "-d", "-p", "80", "-h")]
     public void SubcommandHelp(string topic, params string[] args) =>
-        Assert.Contains($"Usage:\n  pen {topic} ", Render(args));
+        Assert.Contains($"USAGE:\n  pen {topic} ", Render(args));
 
     [Theory]
     [InlineData("--help")]
@@ -454,7 +454,7 @@ public class CliTests
     [InlineData("--version", "-h")]
     [InlineData("--help", "--", "-x")]
     public void HelpBeforeTheCommandIsPens_EvenWithABadValueOrVersion(params string[] args) =>
-        Assert.Contains("Usage:\n  pen [command] [options]", Render(args));
+        Assert.Contains("USAGE:\n  pen [command] [options]", Render(args));
 
     [Theory]
     [InlineData("--dockr", "--dockr", "--help")]
@@ -546,10 +546,11 @@ public class CliTests
     [Fact]
     public void TheRootHelpAndSubcommandsKeepTheDescriptionHeading()
     {
-        Assert.StartsWith("Description:\n  Runs coding agents in a sandbox", Render("--help"), StringComparison.Ordinal);
-        Assert.StartsWith("Description:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
-        // Apart from trailing spaces, System.CommandLine's text is kept as it is.
-        var system = string.Join('\n', RenderSystemHelp("--help").Split('\n').Select(line => line.TrimEnd()));
+        Assert.StartsWith("DESCRIPTION:\n  Runs coding agents in a sandbox", Render("--help"), StringComparison.Ordinal);
+        Assert.StartsWith("DESCRIPTION:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
+        // Apart from trailing spaces and capitalized section titles, System.CommandLine's text is kept as it is.
+        var system = string.Join('\n', RenderSystemHelp("--help").Split('\n').Select(line => line.TrimEnd())
+            .Select(line => HelpText.SectionTitles.Contains(line) ? line.ToUpperInvariant() : line));
         Assert.StartsWith(system, Render("--help"), StringComparison.Ordinal);
     }
 
@@ -570,18 +571,18 @@ public class CliTests
     [InlineData("clean", "start this project's sandbox fresh; with --stale, clean up what's left behind")]
     public void TheAllowAndCleanDescriptionsFitOnTheirFirstLine(string name, string description)
     {
-        Assert.StartsWith($"Description:\n  {description}\n\nUsage:", Render(name, "--help"), StringComparison.Ordinal);
+        Assert.StartsWith($"DESCRIPTION:\n  {description}\n\nUSAGE:", Render(name, "--help"), StringComparison.Ordinal);
         Assert.Matches($"\n  {name}( <[a-z]+>)? +{Regex.Escape(description[..20])}", Render("--help"));
     }
 
     [Fact]
-    public void TheRewriteStylesSectionTitles_OnlyWhenColored()
+    public void TheRewriteCapitalizesSectionTitles_AndColorsThemOnlyWhenColored()
     {
         const string help = "Description:\n  text  \n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n";
-        Assert.Equal("Description:\n  text\n\nUsage:\n  pen x\nOptions:\n  -h  Usage:\n", HelpText.Rewrite(help, color: false));
+        Assert.Equal("DESCRIPTION:\n  text\n\nUSAGE:\n  pen x\nOPTIONS:\n  -h  Usage:\n", HelpText.Rewrite(help, color: false));
         Assert.Equal(
-            "\u001b[1;36mDescription:\u001b[0m\n  text\n\n\u001b[1;36mUsage:\u001b[0m\n  pen x\n" +
-                "\u001b[1;36mOptions:\u001b[0m\n  -h  Usage:\n",
+            "\u001b[36mDESCRIPTION:\u001b[0m\n  text\n\n\u001b[36mUSAGE:\u001b[0m\n  pen x\n" +
+                "\u001b[36mOPTIONS:\u001b[0m\n  -h  Usage:\n",
             HelpText.Rewrite(help, color: true));
     }
 
@@ -609,7 +610,7 @@ public class CliTests
         {
             Assert.Matches($"\n  (ls, )?{name}( <[a-z]+>)? +[a-z]", root);
             var help = Render(name, "--help");
-            Assert.Contains($"Usage:\n  pen {name} ", help);
+            Assert.Contains($"USAGE:\n  pen {name} ", help);
             Assert.Contains(prose, help);
         }
         Assert.Contains("ls, ps", root);
@@ -621,7 +622,7 @@ public class CliTests
         Assert.Contains("pen allow --defaults lists the domains", root);
         Assert.Contains("The options go before the command", Render("run", "--help"));
         Assert.Contains("the two don't go together", Render("trust", "--help"));
-        Assert.DoesNotContain("<cmd>", root.Split("Commands:")[0]);
+        Assert.DoesNotContain("<cmd>", root.Split("COMMANDS:")[0]);
         Assert.Contains("ports = [<n>, …]", Render("run", "--help"));
         Assert.Contains("-g, --global", Render("allow", "--help"));
         Assert.Contains("-g, --global", Render("deny", "--help"));
@@ -888,7 +889,7 @@ public class CliTests
     [Fact]
     public void ARunOptionWithHelpIsHelp_AndWithVersionAnError()
     {
-        Assert.Contains("Usage:", Render("--port", "3000", "--help"));
+        Assert.Contains("USAGE:", Render("--port", "3000", "--help"));
         Assert.Equal(("--version option cannot be combined with other arguments.", "Run 'pen --help' for usage."),
             Usage("--port", "3000", "--version"));
     }

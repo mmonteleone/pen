@@ -50,8 +50,8 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
         var home = IntegrationEnvironment.RealHome;
         var tilde = project.StartsWith(home, StringComparison.Ordinal) ? "~" + project[home.Length..] : project;
         var line = new Regex(
-            $"^({Regex.Escape(tilde)}|{Regex.Escape(project)}) +[0-9a-f]{{8}} +claude:latest +[0-9]+[smh][0-9m]* "
-            + "+claude mcp serve$",
+            $"^({Regex.Escape(tilde)}|{Regex.Escape(project)})\t[0-9a-f]{{8}}\t[^\t]*\t[^\t]*\t[^\t]*\t"
+            + "claude:latest\t[0-9]+[smh][0-9m]*\tclaude mcp serve$",
             RegexOptions.Multiline);
 
         Assert.Matches(line, fixture.PsWithImpliedAgent.CapturedStdout);

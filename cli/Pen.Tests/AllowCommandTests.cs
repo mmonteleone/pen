@@ -715,10 +715,10 @@ public class AllowCommandTests
         finally { Console.SetOut(stdout); }
         var lines = captured.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
         // example.com resolved privately, say, or was blocked before egress opened: "*" covers it, but it's listed.
-        Assert.Equal("blocked in this project's sessions (raw IP, private address, unresolvable name, another port or blocked earlier), newest first:", lines[0]);
+        Assert.Equal("BLOCKED IN THIS PROJECT'S SESSIONS (RAW IP, PRIVATE ADDRESS, UNRESOLVABLE NAME, ANOTHER PORT OR BLOCKED EARLIER), NEWEST FIRST:", lines[0]);
         Assert.StartsWith("  1.2.3.4 ", lines[1]);
         Assert.StartsWith("  example.com ", lines[2]);
-        Assert.Equal("denied by config, blocked in this project's sessions, newest first:", lines[3]);
+        Assert.Equal("DENIED BY CONFIG, BLOCKED IN THIS PROJECT'S SESSIONS, NEWEST FIRST:", lines[3]);
         Assert.StartsWith("  gist.github.com ", lines[4]);
         Assert.Equal(5, lines.Length); // github.com is allowed by name, a default
         Assert.DoesNotContain("pen allow", captured.ToString());
@@ -743,10 +743,10 @@ public class AllowCommandTests
         try { new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, user, ProjectConfiguration.Empty)); }
         finally { Console.SetOut(stdout); }
         Assert.Equal(
-            "blocked in this project's sessions, newest first:\n" +
+            "BLOCKED IN THIS PROJECT'S SESSIONS, NEWEST FIRST:\n" +
             $"  example.com  {new DateTimeOffset(2026, 11, 1, 10, 0, 1, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n" +
             "\n" +
-            "blocked in this project's sessions (raw IP), newest first:\n" +
+            "BLOCKED IN THIS PROJECT'S SESSIONS (RAW IP), NEWEST FIRST:\n" +
             $"  1.2.3.4  {new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero).ToLocalTime():yyyy-MM-dd HH:mm}\n",
             captured.ToString());
     }
@@ -774,7 +774,7 @@ public class AllowCommandTests
         });
         var text = captured.ToString();
         Assert.Equal("pen: to allow the blocked domains listed:\n  hint: pen allow example.com   (add --global for all projects)\n", stderr);
-        Assert.Contains("denied by config, blocked in this project's sessions, newest first:\n  api.github.com ", text);
+        Assert.Contains("DENIED BY CONFIG, BLOCKED IN THIS PROJECT'S SESSIONS, NEWEST FIRST:\n  api.github.com ", text);
         Assert.DoesNotContain("pen allow api.github.com", text);
     }
 
@@ -796,7 +796,7 @@ public class AllowCommandTests
         try { new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).ListBlocked(new ProjectContext(host, project, user, ProjectConfiguration.Empty)); }
         finally { Console.SetOut(stdout); }
         var lines = captured.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("denied by config, blocked in this project's sessions, newest first:", lines[0]);
+        Assert.Equal("DENIED BY CONFIG, BLOCKED IN THIS PROJECT'S SESSIONS, NEWEST FIRST:", lines[0]);
         Assert.StartsWith("  pastebin.com ", lines[1]);
         Assert.Equal(2, lines.Length);
         Assert.DoesNotContain("pen allow", captured.ToString());

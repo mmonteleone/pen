@@ -129,21 +129,21 @@ public class OutputSanitizingTests
             Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: null, term: null);
             var (err, stdout) = Capture(() =>
             {
-                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteTable(["A", "B"], [["x", "y"]], showHeader: true);
                 Out.WriteListing(listing);
             });
-            Assert.Equal(("", "A\nx\ntitle:\n  item\n"), (err, stdout));
+            Assert.Equal(("", "A\tB\nx\ty\nTITLE:\n  item\n"), (err, stdout));
             (err, stdout) = Capture(() => Out.WriteListing(listing, toStderr: true));
-            Assert.Equal((Esc + "[1;36mtitle:" + Esc + "[0m\n  item\n", ""), (err, stdout));
+            Assert.Equal((Esc + "[36mTITLE:" + Esc + "[0m\n  item\n", ""), (err, stdout));
 
             Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: null, term: null);
             (err, stdout) = Capture(() =>
             {
-                Out.WriteTable(["A"], [["x"]], "  ", showHeader: true);
+                Out.WriteTable(["A", "B"], [["x", "y"]], showHeader: true);
                 Out.WriteListing(listing, toStderr: true);
                 Out.WriteListing([]);
             });
-            Assert.Equal(("title:\n  item\n", Esc + "[1;36mA" + Esc + "[0m\nx\n"), (err, stdout));
+            Assert.Equal(("TITLE:\n  item\n", Esc + "[36mA  B" + Esc + "[0m\nx  y\n"), (err, stdout));
             Assert.True(Out.UsesColor(Console.Out));
             Assert.False(Out.UsesColor(new StringWriter()));
         }

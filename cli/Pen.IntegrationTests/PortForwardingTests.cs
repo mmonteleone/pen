@@ -50,8 +50,8 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
     public void PsShowsThePort() =>
         Assert.Matches(
             new Regex(
-                $"^{Regex.Escape(fixture.ProjectDisplay)} +{fixture.FirstId} +{Port} +{fixture.FirstToolsCell}"
-                    + "[0-9]+[smhd]",
+                $"^{Regex.Escape(fixture.ProjectDisplay)}\t{fixture.FirstId}\t[^\t]*\t[^\t]*\t{Port}\t"
+                    + $"{fixture.FirstToolsCell}\t[0-9]+[smhd]",
                 RegexOptions.Multiline),
             fixture.Ps.Stdout);
 
@@ -92,7 +92,8 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
     public void PsShowsNoPorts() =>
         Assert.Matches(
             new Regex(
-                $"^{Regex.Escape(fixture.ProjectDisplay)} +{fixture.SecondId} +{fixture.SecondToolsCell}[0-9]+[smhd] ",
+                $"^{Regex.Escape(fixture.ProjectDisplay)}\t{fixture.SecondId}\t[^\t]*\t[^\t]*\t\t"
+                    + $"{fixture.SecondToolsCell}\t[0-9]+[smhd]\t",
                 RegexOptions.Multiline),
             fixture.SecondPs.Stdout);
 

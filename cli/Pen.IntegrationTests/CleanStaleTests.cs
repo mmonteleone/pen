@@ -25,19 +25,19 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     [Fact(DisplayName = "pen clean --stale lists the deleted project as missing, with its volumes and layer")]
     public void ListsTheDeletedProject() =>
         Assert.Multiple(
-            () => AssertHas(fixture.AnsweredNo, "to remove, missing"),
+            () => AssertHas(fixture.AnsweredNo, "TO REMOVE, MISSING"),
             () => AssertHasItem(fixture.AnsweredNo, fixture.GoneDir, $"({GoneKey})"),
             () => AssertHas(
                 fixture.AnsweredNo,
                 $"{GoneKey}_home, {GoneKey}_nuget; {GoneKey}:{fixture.GoneToolsHash}, {GoneKey}:latest"));
 
     [Fact(DisplayName = "...noting it may be on a volume that isn't mounted")]
-    public void NotesAnUnmountedVolume() => AssertHas(fixture.AnsweredNo, "isn't mounted");
+    public void NotesAnUnmountedVolume() => AssertHas(fixture.AnsweredNo, "ISN'T MOUNTED");
 
     [Fact(DisplayName = "...and the live one as kept")]
     public void ListsTheLiveOneAsKept() =>
         Assert.Multiple(
-            () => Assert.True(fixture.AnsweredNo.HasLineStartingWith("kept, in use:"), fixture.AnsweredNo.Describe()),
+            () => Assert.True(fixture.AnsweredNo.HasLineStartingWith("KEPT, IN USE:"), fixture.AnsweredNo.Describe()),
             () => AssertHasItem(fixture.AnsweredNo, fixture.LiveDir, $"({fixture.LiveKey})"));
 
     [Fact(DisplayName = "...and the tools image on an old base")]
@@ -113,7 +113,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
     [Fact(DisplayName = "a deleted project's key with a session that hasn't ended is kept, with its protected copies")]
     public void KeyWithAnOpenSessionIsKept() =>
         Assert.Multiple(
-            () => AssertHas(fixture.WithOpenSession, "kept, sessions that haven't ended"),
+            () => AssertHas(fixture.WithOpenSession, "KEPT, SESSIONS THAT HAVEN'T ENDED"),
             () => AssertHasItem(fixture.WithOpenSession, fixture.GoneDir, $"({GoneKey})"),
             () => AssertHas(
                 fixture.WithOpenSession,

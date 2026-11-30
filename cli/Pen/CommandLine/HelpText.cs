@@ -15,8 +15,8 @@ internal static class HelpText
         ["Description:", "Usage:", "Arguments:", "Options:", "Commands:"];
 
     /// <summary>
-    /// Rewrites <paramref name="help"/>: strips trailing whitespace from every line, and styles the section titles
-    /// when <paramref name="color"/> is on.
+    /// Rewrites <paramref name="help"/>: strips trailing whitespace from every line, and puts the section titles in the
+    /// heading style, colored when <paramref name="color"/> is on.
     /// </summary>
     /// <param name="help">The help System.CommandLine rendered, without the longer help that follows it.</param>
     /// <param name="color">Whether the help goes to a stdout that's styled.</param>

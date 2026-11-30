@@ -418,7 +418,7 @@ public class RecipeTests
             ("tools/go/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("tools:\n  dotnet  default 10, several versions can be installed together\n  go      default 1.24\n", Listing(catalog));
+        Assert.Equal("TOOLS:\n  dotnet  default 10, several versions can be installed together\n  go      default 1.24\n", Listing(catalog));
         Assert.Equal("available: dotnet, go", catalog.DescribeAvailable());
     }
 
@@ -451,7 +451,7 @@ public class RecipeTests
             ("tools/go/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nkind = \"agent\"\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("agents:\n  ai     default latest\n  robot  default 2\n\ntools:\n  go  default 1.24\n", Listing(catalog));
+        Assert.Equal("AGENTS:\n  ai     default latest\n  robot  default 2\n\nTOOLS:\n  go  default 1.24\n", Listing(catalog));
         Assert.Equal("available: ai, go, robot", catalog.DescribeAvailable());
     }
 
@@ -459,13 +459,13 @@ public class RecipeTests
     public void AnEmptyGroupIsLeftOut()
     {
         var agents = LoadToml(Good + "kind = \"agent\"\n");
-        Assert.Equal("agents:\n  x  default 10\n", Listing(agents));
+        Assert.Equal("AGENTS:\n  x  default 10\n", Listing(agents));
         var hiddenTools = Load(
             ("tools/ai/tool.toml", "default = \"latest\"\nversion = '.*'\nkind = \"agent\"\n"),
             ("tools/ai/install.sh", "#!/bin/sh\n"),
             ("tools/hid/tool.toml", "default = \"1\"\nversion = '.*'\nhidden = true\n"),
             ("tools/hid/install.sh", "#!/bin/sh\n"));
-        Assert.Equal("agents:\n  ai  default latest\n", Listing(hiddenTools));
+        Assert.Equal("AGENTS:\n  ai  default latest\n", Listing(hiddenTools));
     }
 
     [Fact]
