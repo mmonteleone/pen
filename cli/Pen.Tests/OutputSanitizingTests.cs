@@ -70,6 +70,77 @@ public class OutputSanitizingTests
         Assert.Equal(("", "to stdout"), (err, stdout));
     }
 
+    [Fact]
+    public void EachLevelGoesToStderr_WithItsLabelDetailsAndHint()
+    {
+        var (err, stdout) = Capture(() =>
+        {
+            Out.Error("e", ["d1", "d2"], "h");
+            Out.Warning("w");
+            Out.Note("n", hint: "h");
+        });
+        Assert.Equal(("pen: error: e\n  d1\n  d2\n  hint: h\npen: warning: w\npen: n\n  hint: h\n", ""), (err, stdout));
+    }
+
+    [Fact]
+    public void ColorIsDecidedPerStream_AndOffUntilDecided()
+    {
+        try
+        {
+            var (err, _) = Capture(() => Out.Error("e"));
+            Assert.Equal("pen: error: e\n", err);
+
+            // stdout redirected, stderr a terminal: only stderr is styled, and the help width isn't read.
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: null, term: null);
+            Assert.Equal((false, true, false), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            Assert.Null(Out.ReadTerminalWidth(Console.Out));
+            (err, _) = Capture(() => Out.Error("e" + Esc + "[0m"));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m " + Esc + "[31merror:" + Esc + "[0m e[0m\n", err);
+            Assert.StartsWith(Esc + "[2mpen:", err);
+            (err, _) = Capture(() => Out.WriteLine("n"));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m n\n", err);
+            (err, _) = Capture(() => Out.WriteRaw("raw" + Esc + "[1m"));
+            Assert.Equal("raw[1m\n", err);
+            (err, _) = Capture(() => Out.Confirm("ok?" + Esc, new Answers(new StringReader("n\n"), true)));
+            Assert.Equal(Esc + "[2mpen:" + Esc + "[0m ok? [y/N] ", err);
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: false, noColor: null, term: "xterm");
+            Assert.Equal((true, false, true), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            (err, _) = Capture(() => Out.Error("e"));
+            Assert.Equal("pen: error: e\n", err);
+
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: true, noColor: "1", term: "xterm");
+            Assert.Equal((false, false, true), (Out.StdoutColor, Out.StderrColor, Out.StdoutIsTerminal));
+            Out.UseTerminals(stdoutIsTerminal: true, stderrIsTerminal: true, noColor: null, term: "dumb");
+            Assert.Equal((false, false), (Out.StdoutColor, Out.StderrColor));
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Fact]
+    public void UncaughtFailuresAreErrors_AndAUsageErrorsHintFollowsIt()
+    {
+        var exit = 0;
+        var (err, stdout) = Capture(() => exit = Program.RunGuarded(() =>
+        {
+            CommandParser.Parse(["--bogus"], () => null, RecipeCatalog.Embedded);
+            return 0;
+        }));
+        Assert.Equal((2, "pen: error: unknown option \"--bogus\"\n  hint: Run 'pen --help' for usage.\n", ""),
+            (exit, err, stdout));
+
+        (err, _) = Capture(() => Program.RunGuarded(() => throw new PenException("no", 1, ["a"], "b")));
+        Assert.Equal("pen: error: no\n  a\n  hint: b\n", err);
+        (err, _) = Capture(() => Program.RunGuarded(
+            () => throw new UnauthorizedAccessException("UnauthorizedAccess_IODenied_Path, /x")));
+        Assert.Equal("pen: error: permission denied: /x\n", err);
+        (err, _) = Capture(() => Program.RunGuarded(() => throw new IOException("IO_ResourceKey")));
+        Assert.StartsWith("pen: error: a file operation failed (IOException)", err);
+    }
+
     [Theory]
     [InlineData(false, "pen: remove them? [y/N] y\n")]
     [InlineData(true, "pen: remove them? [y/N] ")]

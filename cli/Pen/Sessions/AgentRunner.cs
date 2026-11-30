@@ -38,7 +38,7 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
         }
         catch (PenException error)
         {
-            Out.WriteLine(error.Message);
+            Out.Error(error.Message, error.Details, error.Hint);
             return 1;
         }
         finally

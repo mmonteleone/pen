@@ -7,15 +7,58 @@ namespace Pen.Platform;
 /// <remarks>
 /// Writes never throw: after a hangup the terminal is gone, and the end-of-session path must still run to completion.
 /// Everything is sanitized on the way out (<see cref="StripControls"/>), since messages carry names and text the agent
-/// chose, and those could otherwise rewrite the terminal, including erasing a warning.
+/// chose, and those could otherwise rewrite the terminal, including erasing a warning. Styling comes after sanitizing
+/// (<see cref="OutputStyle"/>), so the only escape sequences that reach the terminal are Pen's own.
+/// Color is off until <see cref="DetectTerminals"/> turns it on for a stream, so output is the same in tests.
 /// </remarks>
 internal static class Out
 {
-    /// <summary>Writes "pen: message" as a line to stderr.</summary>
-    public static void WriteLine(string message) => Write("pen: " + message);
+    /// <summary>Gets whether stdout is a terminal, as found when Pen started.</summary>
+    internal static bool StdoutIsTerminal { get; private set; }
 
-    /// <summary>Writes a line to stderr, without the "pen: " prefix.</summary>
-    public static void WriteRaw(string message) => Write(message);
+    /// <summary>Gets whether what Pen writes to stdout is styled.</summary>
+    internal static bool StdoutColor { get; private set; }
+
+    /// <summary>Gets whether what Pen writes to stderr is styled.</summary>
+    internal static bool StderrColor { get; private set; }
+
+    /// <summary>Decides once, at start-up, which streams are terminals and get color.</summary>
+    public static void DetectTerminals()
+    {
+        var (noColor, term) = HostEnv.ReadColorEnvironment();
+        UseTerminals(Native.IsATty(1), Native.IsATty(2), noColor, term);
+    }
+
+    /// <summary>Records which streams are terminals and, from those and the environment, which get color.</summary>
+    /// <param name="stdoutIsTerminal">Whether stdout is a terminal.</param>
+    /// <param name="stderrIsTerminal">Whether stderr is a terminal.</param>
+    /// <param name="noColor">NO_COLOR, or null when it's unset.</param>
+    /// <param name="term">TERM, or null when it's unset.</param>
+    internal static void UseTerminals(bool stdoutIsTerminal, bool stderrIsTerminal, string? noColor, string? term)
+    {
+        StdoutIsTerminal = stdoutIsTerminal;
+        StdoutColor = OutputStyle.UsesColor(stdoutIsTerminal, noColor, term);
+        StderrColor = OutputStyle.UsesColor(stderrIsTerminal, noColor, term);
+    }
+
+    /// <summary>Writes "pen: error: headline" to stderr, then its details and hint.</summary>
+    public static void Error(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
+        WriteMessage(MessageLevel.Error, headline, details, hint);
+
+    /// <summary>Writes "pen: warning: headline" to stderr, then its details and hint.</summary>
+    public static void Warning(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
+        WriteMessage(MessageLevel.Warning, headline, details, hint);
+
+    /// <summary>Writes "pen: headline" to stderr, then its details and hint.</summary>
+    public static void Note(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
+        WriteMessage(MessageLevel.Note, headline, details, hint);
+
+    /// <summary>Writes "pen: message" as a line to stderr: a note.</summary>
+    public static void WriteLine(string message) => Note(message);
+
+    /// <summary>Writes a line to stderr verbatim but sanitized: no prefix, indent or style.</summary>
+    /// <remarks>Only for passing through output Pen didn't write, such as Docker's build lines.</remarks>
+    public static void WriteRaw(string message) => WriteStderrLine(StripControls(message));
 
     /// <summary>Writes text to stdout, as given: no newline is added.</summary>
     public static void WriteStdout(string text)
@@ -29,12 +72,12 @@ internal static class Out
     }
 
     /// <summary>
-    /// Reads the terminal's width when <paramref name="output"/> is the process's stdout and that goes to one,
-    /// otherwise null.
+    /// Reads the terminal's width when <paramref name="output"/> is the process's stdout and that goes to one
+    /// (<see cref="StdoutIsTerminal"/>), otherwise null.
     /// </summary>
     public static int? ReadTerminalWidth(TextWriter output)
     {
-        if (output != Console.Out || Console.IsOutputRedirected)
+        if (output != Console.Out || !StdoutIsTerminal)
             return null;
         try
         {
@@ -125,16 +168,7 @@ internal static class Out
     }
 
     /// <summary>Writes a question to stderr, with the cursor left after it.</summary>
-    public static void Prompt(string question)
-    {
-        try
-        {
-            Console.Error.Write(StripControls(question));
-            Console.Error.Flush();
-        }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
-    }
+    public static void Prompt(string question) => WritePrompt(StripControls(question));
 
     /// <summary>Asks "pen: question [y/N]" and reads the answer from <paramref name="answers"/>.</summary>
     /// <returns>True only for y or yes.</returns>
@@ -144,7 +178,7 @@ internal static class Out
     /// </remarks>
     public static bool Confirm(string question, Answers answers)
     {
-        Prompt($"pen: {question} [y/N] ");
+        WritePrompt(OutputStyle.FormatPrefix(StderrColor) + StripControls(question) + " [y/N] ");
         string? answer;
         try
         {
@@ -162,11 +196,30 @@ internal static class Out
     /// <summary>Checks whether an answer is y or yes, ignoring case and surrounding spaces.</summary>
     internal static bool IsYes(string? answer) => answer?.Trim().ToLowerInvariant() is "y" or "yes";
 
-    private static void Write(string text)
+    private static void WriteMessage(
+        MessageLevel level, string headline, IReadOnlyList<string>? details, string? hint) =>
+        WriteStderrLine(OutputStyle.FormatMessage(level, headline, details, hint, StderrColor));
+
+    /// <summary>Writes a line to stderr as given.</summary>
+    /// <param name="text">Already sanitized, with only Pen's own escape sequences added.</param>
+    private static void WriteStderrLine(string text)
     {
         try
         {
-            Console.Error.WriteLine(StripControls(text));
+            Console.Error.WriteLine(text);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Writes a question to stderr as given, with the cursor left after it.</summary>
+    /// <param name="text">Already sanitized, with only Pen's own escape sequences added.</param>
+    private static void WritePrompt(string text)
+    {
+        try
+        {
+            Console.Error.Write(text);
+            Console.Error.Flush();
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

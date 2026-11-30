@@ -10,7 +10,7 @@ namespace Pen.IntegrationTests;
 public sealed class ChangedHiddenFileTests(ChangedHiddenFileTests.Fixture fixture)
     : IClassFixture<ChangedHiddenFileTests.Fixture>
 {
-    private const string Refusal = "pen: not starting: apps/web/.env, which this session hides, is gone: the " +
+    private const string Refusal = "pen: error: not starting: apps/web/.env, which this session hides, is gone: the " +
         "project changed while the session was being prepared, so run pen again";
 
     [Fact(DisplayName = "a hidden file gone since pen looked stops the session, saying what changed")]

@@ -43,8 +43,8 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         var result = RunFromRemovedDirectory("init");
 
         Assert.True(
-            result.IsRefusal("pen: pen can't read the current directory: it was removed, or its permissions or a "
-                + "parent's were changed. Fix that (chmod u+rwx . if it's only this directory's) or cd to the "
+            result.IsRefusal("pen: error: pen can't read the current directory: it was removed, or its permissions "
+                + "or a parent's were changed. Fix that (chmod u+rwx . if it's only this directory's) or cd to the "
                 + "project, then rerun\n") && result.ExitCode == 1,
             result.Describe());
     }
@@ -262,13 +262,13 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
     {
         var result = Cli.Run(args);
 
-        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: --port: "), result.Describe());
+        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: error: --port: "), result.Describe());
     }
 
     private void AssertBadTool(params string[] args)
     {
         var result = Cli.Run(args);
 
-        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: --tool"), result.Describe());
+        Assert.True(result.ExitCode == 2 && result.HasLineStartingWith("pen: error: --tool"), result.Describe());
     }
 }

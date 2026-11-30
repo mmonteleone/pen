@@ -60,7 +60,8 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
         Assert.True(
             fixture.SamePort.ExitCode == 1
                 && fixture.SamePort.Output.Contains(
-                    $"pen: --port {Port}: port {Port} is already in use on this machine", StringComparison.Ordinal),
+                    $"pen: error: --port {Port}: port {Port} is already in use on this machine",
+                    StringComparison.Ordinal),
             fixture.SamePort.Describe());
 
     [Fact(DisplayName = "...and leaves no session behind")]

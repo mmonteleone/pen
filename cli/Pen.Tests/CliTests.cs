@@ -24,6 +24,13 @@ public class CliTests
         return e;
     }
 
+    /// <summary>Gets the usage error <paramref name="args"/> are refused with: its message and hint.</summary>
+    private static (string Message, string? Hint) Usage(params string[] args)
+    {
+        var e = Refused(args);
+        return (e.Message, e.Hint);
+    }
+
     [Fact]
     public void AnIOExceptionNothingHandledIsOneCleanLine_AndBugsStillThrow()
     {
@@ -117,17 +124,17 @@ public class CliTests
     public void WorktreeNeedsASubcommand_AndListTakesNothingElse()
     {
         Assert.Equal(
-            "pen worktree: missing the subcommand (list, add or remove)\nRun 'pen worktree --help' for usage.",
-            Refused("worktree").Message);
-        Assert.Equal("pen worktree: unexpected argument \"prune\"\nRun 'pen worktree --help' for usage.",
-            Refused("worktree", "prune").Message);
+            ("pen worktree: missing the subcommand (list, add or remove)", "Run 'pen worktree --help' for usage."),
+            Usage("worktree"));
+        Assert.Equal(("pen worktree: unexpected argument \"prune\"", "Run 'pen worktree --help' for usage."),
+            Usage("worktree", "prune"));
         Assert.Equal(
-            "pen worktree list: unexpected argument \"--all\"\nRun 'pen worktree list --help' for usage.",
-            Refused("worktree", "list", "--all").Message);
+            ("pen worktree list: unexpected argument \"--all\"", "Run 'pen worktree list --help' for usage."),
+            Usage("worktree", "list", "--all"));
         Assert.Equal(
-            "--port goes only with a command to run, not pen worktree list\nRun 'pen --help' for usage.",
-            Refused("--port", "3000", "worktree", "list").Message);
-        Assert.StartsWith("--docker goes only with a command to run, not pen worktree\n",
+            ("--port goes only with a command to run, not pen worktree list", "Run 'pen --help' for usage."),
+            Usage("--port", "3000", "worktree", "list"));
+        Assert.Equal("--docker goes only with a command to run, not pen worktree",
             Refused("-d", "worktree").Message);
         Assert.Equal(2, Refused("worktree", "list", "x").ExitCode);
     }
@@ -158,7 +165,7 @@ public class CliTests
     [InlineData("pen worktree add: unexpected argument \"c\"", "worktree", "add", "a", "b", "c")]
     [InlineData("--docker goes only with a command to run, not pen worktree add", "-d", "worktree", "add", "../wt")]
     public void WorktreeAddRefusesWhatItDoesntTake(string message, params string[] args) =>
-        Assert.StartsWith(message + "\n", Refused(args).Message);
+        Assert.Equal(message, Refused(args).Message);
 
     [Theory]
     [InlineData(new[] { "../wt" }, "../wt", false)]
@@ -177,7 +184,7 @@ public class CliTests
     [InlineData("pen worktree remove: unexpected argument \"b\"", "worktree", "remove", "a", "b")]
     [InlineData("--docker goes only with a command to run, not pen worktree remove", "-d", "worktree", "remove", "a")]
     public void WorktreeRemoveRefusesWhatItDoesntTake(string message, params string[] args) =>
-        Assert.StartsWith(message + "\n", Refused(args).Message);
+        Assert.Equal(message, Refused(args).Message);
 
     [Fact]
     public void RunAcceptsADoubleDash()
@@ -207,7 +214,7 @@ public class CliTests
     [InlineData("run", "--docker")]
     [InlineData("run", "-d", "-p", "80")]
     public void RunNeedsACommand(params string[] args) =>
-        Assert.Equal("pen run: missing the command to run\nRun 'pen run --help' for usage.", Refused(args).Message);
+        Assert.Equal(("pen run: missing the command to run", "Run 'pen run --help' for usage."), Usage(args));
 
     [Theory]
     [InlineData(typeof(ListBlockedInvocation), "allow")]
@@ -308,7 +315,7 @@ public class CliTests
     {
         var e = Refused(args);
         Assert.StartsWith("pen deny", e.Message);
-        Assert.EndsWith("\nRun 'pen deny --help' for usage.", e.Message);
+        Assert.Equal("Run 'pen deny --help' for usage.", e.Hint);
     }
 
     [Fact]
@@ -340,8 +347,8 @@ public class CliTests
     [InlineData("pen sign", "sign", "sign", "a", "b")]
     [InlineData("pen trust", "trust", "trust", "--yes", "--list", "x")]
     public void AnUnexpectedArgumentIsNamed_WithTheSubcommandsHelp(string name, string help, params string[] args) =>
-        Assert.Equal($"{name}: unexpected argument \"{args[^1]}\"\nRun 'pen {help} --help' for usage.",
-            Refused(args).Message);
+        Assert.Equal(($"{name}: unexpected argument \"{args[^1]}\"", $"Run 'pen {help} --help' for usage."),
+            Usage(args));
 
     [Theory]
     [InlineData("pen sign: unknown option \"--force\"", "sign", "--force")]
@@ -363,7 +370,7 @@ public class CliTests
     [InlineData("--no-cache", "upgrade", "--no-cache=1")]
     [InlineData("--stale", "clean", "--stale=1")]
     public void AnOnOrOffOptionTakesNoValue(string name, params string[] args) =>
-        Assert.StartsWith($"{name} takes no value\n", Refused(args).Message);
+        Assert.Equal($"{name} takes no value", Refused(args).Message);
 
     [Theory]
     [InlineData("--help", "--help=1")]
@@ -377,7 +384,7 @@ public class CliTests
     [InlineData("--version", "--version=1")]
     [InlineData("--version", "-d", "--version:x")]
     public void HelpAndVersionTakeNoValue(string name, params string[] args) =>
-        Assert.StartsWith($"{name} takes no value\n", Refused(args).Message);
+        Assert.Equal($"{name} takes no value", Refused(args).Message);
 
     [Fact]
     public void HelpAndVersionValuesAfterTheCommandBoundaryAreTheCommands()
@@ -454,7 +461,7 @@ public class CliTests
     [InlineData("--dockr", "--dockr", "--version", "--help")]
     [InlineData("-", "-", "--help")]
     public void AnUnknownOptionBeforeTheCommandIsRefused_EvenWithHelp(string opt, params string[] args) =>
-        Assert.Equal($"unknown option \"{opt}\"\nRun 'pen --help' for usage.", Refused(args).Message);
+        Assert.Equal(($"unknown option \"{opt}\"", "Run 'pen --help' for usage."), Usage(args));
 
     [Fact]
     public void TheCommandToRunTakesUpToTheParsersMostArguments()
@@ -462,10 +469,10 @@ public class CliTests
         var most = Enumerable.Repeat("x", 100_000).ToArray();
         Assert.Equal(most, R(most).Command);
         Assert.Equal(most, R(["run", .. most]).Command);
-        Assert.Equal("too many arguments (at most 100,000)\nRun 'pen --help' for usage.",
-            Refused([.. most, "x"]).Message);
-        Assert.Equal("pen run: too many arguments (at most 100,000)\nRun 'pen run --help' for usage.",
-            Refused(["run", .. most, "x"]).Message);
+        Assert.Equal(("too many arguments (at most 100,000)", "Run 'pen --help' for usage."),
+            Usage([.. most, "x"]));
+        Assert.Equal(("pen run: too many arguments (at most 100,000)", "Run 'pen run --help' for usage."),
+            Usage(["run", .. most, "x"]));
         Assert.StartsWith("too many arguments", Refused(["-d", .. most, "x", "y"]).Message);
     }
 
@@ -695,8 +702,8 @@ public class CliTests
         Assert.Equal(["allow", "x.com"], R("run", "-d", "allow", "x.com").Command);
         Assert.StartsWith("--tool: pen-test:1 and pen-test:2 can't be used together",
             Refused("-t", "pen-test", "run", "-t", "pen-test:2", "claude").Message);
-        Assert.Equal("--port: \"0\" isn't a port number (1 to 65535)\nRun 'pen run --help' for usage.",
-            Refused("run", "-p", "0", "claude").Message);
+        Assert.Equal(("--port: \"0\" isn't a port number (1 to 65535)", "Run 'pen run --help' for usage."),
+            Usage("run", "-p", "0", "claude"));
     }
 
     [Theory]
@@ -761,16 +768,16 @@ public class CliTests
     [Fact]
     public void AMissingValueIsSaidSo()
     {
-        Assert.StartsWith("--port: missing the port number\n", Refused("--port").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("-p", "80", "-p", "--", "x").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n", Refused("--tool=").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("--port=", "80", "claude").Message);
-        Assert.StartsWith("--port: missing the port number\n", Refused("-p:", "80", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n",
+        Assert.Equal("--port: missing the port number", Refused("--port").Message);
+        Assert.Equal("--port: missing the port number", Refused("-p", "80", "-p", "--", "x").Message);
+        Assert.Equal("--tool: missing the tool (name or name:version)", Refused("--tool=").Message);
+        Assert.Equal("--port: missing the port number", Refused("--port=", "80", "claude").Message);
+        Assert.Equal("--port: missing the port number", Refused("-p:", "80", "claude").Message);
+        Assert.Equal("--tool: missing the tool (name or name:version)",
             Refused("--tool=", "pen-test", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\nRun 'pen run --help'",
-            Refused("run", "-t=", "pen-test", "claude").Message);
-        Assert.StartsWith("--tool: missing the tool (name or name:version)\n", Refused("run", "-t").Message);
+        Assert.Equal(("--tool: missing the tool (name or name:version)", "Run 'pen run --help' for usage."),
+            Usage("run", "-t=", "pen-test", "claude"));
+        Assert.Equal("--tool: missing the tool (name or name:version)", Refused("run", "-t").Message);
     }
 
     [Theory]
@@ -788,8 +795,8 @@ public class CliTests
     [InlineData("trust", "--yes")]
     public void PortWithAnythingButRunningIsAnError(params string[] what)
     {
-        Assert.Equal($"--port goes only with a command to run, not pen {what[0]}\nRun 'pen --help' for usage.",
-            Refused(["--port", "3000", .. what]).Message);
+        Assert.Equal(($"--port goes only with a command to run, not pen {what[0]}", "Run 'pen --help' for usage."),
+            Usage(["--port", "3000", .. what]));
         Assert.StartsWith("--docker goes only", Refused(["--docker", "--port", "3000", .. what]).Message);
         Assert.StartsWith("--tool goes only", Refused(["-t", "pen-test", "-d", .. what]).Message);
     }
@@ -802,8 +809,8 @@ public class CliTests
     public void ARunOptionWithHelpIsHelp_AndWithVersionAnError()
     {
         Assert.Contains("Usage:", Render("--port", "3000", "--help"));
-        Assert.Equal("--version option cannot be combined with other arguments.\nRun 'pen --help' for usage.",
-            Refused("--port", "3000", "--version").Message);
+        Assert.Equal(("--version option cannot be combined with other arguments.", "Run 'pen --help' for usage."),
+            Usage("--port", "3000", "--version"));
     }
 
     [Fact]
@@ -825,7 +832,7 @@ public class CliTests
     [InlineData("-tgo")]
     [InlineData("-")]
     public void UnknownOptionsAreErrors(string opt) =>
-        Assert.Equal($"unknown option \"{opt}\"\nRun 'pen --help' for usage.", Refused(opt, "claude").Message);
+        Assert.Equal(($"unknown option \"{opt}\"", "Run 'pen --help' for usage."), Usage(opt, "claude"));
 
     [Theory]
     [InlineData("-dp", "-dp", "3000")]
@@ -836,7 +843,7 @@ public class CliTests
     [InlineData("--dockr", "--dockr", "--", "claude")]
     [InlineData("-x/pen", "-x/pen", "claude")]
     public void AnUnknownOptionIsRefused_WhereverItIsBeforeTheCommand(string opt, params string[] args) =>
-        Assert.StartsWith($"unknown option \"{opt}\"\n", Refused(args).Message);
+        Assert.Equal($"unknown option \"{opt}\"", Refused(args).Message);
 
     [Fact]
     public void HelpAndVersion()

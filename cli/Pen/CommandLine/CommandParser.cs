@@ -22,7 +22,7 @@ internal static class CommandParser
 
     /// <summary>Parses the arguments Pen was started with into what they ask Pen to do.</summary>
     /// <exception cref="PenException">
-    /// The arguments aren't valid; exit code 2, with the help command to run for usage.
+    /// The arguments aren't valid; exit code 2, with the help command to run for usage as the hint.
     /// </exception>
     /// <remarks>
     /// A first argument that's a subcommand selects it; any other first argument that isn't an option is the command
@@ -336,12 +336,12 @@ internal static class CommandParser
             : command.Name;
 
     /// <summary>
-    /// Creates the error for an invalid command line: the message, then the help of <paramref name="command"/> to run
-    /// for usage.
+    /// Creates the error for an invalid command line: the message, with the help of <paramref name="command"/> to run
+    /// for usage as its hint.
     /// </summary>
     private static PenException CreateUsageError(string message, SclCommand command)
     {
         var help = command is RootCommand ? "pen --help" : $"pen {FormatPath(command)} --help";
-        return new($"{message}\nRun '{help}' for usage.", exitCode: 2);
+        return new(message, exitCode: 2, hint: $"Run '{help}' for usage.");
     }
 }

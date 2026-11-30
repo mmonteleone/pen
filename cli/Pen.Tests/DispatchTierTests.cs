@@ -57,9 +57,10 @@ public class DispatchTierTests
 
     public static TheoryData<string, string> BrokenProjectConfigs => new()
     {
-        { "allow = [\n", "pen: .pen/config.toml:2: " },
-        { "[github]\nme = \"github_pat_x\"\n", "pen: .pen/config.toml: \"github\" belongs in ~/.config/pen/config.toml" },
-        { "docker = \"yes\"\n", "pen: .pen/config.toml: docker must be true or false" },
+        { "allow = [\n", "pen: error: .pen/config.toml:2: " },
+        { "[github]\nme = \"github_pat_x\"\n",
+            "pen: error: .pen/config.toml: \"github\" belongs in ~/.config/pen/config.toml" },
+        { "docker = \"yes\"\n", "pen: error: .pen/config.toml: docker must be true or false" },
     };
 
     [Theory]
@@ -168,7 +169,7 @@ public class DispatchTierTests
 
         Assert.Equal(1, result.ExitCode);
         Assert.Empty(result.Stdout);
-        Assert.Equal($"pen: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
+        Assert.Equal($"pen: error: {project}/sub is inside the git repo at {project}: run pen from the repo root\n",
             result.Stderr);
     }
 

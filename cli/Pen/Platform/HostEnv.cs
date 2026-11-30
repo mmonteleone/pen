@@ -106,6 +106,14 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
         };
     }
 
+    /// <summary>
+    /// Reads NO_COLOR and TERM straight from the process, for the color decision at start-up, before a
+    /// <see cref="HostEnv"/> exists.
+    /// </summary>
+    /// <returns>The two values, each null if it isn't set.</returns>
+    public static (string? NoColor, string? Term) ReadColorEnvironment() =>
+        (Environment.GetEnvironmentVariable("NO_COLOR"), Environment.GetEnvironmentVariable("TERM"));
+
     /// <summary>Reads the process's working directory.</summary>
     /// <returns>The directory, or null if it was removed or can't be reached.</returns>
     public static string? TryReadWorkingDirectory()

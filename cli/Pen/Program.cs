@@ -13,9 +13,13 @@ namespace Pen;
 /// <summary>Pen's entry point: parses the command line and runs the command it asks for.</summary>
 internal static class Program
 {
-    private static int Main(string[] args) => RunGuarded(() => Run(args));
+    private static int Main(string[] args)
+    {
+        Out.DetectTerminals();
+        return RunGuarded(() => Run(args));
+    }
 
-    /// <summary>Runs <paramref name="run"/>, showing expected failures as one line.</summary>
+    /// <summary>Runs <paramref name="run"/>, showing expected failures as errors.</summary>
     /// <returns>The exit code <paramref name="run"/> returned, or the failure's.</returns>
     /// <remarks>
     /// Only what no caller handled gets here; a session it interrupts is finished by the next run, as when Pen dies.
@@ -29,17 +33,17 @@ internal static class Program
         }
         catch (PenException exception)
         {
-            Out.WriteLine(exception.Message);
+            Out.Error(exception.Message, exception.Details, exception.Hint);
             return exception.ExitCode;
         }
         catch (UnauthorizedAccessException exception)
         {
-            Out.WriteLine(Out.DescribePermissionDenied(exception));
+            Out.Error(Out.DescribePermissionDenied(exception));
             return 1;
         }
         catch (IOException exception)
         {
-            Out.WriteLine(DescribeFileFailure(exception));
+            Out.Error(DescribeFileFailure(exception));
             return 1;
         }
     }
