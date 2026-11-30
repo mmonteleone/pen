@@ -19,11 +19,29 @@ pen worktree remove ../myrepo-feature
 
 Removal keeps the branch, but deletes the checkout, including ignored files, and its Docker-in-Docker data. Wait for **every** session in the repo to end before other host Git commands, including signing, merging or pushing. IDE Git integrations and Git-aware shell prompts need to wait too.
 
+- [Why Pen has worktree commands](#why-pen-has-worktree-commands)
 - [What worktrees share](#what-worktrees-share)
 - [Create a worktree](#create-a-worktree)
 - [List worktrees](#list-worktrees)
 - [Remove a worktree](#remove-a-worktree)
 - [Pausing and recovery](#pausing-and-recovery)
+
+## Why Pen has worktree commands
+
+A linked worktree is plain Git, and `git worktree add` and `remove` work fine between sessions. Pen adds its own commands because those two Git commands are unsafe while an agent runs, and because Pen keeps per-checkout data that Git doesn't know about.
+
+**Git trusts files an agent can write.** Agents can edit `.git`, so config, hooks, filter drivers and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. Agents can also create new entries in `.git/worktrees`, and on a case-insensitive filesystem change `.git/config` through `.git/CONFIG`. This is why Pen asks you to keep host Git out of the repo while sessions run. See [what Pen protects](limitations.md#while-a-session-runs).
+
+Worktrees are the exception because you need to create and remove them while agents work. To make that safe, `pen worktree add` and `remove` do what plain Git can't:
+
+- **Pause sessions.** Pen pauses every session in the repo for the Git call, so nothing can change the files between Pen's checks and Git's use of them.
+- **Check first.** Pen compares protected files with each session's saved copies and scans for known hazards, such as unexpected nested repos and files that could make Git or a shell prompt run code. It refuses if anything changed or couldn't be checked.
+- **Disable code execution.** Pen's Git calls run with hooks, filters and submodules off, and with no fetching.
+- **Validate removal targets.** Git can pick a worktree by suffix match and then follow symlinks in the entry while deleting. Pen requires the entry to name the worktree exactly, and refuses targets that contain another checkout, the Git directory or a directory a sandbox writes.
+
+Pen also manages what Git doesn't track. Each checkout has its own Docker-in-Docker data and project approvals, which `pen worktree remove` cleans up and plain `git worktree remove` leaves behind. `pen worktree list` adds each worktree's session state (`running`, `idle`) to what Git would show.
+
+`pen worktree list` never runs Git. It reads Git's files directly, treating what it finds as untrusted, so it's safe at any time and works when your config has errors. Other host Git commands, including `git worktree list`, still need every session to end first. See [Git precautions and recovery](git-safety.md#while-pen-manages-worktrees) for the checks in detail.
 
 ## What worktrees share
 
