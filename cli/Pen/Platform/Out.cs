@@ -53,6 +53,12 @@ internal static class Out
     public static void Note(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
         WriteMessage(MessageLevel.Note, headline, details, hint);
 
+    /// <summary>Writes <paramref name="message"/> to stderr as a warning.</summary>
+    public static void Warning(MessageParts message) => Warning(message.Headline, message.Details, message.Hint);
+
+    /// <summary>Writes <paramref name="message"/> to stderr as a note.</summary>
+    public static void Note(MessageParts message) => Note(message.Headline, message.Details, message.Hint);
+
     /// <summary>Writes "pen: message" as a line to stderr: a note.</summary>
     public static void WriteLine(string message) => Note(message);
 
@@ -141,17 +147,30 @@ internal static class Out
         return builder.ToString();
     }
 
-    /// <summary>Describes an exception for the user.</summary>
+    /// <summary>Describes an exception for the user, on one line.</summary>
     /// <remarks>
     /// The AOT build (UseSystemResourceKeys) has framework exceptions' messages as raw resource keys, so only Pen's own
-    /// are shown as they are.
+    /// are shown as they are. A <see cref="PenException"/>'s details follow its message, joined with "; ", and its
+    /// hint follows in parentheses, so nothing it says is lost; to keep them as lines, pass them on instead.
     /// </remarks>
     public static string Describe(Exception exception) => exception switch
     {
-        PenException => exception.Message,
+        PenException penException => DescribeOnOneLine(penException),
         UnauthorizedAccessException denied => DescribePermissionDenied(denied),
         _ => exception.GetType().Name,
     };
+
+    /// <summary>Joins a <see cref="PenException"/>'s message, details and hint into one line.</summary>
+    private static string DescribeOnOneLine(PenException exception)
+    {
+        var text = exception.Message;
+        if (exception.Details is { Count: > 0 } details)
+        {
+            var joined = string.Join("; ", details.Select(detail => detail.Trim()));
+            text += text.EndsWith(':') ? " " + joined : ": " + joined;
+        }
+        return exception.Hint is { } hint ? $"{text} ({hint})" : text;
+    }
 
     /// <summary>Describes a permission error for the user: the path, when it names one.</summary>
     /// <remarks>

@@ -611,7 +611,7 @@ public class MaskSessionTests
 
         Assert.Equal(["/p/.pen"], probed);
         Assert.Equal([MaskMessages.CaseWarning], warnings);
-        Assert.StartsWith("warning: this project's filesystem isn't known to be case-sensitive: the agent may read "
+        Assert.StartsWith("this project's filesystem isn't known to be case-sensitive: the agent may read "
             + "a hidden or replaced file under another spelling (.ENV for .env); hide its directory",
             MaskMessages.CaseWarning);
     }

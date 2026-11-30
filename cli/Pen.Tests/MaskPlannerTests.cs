@@ -1164,7 +1164,7 @@ public class MaskPlannerTests
         Assert.Equal(25, Files(plan).Length);
         Assert.Equal(21, plan.Warnings.Count);
         Assert.Equal("f19.env has 2 hard links: the agent may read it under another name", plan.Warnings[19]);
-        Assert.Equal("and 5 more warnings", plan.Warnings[20]);
+        Assert.Equal("… and 5 more about hidden and replaced files", plan.Warnings[20]);
     }
 
     [Fact]

@@ -26,7 +26,7 @@ public class HomeRepoScanTests
 
         Assert.True(HomeRepoScan.Scan(Path.Combine(t.Path, "missing")).IsClean);
         Assert.True(HomeRepoScan.Scan(HomeIn(t)).IsClean);
-        Assert.Empty(HomeRepoScan.FormatWarning(HomeIn(t), HomeRepoScan.Scan(HomeIn(t))));
+        Assert.Empty(HomeRepoScan.FormatWarnings(HomeIn(t), HomeRepoScan.Scan(HomeIn(t))));
     }
 
     [Fact]
@@ -158,9 +158,9 @@ public class HomeRepoScanTests
         Assert.True(capped.Capped);
         Assert.False(capped.IsClean);
         Assert.Contains(
-            $"pen: the sandbox home's repo check stopped after {HomeRepoScan.MaxEntries} entries, so it may have "
-                + "missed some",
-            HomeRepoScan.FormatWarning(home, capped));
+            $"pen: warning: the sandbox home's repo check stopped after {HomeRepoScan.MaxEntries} entries, so it may "
+                + "have missed some",
+            HomeRepoScan.FormatWarnings(home, capped).Select(warning => warning.Format(MessageLevel.Warning)));
         Assert.False(uncapped.Capped);
         Assert.Equal([Path.Combine(home, ".pi", "x", ".git")], uncapped.Repos);
     }
@@ -173,12 +173,18 @@ public class HomeRepoScanTests
         Directory.CreateDirectory(Path.Combine(t.Sub("home", ".claude", "a\nb"), ".git"));
         Directory.CreateDirectory(Path.Combine(home, ".git"));
 
-        var lines = HomeRepoScan.FormatWarning(home, HomeRepoScan.Scan(home));
+        var warning = Assert.Single(HomeRepoScan.FormatWarnings(home, HomeRepoScan.Scan(home)));
 
-        Assert.Equal($"pen: WARNING: the sandbox home {home} has Git repos the agent may have made:", lines[0]);
-        Assert.Equal(["  .claude/a\\nb/.git", "  .git"], lines.Skip(1).Take(2));
-        Assert.Contains("pen clean", lines[^1], StringComparison.Ordinal);
-        Assert.DoesNotContain(lines, line => line.Contains('\n', StringComparison.Ordinal));
+        Assert.Equal(
+            $"""
+            pen: warning: the sandbox home {home} has Git repos the agent may have made:
+              .claude/a\nb/.git
+              .git
+              Host git, a Git-aware shell prompt or an IDE there would run code the agent chose: don't use them in the sandbox home.
+              hint: Remove them from inside a session, or reset the home with pen clean.
+            """,
+            warning.Format(MessageLevel.Warning));
+        Assert.DoesNotContain(warning.Details, line => line.Contains('\n', StringComparison.Ordinal));
     }
 
     [Fact]

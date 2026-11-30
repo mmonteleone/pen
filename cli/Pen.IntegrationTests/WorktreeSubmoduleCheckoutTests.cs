@@ -35,7 +35,7 @@ public sealed class WorktreeSubmoduleCheckoutTests(WorktreeSubmoduleCheckoutTest
             () => IntegrationAssert.HasLine(fixture.Probes, "ok: forged"));
 
     [Fact(DisplayName = "the session warned")]
-    public void SessionWarned() => IntegrationAssert.Contains(fixture.Probes.Session, "WARNING");
+    public void SessionWarned() => IntegrationAssert.ContainsGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = "...about the new module repo")]
     public void WarnedAboutTheNewRepo() =>
@@ -55,7 +55,7 @@ public sealed class WorktreeSubmoduleCheckoutTests(WorktreeSubmoduleCheckoutTest
         Assert.True(fixture.ExistingUntouched, fixture.StatusOnTheHost.Describe());
 
     [Fact(DisplayName = "a second session ends without a warning")]
-    public void SecondSessionDoesntWarn() => IntegrationAssert.Lacks(fixture.Second, "WARNING");
+    public void SecondSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.Second);
 
     [Fact(DisplayName = "nothing is left running")]
     public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);

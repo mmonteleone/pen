@@ -82,7 +82,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         }
 
         foreach (var line in FormatDenyWins(denies, domains))
-            Out.WriteLine(line);
+            Out.Warning(line);
     }
 
     /// <summary>Formats the warning for each of <paramref name="domains"/> a deny list covers.</summary>
@@ -118,7 +118,8 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
 
     /// <summary>
     /// Runs pen allow without domains: lists what the project's sessions had blocked and isn't allowed now, apart
-    /// from it what nothing pen allow adds would let through, and what deny covers now.
+    /// from it what nothing pen allow adds would let through, and what deny covers now, on stdout; then the pen allow
+    /// line for the first of them on stderr, as a hint.
     /// </summary>
     /// <param name="context">The project and both configs, which say what a session would be allowed.</param>
     /// <returns>0.</returns>
@@ -134,12 +135,13 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         var found = BlockedDomainQuery.Find(project.Key, runtimeDir, policy);
         if (found.NotAllowed.Count == 0 && found.Unreachable.Count == 0 && found.Denied.Count == 0)
         {
-            Out.WriteStdout("nothing blocked in this project's sessions (last 7 days) that isn't allowed now\n");
+            Out.Note("nothing blocked in this project's sessions (last 7 days) that isn't allowed now");
             return 0;
         }
 
+        List<string> allowable = [];
         if (found.NotAllowed.Count > 0)
-            WriteBlocked(found.NotAllowed);
+            allowable = WriteBlocked(found.NotAllowed);
         if (found.Unreachable.Count > 0)
         {
             WriteHosts(
@@ -148,18 +150,23 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         }
         if (found.Denied.Count > 0)
             WriteDenied(found.Denied);
+        if (allowable.Count > 0)
+        {
+            Out.Note("to allow the blocked domains listed:",
+                hint: $"pen allow {string.Join(' ', allowable)}   (add --global for all projects)");
+        }
         return 0;
     }
 
-    /// <summary>Writes the newest of <paramref name="blocked"/> to stdout, and the pen allow line for them.</summary>
+    /// <summary>Writes the newest of <paramref name="blocked"/> to stdout.</summary>
+    /// <returns>Those shown that pen allow can take, for the hint after the listing.</returns>
     /// <remarks>Only the newest few: the agent decides how many there are.</remarks>
-    private static void WriteBlocked(IReadOnlyList<BlockedHost> blocked)
-    {
-        var shown = WriteHosts("blocked in this project's sessions, newest first:", blocked);
-        var allowable = shown.Select(entry => entry.Host).Where(Allowlist.IsValidDomain).ToList();
-        if (allowable.Count > 0)
-            Out.WriteStdout($"pen allow {string.Join(' ', allowable)}   (add --global for all projects)\n");
-    }
+    private static List<string> WriteBlocked(IReadOnlyList<BlockedHost> blocked) =>
+        [
+            .. WriteHosts("blocked in this project's sessions, newest first:", blocked)
+                .Select(entry => entry.Host)
+                .Where(Allowlist.IsValidDomain),
+        ];
 
     /// <summary>Writes the newest of <paramref name="denied"/>, which deny covers now, to stdout.</summary>
     /// <remarks>No pen allow line: deny beats every allow, so it wouldn't let them through.</remarks>
@@ -181,7 +188,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
             Out.WriteStdout($"  {Allowlist.FormatShownHost(entry.Host),-40} {when}\n");
         }
         if (hosts.Count > shown.Count)
-            Out.WriteStdout($"  and {hosts.Count - shown.Count} more, blocked earlier\n");
+            Out.WriteStdout($"  … and {hosts.Count - shown.Count} more\n");
         return shown;
     }
 }

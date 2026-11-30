@@ -25,7 +25,7 @@ public class GitCheckTests
         Assert.NotNull(check.Failure);
         Assert.Equal(nameof(InvalidOperationException), check.Failure);
         Assert.Contains($"couldn't finish: {nameof(InvalidOperationException)}",
-            GitCheckWording.NotCheckedWarning(repo, check.Failure));
+            GitCheckWording.NotCheckedWarning(repo, check.Failure).Format(MessageLevel.Warning));
     }
 
     [Fact]
@@ -160,8 +160,8 @@ public class GitCheckTests
         var repo = Git.Repo(t.Sub("repo"));
         File.WriteAllText(Path.Combine(repo, ".git", "commondir"), "x");
         Git.Run(repo, "init", "-q", "it's");
-        var w = GitCheckWording.Warning(repo, GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null).Moved);
-        Assert.Contains("pen: WARNING", w);
+        var w = GitCheckWording.Warning(repo, GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null).Moved, afterSession: true).Format(MessageLevel.Warning);
+        Assert.StartsWith("pen: warning: this session left git files that would make git on this machine run code from the sandbox.\n  They've been moved out of git's way:\n", w);
         Assert.Contains("  .git/commondir → .git/commondir.pen-quarantine", w);
         Assert.Contains($"  mv '{repo}/.git/commondir.pen-quarantine' '{repo}/.git/commondir'", w);
         Assert.Contains($"  mv '{repo}/it'\\''s/.git.pen-quarantine' '{repo}/it'\\''s/.git' && mv '{repo}/it'\\''s/.git/HEAD.pen-quarantine' '{repo}/it'\\''s/.git/HEAD'", w);

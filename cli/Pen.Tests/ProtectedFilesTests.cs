@@ -416,7 +416,7 @@ public class ProtectedFilesTests
         Assert.Equal(config + GitQuarantine.Suffix, q.To);
         Assert.Equal(Binary, File.ReadAllBytes(q.To));
         Assert.Equal(Rw, File.GetUnixFileMode(q.To));
-        Assert.Contains("mv ", GitCheckWording.Warning(repo, check.Moved));
+        Assert.Contains("mv ", GitCheckWording.Warning(repo, check.Moved, afterSession: true).Format(MessageLevel.Warning));
     }
 
     [Theory]
@@ -1337,7 +1337,7 @@ public class ProtectedFilesTests
     public void TheWarningAndReport_NameWhatWasRestored()
     {
         var evil = "/p/.git/\u001b[2Jconfig";
-        var w = GitCheckWording.Warning("/p", [new Quarantined.Moved(evil, evil + GitQuarantine.Suffix, "it changed")]);
+        var w = GitCheckWording.Warning("/p", [new Quarantined.Moved(evil, evil + GitQuarantine.Suffix, "it changed")], afterSession: true).Format(MessageLevel.Warning);
         Assert.Contains("moved out of git's way", w);
         Assert.DoesNotContain('\u001b', w);
     }

@@ -70,7 +70,7 @@ public class InitCommandTests
                 "pen: created .pen/config.toml",
                 "  tools: go (go.mod)",
                 "  hide: .env (found .env)",
-                "pen: review it, then commit it; the first session asks you to approve its tools (or run pen trust)",
+                "  hint: review it, then commit it; the first session asks you to approve its tools (or run pen trust)",
             ],
             err.TrimEnd('\n').Split('\n'));
         // It records the project, as every command that resolves one does.
@@ -87,7 +87,7 @@ public class InitCommandTests
 
         Assert.Equal(ProjectTemplate.Render(ProjectDetection.None), File.ReadAllText(project.ProjectConfigPath));
         Assert.Equal(
-            ["pen: created .pen/config.toml", "pen: review it, then commit it"],
+            ["pen: created .pen/config.toml", "  hint: review it, then commit it"],
             err.TrimEnd('\n').Split('\n'));
     }
 
@@ -256,8 +256,8 @@ public class InitCommandTests
 
         Assert.Equal(
             [
-                "  tools: dotnet:10 (cli/global.json), go (a/go.mod, b/go.mod, c/go.mod and 1 more), rust",
-                "  hide: .env, /certs/*.pem, /a\\u202e/*.key and 1 more (found .env, web/.env, certs/dev.pem and 2 more)",
+                "tools: dotnet:10 (cli/global.json), go (a/go.mod, b/go.mod, c/go.mod and 1 more), rust",
+                "hide: .env, /certs/*.pem, /a\\u202e/*.key and 1 more (found .env, web/.env, certs/dev.pem and 2 more)",
             ],
             InitCommand.FormatFound(detection));
         Assert.Contains("approve its tools", InitCommand.FormatNextStep(detection));
@@ -268,7 +268,7 @@ public class InitCommandTests
     {
         var hideOnly = new ProjectDetection { Hide = [new DetectedPattern(".env", [".env"])] };
 
-        Assert.Equal(["  hide: .env (found .env)"], InitCommand.FormatFound(hideOnly));
+        Assert.Equal(["hide: .env (found .env)"], InitCommand.FormatFound(hideOnly));
         Assert.Equal("review it, then commit it", InitCommand.FormatNextStep(hideOnly));
         Assert.Empty(InitCommand.FormatFound(ProjectDetection.None));
     }

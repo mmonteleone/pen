@@ -89,7 +89,7 @@ internal sealed class CommandTree
         Run.Validators.Add(result =>
         {
             if (result.GetResult(RunCommandLine) is not { Tokens.Count: > 0 })
-                result.AddError("pen run: missing the command to run");
+                result.AddError("missing the command to run");
         });
 
         Tools = AddCommand("tools", "list the agents and tools pen can install", ToolsDetails);
@@ -126,7 +126,7 @@ internal sealed class CommandTree
         Trust.Validators.Add(result =>
         {
             if (result.GetResult(TrustYes) is not null && result.GetResult(TrustList) is not null)
-                result.AddError("pen trust: --yes and --list don't go together");
+                result.AddError("--yes and --list don't go together");
         });
 
         Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
@@ -188,7 +188,7 @@ internal sealed class CommandTree
         Sign.Validators.Add(result =>
         {
             if (result.GetResult(SignBase) is { Tokens: [{ Value: var value }] } && value.StartsWith('-'))
-                result.AddError($"pen sign: unknown option \"{value}\"");
+                result.AddError($"unknown option \"{value}\"");
         });
 
         Clean = AddCommand("clean",
@@ -350,7 +350,7 @@ internal sealed class CommandTree
         {
             if (result.GetResult(argument) is { Tokens: [{ Value: var value }] } && value.StartsWith('-'))
             {
-                result.AddError($"pen worktree add: unknown option \"{value}\"");
+                result.AddError($"unknown option \"{value}\"");
                 return;
             }
         }
@@ -358,22 +358,22 @@ internal sealed class CommandTree
         {
             if (branch.Tokens is not [{ Value: var name }])
             {
-                result.AddError("pen worktree add: -b: missing the branch");
+                result.AddError("-b: missing the branch");
                 return;
             }
             if (name.StartsWith('-'))
             {
-                result.AddError($"pen worktree add: -b: a branch name can't start with -: \"{name}\"");
+                result.AddError($"-b: a branch name can't start with -: \"{name}\"");
                 return;
             }
             if (result.GetResult(WorktreeAddDetach) is not null)
             {
-                result.AddError("pen worktree add: -b and --detach don't go together");
+                result.AddError("-b and --detach don't go together");
                 return;
             }
         }
         if (result.GetResult(WorktreeAddPath) is not { Tokens.Count: > 0 })
-            result.AddError("pen worktree add: missing the path");
+            result.AddError("missing the path");
     }
 
     /// <summary>
@@ -383,9 +383,9 @@ internal sealed class CommandTree
     private void ValidateWorktreeRemove(CommandResult result)
     {
         if (result.GetResult(WorktreeRemovePath) is not { Tokens: [{ Value: var path }] })
-            result.AddError("pen worktree remove: missing the path");
+            result.AddError("missing the path");
         else if (path.StartsWith('-'))
-            result.AddError($"pen worktree remove: unknown option \"{path}\"");
+            result.AddError($"unknown option \"{path}\"");
     }
 
     /// <summary>Creates --docker, --port and --tool for one place they can go.</summary>
@@ -553,14 +553,14 @@ internal sealed class CommandTree
         error = null;
         if (arg.StartsWith('-'))
         {
-            error = $"pen {name}: unknown option \"{arg}\"";
+            error = $"unknown option \"{arg}\"";
             return false;
         }
         if (arg == Allowlist.AnyDomain)
         {
             if (!allowStar)
             {
-                error = $"pen {name}: \"*\" would block everything; remove the allow entries instead";
+                error = "\"*\" would block everything; remove the allow entries instead";
                 return false;
             }
             domain = arg;
@@ -573,7 +573,7 @@ internal sealed class CommandTree
             domain = lowered;
             return true;
         }
-        error = $"pen {name}: \"{arg}\" isn't a domain (use " +
+        error = $"\"{arg}\" isn't a domain (use " +
             "example.com, or .example.com to include its subdomains)";
         if (startDir() is { } dir && ShellGlob.NamesEntry(dir, arg))
             error += "; " + ShellGlob.FormatAdvice(name);
@@ -588,7 +588,7 @@ internal sealed class CommandTree
             var alone = defaults.IdentifierTokenCount == 1 && result.GetResult(AllowGlobal) is null
                 && result.GetResult(AllowDomains) is not { Tokens.Count: > 0 };
             if (!alone)
-                result.AddError("pen allow --defaults takes nothing else");
+                result.AddError("--defaults takes nothing else");
             return;
         }
         ValidateGlobal(result, "allow", AllowGlobal, AllowDomains);
@@ -602,7 +602,7 @@ internal sealed class CommandTree
         Argument<string[]> domains)
     {
         if (result.GetResult(global) is not null && result.GetResult(domains) is not { Tokens.Count: > 0 })
-            result.AddError($"pen {name} --global: missing the domains to {name}");
+            result.AddError($"--global: missing the domains to {name}");
     }
 
     /// <summary>Writes System.CommandLine's help for the command, then the command's longer help.</summary>

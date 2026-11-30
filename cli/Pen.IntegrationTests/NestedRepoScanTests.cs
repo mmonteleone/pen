@@ -35,7 +35,7 @@ public sealed class NestedRepoScanTests(NestedRepoScanTests.Fixture fixture)
     [Fact(DisplayName = "...the agent planting it: warned at session end")]
     public void GitDirPlantWarns() =>
         IntegrationAssert.ContainsAll(
-            fixture.GitDirPlant, "pen: WARNING", "inside the git dir", "a symlink into the git dir",
+            fixture.GitDirPlant, GitWarnings.Headlines[0], "inside the git dir", "a symlink into the git dir",
             "docs (a symlink to .git/foo/bar) removed", "ln -s '.git/foo/bar' ");
 
     [Fact(DisplayName = "...with .git/foo/bar/.git moved aside and docs removed, not renamed")]

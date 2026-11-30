@@ -174,7 +174,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     {
         var staging = new SeedStaging(host, SandboxTrees.Find(host), SeedLimits.Default, project.Dir, project.RepoDir);
         foreach (var warning in staging.Stage(session.SeedDir).Warnings)
-            Out.WriteLine("warning: " + warning);
+            Out.Warning(warning);
     }
 
     /// <summary>Builds the env compose runs with, which compose.yaml interpolates.</summary>

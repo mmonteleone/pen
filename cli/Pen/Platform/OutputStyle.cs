@@ -42,6 +42,10 @@ internal static class OutputStyle
     /// Formats a message: the labelled headline, then each detail and the hint (after "hint: ") on their own lines,
     /// indented 2 spaces. No newline follows the last line.
     /// </summary>
+    /// <remarks>
+    /// A newline inside any part is followed by the indent too, so no part can start a line of its own that could read
+    /// as one of Pen's messages.
+    /// </remarks>
     public static string FormatMessage(
         MessageLevel level, string headline, IReadOnlyList<string>? details, string? hint, bool color)
     {
@@ -56,7 +60,7 @@ internal static class OutputStyle
                 break;
         }
 
-        builder.Append(Out.StripControls(headline));
+        builder.Append(IndentContinuations(Out.StripControls(headline)));
         foreach (var detail in details ?? [])
             AppendIndented(builder, Out.StripControls(detail));
         if (hint is not null)
@@ -73,7 +77,10 @@ internal static class OutputStyle
     private static string Paint(string text, string style, bool color) => color ? style + text + Reset : text;
 
     /// <summary>Appends a line indented 2 spaces, with any line within it indented too.</summary>
-    /// <remarks>So a detail or hint never starts a line of its own that could read as one of Pen's messages.</remarks>
     private static void AppendIndented(StringBuilder builder, string line) =>
-        builder.Append('\n').Append(Indent).Append(line.Replace("\n", "\n" + Indent, StringComparison.Ordinal));
+        builder.Append('\n').Append(Indent).Append(IndentContinuations(line));
+
+    /// <summary>Indents each line within <paramref name="text"/> after its first by 2 spaces.</summary>
+    private static string IndentContinuations(string text) =>
+        text.Replace("\n", "\n" + Indent, StringComparison.Ordinal);
 }

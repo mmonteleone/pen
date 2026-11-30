@@ -468,7 +468,7 @@ public class RecipeTests
     public void WithOnlyHiddenRecipesTheListingSaysSo()
     {
         var catalog = LoadToml(Good + "hidden = true\n");
-        Assert.Equal("no tools are available yet\n", catalog.FormatListing());
+        Assert.Null(catalog.FormatListing());
         Assert.Equal("none are available yet", catalog.DescribeAvailable());
     }
 }

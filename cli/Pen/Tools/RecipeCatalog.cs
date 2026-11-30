@@ -84,11 +84,15 @@ internal sealed partial class RecipeCatalog
         ? $"available: {string.Join(", ", Offered.Select(r => r.Name))}"
         : "none are available yet";
 
+    /// <summary>What pen tools says when no recipe is offered.</summary>
+    internal const string NoneAvailable = "no tools are available yet";
+
     /// <summary>Formats what pen tools prints: the offered agents and tools, each with its default.</summary>
-    public string FormatListing()
+    /// <returns>The listing, or null when no recipe is offered.</returns>
+    public string? FormatListing()
     {
         if (!Offered.Any())
-            return "no tools are available yet\n";
+            return null;
         var agents = Offered.Where(r => r.IsAgent).ToList();
         var tools = Offered.Where(r => !r.IsAgent).ToList();
         if (agents.Count == 0)

@@ -89,7 +89,7 @@ public class UnreadablePathTests
         using var t = new TempDir();
         var repo = RepoWithModule(t, out var foo);
         using var _ = new Chmod(foo);
-        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message;
+        var msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
         Assert.Contains("  .git/modules/foo", msg);
     }
 
@@ -103,7 +103,7 @@ public class UnreadablePathTests
         var dir = t.Sub("repo", ".git", name);
         using var _ = new Chmod(dir);
 
-        Assert.Contains($"  .git/{name}", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+        Assert.Contains($"  .git/{name}", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
         var entry = QuarantineAssertions.DirectoryWithoutChangingMode(repo, dir, []);
         if (entry is Quarantined.Moved)
             RepoGuard.CheckAtStart(repo);
@@ -118,7 +118,7 @@ public class UnreadablePathTests
         var repo = RepoWithModule(t, out var foo);
         using var _ = new Chmod(foo, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         Assert.Equal([foo], RepoScan.ScanModules(Path.Combine(repo, ".git")).UnreadableDirs);
-        Assert.Contains("  .git/modules/foo", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Message);
+        Assert.Contains("  .git/modules/foo", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text());
     }
 
     [Fact]

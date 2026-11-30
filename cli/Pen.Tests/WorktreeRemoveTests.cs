@@ -131,7 +131,7 @@ public sealed class WorktreeRemoveTests : IDisposable
     {
         var outcome = Remove(path, force, afterPaused: afterPaused);
         Assert.True(outcome.Error is not null, outcome.Stderr);
-        return outcome.Stderr + outcome.Error.Message;
+        return outcome.Stderr + outcome.Error.Text();
     }
 
     /// <summary>
@@ -655,7 +655,7 @@ public sealed class WorktreeRemoveTests : IDisposable
         Assert.Equal(1, outcome.ExitCode);
         Assert.False(Path.Exists(wt));
         Assert.True(Directory.Exists(record));
-        Assert.Contains($"pen: couldn't remove what pen kept for it:\n  {Out.Field(_host.Display(record))} (",
+        Assert.Contains($"pen: error: couldn't remove what pen kept for it: {Out.Field(_host.Display(record))} (",
             outcome.Stderr);
         Assert.Contains("): delete it\n", outcome.Stderr);
         Assert.Contains($"\npause {container}\n", "\n" + DockerCalls);
@@ -675,7 +675,7 @@ public sealed class WorktreeRemoveTests : IDisposable
         Assert.Null(outcome.Error);
         Assert.Equal(1, outcome.ExitCode);
         Assert.False(Path.Exists(wt));
-        Assert.Contains("pen: couldn't remove what pen kept for it:\n", outcome.Stderr);
+        Assert.Contains("pen: error: couldn't remove what pen kept for it: its Docker-in-Docker volume", outcome.Stderr);
         Assert.Contains("volume is in use", outcome.Stderr);
         Assert.Contains($"docker volume rm {volume}\n", outcome.Stderr);
     }

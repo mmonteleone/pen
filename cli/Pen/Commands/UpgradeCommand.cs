@@ -80,7 +80,7 @@ internal sealed class UpgradeCommand(
         }
         catch (PenException exception)
         {
-            Out.WriteLine($"skipping this project's tools: {exception.Message}");
+            Out.Warning($"skipping this project's tools: {exception.Message}", exception.Details, exception.Hint);
             return user.Tools;
         }
         var store = TrustStore.For(host, project);
@@ -96,7 +96,7 @@ internal sealed class UpgradeCommand(
         var approved = user.Tools.Concat(context.ProjectConfig.Tools.Except(unapproved));
         if (!ToolSpec.TryCanonicalize(approved, catalog, out var tools, out var conflict))
         {
-            Out.WriteLine($"skipping this project's tools: {conflict}");
+            Out.Warning($"skipping this project's tools: {conflict}");
             return user.Tools;
         }
         return tools;

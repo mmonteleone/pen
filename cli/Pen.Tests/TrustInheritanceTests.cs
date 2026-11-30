@@ -115,7 +115,7 @@ public class TrustInheritanceTests
     }
 
     private static string RefusalOf(Fixture f, Project project) =>
-        Assert.Throws<PenException>(() => f.Gate(project, NoTerminal).RequireForSession([])).Message;
+        Assert.Throws<PenException>(() => f.Gate(project, NoTerminal).RequireForSession([])).Text();
 
     [Fact]
     public void IdenticalSettings_StartANoninteractiveSessionWithoutAsking_AndAreCopiedIntoTheWorktreesOwnStore()
@@ -183,7 +183,8 @@ public class TrustInheritanceTests
         Assert.Contains(Refusal, message);
         Assert.Contains(asked, message);
         var items = message.Split('\n').Where(line => line.StartsWith("  ", StringComparison.Ordinal))
-            .Where(line => line != TrustRequest.NamedBesideAnyLine) // b.example still goes beside the "*" carried over
+            .Where(line => line != "  " + TrustRequest.NamedBesideAnyLine) // b.example still beside the "*" carried over
+            .Where(line => !line.StartsWith("  hint: ", StringComparison.Ordinal))
             .ToList();
         Assert.Single(items, line => !line.StartsWith("    ", StringComparison.Ordinal));
         Assert.StartsWith($"pen: approved in {f.Main.Dir}: ", said);
@@ -354,7 +355,7 @@ public class TrustInheritanceTests
 
         var message = "";
         var said = CapturingStderr(() => message = Assert.Throws<PenException>(() =>
-            f.Command(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).Run(TrustMode.Review)).Message);
+            f.Command(wt, AfterMeanwhile(() => StartWithWtBsSettings(f, b, wt))).Run(TrustMode.Review)).Text());
 
         Assert.Contains($"approved in {a.Dir}: allow *", said);
         Assert.Contains("changed while pen was checking them", message);

@@ -13,7 +13,7 @@ internal sealed class BranchSigner(HostGit git)
     /// <summary>Formats a commit's line in what pen sign says it will re-sign.</summary>
     /// <remarks>The agent wrote the subject, so it goes through <see cref="Out.Field"/>.</remarks>
     public static string FormatListing(string sha, CommitObject commit, bool verified) =>
-        $"  {sha[..12]} {Out.Field(commit.Subject)}{(verified ? " (signed)" : "")}";
+        $"{sha[..12]} {Out.Field(commit.Subject)}{(verified ? " (signed)" : "")}";
 
     /// <summary>Formats the session-end reminder for the repo in <paramref name="projectDir"/>.</summary>
     /// <returns>The reminder, or null when there's no reminder to give or <c>.git</c> is gone.</returns>
@@ -57,10 +57,9 @@ internal sealed class BranchSigner(HostGit git)
         if (verified.Count == range.Count)
             return new SignOutcome.AllSigned(resolved.Name, range.Count);
 
-        Out.WriteLine($"re-signing {range.Count} commit{(range.Count == 1 ? "" : "s")} " +
-            $"in {Out.Field(resolved.Name)}..HEAD (same trees and authors; hashes change):");
-        foreach (var sha in range)
-            Out.WriteRaw(FormatListing(sha, objects[sha], verified.Contains(sha)));
+        Out.Note($"re-signing {range.Count} commit{(range.Count == 1 ? "" : "s")} " +
+                $"in {Out.Field(resolved.Name)}..HEAD (same trees and authors; hashes change):",
+            [.. range.Select(sha => FormatListing(sha, objects[sha], verified.Contains(sha)))]);
         return SignRange(branchRef, head, range, verified);
     }
 

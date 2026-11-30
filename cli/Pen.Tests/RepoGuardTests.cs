@@ -3,7 +3,7 @@ namespace Pen.Tests;
 public class RepoGuardTests
 {
     private static string Refusal(string dir) =>
-        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir)).Message;
+        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir)).Text();
 
     [Fact]
     public void APlainRepoAndAPlainDirectoryStart()
@@ -29,7 +29,7 @@ public class RepoGuardTests
             message);
         Assert.Contains("git worktree prune removes an entry whose worktree is gone", message);
         Assert.Contains("git worktree repair mends one whose worktree moved", message);
-        Assert.EndsWith("\ninspect any others and remove them, then rerun", message);
+        Assert.EndsWith("\n  hint: inspect any others and remove them, then rerun", message);
     }
 
     [Fact]
@@ -115,7 +115,7 @@ public class RepoGuardTests
         Assert.Contains("\n  .git/a (a .git dir)\n", message);
         Assert.Contains("\n  .git/b (laid out as a git dir of its own)\n", message);
         Assert.Contains("\n  .git/c/d (a .git file that isn't one of this repo's worktrees or submodules)\n", message);
-        Assert.EndsWith("\ninspect each and remove it, then rerun", message);
+        Assert.EndsWith("\n  hint: inspect each and remove it, then rerun", message);
     }
 
     [Fact]
@@ -130,7 +130,7 @@ public class RepoGuardTests
         Assert.Contains("these symlinks lead into its git dir (or would, once a directory they name is made), so " +
             "git run through one would use any repo the sandbox puts there", message);
         Assert.Contains("\n  src/docs\n", message);
-        Assert.EndsWith("\nremove them, then rerun", message);
+        Assert.EndsWith("\n  hint: remove them, then rerun", message);
     }
 
     /// <summary>Remote branches named refs/x and objects/y beside origin/HEAD are ref names git takes for a git dir.</summary>

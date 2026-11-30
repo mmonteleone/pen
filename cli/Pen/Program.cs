@@ -77,10 +77,13 @@ internal static class Program
                 CommandTree.InvokeBuiltin(builtin.ParseResult, Console.Out);
                 return 0;
             case ToolsInvocation:
-                Console.Out.Write(catalog.FormatListing());
+                if (catalog.FormatListing() is { } listing)
+                    Out.WriteStdout(listing);
+                else
+                    Out.Note(RecipeCatalog.NoneAvailable);
                 return 0;
             case ListDefaultDomainsInvocation:
-                Console.Out.Write(AllowCommand.FormatDefaults());
+                Out.WriteStdout(AllowCommand.FormatDefaults());
                 return 0;
         }
 

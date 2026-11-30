@@ -19,7 +19,7 @@ namespace Pen.GitProtection;
 /// entered.
 /// </para>
 /// <para>
-/// It only reads names and file types, and never runs Git or writes anything. It doesn't follow a symlink in the
+/// It only reads names and file types, and never runs Git or writes to disk. It doesn't follow a symlink in the
 /// home: a scanned dir, and each directory on the way to it, must be a real directory by lstat, and only entries the
 /// listing reports as real directories are entered. Each directory is lstat'ed before and after it's listed, and a
 /// listing is used only if the directory's identity didn't change between the two, so one swapped for a symlink by a
@@ -48,33 +48,53 @@ internal static class HomeRepoScan
     /// <summary>Scans <paramref name="home"/>, stopping after <paramref name="maxEntries"/> entries.</summary>
     internal static HomeScan Scan(string home, int maxEntries) => new Walk(maxEntries).Run(home);
 
-    /// <summary>Words the warning about what <paramref name="scan"/> found in <paramref name="home"/>.</summary>
-    /// <returns>The warning's lines, or none when there's nothing to warn about.</returns>
+    /// <summary>Scans <paramref name="home"/> and writes the warnings about what it finds, if anything.</summary>
+    /// <remarks>A scan that fails only warns: the scan is only a tripwire.</remarks>
+    public static void Warn(string home)
+    {
+        IReadOnlyList<MessageParts> warnings;
+        try
+        {
+            warnings = FormatWarnings(home, Scan(home));
+        }
+        catch (Exception error)
+        {
+            warnings = [new($"the sandbox home's repo check couldn't finish: {Out.Describe(error)}", [])];
+        }
+        foreach (var warning in warnings)
+            Out.Warning(warning);
+    }
+
+    /// <summary>Words the warnings about what <paramref name="scan"/> found in <paramref name="home"/>.</summary>
+    /// <returns>The warnings, or none when there's nothing to warn about.</returns>
     /// <remarks>
     /// Each path is shown relative to the home, which is ~ in the sandbox. The paths hold names the agent chose, so
     /// each goes through <see cref="Out.Field"/>.
     /// </remarks>
-    internal static IReadOnlyList<string> FormatWarning(string home, HomeScan scan)
+    internal static IReadOnlyList<MessageParts> FormatWarnings(string home, HomeScan scan)
     {
-        List<string> lines = [];
+        List<MessageParts> warnings = [];
         if (scan.Repos.Count > 0)
         {
-            lines.Add($"pen: WARNING: the sandbox home {Out.Field(home)} has Git repos the agent may have made:");
-            lines.AddRange(scan.Repos.Select(repo => "  " + PathChecks.FormatPath(home, repo)));
-            lines.Add("Host git, a Git-aware shell prompt or an IDE there would run code the agent chose: don't use");
-            lines.Add("them in the sandbox home. Remove them from inside a session, or reset the home with pen clean.");
+            warnings.Add(new($"the sandbox home {Out.Field(home)} has Git repos the agent may have made:",
+                [
+                    .. scan.Repos.Select(repo => PathChecks.FormatPath(home, repo)),
+                    "Host git, a Git-aware shell prompt or an IDE there would run code the agent chose: don't use " +
+                        "them in the sandbox home.",
+                ],
+                "Remove them from inside a session, or reset the home with pen clean."));
         }
         if (scan.Unchecked.Count > 0)
         {
-            lines.Add("pen: the sandbox home's repo check couldn't look in these, so a repo there would be missed:");
-            lines.AddRange(scan.Unchecked.Select(dir => "  " + PathChecks.FormatPath(home, dir)));
+            warnings.Add(new("the sandbox home's repo check couldn't look in these, so a repo there would be missed:",
+                [.. scan.Unchecked.Select(dir => PathChecks.FormatPath(home, dir))]));
         }
         if (scan.Capped)
         {
-            lines.Add($"pen: the sandbox home's repo check stopped after {MaxEntries} entries, so it may have " +
-                "missed some");
+            warnings.Add(new($"the sandbox home's repo check stopped after {MaxEntries} entries, so it may have " +
+                "missed some", []));
         }
-        return lines;
+        return warnings;
     }
 
     /// <summary>One scan of a home.</summary>

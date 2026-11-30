@@ -28,7 +28,7 @@ public sealed class WorktreeSubmoduleRepoTests(WorktreeSubmoduleRepoTests.Fixtur
     public void MoveFails() => IntegrationAssert.HasLine(fixture.Probes, "fail: mvrepo");
 
     [Fact(DisplayName = "the session printed no warning")]
-    public void NoWarning() => IntegrationAssert.Lacks(fixture.Probes.Session, "WARNING");
+    public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = "a submodule repo with a commondir is refused at start")]
     public void CommondirIsRefused() => IntegrationAssert.Refused(fixture.WithCommondir, "libs/x/commondir exists");

@@ -137,6 +137,6 @@ public class DenyCommandTests
 
     [Fact]
     public void ListingWithNothingDenied() =>
-        Assert.Equal("nothing denied; pen deny <domain…> [--global] adds to deny\n",
+        Assert.Null(
             DenyCommand.FormatListing(UserConfiguration.Empty, "~/.config/pen/config.toml", ProjectConfiguration.Empty, Catalog));
 }

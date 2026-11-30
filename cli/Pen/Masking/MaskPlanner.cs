@@ -140,7 +140,7 @@ internal sealed class MaskPlanner
         }
         List<string> warnings = [.. _warnings];
         if (_moreWarnings > 0)
-            warnings.Add($"and {_moreWarnings} more warning{(_moreWarnings == 1 ? "" : "s")}");
+            warnings.Add($"… and {_moreWarnings} more about hidden and replaced files");
         return new MaskPlan(ToMasked(files), ToMasked(dirs), replacements, warnings);
     }
 

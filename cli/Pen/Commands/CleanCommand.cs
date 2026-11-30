@@ -45,14 +45,15 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
             RefuseWhileWritersRemain();
 
         List<string> removing = hasHome ? [host.Display(home), .. volumes] : [.. volumes];
-        Out.WriteLine($"this removes {string.Join(", ", removing)}:");
         var images = volumes.Any(volume => IsDindVolumeOf(project.Key, volume))
             ? " and its Docker images"
             : "";
-        Out.WriteRaw("  the project's sandbox home (agent logins and config, shell history)"
-                + images
-                + ".\n  The project's files, your ~/.config/pen, this project's approvals (pen trust) and"
-                + "\n  blocked-domain logs (pen allow), and the NuGet cache all projects share are kept.");
+        Out.Note($"this removes {string.Join(", ", removing)}:",
+        [
+            $"the project's sandbox home (agent logins and config, shell history){images}.",
+            "The project's files, your ~/.config/pen, this project's approvals (pen trust) and blocked-domain logs " +
+                "(pen allow), and the NuGet cache all projects share are kept.",
+        ]);
         if (!Out.Confirm("remove them?", answers))
         {
             Out.WriteLine("nothing removed");
@@ -133,8 +134,12 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         if (failures.Count == 0)
             return;
         throw new PenException($"can't remove all of the sandbox home {Out.Field(host.Display(home))}; nothing " +
-            "else was removed:\n" + string.Join('\n', failures.Select(failure =>
-                $"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}")));
+            "else was removed:",
+            details:
+            [
+                .. failures.Select(failure =>
+                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
+            ]);
     }
 
     /// <summary>What follows a key in a dind volume's name: _dind, and a linked worktree's hash if any.</summary>

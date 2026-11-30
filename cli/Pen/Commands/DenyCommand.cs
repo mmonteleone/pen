@@ -50,8 +50,15 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
     /// <returns>0.</returns>
     public int List(ProjectContext context)
     {
-        Out.WriteStdout(FormatListing(context.User, host.Display(host.UserConfigPath), context.ProjectConfig,
-            catalog));
+        if (FormatListing(context.User, host.Display(host.UserConfigPath), context.ProjectConfig, catalog)
+            is { } listing)
+        {
+            Out.WriteStdout(listing);
+        }
+        else
+        {
+            Out.Note("nothing denied", hint: "pen deny <domain…> [--global] adds to deny");
+        }
         return 0;
     }
 
@@ -61,9 +68,9 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
     /// </summary>
     /// <returns>
     /// One line per entry, user's first: the domain, its file, and which default or recipe domains it takes, in
-    /// whole or in part; a note when nothing is denied.
+    /// whole or in part; null when nothing is denied.
     /// </returns>
-    internal static string FormatListing(
+    internal static string? FormatListing(
         UserConfiguration user,
         string userConfigPath,
         ProjectConfiguration projectConfig,
@@ -74,7 +81,7 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
                 .Select(domain => (Domain: domain, Where: ".pen/" + ConfigLoader.FileName)))
             .ToList();
         if (entries.Count == 0)
-            return "nothing denied; pen deny <domain…> [--global] adds to deny\n";
+            return null;
 
         IEnumerable<(string Source, IEnumerable<string> Domains)> sources =
         [

@@ -302,7 +302,7 @@ public class CleanStaleTests
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
-        Assert.Equal($"pen: skipping {key}: {key}-s1-agent can still write to its sandbox home: remove it with "
+        Assert.Equal($"pen: warning: skipping {key}: {key}-s1-agent can still write to its sandbox home: remove it with "
             + $"docker rm -f {key}-s1-agent\n", stderr);
         Assert.Empty(Calls(t, "volume rm"));
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
@@ -326,7 +326,7 @@ public class CleanStaleTests
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
-        Assert.StartsWith($"pen: skipping {key}: docker ps failed", stderr);
+        Assert.StartsWith($"pen: warning: skipping {key}: docker ps failed", stderr);
         Assert.True(Directory.Exists(host.GetSandboxHomeDir(key)));
     }
 
@@ -587,7 +587,7 @@ public class CleanStaleTests
         Assert.Contains(KeptHeading, stderr);
         Assert.Contains("pen: nothing stale to clean", stderr);
         Assert.DoesNotContain("[y/N]", stderr);
-        Assert.DoesNotContain("Removing deletes", stderr);
+        Assert.DoesNotContain("removing deletes", stderr);
         Assert.Empty(Calls(t, "volume rm"));
         Assert.True(File.Exists(session.ProtectedManifest));
         Assert.True(File.Exists(Path.Combine(host.GetRuntimeDir(key), ProjectRuntime.ProjectDirFile)));
@@ -661,7 +661,7 @@ public class CleanStaleTests
         var code = 1;
         var stderr = CapturingStderr(() => code = new CleanStaleCommand(host, new Answers(new StringReader("y\n"), IsTerminal: false)).Run());
         Assert.Equal(0, code);
-        Assert.Contains("Removing deletes that project's", stderr);
+        Assert.Contains("removing deletes that project's", stderr);
         Assert.Contains("pen: remove it? [y/N] y", stderr);
         Assert.Contains($"pen: removed {goneKey}", stderr);
         Assert.DoesNotContain($"removed {keptKey}", stderr);
@@ -705,7 +705,7 @@ public class CleanStaleTests
         var removed = true;
         var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
         Assert.False(removed);
-        Assert.Equal($"pen: skipping {key}: it has a session that hasn't ended\n", stderr);
+        Assert.Equal($"pen: warning: skipping {key}: it has a session that hasn't ended\n", stderr);
         // The re-check comes before anything goes: the volumes and images stay too.
         Assert.Empty(Calls(t, "volume rm"));
         Assert.Empty(Calls(t, "image rm"));
@@ -781,7 +781,7 @@ public class CleanStaleTests
             var removed = true;
             var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
             Assert.False(removed);
-            Assert.StartsWith($"pen: skipping {key}: ", stderr);
+            Assert.StartsWith($"pen: warning: skipping {key}: ", stderr);
             Assert.Empty(Calls(t, "volume rm"));
             Assert.True(File.Exists(Path.Combine(host.GetRuntimeDir(key), ProjectRuntime.ProjectDirFile)));
         }

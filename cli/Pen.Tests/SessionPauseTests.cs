@@ -519,8 +519,8 @@ public class SessionPauseTests
 
         var error = Assert.Throws<PenException>(() => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
 
-        Assert.StartsWith($"{Refusal}: can't pause this repo's running sessions (rootless Docker needs cgroup v2): " +
-            "exit them, or use git worktree between sessions\n", error.Message);
+        Assert.StartsWith($"pen: error: {Refusal}: can't pause this repo's running sessions (rootless Docker needs " +
+            "cgroup v2): exit them, or use git worktree between sessions\n  ", error.Text());
         var log = f.ReadLog();
         Assert.Equal(["pause " + first.Container, "pause " + first.DindContainer, "unpause " + first.DindContainer,
             "unpause " + first.Container], log.Select(line => line[..line.IndexOf(',')]));
@@ -557,7 +557,7 @@ public class SessionPauseTests
         var error = Assert.Throws<PenException>(() => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
 
         Assert.StartsWith($"{Refusal}: these protected files differ from what the repo's sessions saved", error.Message);
-        Assert.Contains("  .git/config\n", error.Message);
+        Assert.Contains("  .git/config\n", error.Text());
         Assert.Equal(["pause " + session.Container, "unpause " + session.Container],
             f.ReadLog().Select(line => line[..line.IndexOf(',')]));
         Assert.False(f.IsPaused(session.Container));
@@ -577,7 +577,7 @@ public class SessionPauseTests
 
         var error = Assert.Throws<PenException>(() => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
 
-        Assert.Contains("  .git/config\n", error.Message);
+        Assert.Contains("  .git/config\n", error.Text());
     }
 
     /// <summary>
@@ -614,8 +614,8 @@ public class SessionPauseTests
 
         Assert.StartsWith(
             $"{Refusal}: these protected files differ from what the repo's sessions saved", error.Message);
-        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Message);
-        Assert.DoesNotContain("config.worktree", error.Message);
+        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Text());
+        Assert.DoesNotContain("config.worktree", error.Text());
     }
 
     /// <summary>A removed worktree's entry doesn't hide a change to another saved file, such as .git/config.</summary>
@@ -632,8 +632,8 @@ public class SessionPauseTests
 
         var error = Assert.Throws<PenException>(() => Pause(f));
 
-        Assert.Contains("  .git/config\n", error.Message);
-        Assert.DoesNotContain(".git/worktrees/", error.Message);
+        Assert.Contains("  .git/config\n", error.Text());
+        Assert.DoesNotContain(".git/worktrees/", error.Text());
     }
 
     /// <summary>
@@ -660,7 +660,7 @@ public class SessionPauseTests
 
         Assert.StartsWith(
             $"{Refusal}: these protected files differ from what the repo's sessions saved", error.Message);
-        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Message);
+        Assert.Contains("  .git/worktrees/wt/commondir\n", error.Text());
         Assert.False(f.IsPaused(session.Container));
     }
 

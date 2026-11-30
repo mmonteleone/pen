@@ -83,7 +83,7 @@ public sealed class WorktreeAddTests : IDisposable
     {
         var outcome = Add(path, branch, from: from, afterPaused: afterPaused);
         Assert.NotNull(outcome.Error);
-        return outcome.Stderr + outcome.Error.Message;
+        return outcome.Stderr + outcome.Error.Text();
     }
 
     /// <summary>Records a session's start in <paramref name="dir"/>, as SessionRunner does, without opening it.</summary>
@@ -372,11 +372,11 @@ public sealed class WorktreeAddTests : IDisposable
         var outcome = Add("../in-clone", branch: "c", commitIsh: "origin/other", from: clone);
 
         Assert.NotNull(outcome.Error);
-        var message = outcome.Error.Message;
+        var message = outcome.Error.Text();
 
         Assert.Contains("partial (blobless) clone", message);
-        Assert.Contains($"a half-made worktree is left at {At("in-clone")}: remove it with pen worktree remove " +
-            $"--force '{At("in-clone")}'", message);
+        Assert.Contains($"a half-made worktree is left at {At("in-clone")}\n  hint: remove it with pen worktree " +
+            $"remove --force '{At("in-clone")}'", message);
         Assert.True(File.Exists(Path.Combine(At("in-clone"), ".git")));
     }
 }

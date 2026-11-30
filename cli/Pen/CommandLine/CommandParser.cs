@@ -182,7 +182,6 @@ internal static class CommandParser
         var parsed = result.CommandResult.Command;
         if (result.UnmatchedTokens.Count > 0)
         {
-            var name = parsed == tree.Root ? "" : $"pen {FormatName(result)}: ";
             // The command to run takes every argument after it, up to the most the parser allows.
             var commandLine = parsed == tree.Run ? tree.RunCommandLine : tree.RootCommandLine;
             var most = commandLine.Arity.MaximumNumberOfValues;
@@ -191,7 +190,7 @@ internal static class CommandParser
             var problem = full
                 ? string.Create(CultureInfo.InvariantCulture, $"too many arguments (at most {most:N0})")
                 : $"unexpected argument \"{result.UnmatchedTokens[0]}\"";
-            throw CreateUsageError(name + problem, parsed);
+            throw CreateUsageError(problem, parsed);
         }
         if (parsed == tree.Run)
             ThrowIfRunOptionInvalid(result, tree.RunOptions, tree.Run);
@@ -248,7 +247,7 @@ internal static class CommandParser
         if (parsed == tree.Home)
             return new HomeInvocation();
         if (parsed == tree.Worktree)
-            throw CreateUsageError("pen worktree: missing the subcommand (list, add or remove)", tree.Worktree);
+            throw CreateUsageError("missing the subcommand (list, add or remove)", tree.Worktree);
         if (parsed == tree.WorktreeList)
             return new WorktreeListInvocation();
         if (parsed == tree.WorktreeAdd)

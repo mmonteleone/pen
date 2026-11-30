@@ -122,7 +122,7 @@ internal sealed class PausedRepo : IDisposable
             if (!IsRunningOrUnknown(container))
                 throw new PenException($"{refusal}: a session is starting or ending in this repo: try again");
             throw new PenException($"{refusal}: can't pause this repo's running sessions (rootless Docker needs " +
-                $"cgroup v2): exit them, or use git worktree between sessions\n{error}");
+                "cgroup v2): exit them, or use git worktree between sessions", details: [error]);
         }
     }
 
@@ -154,9 +154,9 @@ internal sealed class PausedRepo : IDisposable
         var listed = CappedList.FormatLines([.. changed.Order(StringComparer.Ordinal)], RepoGuard.MaxListed,
             path => PathChecks.FormatPath(dir, path));
         throw new PenException($"{refusal}: these protected files differ from what the repo's sessions saved, so " +
-            "git would read a version an agent could have written:\n"
-            + string.Join('\n', listed.Select(line => "  " + line))
-            + "\nexit the repo's sessions (their ends put the saved versions back), then try again");
+            "git would read a version an agent could have written:",
+            details: listed,
+            hint: "exit the repo's sessions (their ends put the saved versions back), then try again");
     }
 
     /// <summary>
@@ -184,7 +184,7 @@ internal sealed class PausedRepo : IDisposable
                 _signals = null;
             }
             if (failures.Count > 0)
-                Out.WriteLine($"{string.Join("\n", failures)}\nthe next pen command here tries again");
+                SessionPause.ReportUnpauseFailures(failures);
             else if (_wroteFile)
                 DeletePausedFile();
         }

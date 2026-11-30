@@ -86,7 +86,8 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
             Codes(fixture.Open).GetValueOrDefault("curl example.org") == "200"
                 && Codes(fixture.Open).GetValueOrDefault("example.org") == "200"
                 && fixture.Open.Output.Contains(
-                    "pen: egress is open: any domain is allowed (allow = [\"*\"] in ", StringComparison.Ordinal),
+                    "pen: warning: egress is open: any domain is allowed (allow = [\"*\"] in ",
+                    StringComparison.Ordinal),
             fixture.Open.Describe());
 
     [Theory(DisplayName =

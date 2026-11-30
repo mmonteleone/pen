@@ -174,7 +174,7 @@ public sealed class WorktreeListTests : IDisposable
 
         Assert.Equal(1, listing.ExitCode);
         Assert.Equal($"{_repo}\tmain\tidle\n", listing.Stdout);
-        Assert.Equal($"pen: {Common}/worktrees isn't a directory pen can list, so only the main checkout is shown\n",
+        Assert.Equal($"pen: error: {Common}/worktrees isn't a directory pen can list, so only the main checkout is shown\n",
             listing.Stderr);
     }
 
@@ -208,7 +208,7 @@ public sealed class WorktreeListTests : IDisposable
         var lines = listing.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
         Assert.Equal(WorktreeListing.MaxEntries + 1, lines.Length);
         Assert.Equal(
-            $"pen: {Common}/worktrees has more than {WorktreeListing.MaxEntries} entries: only that many were read\n",
+            $"pen: warning: {Common}/worktrees has more than {WorktreeListing.MaxEntries} entries: only that many were read\n",
             listing.Stderr);
     }
 
@@ -217,7 +217,7 @@ public sealed class WorktreeListTests : IDisposable
     {
         var plain = _t.Sub("plain");
         var e = Assert.Throws<PenException>(() => List(plain));
-        Assert.Equal($"pen worktree list: {plain} isn't a git repo: run it in a repo's main checkout or one of its " +
+        Assert.Equal($"{plain} isn't a git repo: run it in a repo's main checkout or one of its " +
             "worktrees", e.Message);
     }
 
@@ -231,7 +231,7 @@ public sealed class WorktreeListTests : IDisposable
 
         var e = Assert.Throws<PenException>(() => List(wt));
 
-        Assert.Equal($"pen worktree list: this is a worktree of the bare repo {bare}, which pen doesn't support",
+        Assert.Equal($"this is a worktree of the bare repo {bare}, which pen doesn't support",
             e.Message);
     }
 

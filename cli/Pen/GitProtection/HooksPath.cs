@@ -230,7 +230,7 @@ internal static class HooksPath
             var reach = Locate(value, project, host.Home, top, relativeKnown);
             if (reach == SandboxReach.Writable)
             {
-                return $"warning: core.hooksPath ({PausedGit.FormatLine(value)}, " +
+                return $"core.hooksPath ({PausedGit.FormatLine(value)}, " +
                     $"in {Out.Field(host.Display(candidate.File))}) " +
                     $"is inside this {(project.IsWorktree ? "worktree or its repo's git dir" : "project")}: those " +
                     "hooks can be changed from the sandbox, and git on this machine will run them. Check them before " +
@@ -245,7 +245,7 @@ internal static class HooksPath
         var why = first.Value is { } unplaced
             ? $"{PausedGit.FormatLine(unplaced)}, in {Out.Field(host.Display(first.File))}"
             : first.Problem;
-        return $"warning: pen can't tell where core.hooksPath leads ({why}): those hooks " +
+        return $"pen can't tell where core.hooksPath leads ({why}): those hooks " +
             "may be inside this project, where they can be changed from the sandbox, and " +
             "git on this machine would run them. Check them before running git here";
     }

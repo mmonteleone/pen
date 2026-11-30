@@ -82,7 +82,7 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.True(
                 help.ExitCode == 0 && help.Stdout.Contains("Usage:\n  pen deny ", StringComparison.Ordinal),
                 help.Describe()),
-            () => Assert.True(star.IsUsageError("pen deny: \"*\" would block everything"), star.Describe()));
+            () => Assert.True(star.IsUsageError("pen: error: \"*\" would block everything"), star.Describe()));
     }
 
     [Fact(DisplayName = "pen init writes .pen/config.toml with the go tool and .env hidden, and says so")]

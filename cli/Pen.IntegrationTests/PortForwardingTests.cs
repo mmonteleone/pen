@@ -74,7 +74,7 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
     [Fact(DisplayName = "...with a warning")]
     public void ConfigPortSessionWarns() =>
         Assert.Contains(
-            $"pen: not forwarding port {Port} (from .pen/config.toml): it's already in use", fixture.Second,
+            $"pen: warning: not forwarding port {Port} (from .pen/config.toml): it's already in use", fixture.Second,
             StringComparison.Ordinal);
 
     [Fact(DisplayName = "...forwarding nothing: an empty ports file, no ports service or forwarder")]

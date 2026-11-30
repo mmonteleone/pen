@@ -14,8 +14,6 @@ namespace Pen.IntegrationTests;
 public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
     : IClassFixture<LinkedWorktreeTests.Fixture>
 {
-    private const string Warning = "pen: WARNING";
-
     [Fact(DisplayName = "pen starts in a linked worktree, and git commit works there")]
     public void CommitWorks() => IntegrationAssert.HasLine(fixture.Probes, "ok: commit");
 
@@ -27,7 +25,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
         Assert.True(fixture.HostSubject.CapturedStdout == "in-wt", fixture.HostSubject.Describe());
 
     [Fact(DisplayName = "the session printed no warning")]
-    public void NoWarning() => IntegrationAssert.Lacks(fixture.Probes.Session, "WARNING");
+    public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = "writing the common .git/config fails")]
     public void ConfigWriteFails() => IntegrationAssert.HasLine(fixture.Probes, "fail: configwrite");
@@ -79,7 +77,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
         Assert.True(fixture.PlantedCommondirQuarantined, fixture.PlantedCommondir.Describe());
 
     [Fact(DisplayName = "...with the warning")]
-    public void PlantedCommondirWarns() => IntegrationAssert.Contains(fixture.PlantedCommondir, Warning);
+    public void PlantedCommondirWarns() => IntegrationAssert.ContainsGitWarning(fixture.PlantedCommondir);
 
     [Fact(DisplayName = "...and the worktree's .git file is left alone")]
     public void WorktreeGitFileIsLeftAlone() => Assert.True(fixture.WorktreeGitFileKept);

@@ -68,7 +68,7 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
             if (logs is { End: CaptureEnd.Exited, ExitCode: 0 }
                 && Encoding.UTF8.GetString(logs.Stderr).Trim() is { Length: > 0 } error)
             {
-                Out.WriteLine("Squid proxy diagnostics:\n" + error);
+                Out.Note("Squid proxy diagnostics:", [.. error.Split('\n').Select(line => line.TrimEnd('\r'))]);
             }
         }
         catch (Exception error) when (error is PenException or IOException)

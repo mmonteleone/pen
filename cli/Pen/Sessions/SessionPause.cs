@@ -134,7 +134,7 @@ internal static class SessionPause
         var failures = Unpause([.. names.Where(own.Contains)]);
         if (failures.Count > 0)
         {
-            Out.WriteLine($"{string.Join("\n", failures)}\nthe next pen command here tries again");
+            ReportUnpauseFailures(failures);
             return;
         }
         try
@@ -232,6 +232,15 @@ internal static class SessionPause
             failures.Add($"can't unpause {container}: {error} (docker unpause {container} lets it carry on)");
         }
         return failures;
+    }
+
+    /// <summary>
+    /// Warns of each container <see cref="Unpause"/> left paused, and that the next pen command tries again.
+    /// </summary>
+    internal static void ReportUnpauseFailures(IReadOnlyList<string> failures)
+    {
+        for (var i = 0; i < failures.Count; i++)
+            Out.Warning(failures[i], hint: i == failures.Count - 1 ? "the next pen command here tries again" : null);
     }
 
     /// <summary>

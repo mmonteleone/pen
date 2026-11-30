@@ -55,8 +55,8 @@ internal sealed class SignCommand(HostEnv host, Project project, TimeProvider cl
             case SignOutcome.Signed signed:
                 Out.WriteLine($"signed: {Out.Field(signed.BranchRef["refs/heads/".Length..])} is now " +
                     $"{signed.NewHead[..12]} (was {signed.OldHead[..12]}; the old commits stay in the reflog)");
-                if (new SignatureVerifier(git).FormatHint(signed.Created) is { } hint)
-                    Out.WriteLine(hint);
+                if (new SignatureVerifier(git).FormatWarning(signed.Created) is { } warning)
+                    Out.Warning(warning);
                 break;
             default:
                 throw new UnreachableException();
@@ -71,10 +71,10 @@ internal sealed class SignCommand(HostEnv host, Project project, TimeProvider cl
             modulesAtStart: null);
         if (check.Moved.Count > 0 || check.Failure is not null)
         {
-            GitCheckReport.Print(project.Dir, check);
+            GitCheckReport.Print(project.Dir, check, afterSession: false);
             throw new PenException("not signing: deal with the files above first");
         }
         // Paused operations it reports aren't a reason to refuse: signing doesn't continue them.
-        GitCheckReport.Print(project.Dir, check);
+        GitCheckReport.Print(project.Dir, check, afterSession: false);
     }
 }

@@ -39,7 +39,7 @@ public sealed class SessionLockTests : IDisposable
         return FileLock.TryTake(s.LockFile, exclusive: true)!;
     }
 
-    private static string Refused(Func<IDisposable> take) => Assert.Throws<PenException>(() => take().Dispose()).Message;
+    private static string Refused(Func<IDisposable> take) => Assert.Throws<PenException>(() => take().Dispose()).Text();
 
     [Fact]
     public void WorktreeLockIsPerDir()
@@ -90,7 +90,7 @@ public sealed class SessionLockTests : IDisposable
     {
         using var sign = SessionRegistry.TakeForSign(_host, _main);
 
-        Assert.Equal("a pen sign is running in this directory, or pen worktree remove is removing it: try again " +
+        Assert.Equal("pen: error: a pen sign is running in this directory, or pen worktree remove is removing it: try again " +
             "once it's done", Refused(() => SessionRegistry.TakeForSession(_runtime, _main)));
         using (SessionRegistry.TakeForSession(_runtime, _wt)) { }
 
@@ -137,7 +137,7 @@ public sealed class SessionLockTests : IDisposable
     public void WhileCleanRuns_SessionsAndSignAreRefused()
     {
         using var clean = SessionRegistry.TakeForClean(_host, _main);
-        Assert.Equal("a pen clean is running in this project: try again once it's done",
+        Assert.Equal("pen: error: a pen clean is running in this project: try again once it's done",
             Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         Assert.Contains("refusing to sign: a pen clean is running", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         // The refused sign released nothing it didn't take, and took nothing: the worktree lock is free.

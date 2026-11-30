@@ -81,20 +81,25 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
     }
 
     /// <summary>What Git and Pen did to the worktree's tree.</summary>
-    /// <param name="GitError">What Git said if it failed, though it removed the entry; null if it succeeded.</param>
+    /// <param name="GitError">
+    /// What Git said, a line at a time, if it failed, though it removed the entry; null if it succeeded.
+    /// </param>
     /// <param name="LeftByGit">Whether Git left part of the tree, which Pen then removed or tried to.</param>
     /// <param name="Failures">What Pen couldn't remove of what Git left.</param>
     /// <param name="NotRemoved">Why Pen didn't try to remove what Git left, or null.</param>
     private sealed record Removal(
-        string? GitError, bool LeftByGit, IReadOnlyList<TreeRemovalFailure> Failures, string? NotRemoved);
+        IReadOnlyList<string>? GitError,
+        bool LeftByGit,
+        IReadOnlyList<TreeRemovalFailure> Failures,
+        string? NotRemoved);
 
     /// <summary>Requires a repo with a main checkout, and gets its common git dir.</summary>
     private string RequireRepo()
     {
-        var common = WorktreeListCommand.RequireRepo(project, "pen worktree remove");
+        var common = WorktreeListCommand.RequireRepo(project);
         if (!RepoGuard.IsMainCheckoutGitDir(common))
         {
-            throw new PenException($"pen worktree remove: {Out.Field(common)} isn't a main checkout's git dir " +
+            throw new PenException($"{Out.Field(common)} isn't a main checkout's git dir " +
                 "(core.bare is set), which pen doesn't support");
         }
         return common;
@@ -128,11 +133,11 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         }
         catch (PenException exception)
         {
-            throw new PenException($"{exception.Message} ({Changed})");
+            throw exception.WithHeadline($"{exception.Message} ({Changed})");
         }
         if (again != worktree)
         {
-            throw new PenException($"pen worktree remove: refusing {Out.Field(worktree.Dir)}: it's now " +
+            throw new PenException($"refusing to remove the worktree {Out.Field(worktree.Dir)}: it's now " +
                 $"{Out.Field(again.Dir)}, with the entry {Out.Field(again.Entry)} ({Changed})");
         }
     }
@@ -152,7 +157,7 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         var check = worktree.IsGone
             ? GitCheck.RunOnCommonGitDir(project.RepoDir, common)
             : GitCheck.RunWithoutSession(worktree.Dir, startedWithGit: true, common, modulesAtStart: null);
-        GitCheckReport.Print(dir, check);
+        GitCheckReport.Print(dir, check, afterSession: false);
         if (check.Moved.Count > 0 || check.Failure is not null)
             throw new PenException($"{Refusal}: deal with the files above first");
     }
@@ -169,9 +174,9 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
             args.Add("--force");
         args.AddRange(["--end-of-options", worktree.Dir]);
         var result = CreateGit(worktree).Run(args);
-        var gitError = result.Ok ? null : FormatGitError(result.Stderr);
+        var gitError = result.Ok ? null : WorktreeAddCommand.FormatGitError(result.Stderr);
         if (PathChecks.ExistsOrIsLink(worktree.Entry))
-            throw new PenException(DescribeFailure(worktree, gitError));
+            throw CreateFailure(worktree, gitError);
         if (worktree.IsGone || !PathChecks.ExistsOrIsLink(worktree.Dir))
             return new(gitError, LeftByGit: false, [], NotRemoved: null);
         try
@@ -227,16 +232,22 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
     }
 
     /// <summary>Says why Git didn't remove the worktree, and what it left if it deleted part of it.</summary>
-    private static string DescribeFailure(WorktreeToRemove worktree, string? gitError)
+    private static PenException CreateFailure(WorktreeToRemove worktree, IReadOnlyList<string>? gitError)
     {
-        var error = gitError is null
+        var headline = gitError is null
             ? $"git worktree remove succeeded, but the entry {Out.Field(worktree.Entry)} is still there"
-            : $"git worktree remove failed:\n{gitError}";
+            : "git worktree remove failed:";
+        var details = gitError ?? [];
         if (worktree.IsGone || PathChecks.ExistsOrIsLink(Path.Combine(worktree.Dir, ".git")))
-            return error;
-        return $"{error}\nGit deleted part of {Out.Field(worktree.Dir)}, its .git file included, but not the entry " +
-            $"{Out.Field(worktree.Entry)}: look at what's left, then run git worktree prune once every session in " +
-            "the repo has ended";
+            return new(headline, details: details);
+        return new(headline,
+            details:
+            [
+                .. details,
+                $"Git deleted part of {Out.Field(worktree.Dir)}, its .git file included, but not the entry " +
+                    Out.Field(worktree.Entry),
+            ],
+            hint: "look at what's left, then run git worktree prune once every session in the repo has ended");
     }
 
     /// <summary>
@@ -294,17 +305,16 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
     {
         var dir = Out.Field(worktree.Dir);
         if (removal.GitError is { } gitError)
-            Out.WriteLine($"git worktree remove failed, though it removed the worktree's entry:\n{gitError}");
+            Out.Warning("git worktree remove failed, though it removed the worktree's entry:", gitError);
         if (removal.NotRemoved is { } why)
         {
-            Out.WriteLine($"pen didn't remove what Git left of {dir}: {why}. Look at what's left, then remove it " +
-                "yourself");
+            Out.Error($"pen didn't remove what Git left of {dir}: {why}",
+                hint: "Look at what's left, then remove it yourself");
         }
         else if (removal.Failures.Count > 0)
         {
-            Out.WriteLine($"pen couldn't remove all of what Git left of {dir}:");
-            foreach (var failure in removal.Failures)
-                Out.WriteRaw($"  {Out.Field(failure.Path)}: {Out.Describe(failure.Error)}");
+            Out.Error($"pen couldn't remove all of what Git left of {dir}:",
+                [.. removal.Failures.Select(failure => $"{Out.Field(failure.Path)}: {Out.Describe(failure.Error)}")]);
         }
         else if (removal.LeftByGit)
         {
@@ -321,18 +331,10 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
             Out.WriteLine($"removed the worktree {dir}{kept}");
         else
             Out.WriteLine($"{dir} is no longer a worktree, but part of it is left, as above{kept}");
-        if (left.Count > 0)
-        {
-            Out.WriteLine("couldn't remove what pen kept for it:");
-            foreach (var item in left)
-                Out.WriteRaw($"  {item}");
-        }
+        foreach (var item in left)
+            Out.Error($"couldn't remove what pen kept for it: {item}");
         if (shellInside && !worktree.IsGone)
             Out.WriteLine($"your shell was in {dir}: cd out of it");
         return whole && left.Count == 0 ? 0 : 1;
     }
-
-    /// <summary>Formats Git's error output, a line at a time, escaped: it can name files an agent made.</summary>
-    private static string FormatGitError(string stderr) =>
-        string.Join('\n', stderr.Trim().Split('\n').Select(line => "  " + Out.Field(line.TrimEnd('\r'))));
 }

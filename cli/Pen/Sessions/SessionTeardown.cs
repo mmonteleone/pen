@@ -74,8 +74,11 @@ internal static class SessionTeardown
         }
         if (failures.Count > 0)
         {
-            throw new PenException($"{string.Join("\n", failures)}\nsession {session.Id} is " +
-                "retained for retry by the next pen command here; Git has not been checked");
+            throw new PenException(failures[0], details:
+            [
+                .. failures.Skip(1),
+                $"session {session.Id} is retained for retry by the next pen command here; Git has not been checked",
+            ]);
         }
     }
 
@@ -105,25 +108,25 @@ internal static class SessionTeardown
             using var adminLock = SessionPause.WaitShared(session.RuntimeDir, clock);
             if (adminLock is null)
             {
-                Out.WriteRaw(GitCheckWording.NotCheckedWarning(projectDir, "a pen worktree add or remove in this " +
+                Out.Warning(GitCheckWording.NotCheckedWarning(projectDir, "a pen worktree add or remove in this " +
                     "repo held its lock too long"));
                 Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks Git");
                 return new(new(false, null), KeepFiles: true);
             }
             var check = GitCheck.RunAtSessionEnd(projectDir, session);
-            GitCheckReport.Print(projectDir, check);
+            GitCheckReport.Print(projectDir, check, afterSession: true);
             var isClean = check.Failure is null && check.Moved.Count == 0 && check.Restored.Count == 0;
             var result = new SessionEndResult(check.Failure is null, isClean ? projectDir : null);
             if (check.RestoreIncomplete)
-                Out.WriteRaw(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
+                Out.Note(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
             return new(result, check.RestoreIncomplete);
         }
 
         if (File.Exists(session.ProtectedManifest))
         {
-            Out.WriteRaw(GitCheckWording.NotCheckedWarning(session.Path, "the session's record " +
+            Out.Warning(GitCheckWording.NotCheckedWarning(session.Path, "the session's record " +
                 "of its project is damaged, so its protected files weren't compared"));
-            Out.WriteRaw(GitCheckWording.KeptCopiesAdvice(session, null));
+            Out.Note(GitCheckWording.KeptCopiesAdvice(session, null));
             return new(new(false, null), KeepFiles: true);
         }
         return new(new(true, null), KeepFiles: false);
@@ -140,19 +143,8 @@ internal static class SessionTeardown
     /// </remarks>
     private static void WarnOfHomeRepos(Dictionary<string, string> env)
     {
-        if (!env.TryGetValue("PEN_HOME", out var home) || !Path.IsPathFullyQualified(home))
-            return;
-        IReadOnlyList<string> lines;
-        try
-        {
-            lines = HomeRepoScan.FormatWarning(home, HomeRepoScan.Scan(home));
-        }
-        catch (Exception error)
-        {
-            lines = [$"pen: the sandbox home's repo check couldn't finish: {Out.Describe(error)}"];
-        }
-        foreach (var line in lines)
-            Out.WriteRaw(line);
+        if (env.TryGetValue("PEN_HOME", out var home) && Path.IsPathFullyQualified(home))
+            HomeRepoScan.Warn(home);
     }
 
     /// <summary>Stops the session's stack, then deletes its files unless <paramref name="keepFiles"/>.</summary>

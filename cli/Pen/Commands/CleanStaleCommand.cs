@@ -148,14 +148,13 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     private static void WriteWhatGoes(List<Entry> removable, IReadOnlyList<string> staleTools)
     {
         if (staleTools.Count > 0)
-            Out.WriteRaw($"to remove, tools images on an old base image:\n  {string.Join("\n  ", staleTools)}");
+            Out.Note("to remove, tools images on an old base image:", staleTools);
         if (removable.Count > 0)
         {
-            Out.WriteRaw("Removing deletes " +
+            Out.Note("removing deletes " +
                 $"{(removable.Count == 1 ? "that project's" : $"those {removable.Count} projects'")} " +
-                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history),\n"
-                    + "Docker-in-Docker images, project layers and pen's state for them. No project files are\n"
-                    + "touched.");
+                "sandbox homes in ~/.local/state/pen (agent logins and config, shell history), " +
+                "Docker-in-Docker images, project layers and pen's state for them. No project files are touched.");
         }
     }
 
@@ -175,7 +174,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var result = Proc.Capture("docker", ["image", "rm", image]);
             if (result.ExitStatus.ExitCode != 0)
             {
-                Out.WriteLine($"can't remove {image}: {result.StandardError.Trim()}");
+                Out.Error($"can't remove {image}: {result.StandardError.Trim()}");
                 failed++;
             }
         }
@@ -576,18 +575,18 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var open = projectLock is null ? [] : FindOpenSessions(entry.Key, runtimeDir);
         if (projectLock is null || open.Any(session => session.Running && !session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
+            Out.Warning($"skipping {entry.Key}: a session, pen sign, pen clean, or pen worktree add or remove " +
                 "is running in it");
             return false;
         }
         if (open.Any(session => session.Unreadable))
         {
-            Out.WriteLine($"skipping {entry.Key}: a session dir can't be read: check its permissions");
+            Out.Warning($"skipping {entry.Key}: a session dir can't be read: check its permissions");
             return false;
         }
         if (open.Count > 0)
         {
-            Out.WriteLine($"skipping {entry.Key}: it has a session that hasn't ended");
+            Out.Warning($"skipping {entry.Key}: it has a session that hasn't ended");
             return false;
         }
 
@@ -602,7 +601,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         catch (DirectoryNotFoundException) { }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            Out.WriteLine($"can't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
+            Out.Error($"can't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
         if (!TryRemoveRuntimeDir(host, runtimeDir))
@@ -620,12 +619,12 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var writers = Docker.ListHomeWriters(key);
             if (writers.Count == 0)
                 return true;
-            Out.WriteLine($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home: " +
+            Out.Warning($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home: " +
                 $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
         }
         catch (PenException error)
         {
-            Out.WriteLine($"skipping {key}: {error.Message}");
+            Out.Warning($"skipping {key}: {error.Message}", error.Details, error.Hint);
         }
         return false;
     }
@@ -641,15 +640,17 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         }
         catch (ArgumentException refused)
         {
-            Out.WriteLine(
+            Out.Error(
                 $"can't remove {Out.Field(host.Display(runtimeDir))}: {TreeRemover.DescribeRefusal(refused)}");
             return false;
         }
         if (failures.Count == 0)
             return true;
-        Out.WriteLine($"can't remove all of {Out.Field(host.Display(runtimeDir))}:");
-        foreach (var failure in failures)
-            Out.WriteRaw($"  {Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}");
+        Out.Error($"can't remove all of {Out.Field(host.Display(runtimeDir))}:",
+            [
+                .. failures.Select(failure =>
+                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
+            ]);
         return false;
     }
 
@@ -662,7 +663,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         var result = Proc.Capture("docker", [kind, "rm", .. names]);
         if (result.ExitStatus.ExitCode == 0)
             return true;
-        Out.WriteLine($"can't remove {key}'s {kind}s: {result.StandardError.Trim()}");
+        Out.Error($"can't remove {key}'s {kind}s: {result.StandardError.Trim()}");
         return false;
     }
 

@@ -21,17 +21,17 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
     public int Run()
     {
-        var common = RequireRepo(project, "pen worktree list");
+        var common = RequireRepo(project);
         var listed = WorktreeListing.Read(common, project.RepoDir);
         var running = FindRunningDirs();
         foreach (var worktree in listed.Worktrees)
             Out.WriteStdout(FormatLine(worktree, IsRunning(running, worktree)) + "\n");
         var worktrees = Out.Field(Path.Combine(common, "worktrees"));
         if (listed.Truncated)
-            Out.WriteLine($"{worktrees} has more than {WorktreeListing.MaxEntries} entries: only that many were read");
+            Out.Warning($"{worktrees} has more than {WorktreeListing.MaxEntries} entries: only that many were read");
         if (listed.Listable)
             return 0;
-        Out.WriteLine($"{worktrees} isn't a directory pen can list, so only the main checkout is shown");
+        Out.Error($"{worktrees} isn't a directory pen can list, so only the main checkout is shown");
         return 1;
     }
 
@@ -53,22 +53,21 @@ internal sealed class WorktreeListCommand(HostEnv host, Project project)
 
     /// <summary>Finds the common git dir of the repo <paramref name="project"/> is a checkout of.</summary>
     /// <param name="project">The project.</param>
-    /// <param name="command">The command, such as "pen worktree list", which messages start with.</param>
     /// <returns>The main checkout's .git.</returns>
     /// <exception cref="PenException">The directory isn't a repo, or is a worktree of a bare repo.</exception>
-    internal static string RequireRepo(Project project, string command)
+    internal static string RequireRepo(Project project)
     {
         if (!project.IsRepo)
         {
             throw new PenException(File.Exists(project.GitDir)
-                ? $"{command}: {Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
+                ? $"{Out.Field(project.Dir)}/.git is a file that isn't a valid linked worktree: " +
                     "git worktree repair in the main checkout may fix it"
-                : $"{command}: {Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
+                : $"{Out.Field(project.Dir)} isn't a git repo: run it in a repo's main checkout " +
                     "or one of its worktrees");
         }
         if (project.IsWorktree && !RepoGuard.IsMainCheckoutGitDir(project.CommonGitDir))
         {
-            throw new PenException($"{command}: this is a worktree of the bare repo " +
+            throw new PenException($"this is a worktree of the bare repo " +
                 $"{Out.Field(project.CommonGitDir)}, which pen doesn't support");
         }
         return project.CommonGitDir;

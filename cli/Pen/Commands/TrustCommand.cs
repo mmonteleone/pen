@@ -50,7 +50,7 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
             request = TrustGate.WithReviewedLayer(request, look, store, showCopy: false);
         var rest = _gate.TakeInherited(request, store, look).Rest;
         foreach (var line in rest.FormatAllLines())
-            Out.WriteStdout(line + "\n");
+            Out.WriteStdout("  " + line + "\n");
         return 0;
     }
 
@@ -89,8 +89,8 @@ internal sealed class TrustCommand(ProjectContext context, Answers answers, Reci
         }
         if (!yes && !answers.IsTerminal)
         {
-            throw new PenException(TrustGate.DescribeUnapproved(rest, "no " +
-                "terminal to ask on: use pen trust --yes to approve them"));
+            throw TrustGate.CreateUnapprovedRefusal(rest, "no terminal to ask on",
+                "use pen trust --yes to approve them");
         }
 
         TrustGate.WriteRequest(rest);

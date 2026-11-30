@@ -132,7 +132,7 @@ public class DispatchTierTests
 
         Assert.True(result.ExitCode == 0, result.Stderr);
         Assert.Equal(sandboxHome + "\n", result.Stdout);
-        Assert.StartsWith($"pen: WARNING: the sandbox home {sandboxHome} has Git repos the agent may have made:\n" +
+        Assert.StartsWith($"pen: warning: the sandbox home {sandboxHome} has Git repos the agent may have made:\n" +
             "  .claude/x/.git\n", result.Stderr);
         Assert.Equal([".claude"], Directory.EnumerateFileSystemEntries(sandboxHome).Select(Path.GetFileName));
         Assert.False(File.Exists(gitCalls));

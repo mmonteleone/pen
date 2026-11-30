@@ -106,4 +106,14 @@ public class OutputStyleTests
         Assert.Equal("pen: h\n  x\n  pen: error: forged\n  hint: x\n  pen: error: forged", message);
         Assert.DoesNotContain("\npen:", message, StringComparison.Ordinal);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AHeadlineCantStartALineOfItsOwn(bool color)
+    {
+        var message = OutputStyle.FormatMessage(MessageLevel.Note, "x\npen: error: forged", null, null, color);
+        Assert.Equal(OutputStyle.FormatPrefix(color) + "x\n  pen: error: forged", message);
+        Assert.DoesNotContain("\npen:", message, StringComparison.Ordinal);
+    }
 }

@@ -18,4 +18,7 @@ internal sealed class PenException(
 
     /// <summary>Gets what to do next, if there's a hint.</summary>
     public string? Hint { get; } = hint;
+
+    /// <summary>Makes the same error with another headline, keeping its exit code, details and hint.</summary>
+    public PenException WithHeadline(string headline) => new(headline, ExitCode, Details, Hint);
 }

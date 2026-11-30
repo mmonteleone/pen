@@ -272,40 +272,38 @@ internal static class PausedGit
     /// Words the warning for what <see cref="Find"/> returned, with paths relative to the project dir where they can
     /// be.
     /// </summary>
-    public static string Warning(string dir, IReadOnlyList<PausedOp> paused)
+    public static MessageParts Warning(string dir, IReadOnlyList<PausedOp> paused)
     {
-        var text = new StringBuilder();
-        text.AppendLine("pen: WARNING: git has paused operations here. They may be yours, but the " +
-            "sandbox could write to them, and continuing one runs what it says on this machine:");
+        List<string> details = [];
         foreach (var operation in paused.Take(RepoGuard.MaxListed))
-            AppendOperation(text, dir, operation);
+            AddOperation(details, dir, operation);
         var rest = paused.Skip(RepoGuard.MaxListed).ToList();
         if (rest.Count > 0)
         {
-            text.Append("  … and ").Append(rest.Count).Append(" more");
+            var line = $"… and {rest.Count} more";
             var withNotes = rest.Count(operation => operation.Notes.Count > 0);
             if (withNotes > 0)
-                text.Append(", ").Append(withNotes).Append(" of them with something to look at");
-            text.AppendLine();
+                line += $", {withNotes} of them with something to look at";
+            details.Add(line);
         }
-        text.AppendLine("pen: Inspect each one before git rebase --continue " +
-            "or --skip (or the same for git am, cherry-pick or revert).");
-        text.Append("pen: A short entry isn't a clean bill: pen parses only the todo files, the merge strategy and " +
+        details.Add("A short entry isn't a clean bill: pen parses only the todo files, the merge strategy and " +
             "git apply's options, and can't vouch for what a pick brings in or the text reword opens in your editor.");
-        return text.ToString();
+        return new("git has paused operations here. They may be yours, but the " +
+                "sandbox could write to them, and continuing one runs what it says on this machine:",
+            details,
+            "Inspect each one before git rebase --continue or --skip (or the same for git am, cherry-pick or revert).");
     }
 
-    /// <summary>Appends one paused operation and its notes to the warning.</summary>
-    private static void AppendOperation(StringBuilder text, string dir, PausedOp operation)
+    /// <summary>Adds one paused operation and its notes to the warning's details, each note nested under it.</summary>
+    private static void AddOperation(List<string> details, string dir, PausedOp operation)
     {
-        text.Append("  ").Append(PathChecks.FormatPath(dir, operation.Path)).Append(": ").AppendLine(operation.Kind);
+        details.Add($"{PathChecks.FormatPath(dir, operation.Path)}: {operation.Kind}");
         foreach (var note in operation.Notes)
         {
-            text.Append("      ").AppendLine(note.Text);
-            foreach (var line in note.Lines)
-                text.Append("        ").AppendLine(line);
+            details.Add("  " + note.Text);
+            details.AddRange(note.Lines.Select(line => "    " + line));
             if (note.More > 0)
-                text.Append("        … and ").Append(note.More).AppendLine(" more");
+                details.Add($"    … and {note.More} more");
         }
     }
 

@@ -97,7 +97,7 @@ internal static class ModuleBaseline
                 unrecorded.Add(session);
         }
         if (unrecorded.Count > 0)
-            throw new PenException(DescribeRefusal(dir, unrecorded));
+            throw CreateRefusal(dir, unrecorded);
         return lists;
     }
 
@@ -125,17 +125,17 @@ internal static class ModuleBaseline
         }
     }
 
-    /// <summary>Words the refusal to start while <paramref name="unrecorded"/> sessions are open.</summary>
-    private static string DescribeRefusal(string dir, List<SessionDir> unrecorded)
+    /// <summary>Makes the refusal to start while <paramref name="unrecorded"/> sessions are open.</summary>
+    private static PenException CreateRefusal(string dir, List<SessionDir> unrecorded)
     {
         var one = unrecorded.Count == 1;
-        return $"refusing to run in {Out.Field(dir)}: pen has no record of which submodule repos " +
+        return new($"refusing to run in {Out.Field(dir)}: pen has no record of which submodule repos " +
             $"{(one ? "this session that's" : "these sessions that are")} open in the project started with " +
             $"(an older pen started {(one ? "it" : "them")}, or not in this repo), so it can't tell which ones " +
-            $"{(one ? "its agent" : "their agents")} could have made:\n"
-            + string.Join('\n', unrecorded.Select(session => "  " + session.Container))
-            + $"\nexit {(one ? "it" : "them")} first (or, for one you can't reach, docker rm -f <name>: " +
-            "its pen then ends the session), then rerun";
+            $"{(one ? "its agent" : "their agents")} could have made:",
+            details: [.. unrecorded.Select(session => session.Container)],
+            hint: $"exit {(one ? "it" : "them")} first (or, for one you can't reach, docker rm -f <name>: " +
+                "its pen then ends the session), then rerun");
     }
 }
 

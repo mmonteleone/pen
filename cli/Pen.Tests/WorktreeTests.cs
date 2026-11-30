@@ -520,7 +520,7 @@ public class WorktreeTests
         RepoGuard.CheckAtStart(wt);
 
         Git.Run(wt, "init", "-q", "libs/sub");
-        Assert.Contains("libs/sub", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Message);
+        Assert.Contains("libs/sub", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Text());
     }
 
     private static List<(string, bool)> Mounts(string dir) =>

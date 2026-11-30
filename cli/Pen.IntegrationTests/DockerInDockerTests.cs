@@ -118,7 +118,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     public void InnerCommondirIsQuarantined() =>
         Assert.True(
             !fixture.CommondirAfter && fixture.CommondirQuarantined
-                && fixture.Commondir.Output.Contains("pen: WARNING", StringComparison.Ordinal),
+                && GitWarnings.In(fixture.Commondir.Output),
             $"commondir there: {fixture.CommondirAfter}, quarantined: {fixture.CommondirQuarantined}; "
                 + fixture.Commondir.Describe());
 

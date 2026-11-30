@@ -24,7 +24,7 @@ public class PausedGitTests
         var check = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null);
         Assert.Empty(check.Moved);
         Assert.Null(check.Failure);
-        return PausedGit.Warning(repo, check.Paused);
+        return PausedGit.Warning(repo, check.Paused).Format(MessageLevel.Warning);
     }
 
     private static IReadOnlyList<PausedOp> Paused(string repo) => GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null).Paused;
@@ -65,7 +65,7 @@ public class PausedGitTests
 
         var warning = Warning(repo);
 
-        Assert.Contains("WARNING", warning);
+        Assert.StartsWith("pen: warning: git has paused operations here.", warning);
         Assert.Contains(".git/rebase-merge: a paused rebase", warning);
         Assert.Contains($"exec touch '{marker}'", warning);
         Assert.Contains("git rebase --continue", warning);
@@ -1018,7 +1018,7 @@ public class PausedGitTests
 
         Assert.NotNull(check.Failure); // pen sign can't change modes while other sessions run, so it stops here
         Assert.Contains(check.Moved, q => q is Quarantined.Failed);
-        var warning = CapturingStderr(() => GitCheckReport.Print(repo, check));
+        var warning = CapturingStderr(() => GitCheckReport.Print(repo, check, afterSession: true));
         Assert.Contains("COULD NOT MOVE IT", warning);
         Assert.Contains("git wasn't checked: don't run git here", warning);
 
@@ -1032,7 +1032,7 @@ public class PausedGitTests
     [Fact]
     public void TheWarningClaimsNothingAboutWhatPenLeftAlone()
     {
-        var warning = PausedGit.Warning("/p", [new("/p/.git/rebase-merge", "a paused rebase", [])]);
+        var warning = PausedGit.Warning("/p", [new("/p/.git/rebase-merge", "a paused rebase", [])]).Format(MessageLevel.Warning);
         Assert.DoesNotContain("touched", warning);
         Assert.DoesNotContain("names above", warning);
         Assert.Contains("the todo files, the merge strategy and git apply's options", warning);
@@ -1049,7 +1049,7 @@ public class PausedGitTests
         {
             var check = GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null);
             Assert.NotNull(check.Failure);
-            var warning = CapturingStderr(() => GitCheckReport.Print(repo, check));
+            var warning = CapturingStderr(() => GitCheckReport.Print(repo, check, afterSession: true));
             Assert.Contains("don't run git", warning);
             foreach (var name in new[] { "rebase-merge", "rebase-apply", "sequencer" })
                 Assert.Contains(name, warning);
@@ -1110,7 +1110,7 @@ public class PausedGitTests
         File.SetUnixFileMode(locked, UnixFileMode.None);
         try
         {
-            var warning = PausedGit.Warning(repo, PausedGit.Find(Path.Combine(repo, ".git")));
+            var warning = PausedGit.Warning(repo, PausedGit.Find(Path.Combine(repo, ".git"))).Format(MessageLevel.Warning);
             Assert.Contains(".git/worktrees/locked: a worktree's git files pen couldn't look in", warning);
             Assert.Contains(".git/worktrees/link: a worktree's git files pen couldn't look in", warning);
         }
@@ -1166,7 +1166,7 @@ public class PausedGitTests
     public void TheListOfOperationsIsCappedToo()
     {
         var ops = Enumerable.Range(1, 13).Select(i => new PausedOp($"/p/op-{i}-", "a paused rebase", i == 12 ? [new("note", [])] : [])).ToList();
-        var warning = PausedGit.Warning("/p", ops);
+        var warning = PausedGit.Warning("/p", ops).Format(MessageLevel.Warning);
         Assert.Contains("op-10-", warning);
         Assert.DoesNotContain("op-11-", warning);
         Assert.Contains("… and 3 more, 1 of them with something to look at", warning);
@@ -1224,7 +1224,7 @@ public class PausedGitTests
     {
         var moved = new List<Quarantined> { new Quarantined.Moved("/p/.git/commondir", "/p/.git/commondir.pen-quarantine", "why") };
         var paused = new List<PausedOp> { new("/p/.git/rebase-merge", "a paused rebase", []) };
-        var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason", Paused = paused }));
+        var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason", Paused = paused }, afterSession: true));
         var at = output.IndexOf("a paused rebase", StringComparison.Ordinal);
         Assert.True(output.IndexOf("mv '", StringComparison.Ordinal) < at);
         Assert.True(at < output.IndexOf("wasn't checked", StringComparison.Ordinal));
@@ -1232,7 +1232,7 @@ public class PausedGitTests
 
     [Fact]
     public void ACleanCheckReportsNothing() =>
-        Assert.Empty(CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = [], Failure = null, Paused = [] })));
+        Assert.Empty(CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = [], Failure = null, Paused = [] }, afterSession: true)));
 
     [Fact]
     public void PenSignPrintsItAndStillGoesOn()

@@ -1,4 +1,3 @@
-using System.Text;
 using Pen.Platform;
 using Pen.Projects;
 
@@ -15,7 +14,7 @@ internal static class RepoGuard
     internal const int MaxListed = 10;
 
     /// <summary>The warning that the repo's git dir may fold case.</summary>
-    internal const string CaseWarning = "warning: this repo's git dir isn't known to be case-sensitive, " +
+    internal const string CaseWarning = "this repo's git dir isn't known to be case-sensitive, " +
         "so read-only protection of single files in it may not hold: the agent could change .git/config " +
         "by writing .git/CONFIG. Don't run git in this repo on this machine until the session ends";
 
@@ -102,9 +101,9 @@ internal static class RepoGuard
         if (unreadable.Count > 0)
         {
             throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't read these " +
-                "directories where git keeps submodule repos, so it can't protect what's in them:\n"
-                + string.Join('\n', unreadable.Select(u => "  " + PathChecks.FormatPath(dir, u)))
-                + "\nfix their permissions or remove them, then rerun");
+                "directories where git keeps submodule repos, so it can't protect what's in them:",
+                details: [.. unreadable.Select(u => PathChecks.FormatPath(dir, u))],
+                hint: "fix their permissions or remove them, then rerun");
         }
     }
 
@@ -127,19 +126,19 @@ internal static class RepoGuard
         var command = "";
         if (badNames.Any(n => !n.EndsInNewline))
             command = ": cd to its directory and run mv -- \"$(printf 'NAME')\" new-name, with NAME as shown";
-        var gitDirNote = "";
+        List<string> details = [.. FormatBadNames(dir, badNames)];
         // A repo renamed there would be adopted as a submodule's at the next start.
         if (modules.BadNames.Count > 0)
         {
-            gitDirNote = $"\ninspect any under {PathChecks.FormatPath(dir, common)} first and prefer removing them: " +
-                "a repo renamed there is trusted as a submodule's repo at the next start";
+            details.Add($"inspect any under {PathChecks.FormatPath(dir, common)} first and prefer removing them: " +
+                "a repo renamed there is trusted as a submodule's repo at the next start");
         }
 
         throw new PenException($"refusing to run in {Out.Field(dir)}: these names aren't " +
             "valid UTF-8, so pen can't look inside them, though git on this machine can " +
-            "still enter them and run what's there (shown with octal escapes):\n"
-            + string.Join('\n', FormatBadNames(dir, badNames).Select(n => "  " + n))
-            + "\nrename or remove each, then rerun" + command + gitDirNote);
+            "still enter them and run what's there (shown with octal escapes):",
+            details: details,
+            hint: "rename or remove each, then rerun" + command);
     }
 
     /// <summary>Refuses directories in the git dir or the tree that can be entered but not listed.</summary>
@@ -151,9 +150,9 @@ internal static class RepoGuard
             return;
         var listed = CappedList.FormatLines(unlistable, MaxListed, u => PathChecks.FormatPath(dir, u));
         throw new PenException($"refusing to run in {Out.Field(dir)}: pen can't list these directories, " +
-            "though git on this machine can still enter them, so it can't see a repo inside one:\n"
-            + string.Join('\n', listed.Select(line => "  " + line))
-            + "\nfix their permissions (chmod u+rx) or remove them, then rerun");
+            "though git on this machine can still enter them, so it can't see a repo inside one:",
+            details: listed,
+            hint: "fix their permissions (chmod u+rx) or remove them, then rerun");
     }
 
     /// <summary>
@@ -164,7 +163,6 @@ internal static class RepoGuard
     {
         if (nested.Count == 0)
             return;
-        var message = new StringBuilder(FormatNestedHeading(dir, git));
         // Only the repos listed are looked at for the advice; any not listed may be other repos.
         var shown = nested.Take(MaxListed).ToList();
         var submodules = shown.Where(repo => repo.Kind == NestedKind.GitDir && IsSubmodulePath(dir, repo.RepoDir))
@@ -180,19 +178,18 @@ internal static class RepoGuard
                 : NestedRepoWording.DescribeRefused(repo.Kind);
             return PathChecks.FormatPath(dir, repo.RepoDir) + kind;
         });
-        foreach (var line in listed)
-            message.Append("\n  ").Append(line);
+        List<string> advice = [];
         if (anySubmodule)
         {
-            message.Append("\nfor a submodule, run git submodule absorbgitdirs here on this machine: " +
+            advice.Add("for a submodule, run git submodule absorbgitdirs here on this machine: " +
                 "it moves the submodule's .git dir into this repo's, where pen can protect it");
         }
 
         if (anyQuarantined)
-            message.Append(QuarantineHint);
+            advice.Add(QuarantineAdvice);
         if (anyOther)
-            message.Append("\nrun pen in each repo instead");
-        throw new PenException(message.ToString());
+            advice.Add("run pen in each repo instead");
+        throw CreateListingRefusal(FormatNestedHeading(dir, git), listed, advice);
     }
 
     /// <summary>Refuses repos in the git dir where git keeps none (<see cref="RepoScan.ScanGitDir"/>).</summary>
@@ -215,29 +212,27 @@ internal static class RepoGuard
                 : NestedRepoWording.DescribeRefusedInGitDir(repo);
             return PathChecks.FormatPath(dir, repo.RepoDir) + kind;
         });
-        var message = new StringBuilder($"refusing to run in {Out.Field(dir)}: its git dir has repos where git " +
-            "keeps none, whose config and hooks pen can't protect, and git run in their directories (through a " +
-            "symlink, say) would use them:");
-        foreach (var line in listed)
-            message.Append("\n  ").Append(line);
+        List<string> advice = [];
         if (anyRefs)
         {
-            message.Append("\nthose in refs/ or logs/ are ref names that git takes for a repo's layout (a branch " +
+            advice.Add("those in refs/ or logs/ are ref names that git takes for a repo's layout (a branch " +
                 "named HEAD beside ones under objects/ and refs/, say): rather than removing them, rename those " +
                 "branches or refs");
         }
         if (anyEntry)
         {
-            message.Append("\na worktree entry whose commondir leads elsewhere may be a stale one: git worktree " +
+            advice.Add("a worktree entry whose commondir leads elsewhere may be a stale one: git worktree " +
                 "prune removes an entry whose worktree is gone, and git worktree repair mends one whose worktree " +
                 "moved");
         }
         if (anyQuarantined)
-            message.Append(QuarantineHint);
-        message.Append(anyRefs || anyEntry
-            ? "\ninspect any others and remove them, then rerun"
-            : "\ninspect each and remove it, then rerun");
-        throw new PenException(message.ToString());
+            advice.Add(QuarantineAdvice);
+        advice.Add(anyRefs || anyEntry
+            ? "inspect any others and remove them, then rerun"
+            : "inspect each and remove it, then rerun");
+        throw CreateListingRefusal($"refusing to run in {Out.Field(dir)}: its git dir has repos where git " +
+            "keeps none, whose config and hooks pen can't protect, and git run in their directories (through a " +
+            "symlink, say) would use them:", listed, advice);
     }
 
     /// <summary>Whether a repo in the git dir is laid out by ref names, in refs/ or logs/.</summary>
@@ -253,32 +248,46 @@ internal static class RepoGuard
     {
         if (links.Count == 0 && untraced.Count == 0)
             return;
-        var message = new StringBuilder($"refusing to run in {Out.Field(dir)}: ");
+        const string Untraced = " (a directory on the way can't be searched, or a target can't be read or isn't " +
+            "valid UTF-8), so they may lead into its git dir, where git run through one would use any repo the " +
+            "sandbox puts there:";
+        var headline = $"refusing to run in {Out.Field(dir)}: ";
+        List<string> details = [];
         if (links.Count > 0)
         {
-            message.Append("these symlinks lead into its git dir (or would, once a directory they name is made), so " +
-                "git run through one would use any repo the sandbox puts there:");
-            foreach (var line in CappedList.FormatLines(links, MaxListed, link => PathChecks.FormatPath(dir, link)))
-                message.Append("\n  ").Append(line);
+            headline += "these symlinks lead into its git dir (or would, once a directory they name is made), so " +
+                "git run through one would use any repo the sandbox puts there:";
+            details.AddRange(CappedList.FormatLines(links, MaxListed, link => PathChecks.FormatPath(dir, link)));
         }
         if (untraced.Count > 0)
         {
-            message.Append(links.Count > 0 ? "\nand pen can't tell where these lead" : "pen can't tell where these " +
-                "symlinks lead");
-            message.Append(" (a directory on the way can't be searched, or a target can't be read or isn't valid " +
-                "UTF-8), so they may lead into its git dir, where git run through one would use any repo the " +
-                "sandbox puts there:");
-            foreach (var line in CappedList.FormatLines(untraced, MaxListed, link => PathChecks.FormatPath(dir, link)))
-                message.Append("\n  ").Append(line);
+            var untracedLines = CappedList.FormatLines(untraced, MaxListed, link => PathChecks.FormatPath(dir, link));
+            if (links.Count > 0)
+            {
+                details.Add("and pen can't tell where these lead" + Untraced);
+                details.AddRange(untracedLines.Select(line => "  " + line));
+            }
+            else
+            {
+                headline += "pen can't tell where these symlinks lead" + Untraced;
+                details.AddRange(untracedLines);
+            }
         }
-        message.Append("\nremove them, then rerun");
-        throw new PenException(message.ToString());
+        throw new PenException(headline, details: details, hint: "remove them, then rerun");
     }
 
     /// <summary>The advice for a repo found in something Pen quarantined (<see cref="IsInQuarantine"/>).</summary>
-    private const string QuarantineHint = "\nthose under a name holding " + GitQuarantine.Suffix +
+    private const string QuarantineAdvice = "those under a name holding " + GitQuarantine.Suffix +
         " are inside what pen put aside at the end of an earlier session (a repo in it was left intact): " +
         "inspect them and remove them";
+
+    /// <summary>
+    /// Makes the refusal of what <paramref name="listed"/> names: the last of <paramref name="advice"/> is the hint,
+    /// and any before it follow the list as details.
+    /// </summary>
+    private static PenException CreateListingRefusal(
+        string headline, IReadOnlyList<string> listed, List<string> advice) =>
+        new(headline, details: [.. listed, .. advice.SkipLast(1)], hint: advice.Count > 0 ? advice[^1] : null);
 
     /// <summary>
     /// Whether <paramref name="repoDir"/> is inside something Pen quarantined: a component of its path below

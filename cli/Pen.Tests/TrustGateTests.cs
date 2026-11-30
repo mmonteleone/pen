@@ -109,9 +109,9 @@ public class TrustGateTests
         using var f = new Fixture();
         Git.Repo(f.T.Sub("repo", "vendor", "inner"));
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains("it has other git repos inside it", e.Message);
-        Assert.Contains("vendor/inner", e.Message);
-        Assert.DoesNotContain("pen trust", e.Message);
+        Assert.Contains("it has other git repos inside it", e.Text());
+        Assert.Contains("vendor/inner", e.Text());
+        Assert.DoesNotContain("pen trust", e.Text());
         f.AssertNothingReached();
     }
 
@@ -122,7 +122,7 @@ public class TrustGateTests
         var hooks = Path.Combine(f.Project.Dir, ".git", "hooks");
         Directory.Delete(hooks, recursive: true);
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains("pen trust", e.Message);
+        Assert.Contains("pen trust", e.Text());
         Assert.False(Directory.Exists(hooks));
         f.AssertNothingReached();
     }
@@ -132,11 +132,11 @@ public class TrustGateTests
     {
         using var f = new Fixture();
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains("pen trust", e.Message);
-        Assert.Contains("allow evil.example", e.Message);
-        Assert.Contains("docker = true", e.Message);
-        Assert.Contains("github_owner = attacker", e.Message);
-        Assert.Contains(".pen/Dockerfile", e.Message);
+        Assert.Contains("pen trust", e.Text());
+        Assert.Contains("allow evil.example", e.Text());
+        Assert.Contains("docker = true", e.Text());
+        Assert.Contains("github_owner = attacker", e.Text());
+        Assert.Contains(".pen/Dockerfile", e.Text());
         f.AssertNothingReached();
     }
 
@@ -194,8 +194,8 @@ public class TrustGateTests
         File.WriteAllText(Path.Combine(f.Project.PenDir, "Dockerfile"), "FROM pen:latest\nRUN worse\n");
         File.Delete(f.CallsFile);
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains(".pen/Dockerfile", e.Message);
-        Assert.DoesNotContain("allow evil.example", e.Message); // only what's new
+        Assert.Contains(".pen/Dockerfile", e.Text());
+        Assert.DoesNotContain("allow evil.example", e.Text()); // only what's new
         Assert.Empty(f.Calls);
     }
 
@@ -523,8 +523,8 @@ public class TrustGateTests
         Assert.Empty(Reviews(f)); // gone once answered
 
         // The evil file isn't approved: it's asked about again, and doesn't build.
-        Assert.Contains(".pen/Dockerfile", Assert.Throws<PenException>(() => f.Run(NoTerminal)).Message);
-        Assert.Contains("isn't what was approved", Assert.Throws<PenException>(() => Image.EnsureProjectLayer(f.Host, f.Project, TimeProvider.System, baseImage: Image.Name)).Message);
+        Assert.Contains(".pen/Dockerfile", Assert.Throws<PenException>(() => f.Run(NoTerminal)).Text());
+        Assert.Contains("isn't what was approved", Assert.Throws<PenException>(() => Image.EnsureProjectLayer(f.Host, f.Project, TimeProvider.System, baseImage: Image.Name)).Text());
         Assert.Empty(f.Calls);
 
         // Swapped back, the approved bytes need no prompt.
@@ -555,7 +555,7 @@ public class TrustGateTests
         Assert.DoesNotContain('\x1b', shown);
         Assert.Contains(@"\x1b[2Jhidden\r", shown);
         Assert.Contains("cut: 300 more characters", shown);
-        Assert.Contains($"cut: {103 - TrustGate.MaxShownLines} more lines", shown);
+        Assert.Contains($"… and {103 - TrustGate.MaxShownLines} more lines", shown);
         Assert.Contains(copy!, shown);
     }
 
@@ -672,10 +672,10 @@ public class TrustGateTests
     {
         using var f = new Fixture(projectToml: "allow = [\"*\", \"extra.example\"]\n", dockerfile: "");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains(TrustRequest.AnyDomainLine, e.Message);
-        Assert.Contains("ANY domain for this project's sessions", e.Message);
-        Assert.Contains("allow extra.example: the sandbox can reach it", e.Message);
-        Assert.DoesNotContain("allow *: the sandbox can reach it", e.Message);
+        Assert.Contains(TrustRequest.AnyDomainLine, e.Text());
+        Assert.Contains("ANY domain for this project's sessions", e.Text());
+        Assert.Contains("allow extra.example: the sandbox can reach it", e.Text());
+        Assert.DoesNotContain("allow *: the sandbox can reach it", e.Text());
         f.AssertNothingReached();
     }
 
@@ -685,7 +685,7 @@ public class TrustGateTests
         using var f = new Fixture(projectToml: StarToml, dockerfile: "");
         var command = new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System);
         var e = Assert.Throws<PenException>(() => command.Run(TrustMode.Review));
-        Assert.Contains(TrustRequest.AnyDomainLine, e.Message);
+        Assert.Contains(TrustRequest.AnyDomainLine, e.Text());
         Assert.False(TrustStore.For(f.Host, f.Project).CoversDomain("*"));
     }
 
@@ -720,8 +720,8 @@ public class TrustGateTests
         File.Delete(f.CallsFile);
         File.WriteAllText(f.Project.ProjectConfigPath, "allow = [\"*\", \"internal.example\"]\n");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains("allow internal.example: the sandbox can reach it", e.Message);
-        Assert.DoesNotContain(TrustRequest.AnyDomainLine, e.Message);
+        Assert.Contains("allow internal.example: the sandbox can reach it", e.Text());
+        Assert.DoesNotContain(TrustRequest.AnyDomainLine, e.Text());
         Assert.Empty(f.Calls);
     }
 
@@ -754,7 +754,7 @@ public class TrustGateTests
         using var f = new Fixture(projectToml: "allow = [\"internal.example\"]\n", dockerfile: "");
         // Allowed by name, it would reach private addresses, which the user's "*" doesn't.
         var e = Assert.Throws<PenException>(() => RunAs(f, StarToml, NoTerminal));
-        Assert.Contains("allow internal.example: the sandbox can reach it", e.Message);
+        Assert.Contains("allow internal.example: the sandbox can reach it", e.Text());
         f.AssertNothingReached();
         Assert.Throws<PenException>(() => RunAs(f, StarToml, Saying("n")));
         f.AssertNothingReached();
@@ -861,7 +861,7 @@ public class TrustGateTests
     {
         using var f = new Fixture();
         var e = Assert.Throws<PenException>(() => new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System).Run(TrustMode.Review));
-        Assert.Contains("--yes", e.Message);
+        Assert.Contains("--yes", e.Text());
         Assert.False(File.Exists(TrustStore.GetPath(f.Host.GetRuntimeDir(f.Project.Key), f.Project.Dir)));
     }
 
@@ -1035,9 +1035,9 @@ public class TrustGateTests
     {
         using var f = ToolsFixture();
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
-        Assert.Contains("tool pen-test:1", e.Message);
-        Assert.Contains("example.org", e.Message);
-        Assert.Contains("pen trust", e.Message);
+        Assert.Contains("tool pen-test:1", e.Text());
+        Assert.Contains("example.org", e.Text());
+        Assert.Contains("pen trust", e.Text());
         f.AssertNothingReached();
     }
 
@@ -1080,7 +1080,7 @@ public class TrustGateTests
         Console.SetError(captured);
         try { Assert.Equal(0, f.Run(NoTerminal, flagTools: [PenTest])); }
         finally { Console.SetError(stderr); }
-        Assert.Contains("pen: deny covers example.org, which pen-test needs\n", captured.ToString());
+        Assert.Contains("pen: warning: deny covers example.org, which pen-test needs\n", captured.ToString());
         Assert.DoesNotContain("egress is open", captured.ToString());
         Assert.Equal("example.org\ngist.github.com\n", f.Seen("denylist-seen"));
         Assert.Equal("", f.Seen("open-egress-seen"));
@@ -1117,7 +1117,7 @@ public class TrustGateTests
     {
         using var f = ToolsFixture(projectToml: "tools = [\"pen-test-b:1\"]\n");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal, flagTools: [PenTest]));
-        Assert.Contains("tool pen-test-b:1", e.Message);
+        Assert.Contains("tool pen-test-b:1", e.Text());
         f.AssertNothingReached();
     }
 
@@ -1167,7 +1167,7 @@ public class TrustGateTests
     {
         using var f = ToolsFixture(projectToml: $"tools = [\"{entry}\"]\n");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal, recipes: AgentCatalog, command: ["pen-test"]));
-        Assert.Contains($"tool {entry}", e.Message);
+        Assert.Contains($"tool {entry}", e.Text());
         f.AssertNothingReached();
     }
 
@@ -1273,7 +1273,7 @@ public class TrustGateTests
             finally { Console.SetOut(stdout); }
             return captured.ToString();
         }
-        Assert.Contains("pen allow example.org", Listed(UserConfiguration.Empty));
+        Assert.Contains("  example.org ", Listed(UserConfiguration.Empty));
         Assert.DoesNotContain("example.org", Listed(ConfigParser.ParseUser("tools = [\"pen-test\"]\n", "u", RecipeCatalog.Embedded)));
     }
 
@@ -1340,8 +1340,8 @@ public class TrustGateTests
         File.Delete(Path.Combine(f.T.Path, "tools-built"));
         var later = Recipe("example.org", "example.net");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal, recipes: later));
-        Assert.Contains("pen-test:77 now brings more domains", e.Message);
-        Assert.Contains("example.net", e.Message);
+        Assert.Contains("pen-test:77 now brings more domains", e.Text());
+        Assert.Contains("example.net", e.Text());
         Assert.Empty(f.Calls);
         Assert.False(f.HasSeen("allowlist-seen"));
 
@@ -1360,7 +1360,7 @@ public class TrustGateTests
         new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, Recipe("example.org"), TimeProvider.System).Run(TrustMode.ApproveAll);
         TrustStore.For(f.Host, f.Project).ApproveDomains(["example.net"]);
         File.WriteAllText(f.Project.ProjectConfigPath, "tools = [\"pen-test:77\"]\nallow = [\"example.net\"]\n");
-        Assert.Contains("now brings more domains", Assert.Throws<PenException>(() => f.Run(NoTerminal, recipes: Recipe("example.org", "example.net"))).Message);
+        Assert.Contains("now brings more domains", Assert.Throws<PenException>(() => f.Run(NoTerminal, recipes: Recipe("example.org", "example.net"))).Text());
     }
 
     [Fact]
