@@ -2,8 +2,9 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>pen --docker: a dind daemon per session, what inner containers can write, builds through the proxy,
-/// one docker session per project, and docker = true in .pen/config.toml.</summary>
+/// <summary>pen --docker: a dind daemon per session, what inner containers can write, the temp dirs they share
+/// with the agent, builds through the proxy, one docker session per project, and docker = true in
+/// .pen/config.toml.</summary>
 public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     : IClassFixture<DockerInDockerTests.Fixture>
 {
@@ -16,8 +17,11 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "...nor its network")]
     public void NoNetworkIsLeft() => Assert.Empty(fixture.NetworksAfterHelloWorld);
 
-    [Fact(DisplayName = "the project's dind volume is named by its key")]
-    public void DindVolumeIsNamedByTheKey() => Assert.True(fixture.HasDindVolume);
+    [Fact(DisplayName = "...nor its temp volumes")]
+    public void NoTempVolumesAreLeft() => Assert.Empty(fixture.TempVolumesAfterHelloWorld);
+
+    [Fact(DisplayName = "the project's dind volume is named by its key and outlives the session")]
+    public void DindVolumeIsNamedByTheKeyAndOutlivesTheSession() => Assert.True(fixture.HasDindVolume);
 
     [Fact(DisplayName = "an inner container (-v $PWD:/src) can't write .git/config")]
     public void InnerContainerCantWriteGitConfig() => AssertLine(fixture.Inner, "fail: config");
@@ -47,6 +51,19 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
         Assert.Equal(IntegrationEnvironment.HostUid, fixture.InnerFileOwner);
     }
+
+    [Fact(DisplayName = "an inner container sees a file the agent wrote under mktemp -d")]
+    public void InnerContainerSeesTheAgentsTmp() => AssertHasLine(fixture.SharedTmp, "tmp=agent-tmp");
+
+    [Fact(DisplayName = "...and under mktemp -d -p /var/tmp")]
+    public void InnerContainerSeesTheAgentsVarTmp() => AssertHasLine(fixture.SharedTmp, "var-tmp=agent-var-tmp");
+
+    [Fact(DisplayName = "...and the agent sees a file the inner container wrote there")]
+    public void AgentSeesTheInnerContainersFile() => AssertHasLine(fixture.SharedTmp, "back=inner-tmp");
+
+    [Fact(DisplayName = "PEN_DOCKER_SHARED lists the project dir, /tmp and /var/tmp")]
+    public void SharedPathsAreListed() =>
+        AssertHasLine(fixture.SharedTmp, $"shared={fixture.Project.Dir}:/tmp:/var/tmp");
 
     [Fact(DisplayName = "a compose stack with a bind mount from the project works")]
     public void ComposeStackWorks() => AssertHas(fixture.Compose, "hello-compose");
@@ -107,6 +124,13 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "...leaving nothing running")]
     public void NothingIsLeftAfterTheNext() => Assert.Equal(0, fixture.ContainersAfterKill);
 
+    [Fact(DisplayName = "...and the killed session's temp volumes are gone")]
+    public void KilledSessionsTempVolumesAreGone() =>
+        Assert.True(
+            fixture.TempVolumesOfKilled.Count == 2 && fixture.TempVolumesAfterKill.Count == 0,
+            $"while it ran: [{string.Join(", ", fixture.TempVolumesOfKilled)}]; "
+                + $"after the next: [{string.Join(", ", fixture.TempVolumesAfterKill)}]");
+
     [Fact(DisplayName = "a container still using the dind volume is refused, named")]
     public void ContainerUsingTheVolumeIsRefused() =>
         AssertRefused(fixture.StaleUser, $"{fixture.Key}-integration-stale still uses");
@@ -134,8 +158,15 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "nothing is left running")]
     public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);
 
+    [Fact(DisplayName = "...and no session's temp volumes are left")]
+    public void NoTempVolumesAreLeftAtEnd() => Assert.Empty(fixture.TempVolumesAtEnd);
+
     private static void AssertHas(CommandResult result, string text) =>
         Assert.True(result.Output.Contains(text, StringComparison.Ordinal), $"no \"{text}\"; {result.Describe()}");
+
+    private static void AssertHasLine(CommandResult result, string line) =>
+        Assert.True(
+            result.OutputLines.Contains(line, StringComparer.Ordinal), $"no line \"{line}\"; {result.Describe()}");
 
     private static void AssertLine(ProbeResult probes, string line) =>
         Assert.True(probes.HasLine(line), $"no line \"{line}\"; {probes.Describe()}");
@@ -143,9 +174,9 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     private static void AssertRefused(CommandResult result, string message) =>
         Assert.True(result.IsRefusal(message), $"expected a refusal saying \"{message}\"; {result.Describe()}");
 
-    /// <summary>Runs docker sessions one after another: hello-world, inner containers writing the project, a
-    /// compose stack, builds, then one that waits while plain and docker sessions start beside it and is
-    /// SIGKILL'd, then the refusals and docker = true.</summary>
+    /// <summary>Runs docker sessions one after another: hello-world, inner containers writing the project, inner
+    /// containers sharing the agent's temp dirs, a compose stack, builds, then one that waits while plain and docker
+    /// sessions start beside it and is SIGKILL'd, then the refusals and docker = true.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         private const string BuildDockerfile = "Dockerfile.dind-integration";
@@ -156,7 +187,12 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
         internal IReadOnlyList<string> NetworksAfterHelloWorld { get; private set; } = [];
 
+        internal IReadOnlyList<string> TempVolumesAfterHelloWorld { get; private set; } = [];
+
         internal bool HasDindVolume { get; private set; }
+
+        /// <summary>Gets the "name=value" lines of a session that shares temp dirs with inner containers.</summary>
+        internal CommandResult SharedTmp { get; private set; } = null!;
 
         internal ProbeResult Inner { get; private set; } = null!;
 
@@ -192,6 +228,11 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
         internal int ContainersAfterKill { get; private set; }
 
+        /// <summary>Gets the temp volumes there while the docker session that was later killed ran.</summary>
+        internal IReadOnlyList<string> TempVolumesOfKilled { get; private set; } = [];
+
+        internal IReadOnlyList<string> TempVolumesAfterKill { get; private set; } = [];
+
         internal CommandResult StaleUser { get; private set; } = null!;
 
         internal bool DindLockFreeAfterStale { get; private set; }
@@ -207,6 +248,8 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
         internal CommandResult DockerTrue { get; private set; } = null!;
 
         internal int ContainersAtEnd { get; private set; }
+
+        internal IReadOnlyList<string> TempVolumesAtEnd { get; private set; } = [];
 
         /// <summary>Gets a docker session's DOCKER_HOST, which names dind-&lt;hash of the dir&gt;.</summary>
         internal string DindHost => $"tcp://{DindAlias}:2375";
@@ -225,6 +268,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
             Directory.CreateDirectory(PenDir);
             RunHelloWorld();
             RunInnerContainers();
+            RunSharedTmp();
             RunComposeAndBuilds();
             PlainDockerPs = Cli.Run("run", "docker", "ps");
             PlainDockerHost = Cli.Run("run", "bash", "-c", "echo \"[${DOCKER_HOST:-}]\"");
@@ -241,6 +285,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
             HelloWorld = RunDocker("docker", "run", "--rm", "hello-world");
             ContainersAfterHelloWorld = Docker.CountContainers(Key);
             NetworksAfterHelloWorld = Docker.ReadLines("network", "ls", "-q", "--filter", $"name=^{Key}-");
+            TempVolumesAfterHelloWorld = Docker.ListTempVolumes(Key);
             HasDindVolume = Docker.Run("volume", "inspect", $"{Key}_dind").ExitCode == 0;
             RunDocker("true").RequireSuccess();
         }
@@ -268,6 +313,18 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
                     "docker", "run", "--rm", "-v", $"{Project.Dir}:/src", "alpine", "rm", "-f", "/src/inner-file");
             }
         }
+
+        /// <summary>Bind-mounts dirs the agent made with mktemp into inner containers, both ways.</summary>
+        private void RunSharedTmp() =>
+            SharedTmp = RunDocker("bash", "-c", """
+                d=$(mktemp -d); echo agent-tmp >"$d/f"
+                echo "tmp=$(docker run --rm -v "$d:/x" alpine cat /x/f)"
+                v=$(mktemp -d -p /var/tmp); echo agent-var-tmp >"$v/f"
+                echo "var-tmp=$(docker run --rm -v "$v:/x" alpine cat /x/f)"
+                docker run --rm -v "$d:/x" alpine sh -c "echo inner-tmp >/x/g"
+                echo "back=$(cat "$d/g")"
+                echo "shared=$PEN_DOCKER_SHARED"
+                """);
 
         private void RunComposeAndBuilds()
         {
@@ -314,6 +371,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
             if (!Polling.WaitForContainer($"^{Key}-.*-agent$"))
                 throw new InvalidOperationException($"docker session didn't start: {session.OutputSoFar}");
             DindRunning = Polling.WaitForContainer(DindName);
+            TempVolumesOfKilled = Docker.ListTempVolumes(Key);
             DindLockFreeWhileRunning = Locks.IsFree(DindLock, exclusive: true);
             // The alias isn't in a plain session's NO_PROXY: through the proxy, curl would print the 403 and exit 0.
             PlainReachesDind = Cli.Run("run", "bash", "-c", $"""
@@ -333,6 +391,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
             DindAfterKill = Polling.WaitForContainer(DindName);
             AfterKill = RunDocker("true");
             ContainersAfterKill = Docker.CountContainers(Key);
+            TempVolumesAfterKill = Docker.ListTempVolumes(Key);
         }
 
         private void RunStaleVolumeUser()
@@ -367,6 +426,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
                 """);
             File.Delete(config);
             ContainersAtEnd = Docker.CountContainers(Key);
+            TempVolumesAtEnd = Docker.ListTempVolumes(Key);
         }
     }
 }

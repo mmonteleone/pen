@@ -370,8 +370,10 @@ The main checkout and each linked worktree can run one `--docker` session at a t
 
 Pen sets `DOCKER_HOST` and configures the Docker client so child containers and builds use the session proxy. You can use `docker` normally. If a script passes `-H`, use the exact value of `$DOCKER_HOST` (`tcp://dind-<hash>:2375`). Hard-coding `tcp://dind:2375` misses the proxy configuration. Published ports are reachable at `dind:<port>` inside the sandbox.
 
+- Bind-mount sources resolve inside the daemon, not the sandbox. Only the project, `/tmp` and `/var/tmp` are shared at the same paths, as the colon-separated `$PEN_DOCKER_SHARED` lists (ambiguous if the project path contains `:`). Copy anything else under one of them first, and don't bind-mount from `~`. The temp dirs are in memory: what the agent and the containers it bind-mounts them into write there shares one 4 GB budget for `/tmp` and 1 GB for `/var/tmp`. An `[env]` `TMPDIR` pointing elsewhere defeats the sharing.
 - Add service names to `NO_PROXY` when containers need to talk to each other.
 - On rootful Linux, pass `--user` when child containers need to write to the checkout as you.
+- Except under rootless Docker, also pass `--user` when child containers write under `/tmp` or `/var/tmp`. The agent can't remove or replace what a root container leaves there, except directly inside a directory the agent created.
 
 ## Upgrading and cleaning up
 
@@ -396,7 +398,7 @@ Run `pen upgrade` to rebuild the base image and pull newer proxy and Docker-in-D
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree |
+| `pen clean` | This repo's [sandbox home](#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
 | `pen clean --stale` | Sandbox homes, volumes, approvals, logs and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
