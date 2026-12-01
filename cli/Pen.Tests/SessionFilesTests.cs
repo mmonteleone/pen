@@ -118,7 +118,8 @@ public class SessionFilesTests
         Assert.Contains(" run --rm ", started.Calls, StringComparison.Ordinal);
         string[] expected =
         [
-            "allowlist.txt", "command", "compose.yaml", "denylist.txt", .. docker ? ["docker"] : Array.Empty<string>(),
+            "allowlist.txt", "attach", "attach.lock", "attachable", "command", "compose.yaml", "denylist.txt",
+            .. docker ? ["docker"] : Array.Empty<string>(),
             .. hide ? ["masks"] : Array.Empty<string>(), "modules", "open-egress.txt", "ports", "protected",
             "proxy.log", "seed", "session.env", "session.lock", "session.yaml", "squid.conf", "started",
             "started-with-git", "tool-domains", "tools",

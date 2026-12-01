@@ -10,8 +10,8 @@ namespace Pen.Sessions;
 /// One session's directory, sessions/&lt;id&gt; under the project's runtime dir, and the files in it.
 /// </summary>
 /// <remarks>
-/// It holds the session's lock, the generated compose.yaml, squid.conf and ACL files, the env compose needs, the
-/// records pen ps and the session-end check read, and the proxy log, which outlives the session.
+/// It holds the session's lock, its gate and attach files, the generated compose.yaml, squid.conf and ACL files, the
+/// env compose needs, the records pen ps and the session-end check read, and the proxy log, which outlives the session.
 /// </remarks>
 internal sealed class SessionDir(string projectKey, string path)
 {
@@ -115,6 +115,36 @@ internal sealed class SessionDir(string projectKey, string path)
     /// deletes it with the rest.
     /// </remarks>
     public string AclLockFile => GetPath("acl.lock");
+
+    /// <summary>
+    /// Gets the path of the session's gate: each pen attach holds it shared while it runs, and a Pen ending the
+    /// session after its own Pen died holds it exclusive through the end.
+    /// </summary>
+    /// <remarks>
+    /// Written at the start, before compose.yaml, and deleted after it, so an open session that supports attaching
+    /// always has it. It's only ever taken as it is (<see cref="Platform.FileLock.TryTakeExisting"/>), never created
+    /// again.
+    /// </remarks>
+    public string AttachGateFile => GetPath("attach.lock");
+
+    /// <summary>
+    /// Gets the path of the dir of attach files, one per pen attach, each held exclusive by its own
+    /// (<see cref="AttachFile"/>).
+    /// </summary>
+    public string AttachDir => GetPath("attach");
+
+    /// <summary>
+    /// Gets the path of the marker of a session that supports attaching: one started by an older Pen has none.
+    /// </summary>
+    /// <remarks>Written and deleted along with the gate.</remarks>
+    public string AttachableMarker => GetPath("attachable");
+
+    /// <summary>
+    /// Gets the path of the lock each trim of proxy.log holds exclusive (<see cref="ProxyLogTrimmer"/>), so the
+    /// session's Pen and its pen attaches trim one at a time.
+    /// </summary>
+    /// <remarks>A leaf lock: no other lock is taken while it's held.</remarks>
+    public string TrimLockFile => GetPath("trim.lock");
 
     /// <summary>Gets the path of the env compose runs with, one NAME=value per line.</summary>
     public string EnvFile => GetPath("session.env");

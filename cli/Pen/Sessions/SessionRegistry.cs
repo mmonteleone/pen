@@ -4,21 +4,41 @@ using Pen.Projects;
 namespace Pen.Sessions;
 
 /// <summary>Finds a project's sessions, and takes the locks sessions, pen sign and pen clean hold.</summary>
+/// <remarks>
+/// Lock order: project.lock, the dir's worktree lock, its dind lock, a session's session.lock, the session's gate
+/// (<see cref="SessionDir.AttachGateFile"/>), an attach file (<see cref="AttachFile"/>), then worktree-admin.lock
+/// (<see cref="SessionPause"/>). A session's trim.lock is a leaf: taken alone, at any point, and briefly.
+/// </remarks>
 internal static class SessionRegistry
 {
     /// <summary>Finds the project's running sessions.</summary>
     /// <returns>
-    /// The sessions that are open (compose.yaml still there) with their session.lock held by a live Pen, by ID.
+    /// The sessions that are open (compose.yaml still there) and running (<see cref="IsRunning"/>), by ID.
     /// </returns>
     public static IReadOnlyList<SessionDir> FindRunning(string projectKey, string runtimeDir) =>
         [.. FindOpen(projectKey, runtimeDir).Where(IsRunning)];
 
-    /// <summary>Tells whether an open session's Pen is still running: its session.lock is held.</summary>
-    public static bool IsRunning(SessionDir session)
+    /// <summary>
+    /// Tells whether an open session is still running: its Pen holds session.lock, or a pen attach holds its gate.
+    /// </summary>
+    /// <remarks>
+    /// A session whose Pen died keeps running while shells are attached to it: its container is still up, so its
+    /// proxy still serves it and its agent can still write.
+    /// </remarks>
+    public static bool IsRunning(SessionDir session) => IsOwned(session) || HasAttached(session);
+
+    /// <summary>Tells whether an open session's own Pen is still running: its session.lock is held.</summary>
+    public static bool IsOwned(SessionDir session)
     {
         using var probe = FileLock.TryTake(session.LockFile, exclusive: true);
         return probe is null;
     }
+
+    /// <summary>
+    /// Tells whether the session's gate is held: shared by a pen attach, or exclusive by a Pen ending the session.
+    /// </summary>
+    /// <remarks>False for a session started by a Pen that made no gate.</remarks>
+    public static bool HasAttached(SessionDir session) => FileLock.IsHeld(session.AttachGateFile);
 
     /// <summary>Finds the project's open sessions, whether or not their Pen is still running.</summary>
     /// <returns>The sessions whose compose.yaml is there, by ID.</returns>
@@ -187,11 +207,32 @@ internal static class SessionRegistry
     }
 
     /// <summary>Makes the refusal of <paramref name="what"/> while <paramref name="running"/> run.</summary>
-    private static PenException CreateRefusal(string what, IReadOnlyList<SessionDir> running, string where) =>
-        new($"refusing to {what} while {(running.Count == 1 ? "a session is" : $"{running.Count} sessions are")} " +
-                $"running in {where}:",
-            details: [.. running.Select(session => session.Container)],
-            hint: "exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)");
+    /// <remarks>
+    /// A session whose Pen has exited runs only while shells are attached to it, and the last pen attach to exit
+    /// ends it.
+    /// </remarks>
+    private static PenException CreateRefusal(string what, IReadOnlyList<SessionDir> running, string where)
+    {
+        var details = new List<string>();
+        var anyOwnerless = false;
+        foreach (var session in running)
+        {
+            if (IsOwned(session))
+            {
+                details.Add(session.Container);
+                continue;
+            }
+            anyOwnerless = true;
+            details.Add($"{session.Container} (its pen has exited, and shells are attached to it)");
+        }
+        return new($"refusing to {what} while " +
+                $"{(running.Count == 1 ? "a session is" : $"{running.Count} sessions are")} running in {where}:",
+            details: details,
+            hint: anyOwnerless
+                ? "exit them and their attached shells first (or, for one you can't reach, docker rm -f <name>: " +
+                    "its pen then ends the session, or its last pen attach if its pen has exited)"
+                : "exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)");
+    }
 
     /// <summary>Several locks held together, released in reverse order.</summary>
     internal sealed class Locks : IDisposable

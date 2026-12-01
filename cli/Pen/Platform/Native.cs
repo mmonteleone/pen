@@ -860,6 +860,20 @@ internal static partial class Native
         return new SafeFileHandle(fd, ownsHandle: true);
     }
 
+    /// <summary>Opens a lock file that's already there with O_CLOEXEC, never creating it.</summary>
+    /// <returns>The handle, or null if nothing is at the path (ENOENT, or ENOTDIR on the way).</returns>
+    /// <exception cref="IOException">The file is there but can't be opened.</exception>
+    public static SafeFileHandle? OpenExistingLockFile(string path)
+    {
+        var fd = OpenNative(path, O_RDWR | O_CLOEXEC);
+        if (fd >= 0)
+            return new SafeFileHandle(fd, ownsHandle: true);
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno is ENOENT or ENOTDIR)
+            return null;
+        throw new IOException($"can't open {path}: {Marshal.GetPInvokeErrorMessage(errno)}");
+    }
+
     /// <summary>Applies or removes a lock on an open file, with flock(2).</summary>
     /// <returns>True on success; false only when the lock is held elsewhere (LOCK_NB).</returns>
     /// <exception cref="IOException">flock(2) failed for another reason.</exception>

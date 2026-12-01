@@ -131,6 +131,115 @@ public class ProxyLogTests
         Assert.Equal(after, Volatile.Read(ref calls));
     }
 
+    /// <summary>
+    /// The session's Pen and a pen attach each run a trimmer: ticking together on a log over the limit, one trims
+    /// while the other finds trim.lock held and skips, and proxy.log.1 holds the log's tail.
+    /// </summary>
+    [Fact]
+    public void TwoTrimmersTickingTogether_TrimOnce()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        int lines = FillOverLimit(s.ProxyLog);
+        int calls = 0;
+        using var release = new ManualResetEventSlim();
+        byte[] Trim()
+        {
+            Interlocked.Increment(ref calls);
+            release.Wait();
+            return TailAndTruncate(s.ProxyLog);
+        }
+        using var owner = new ProxyLogTrimmer(s, Trim, Timeout.InfiniteTimeSpan);
+        using var attach = new ProxyLogTrimmer(s, Trim, Timeout.InfiniteTimeSpan);
+        using var bothReady = new Barrier(2);
+        var trimmed = new bool[2];
+        var threads = new[] { owner, attach }.Select((trimmer, i) => new Thread(() =>
+        {
+            bothReady.SignalAndWait();
+            trimmed[i] = trimmer.TrimIfOver();
+        }) { IsBackground = true }).ToArray();
+        foreach (var thread in threads)
+            thread.Start();
+        try
+        {
+            // The one that didn't get the lock returns while the other is still trimming.
+            Assert.True(SpinWait.SpinUntil(() => threads.Count(thread => !thread.IsAlive) == 1, TimeSpan.FromSeconds(10)));
+        }
+        finally
+        {
+            release.Set();
+            foreach (var thread in threads)
+                Assert.True(thread.Join(TimeSpan.FromSeconds(10)));
+        }
+
+        Assert.Equal(1, calls);
+        Assert.Equal(1, trimmed.Count(trim => trim));
+        Assert.Equal(0, new FileInfo(s.ProxyLog).Length);
+        var kept = File.ReadAllText(s.PreviousProxyLog);
+        Assert.True(kept.Length > ProxyLogTrimmer.Keep - Line(lines).Length * 2);
+        Assert.EndsWith(Line(lines - 1), kept);
+        Assert.False(owner.TrimIfOver());
+        Assert.False(attach.TrimIfOver());
+        Assert.Equal(1, calls);
+    }
+
+    /// <summary>A tick while another process holds trim.lock skips the trim, leaving both files alone.</summary>
+    [Fact]
+    public void ATrimWhileAnotherHoldsTheTrimLock_Skips()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        FillOverLimit(s.ProxyLog);
+        var size = new FileInfo(s.ProxyLog).Length;
+        File.WriteAllText(s.PreviousProxyLog, "previous\n");
+        int calls = 0;
+        using var trimmer = new ProxyLogTrimmer(s, () =>
+        {
+            calls++;
+            return TailAndTruncate(s.ProxyLog);
+        }, Timeout.InfiniteTimeSpan);
+
+        using (var other = FileLock.TryTake(s.TrimLockFile, exclusive: true))
+        {
+            Assert.NotNull(other);
+            Assert.False(trimmer.TrimIfOver());
+        }
+
+        Assert.Equal(0, calls);
+        Assert.Equal(size, new FileInfo(s.ProxyLog).Length);
+        Assert.Equal("previous\n", File.ReadAllText(s.PreviousProxyLog));
+        Assert.True(trimmer.TrimIfOver());
+    }
+
+    /// <summary>
+    /// A trimmer that found the log over the limit, then took trim.lock after another process trimmed it, looks again
+    /// and leaves it alone, so the other's proxy.log.1 isn't replaced by a tail of the few lines since.
+    /// </summary>
+    [Fact]
+    public void ALogTrimmedByAnotherSinceTheSizeCheck_IsntTrimmedAgain()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        FillOverLimit(s.ProxyLog);
+        using var other = new ProxyLogTrimmer(s, () => TailAndTruncate(s.ProxyLog), Timeout.InfiniteTimeSpan);
+        Assert.True(other.TrimIfOver());
+        var previous = File.ReadAllText(s.PreviousProxyLog);
+        File.AppendAllText(s.ProxyLog, Line(-1));
+        int calls = 0;
+        using var trimmer = new ProxyLogTrimmer(s, () =>
+        {
+            calls++;
+            return TailAndTruncate(s.ProxyLog);
+        }, Timeout.InfiniteTimeSpan);
+
+        // What follows this trimmer's own size check, which found the log over the limit before the other trimmed it.
+        Assert.False(trimmer.TrimIfStillOver());
+
+        Assert.Equal(0, calls);
+        Assert.Equal(Line(-1), File.ReadAllText(s.ProxyLog));
+        Assert.Equal(previous, File.ReadAllText(s.PreviousProxyLog));
+    }
+
     /// <summary>The command run in the proxy container, run here against a local file by a fake docker.</summary>
     [Fact]
     public void TheProxyContainerTailsThenTruncates()

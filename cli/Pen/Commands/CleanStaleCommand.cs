@@ -103,7 +103,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     /// <summary>A moved or missing key's session that hasn't ended.</summary>
     /// <param name="Session">The session's dir.</param>
     /// <param name="Running">
-    /// Whether its Pen may still be running (<see cref="SessionRegistry.IsRunning"/>); true too when it can't be read.
+    /// Whether it may still be running, through its Pen or an attached shell (<see cref="SessionRegistry.IsRunning"/>);
+    /// true too when it can't be read.
     /// </param>
     /// <param name="HasProtectedCopies">Whether its protected dir has its manifest, so copies are there.</param>
     /// <param name="Unreadable">Whether its dir or lock can't be read, so it can't be told whether it runs.</param>
@@ -327,8 +328,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     }
 
     /// <summary>
-    /// Reads <paramref name="session"/>: whether its Pen may still be running (its session.lock is held), and whether
-    /// that can't be told (compose.yaml can't be statted, or the lock can't be probed: a read-only session dir
+    /// Reads <paramref name="session"/>: whether it may still be running (its session.lock or its gate is held), and
+    /// whether that can't be told (compose.yaml can't be statted, or a lock can't be probed: a read-only session dir
     /// without one, say).
     /// </summary>
     /// <remarks>Such a session is kept and marked, and never offered for removal.</remarks>

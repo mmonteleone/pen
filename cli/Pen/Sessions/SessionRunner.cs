@@ -101,7 +101,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
     /// <summary>Takes the dir's dind lock, for a docker session.</summary>
     /// <param name="source">What gave this session Docker, which the refusal names.</param>
-    /// <returns>The lock; another docker session running in this dir, or a dind left over, throws.</returns>
+    /// <returns>
+    /// The lock; another docker session running in this dir, or a dind left over or still used by a session whose pen
+    /// exited while shells are attached to it, throws.
+    /// </returns>
     private FileLock TakeDindLock(DockerSource source)
     {
         var dindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(RuntimeDir, Project.Dir), exclusive: true)
@@ -118,6 +121,14 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         if (stale.Count > 0)
         {
             dindLock.Dispose();
+            // A session whose pen died runs on while shells are attached to it, its dind with it.
+            if (SessionRegistry.FindRunning(Project.Key, RuntimeDir)
+                    .FirstOrDefault(session => stale.Contains(session.DindContainer, StringComparer.Ordinal))
+                is { } attached)
+            {
+                throw new PenException("a session with attached shells still uses this directory's Docker " +
+                    $"(session {attached.Id})", hint: "exit its attached shells, then try again");
+            }
             throw new PenException($"{string.Join(", ", stale)} still uses {volume}, left over from an " +
                 "earlier session",
                 hint: $"remove it with docker rm -f {string.Join(' ', stale)}, then try again");

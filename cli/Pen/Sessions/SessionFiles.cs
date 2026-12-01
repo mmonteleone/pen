@@ -105,23 +105,43 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         {
             if (entry == session.ProxyLog || entry == session.PreviousProxyLog || entry == session.LockFile
                 || entry == session.ComposeFile || entry == session.RestoredManifest
-                || entry == session.StartedWithGit || entry == session.ModulesFile)
+                || entry == session.StartedWithGit || entry == session.ModulesFile
+                || entry == session.AttachGateFile || entry == session.AttachableMarker)
             {
                 continue;
             }
 
-            if (Directory.Exists(entry))
+            if (entry == session.AttachDir)
+                DeleteAttachDir(session);
+            else if (Directory.Exists(entry))
                 Directory.Delete(entry, recursive: true);
             else
                 File.Delete(entry);
         }
-        // compose.yaml marks the session open, so it goes last but for the lock and the records of what it vouched
-        // for and the module repos it listed: an open session always has those records.
+        // compose.yaml marks the session open, so it goes last but for the lock, the gate and the marker that it
+        // supports attaching, and the records of what it vouched for and the module repos it listed: an open session
+        // always has those records.
         File.Delete(session.ComposeFile);
         File.Delete(session.RestoredManifest);
         File.Delete(session.StartedWithGit);
         File.Delete(session.ModulesFile);
+        File.Delete(session.AttachableMarker);
+        File.Delete(session.AttachGateFile);
         File.Delete(session.LockFile);
+    }
+
+    /// <summary>Deletes the session's attach dir, leaving it if a pen attach running there makes that fail.</summary>
+    /// <remarks>
+    /// Deleting a held attach file is fine: its holder deletes it again when it exits. One made meanwhile keeps the
+    /// dir, which then goes with the ended session's dir (<see cref="SessionRecovery"/>).
+    /// </remarks>
+    private static void DeleteAttachDir(SessionDir session)
+    {
+        try
+        {
+            Directory.Delete(session.AttachDir, recursive: true);
+        }
+        catch (IOException) { }
     }
 
     /// <summary>
@@ -196,7 +216,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
 
     /// <summary>
     /// Writes the session's records for pen ps and the stack: the docker marker, and its ports, tools, command and
-    /// start time.
+    /// start time; and what pen attach needs: the gate, the attach dir and the marker that it supports attaching.
     /// </summary>
     private void WriteRecords(
         SessionDir session,
@@ -210,6 +230,10 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         session.WriteTools(prepared.Tools, prepared.Egress.ToolDomains);
         session.WriteCommand(request.Command);
         session.WriteStarted(clock.GetUtcNow().UtcDateTime);
+        // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
+        File.WriteAllText(session.AttachGateFile, "");
+        Directory.CreateDirectory(session.AttachDir, Dir700);
+        File.WriteAllText(session.AttachableMarker, "");
     }
 
     /// <summary>
