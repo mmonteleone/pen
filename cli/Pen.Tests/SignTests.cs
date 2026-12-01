@@ -1041,6 +1041,24 @@ public class SignTests
         Assert.Equal([valid], new SignatureVerifier(f.Git).FindVerified([valid]));
     }
 
+    [Fact]
+    public void AProgramThatRejectsRevocationFiles_StillVerifies_WhenNoneIsSet()
+    {
+        // Like 1Password's op-ssh-sign, which verifies through ssh-keygen but rejects -r.
+        using var f = new Fixture();
+        var valid = f.SignedBy(f.Key, "valid");
+        var program = Path.Combine(f.T.Path, "no-revocations");
+        File.WriteAllText(program, """
+            #!/bin/sh
+            for arg in "$@"; do [ "$arg" = -r ] && { echo "unexpected argument '-r'" >&2; exit 2; }; done
+            exec ssh-keygen "$@"
+            """);
+        File.SetUnixFileMode(program, (UnixFileMode)0b111_101_101);
+        f.Global("gpg.ssh.program", program);
+
+        Assert.Equal([valid], new SignatureVerifier(f.Git).FindVerified([valid]));
+    }
+
     private const string Tree1 = "1111111111111111111111111111111111111111";
     private const string Tree2 = "2222222222222222222222222222222222222222";
     private const string Author = "author A <a@x.io> 1700000000 +0000";
