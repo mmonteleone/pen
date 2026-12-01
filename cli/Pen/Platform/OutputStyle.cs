@@ -117,7 +117,8 @@ internal static class OutputStyle
     }
 
     /// <summary>
-    /// Formats a listing: each section's title in the heading style, then its items indented 2 spaces with their
+    /// Formats a listing: each section's title in the heading style, then its note as it is, then its items indented
+    /// 2 spaces with their
     /// columns aligned, and the lines nested under an item indented 4. A blank line goes between sections, and no
     /// newline follows the last line.
     /// </summary>
@@ -137,6 +138,8 @@ internal static class OutputStyle
                 lines.AddRange(Out.StripControls(section.Title).ToUpperInvariant().Split('\n')
                     .Select(line => Paint(line.TrimEnd(), Cyan, color)));
             }
+            if (section.Note is not null)
+                lines.Add(Out.StripControls(section.Note));
             List<IReadOnlyList<string>> columns =
                 [.. section.Items.Select(item => item.Columns.Select(CleanListingPart).ToList())];
             var aligned = AlignColumns(columns, Indent);

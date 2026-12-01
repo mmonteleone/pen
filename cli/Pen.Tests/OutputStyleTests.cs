@@ -180,6 +180,14 @@ public class OutputStyleTests
     }
 
     [Fact]
+    public void ASectionsNoteFollowsItsTitle_AsItIs_AndUncolored()
+    {
+        var listing = OutputStyle.FormatListing(
+            [new("gone:", [new(["x"])], "mount it" + Esc + "[2J and\nrun it again")], color: true);
+        Assert.Equal(Esc + "[36mGONE:" + Reset + "\nmount it[2J and\nrun it again\n  x", listing);
+    }
+
+    [Fact]
     public void AListingWithoutATitle_IsItsItems_AndAnEmptyOneIsNothing()
     {
         Assert.Equal("  x\n    y", OutputStyle.FormatListing([new(null, [new(["x"], ["y"])])], false));
