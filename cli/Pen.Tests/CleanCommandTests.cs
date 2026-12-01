@@ -129,8 +129,49 @@ public class CleanCommandTests
 
         Assert.Equal(0, code);
         Assert.Contains($"pen: this removes {string.Join(", ", ours)}:\n", stderr);
-        Assert.Contains(" and its Docker images.\n", stderr);
-        Assert.Equal([$"volume ls -q --filter name=^{key}_dind"], Calls(t, "volume ls"));
+        Assert.Contains(":\n  the project's Docker images.\n", stderr);
+        Assert.Equal(
+            [$"volume ls -q --filter name=^{key}_dind", $"volume ls -q --filter name=^{key}-"],
+            Calls(t, "volume ls"));
+        Assert.Equal([$"volume rm {string.Join(' ', ours)}"], Calls(t, "volume rm"));
+    }
+
+    /// <summary>
+    /// The temp volumes ended docker sessions left go, after the dind volumes, including those of one whose dir is
+    /// still there with its proxy logs; an open session's (one kept for a retry, whose own teardown removes them)
+    /// stay, as does every volume the daemon lists that isn't exactly one of this key's: another key's, including one
+    /// that starts with this key or that this key starts with.
+    /// </summary>
+    [Fact]
+    public void Yes_RemovesEndedSessionsTempVolumes_ButNotAnOpenSessionsOrAnotherKeys()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        var key = project.Key;
+        var sessions = Path.Combine(host.GetRuntimeDir(key), "sessions");
+        var open = new SessionDir(key, MakeDir(Path.Combine(sessions, "deadbeef")));
+        File.WriteAllText(open.ComposeFile, "");
+        // Held, so the recovery pen clean runs first leaves the session open, as one kept for a retry stays.
+        using var held = FileLock.TryTake(open.LockFile, exclusive: true);
+        Assert.NotNull(held);
+        MakeDir(Path.Combine(sessions, "0123abcd")); // ended: its dir and proxy logs outlive it
+        string[] ours = [$"{key}_dind", $"{key}-0123abcd_tmp", $"{key}-0123abcd_var-tmp", $"{key}-89abcdef_var-tmp"];
+        string[] others =
+        [
+            $"{key}-deadbeef_tmp", $"{key}-deadbeef_var-tmp", // the open session's
+            $"{key}-0123abcd-89abcdef_tmp", $"{key}-0123abcd-89abcdef_var-tmp", // key {key}-0123abcd's
+            $"{key}_tmp", // key {key} without its hash, for its session with this key's hash as its ID
+            $"{key}x-0123abcd_tmp", $"{key}-0123abcd_tmpx", $"{key}-0123abcd_var_tmp", $"{key}-0123ABCD_tmp",
+            $"{key}-0123abc_tmp", $"{key}-0123abcd_home", $"{key}-0123abcd_dind",
+        ];
+        using var fake = new FakeDocker(t, DockerWith([.. others, ours[3], ours[1], ours[0], ours[2]], []));
+
+        var code = -1;
+        var stderr = CapturingStderr(() => code = Clean(host, project, "y\n"));
+
+        Assert.Equal(0, code);
+        Assert.Contains($"pen: this removes {string.Join(", ", ours)}:\n", stderr);
+        Assert.EndsWith($"pen: removed {string.Join(", ", ours)}\n", stderr);
         Assert.Equal([$"volume rm {string.Join(' ', ours)}"], Calls(t, "volume rm"));
     }
 
@@ -146,9 +187,45 @@ public class CleanCommandTests
         var stderr = CapturingStderr(() => code = Clean(host, project, "y\n"));
 
         Assert.Equal(0, code);
-        Assert.Contains($"pen: this removes {volume}:\n", stderr);
-        Assert.Contains(" and its Docker images.\n", stderr);
+        Assert.Contains($"pen: this removes {volume}:\n  the project's Docker images.\n", stderr);
         Assert.Equal([$"volume rm {volume}"], Calls(t, "volume rm"));
+    }
+
+    /// <summary>
+    /// The note names only what's removed: no home when there's none, and the temp volumes when they go.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, false, "the project's sandbox home (agent logins and config, shell history).")]
+    [InlineData(true, true, false,
+        "the project's sandbox home (agent logins and config, shell history) and its Docker images.")]
+    [InlineData(true, false, true,
+        "the project's sandbox home (agent logins and config, shell history) and empty temp volumes left by " +
+        "earlier docker sessions.")]
+    [InlineData(true, true, true,
+        "the project's sandbox home (agent logins and config, shell history), its Docker images and empty temp " +
+        "volumes left by earlier docker sessions.")]
+    [InlineData(false, true, true,
+        "the project's Docker images and empty temp volumes left by earlier docker sessions.")]
+    [InlineData(false, false, true, "empty temp volumes left by earlier docker sessions.")]
+    public void TheNote_SaysWhatsRemoved(bool home, bool dind, bool temp, string described)
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        if (home)
+            MakeDir(host.GetSandboxHomeDir(project.Key));
+        List<string> volumes = [];
+        if (dind)
+            volumes.Add($"{project.Key}_dind");
+        if (temp)
+            volumes.AddRange([$"{project.Key}-0123abcd_tmp", $"{project.Key}-0123abcd_var-tmp"]);
+        using var fake = new FakeDocker(t, DockerWith(volumes, []));
+
+        var code = -1;
+        var stderr = CapturingStderr(() => code = Clean(host, project, "n\n"));
+
+        Assert.Equal(1, code);
+        Assert.Contains($":\n  {described}\n  The project's files, ", stderr);
+        Assert.Empty(Calls(t, "volume rm"));
     }
 
     [Fact]

@@ -41,6 +41,14 @@ internal static class Docker
             .Select(name => name.Trim())
             .Where(name => name.StartsWith(key + "-", StringComparison.Ordinal))];
 
+    /// <summary>Lists a project key's per-session temp volumes, which Compose names &lt;key&gt;-&lt;id&gt;_tmp and
+    /// &lt;key&gt;-&lt;id&gt;_var-tmp.</summary>
+    /// <param name="key">The project key.</param>
+    /// <returns>Their names, leaving out any other key's, even one the key is a prefix of.</returns>
+    /// <exception cref="InvalidOperationException">Docker failed, so nothing is known.</exception>
+    public static IReadOnlyList<string> ListTempVolumes(string key) =>
+        [.. KeepTempVolumes(key, ReadLines("volume", "ls", "-q", "--filter", $"name=^{key}-"))];
+
     /// <summary>Gets the repository:tag of each image matching a reference filter.</summary>
     /// <param name="reference">The filter, e.g. pen-tools.</param>
     /// <returns>The images, sorted.</returns>
@@ -53,7 +61,8 @@ internal static class Docker
     /// <remarks>
     /// Its sandbox home is a host dir in its runtime dir, which <see cref="IntegrationProject"/> removes once the
     /// containers are gone. Sessions make no home volume, but a test may make a leftover one, so that goes too. Every
-    /// dir's dind volume goes: &lt;key&gt;_dind, and &lt;key&gt;_dind-&lt;hash&gt; for each linked worktree.
+    /// dir's dind volume goes: &lt;key&gt;_dind, and &lt;key&gt;_dind-&lt;hash&gt; for each linked worktree. So do the
+    /// temp volumes of docker sessions that never reached teardown, once their containers are gone.
     /// </remarks>
     public static void RemoveKey(string key)
     {
@@ -66,6 +75,11 @@ internal static class Docker
             [.. listed.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries).Where(volume => dind.IsMatch(volume))];
         if (listed.ExitCode == 0 && dindVolumes.Length > 0)
             Run(["volume", "rm", .. dindVolumes]);
+        var listedTemp = Run("volume", "ls", "-q", "--filter", $"name=^{key}-");
+        string[] tempVolumes =
+            [.. KeepTempVolumes(key, listedTemp.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries))];
+        if (listedTemp.ExitCode == 0 && tempVolumes.Length > 0)
+            Run(["volume", "rm", .. tempVolumes]);
         RemoveEach(["image", "rm", "-f"], Run("image", "ls", "-q", "--filter", $"reference={key}*"));
     }
 
@@ -85,6 +99,12 @@ internal static class Docker
         string[] names = [.. containers];
         if (names.Length > 0)
             Run(["rm", "-f", .. names]);
+    }
+
+    private static IEnumerable<string> KeepTempVolumes(string key, IEnumerable<string> listed)
+    {
+        var temp = new Regex($"^{Regex.Escape(key)}-[0-9a-f]{{8}}_(tmp|var-tmp)$");
+        return listed.Where(volume => temp.IsMatch(volume));
     }
 
     private static void RemoveEach(string[] command, CommandResult listed)

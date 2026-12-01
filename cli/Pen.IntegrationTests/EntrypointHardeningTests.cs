@@ -96,6 +96,12 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
     [Fact(DisplayName = "/tmp is exec")]
     public void TmpIsExec() => AssertLine("tmp-exec-ok");
 
+    [Fact(DisplayName = "...and so is /var/tmp")]
+    public void VarTmpIsExec() => AssertLine("var-tmp-exec-ok");
+
+    [Fact(DisplayName = "/tmp and /var/tmp are tmpfs")]
+    public void TempDirsAreTmpfs() => AssertLine("tmp_fs=tmpfs var_tmp_fs=tmpfs");
+
     [Fact(DisplayName = "working dir is the project path")]
     public void WorkingDirIsTheProject() => AssertLine($"pwd={fixture.Project.Dir}");
 
@@ -190,6 +196,8 @@ public sealed class EntrypointHardeningTests(EntrypointHardeningTests.Fixture fi
                 echo "nuget_owner=$(stat -c %u:%g "$NUGET_PACKAGES")"
                 test -e /var/run/docker.sock && echo "docker.sock=present" || echo "docker.sock=absent"
                 printf "#!/bin/sh\necho tmp-exec-ok\n" >/tmp/x.sh && chmod +x /tmp/x.sh && /tmp/x.sh
+                printf "#!/bin/sh\necho var-tmp-exec-ok\n" >/var/tmp/x.sh && chmod +x /var/tmp/x.sh && /var/tmp/x.sh
+                echo "tmp_fs=$(stat -f -c %T /tmp) var_tmp_fs=$(stat -f -c %T /var/tmp)"
                 cd "$PROJECT_DIR" && echo "pwd=$PWD"
                 git status >/dev/null 2>/tmp/gs.err && echo git-status-ok || cat /tmp/gs.err
                 touch "$PROJECT_DIR/created-inside"

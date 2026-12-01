@@ -123,7 +123,7 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
             () => AssertHas(
                 fixture.WithOpenSession,
                 $"    docker rm -f {GoneKey}-{Fixture.OpenId}-agent && "
-                    + $"docker compose -p {GoneKey}-{Fixture.OpenId} down -t 1 --remove-orphans &&\n"),
+                    + $"docker compose -p {GoneKey}-{Fixture.OpenId} down -t 1 --remove-orphans -v &&\n"),
             () => AssertHas(
                 fixture.WithOpenSession,
                 $"    rm -rf ~/.local/state/pen/{GoneKey}/sessions/{Fixture.OpenId} && pen clean --stale"),

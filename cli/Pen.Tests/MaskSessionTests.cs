@@ -481,6 +481,7 @@ public class MaskSessionTests
         foreach (var name in names)
         {
             var volumes = services.GetProperty(name).GetProperty("volumes").EnumerateArray()
+                .Where(v => v.GetProperty("type").GetString() == "bind")
                 .Select(v => $"{v.GetProperty("source").GetString()}>{v.GetProperty("target").GetString()}:" +
                     $"{v.GetProperty("read_only").GetBoolean()}");
             Assert.Equal(expected, volumes);

@@ -368,13 +368,19 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     }
 
     /// <summary>
-    /// Finds the project key a Pen volume (a dir's &lt;key&gt;_dind or &lt;key&gt;_dind-&lt;hash&gt;, or a leftover
+    /// Finds the project key a Pen volume (a dir's &lt;key&gt;_dind or &lt;key&gt;_dind-&lt;hash&gt;, a docker
+    /// session's &lt;key&gt;-&lt;session ID&gt;_tmp or &lt;key&gt;-&lt;session ID&gt;_var-tmp, or a leftover
     /// &lt;key&gt;_home or &lt;key&gt;_nuget) belongs to.
     /// </summary>
     /// <returns>The key, or null for any other volume.</returns>
-    /// <remarks>Each suffix's only underscore starts it, so the key is what comes before the last underscore.</remarks>
+    /// <remarks>
+    /// A temp volume's key is what comes before its session ID (<see cref="CleanCommand.TryParseTempVolume"/>).
+    /// Every other suffix's only underscore starts it, so the key is what comes before the last underscore.
+    /// </remarks>
     internal static string? FindKeyOfVolume(string volume)
     {
+        if (CleanCommand.TryParseTempVolume(volume, out var sessionKey, out _))
+            return KeyPattern().IsMatch(sessionKey) ? sessionKey : null;
         var underscore = volume.LastIndexOf('_');
         if (underscore < 0)
             return null;
@@ -517,7 +523,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
                 continue;
             }
             stacks.Add($"docker rm -f {Quote(open.Session.Container)} && "
-                + $"docker compose -p {Quote(open.Session.ComposeProject)} down -t 1 --remove-orphans &&");
+                + $"docker compose -p {Quote(open.Session.ComposeProject)} down -t 1 --remove-orphans -v &&");
             abandoned.Add(Quote(host.Display(open.Session.Path)));
             if (open.HasProtectedCopies)
                 lines.Add($"{Out.Field(host.Display(open.Session.ProtectedDir))} (manifest.json lists them)");

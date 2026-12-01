@@ -13,8 +13,14 @@ internal static class SessionCompose
     internal const string NoProxy = "localhost,127.0.0.1,proxy,dind";
 
     /// <summary>
-    /// Generates the session's compose override (session.yaml): the mounts over the project mount, and the dind and
-    /// ports services when the session has them.
+    /// The agent's temp dirs: the volume backing each in a docker session, where it's mounted and its tmpfs size.
+    /// </summary>
+    private static readonly (string Volume, string Target, string Size)[] TempDirs =
+        [("tmp", "/tmp", "4g"), ("var-tmp", "/var/tmp", "1g")];
+
+    /// <summary>
+    /// Generates the session's compose override (session.yaml): the mounts over the project mount, the agent's temp
+    /// dirs, and the dind and ports services when the session has them.
     /// </summary>
     /// <param name="mounts">The mounts over the project mount.</param>
     /// <param name="readOnlyRoot">
@@ -26,9 +32,11 @@ internal static class SessionCompose
     /// <returns>The override, as indented JSON and a final newline.</returns>
     /// <remarks>
     /// <para>It's JSON, which YAML reads as is, so any path is quoted correctly; $ is doubled, since compose
-    /// interpolates it.</para>
+    /// interpolates it, everywhere but in PEN_DOCKER_SHARED, which leaves ${PROJECT_DIR} for compose to fill in.</para>
     /// <para>Dind gets the agent's mounts, so containers the agent starts with -v $PWD:… can't write what the agent
     /// can't.</para>
+    /// <para>The agent's /tmp and /var/tmp are tmpfs mounts of its own, or in a docker session tmpfs-backed volumes
+    /// that dind mounts at the same paths, so the agent's temp files can be bind-mounted into its containers.</para>
     /// <para>Forwarded ports need a service of their own because the agent's network is internal and Docker
     /// publishes no ports there. The agent can reach that service, but only to be relayed back to itself.</para>
     /// </remarks>
@@ -54,6 +62,8 @@ internal static class SessionCompose
             if (ports is not null)
                 WritePortsService(writer, ports);
             writer.WriteEndObject();
+            if (dind is not null)
+                WriteTempVolumes(writer);
             if (ports is not null)
                 WritePortsNetwork(writer);
             writer.WriteEndObject();
@@ -62,7 +72,8 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes the agent service: its root filesystem, dind's settings, its dependencies and the mounts.
+    /// Writes the agent service: its root filesystem, dind's settings, its dependencies, the mounts and its temp
+    /// dirs.
     /// </summary>
     private static void WriteAgentService(
         Utf8JsonWriter writer,
@@ -83,11 +94,16 @@ internal static class SessionCompose
             writer.WriteString("NO_PROXY", $"{NoProxy},{dind.Alias}");
             writer.WriteString("no_proxy", $"{NoProxy},{dind.Alias}");
             writer.WriteString("PEN_DOCKER", "1");
+            // The paths dind mounts at the same place, which bind mounts can name. Unlike every other string here,
+            // its $ isn't doubled: compose fills in ${PROJECT_DIR}, as it does for compose.yaml's project mount.
+            writer.WriteString("PEN_DOCKER_SHARED", "${PROJECT_DIR}:/tmp:/var/tmp");
             writer.WriteEndObject();
         }
         if (dind is not null || ports is not null)
             WriteAgentDependencies(writer, hasDind: dind is not null, hasPorts: ports is not null);
-        WriteMounts(writer, mounts);
+        WriteMounts(writer, mounts, sharedTemp: dind is not null);
+        if (dind is null)
+            WriteTempTmpfs(writer);
         writer.WriteEndObject();
     }
 
@@ -111,7 +127,9 @@ internal static class SessionCompose
         writer.WriteEndObject();
     }
 
-    /// <summary>Writes the dind service's container name, its alias on the sandbox and the agent's mounts.</summary>
+    /// <summary>
+    /// Writes the dind service's container name, its alias on the sandbox, the agent's mounts and its temp volumes.
+    /// </summary>
     private static void WriteDindService(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts, DindService dind)
     {
         writer.WriteStartObject("dind");
@@ -123,7 +141,37 @@ internal static class SessionCompose
         writer.WriteEndArray();
         writer.WriteEndObject();
         writer.WriteEndObject();
-        WriteMounts(writer, mounts);
+        WriteMounts(writer, mounts, sharedTemp: true);
+        writer.WriteEndObject();
+    }
+
+    /// <summary>Writes the agent's own temp dirs, as tmpfs mounts.</summary>
+    private static void WriteTempTmpfs(Utf8JsonWriter writer)
+    {
+        writer.WriteStartArray("tmpfs");
+        foreach (var (_, target, size) in TempDirs)
+            writer.WriteStringValue($"{target}:exec,mode=1777,size={size}");
+        writer.WriteEndArray();
+    }
+
+    /// <summary>
+    /// Writes the volumes a docker session's agent and dind share as their temp dirs: tmpfs, so they hold nothing
+    /// on disk, and each session's own, since compose names them after the session's project.
+    /// </summary>
+    private static void WriteTempVolumes(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject("volumes");
+        foreach (var (volume, _, size) in TempDirs)
+        {
+            writer.WriteStartObject(volume);
+            writer.WriteString("driver", "local");
+            writer.WriteStartObject("driver_opts");
+            writer.WriteString("type", "tmpfs");
+            writer.WriteString("device", "tmpfs");
+            writer.WriteString("o", $"size={size},mode=1777,nosuid,nodev,exec");
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
         writer.WriteEndObject();
     }
 
@@ -173,8 +221,11 @@ internal static class SessionCompose
         writer.WriteEndObject();
     }
 
-    /// <summary>Writes <paramref name="mounts"/> as the service's bind mounts.</summary>
-    private static void WriteMounts(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts)
+    /// <summary>
+    /// Writes <paramref name="mounts"/> as the service's bind mounts, followed by the shared temp volumes when
+    /// <paramref name="sharedTemp"/> is set.
+    /// </summary>
+    private static void WriteMounts(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts, bool sharedTemp)
     {
         writer.WriteStartArray("volumes");
         foreach (var mount in mounts)
@@ -191,6 +242,21 @@ internal static class SessionCompose
             writer.WriteBoolean("create_host_path", false);
             writer.WriteEndObject();
             writer.WriteEndObject();
+        }
+        if (sharedTemp)
+        {
+            foreach (var (volume, target, _) in TempDirs)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("type", "volume");
+                writer.WriteString("source", volume);
+                writer.WriteString("target", target);
+                // Not seeded from the image of whichever service mounts it first, dind's.
+                writer.WriteStartObject("volume");
+                writer.WriteBoolean("nocopy", true);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
+            }
         }
         writer.WriteEndArray();
     }
