@@ -179,8 +179,8 @@ internal sealed class Recipe
         {
             if (!TomlReader.EnvNameRegex().IsMatch(variable))
                 throw error($"env.{variable} isn't a valid environment variable name");
-            if (TomlReader.IsReservedEnv(variable))
-                throw error($"env.{variable} is set by pen");
+            if (TomlReader.IsReservedEnv(variable, out var reason))
+                throw error($"env.{variable} {reason}");
             var setting = TomlReader.RequireString(value, $"env.{variable}", error);
             if (setting.Any(char.IsControl))
                 throw error($"env.{variable} can't hold a line break or control character");

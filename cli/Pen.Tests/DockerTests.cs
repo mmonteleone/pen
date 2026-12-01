@@ -371,6 +371,28 @@ public class DockerTests
     }
 
     [Fact]
+    public void ComposeYamlMountsRunPenOnTheAgentOnly()
+    {
+        var compose = Embedded.ReadText("compose.yaml");
+        var agent = compose.IndexOf("\n  agent:\n", StringComparison.Ordinal);
+        var proxy = compose.IndexOf("\n  proxy:\n", StringComparison.Ordinal);
+        Assert.True(agent >= 0 && proxy > agent, "compose.yaml has the agent service, then the proxy");
+        Assert.Contains("- type: tmpfs\n        target: /run/pen\n", compose[agent..proxy], StringComparison.Ordinal);
+        Assert.Equal(2, compose.Split("target: /run/pen").Length);
+    }
+
+    [Fact]
+    public void ComposeYamlTurnsDockersInitOffOnTheAgent()
+    {
+        // A daemon's default-init would make the entrypoint PID 1's child, and a session's start PID 1 only.
+        var compose = Embedded.ReadText("compose.yaml");
+        var agent = compose.IndexOf("\n  agent:\n", StringComparison.Ordinal);
+        var proxy = compose.IndexOf("\n  proxy:\n", StringComparison.Ordinal);
+        Assert.True(agent >= 0 && proxy > agent, "compose.yaml has the agent service, then the proxy");
+        Assert.Contains("\n    init: false\n", compose[agent..proxy], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ComposeYamlNamesTheDindVolumeFromPenDindVolume()
     {
         Assert.Contains("name: ${PEN_DIND_VOLUME:?", Embedded.ReadText("compose.yaml"), StringComparison.Ordinal);

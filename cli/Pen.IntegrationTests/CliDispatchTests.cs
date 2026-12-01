@@ -227,6 +227,24 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
         Assert.False(Directory.Exists(runtimeDir), $"pen home created {runtimeDir}");
     }
 
+    [Fact(DisplayName = "an LD_PRELOAD in the user's [env] is refused before any session")]
+    public void LdPreloadInTheUsersEnvIsRefused()
+    {
+        var home = new FakeHome(Path.Combine(fixture.Scratch, "ld-preload-home"));
+        Directory.CreateDirectory(home.SeedDir);
+        home.WriteConfig("[env]", "LD_PRELOAD = \"/home/agent/x.so\"");
+
+        var result = PenCli.CreateFor(home, fixture.Project.Dir).Run("run", "true");
+
+        var runtimeDir = home.GetRuntimeDir(fixture.Key);
+        Assert.True(
+            result.ExitCode == 1 && result.Stdout.Length == 0
+                && result.Stderr == "pen: error: ~/.config/pen/config.toml: env.LD_PRELOAD: LD_PRELOAD would point "
+                    + "glibc at files while the sandbox starts as root, so it can't be set\n",
+            result.Describe());
+        Assert.False(Directory.Exists(runtimeDir), $"pen run created {runtimeDir}");
+    }
+
     [Fact(DisplayName = "pen --tool nope is a usage error (exit 2), before any session")]
     public void UnknownToolIsAUsageError() => AssertBadTool("--tool", "nope");
 

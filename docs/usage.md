@@ -174,7 +174,7 @@ Run `pen init` for a commented starting point. Review it before committing, then
 
 Log in inside the sandbox, once per repo. For Claude, start `pen claude` and follow its prompts. For Codex, run `pen codex login --device-auth`.
 
-To pass an API key or token instead, put it under `[env]` in your user config. Every session receives these values.
+To pass an API key or token instead, put it under `[env]` in your user config. Every session receives these values. `[env]` can't set `LD_*` variables or `GCONV_PATH`, `GETCONF_DIR`, `HOSTALIASES`, `LOCPATH`, `MALLOC_TRACE`, `NLSPATH`, `RESOLV_HOST_CONF` or `TZDIR`, because glibc would read the files they name while the sandbox starts as root.
 
 ```toml
 # ~/.config/pen/config.toml
@@ -295,7 +295,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends postgresql-clie
  && rm -rf /var/lib/apt/lists/*
 ```
 
-`FROM pen:latest` includes your selected tools. Pen starts your requested program or shell instead of the Dockerfile's `CMD`.
+`FROM pen:latest` includes your selected tools. Pen starts your requested program or shell instead of the Dockerfile's `CMD`. If the Dockerfile sets `USER` for build steps, switch back to `USER root` at its end: Pen's entrypoint starts as root and switches to your user itself.
 
 **Build steps have direct network access, outside the session allowlist.** Pen shows the Dockerfile and a private snapshot of its build context for review, then builds from that approved snapshot. The context is `.pen/`, excluding `config.toml`. Changes to the context need another approval.
 
