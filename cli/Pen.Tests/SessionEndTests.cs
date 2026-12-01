@@ -685,6 +685,24 @@ public class SessionEndTests
         Assert.Contains("compose", File.ReadAllText(Path.Combine(t.Path, "calls")));
     }
 
+    /// <summary>
+    /// The stack's compose down removes its volumes too, a docker session's shared /tmp and /var/tmp, before the
+    /// session's files go.
+    /// </summary>
+    [Fact]
+    public void TheStacksDown_RemovesItsVolumes()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: true);
+        using var fake = new FakeDocker(t, """case "$1" in rm|compose) exit 0 ;; *) exit 99 ;; esac""" + "\n");
+
+        CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        var down = Assert.Single(File.ReadAllLines(Path.Combine(t.Path, "calls")), call => call.StartsWith("compose ", StringComparison.Ordinal));
+        Assert.EndsWith($" -p {session.ComposeProject} down -t 1 --remove-orphans -v", down);
+        Assert.False(session.IsOpen());
+    }
+
     [Fact]
     public void TheEndListsBlockedHostsFromBothLogs_AndKeepsThem()
     {

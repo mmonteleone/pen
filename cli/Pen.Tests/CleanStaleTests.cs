@@ -168,6 +168,34 @@ public class CleanStaleTests
         Assert.Equal(CleanStaleCommand.Status.Live, eb.Status);
     }
 
+    /// <summary>
+    /// A docker session's temp volumes join their key, kept with a live one and removed with a missing one, and are
+    /// never a key of their own (&lt;key&gt;-&lt;session ID&gt; would pass as one).
+    /// </summary>
+    [Fact]
+    public void TempVolumesJoinTheirKey_AndArentAKeyOfTheirOwn()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var live = Record(host, Git.Repo(t.Sub("live")));
+        var goneDir = t.Sub("gone");
+        var gone = Record(host, goneDir);
+        Directory.Delete(goneDir);
+
+        var entries = CleanStaleCommand.Find(host,
+            [$"{live}-89abcdef_var-tmp", $"{live}_dind", $"{live}-89abcdef_tmp", $"{gone}-01234567_var-tmp", $"{gone}-01234567_tmp"], []);
+
+        Assert.Equal([gone, live], entries.Select(e => e.Key));
+        var liveEntry = Only(entries, live);
+        Assert.Equal(CleanStaleCommand.Status.Live, liveEntry.Status);
+        Assert.False(liveEntry.Removable);
+        Assert.Equal([$"{live}-89abcdef_tmp", $"{live}-89abcdef_var-tmp", $"{live}_dind"], liveEntry.Volumes);
+        var goneEntry = Only(entries, gone);
+        Assert.Equal(CleanStaleCommand.Status.Missing, goneEntry.Status);
+        Assert.True(goneEntry.Removable);
+        Assert.Equal([$"{gone}-01234567_tmp", $"{gone}-01234567_var-tmp"], goneEntry.Volumes);
+    }
+
     [Fact]
     public void OtherDirsInTheStateRootArentKeys()
     {
@@ -200,6 +228,19 @@ public class CleanStaleTests
     [InlineData("pen-foo_home", null)]
     [InlineData("pen-foo-0123ABCD_home", null)]
     [InlineData("xpen-foo-0123abcd_home", null)]
+    [InlineData("pen-foo-0123abcd-89abcdef_tmp", "pen-foo-0123abcd")] // a docker session's temp dirs
+    [InlineData("pen-foo-0123abcd-89abcdef_var-tmp", "pen-foo-0123abcd")]
+    [InlineData("pen-a-b_c-0123abcd-89abcdef_tmp", "pen-a-b_c-0123abcd")]
+    [InlineData("pen-foo-0123abcd-89abcdef-01234567_tmp", "pen-foo-0123abcd-89abcdef")] // a key starting with another
+    [InlineData("pen-foo-0123abcd-89abcdef_home", "pen-foo-0123abcd-89abcdef")] // that key's home, not pen-foo-0123abcd's
+    [InlineData("pen-foo-0123abcd-89abcdef_dind", "pen-foo-0123abcd-89abcdef")]
+    [InlineData("pen-foo-0123abcd_tmp", null)] // pen-foo isn't a key
+    [InlineData("pen-foo-0123abcd-89abcde_tmp", null)]
+    [InlineData("pen-foo-0123abcd-89ABCDEF_tmp", null)]
+    [InlineData("pen-foo-0123abcd-89abcdef_tmpx", null)]
+    [InlineData("pen-foo-0123abcd-89abcdef_var_tmp", null)]
+    [InlineData("pen-foo-0123abcd-89abcdef_tmp\n", null)]
+    [InlineData("pen-foo-0123ABCD-89abcdef_tmp", null)]
     public void KeyOfVolume(string volume, string? key) => Assert.Equal(key, CleanStaleCommand.FindKeyOfVolume(volume));
 
     [Theory]
@@ -410,7 +451,7 @@ public class CleanStaleTests
 
     /// <summary>The advice's line that removes an abandoned session's containers, before its files go.</summary>
     private static string StackLine(string key, string id) =>
-        $"\n    docker rm -f {key}-{id}-agent && docker compose -p {key}-{id} down -t 1 --remove-orphans &&";
+        $"\n    docker rm -f {key}-{id}-agent && docker compose -p {key}-{id} down -t 1 --remove-orphans -v &&";
 
     [Fact]
     public void AMissingKeyWithAnOpenSessionIsKept_AndListedWithItsProtectedCopies()

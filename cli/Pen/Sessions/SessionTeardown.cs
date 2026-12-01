@@ -149,8 +149,11 @@ internal static class SessionTeardown
 
     /// <summary>Stops the session's stack, then deletes its files unless <paramref name="keepFiles"/>.</summary>
     /// <remarks>
-    /// A stack that won't stop, or whose compose down can't start, keeps the files, for a retry by the next pen
-    /// command.
+    /// <para>compose down removes the stack's own volumes too (a docker session's shared /tmp and /var/tmp), and leaves
+    /// the external dind volume alone. A stack that won't stop, or whose compose down can't start, keeps the files,
+    /// for a retry by the next pen command.</para>
+    /// <para>An open session without an env has no stack to stop: the env is written before compose.yaml, which comes
+    /// before the stack starts, and is deleted only once the stack has stopped.</para>
     /// </remarks>
     private static void StopStack(SessionDir session, Dictionary<string, string> env, bool keepFiles)
     {
@@ -164,7 +167,7 @@ internal static class SessionTeardown
         string? failure;
         try
         {
-            var down = new ComposeClient(session, env).Capture("down", "-t", "1", "--remove-orphans");
+            var down = new ComposeClient(session, env).Capture("down", "-t", "1", "--remove-orphans", "-v");
             failure = down.ExitStatus.ExitCode != 0 ? Docker.DescribeError(down.StandardError) : null;
         }
         catch (PenException error)

@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 using Pen.Platform;
 using Pen.Projects;
@@ -45,12 +46,9 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
             RefuseWhileWritersRemain();
 
         List<string> removing = hasHome ? [host.Display(home), .. volumes] : [.. volumes];
-        var images = volumes.Any(volume => IsDindVolumeOf(project.Key, volume))
-            ? " and its Docker images"
-            : "";
         Out.Note($"this removes {string.Join(", ", removing)}:",
         [
-            $"the project's sandbox home (agent logins and config, shell history){images}.",
+            DescribeRemoving(hasHome, volumes),
             "The project's files, your ~/.config/pen, this project's approvals (pen trust) and blocked-domain logs " +
                 "(pen allow), and the NuGet cache all projects share are kept.",
         ]);
@@ -72,22 +70,85 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         return 0;
     }
 
-    /// <summary>Finds the project's volumes that exist: any leftover ones, then every dir's dind volume.</summary>
+    /// <summary>
+    /// Says what removing the home, if <paramref name="hasHome"/>, and <paramref name="volumes"/>, the project's
+    /// volumes as <see cref="FindVolumes"/> found them, loses.
+    /// </summary>
+    /// <returns>A sentence naming only what's removed: its first part says "the project's", later ones "its".</returns>
+    private string DescribeRemoving(bool hasHome, IReadOnlyList<string> volumes)
+    {
+        List<string> parts = [];
+        string Whose() => parts.Count == 0 ? "the project's" : "its";
+        if (hasHome || volumes.Contains($"{project.Key}_home"))
+            parts.Add($"{Whose()} sandbox home (agent logins and config, shell history)");
+        if (volumes.Contains($"{project.Key}_nuget"))
+            parts.Add($"{Whose()} old NuGet cache");
+        if (volumes.Any(volume => IsDindVolumeOf(project.Key, volume)))
+            parts.Add($"{Whose()} Docker images");
+        if (volumes.Any(volume => TryParseTempVolume(volume, out _, out _)))
+            parts.Add("empty temp volumes left by earlier docker sessions");
+        return parts.Count == 1 ? $"{parts[0]}." : $"{string.Join(", ", parts.Take(parts.Count - 1))} and {parts[^1]}.";
+    }
+
+    /// <summary>
+    /// Finds the project's volumes that exist: any leftover ones, every dir's dind volume, then the temp volumes
+    /// that ended sessions left.
+    /// </summary>
     /// <exception cref="PenException">docker volume ls failed.</exception>
     private List<string> FindVolumes()
     {
         var legacy = LegacyVolumeSuffixes.Select(suffix => $"{project.Key}_{suffix}")
             .Where(volume => Proc.Capture("docker", ["volume", "inspect", volume]).ExitStatus.ExitCode == 0);
-        // The daemon's name filter only narrows the listing: what it returns is checked exactly.
-        var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name=^{project.Key}_dind"]);
+        var dind = ListVolumes($"^{project.Key}_dind").Where(volume => IsDindVolumeOf(project.Key, volume));
+        var temp = ListVolumes($"^{project.Key}-").Where(IsLeftoverTempVolume);
+        return [.. legacy, .. dind, .. temp];
+    }
+
+    /// <summary>Lists the volumes whose names match <paramref name="filter"/>, in order.</summary>
+    /// <exception cref="PenException">docker volume ls failed.</exception>
+    /// <remarks>The daemon's name filter only narrows the listing: callers check what it returns exactly.</remarks>
+    private static IEnumerable<string> ListVolumes(string filter)
+    {
+        var listed = Proc.Capture("docker", ["volume", "ls", "-q", "--filter", $"name={filter}"]);
         if (listed.ExitStatus.ExitCode != 0)
             throw new PenException(Docker.DescribeFailure("volume ls", listed.StandardError, daemonQuery: true));
-        var dind = listed.StandardOutput
+        return listed.StandardOutput
             .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Where(volume => IsDindVolumeOf(project.Key, volume))
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal);
-        return [.. legacy, .. dind];
+    }
+
+    /// <summary>Tells whether <paramref name="volume"/> is a temp volume an ended session left.</summary>
+    /// <remarks>
+    /// Only a session that's still open, one kept for a retry, has a teardown left to run: its down -v removes its
+    /// volumes (and tolerates their being gone) and its containers may still hold them, so they're left to it. An
+    /// ended session's dir outlives it with its proxy logs, but nothing removes its volumes. No session opens
+    /// meanwhile: project.lock is held exclusive.
+    /// </remarks>
+    private bool IsLeftoverTempVolume(string volume) =>
+        TryParseTempVolume(volume, out var key, out var sessionId)
+        && key == project.Key
+        && !new SessionDir(key, Path.Combine(host.GetRuntimeDir(key), "sessions", sessionId)).IsOpen();
+
+    /// <summary>
+    /// Splits a docker session's temp volume, &lt;key&gt;-&lt;session ID&gt;_tmp or &lt;key&gt;-&lt;session
+    /// ID&gt;_var-tmp, into its project key and session ID.
+    /// </summary>
+    /// <returns>Whether <paramref name="volume"/> has that form; its key isn't checked.</returns>
+    /// <remarks>
+    /// Compose names the volumes after the session's compose project, &lt;key&gt;-&lt;session ID&gt;. A session ID is
+    /// 8 hex digits and the suffix is fixed, so a name splits one way only, and another key's volume never matches,
+    /// even one whose key starts with this one.
+    /// </remarks>
+    internal static bool TryParseTempVolume(
+        string volume,
+        [NotNullWhen(true)] out string? key,
+        [NotNullWhen(true)] out string? sessionId)
+    {
+        var match = TempVolume().Match(volume);
+        key = match.Success ? match.Groups["key"].Value : null;
+        sessionId = match.Success ? match.Groups["id"].Value : null;
+        return match.Success;
     }
 
     /// <summary>
@@ -146,4 +207,10 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
     /// <summary>What follows a key in a dind volume's name: _dind, and a linked worktree's hash if any.</summary>
     [GeneratedRegex(@"^_dind(-[0-9a-f]{8})?\z")]
     private static partial Regex DindSuffix();
+
+    /// <summary>
+    /// A docker session's temp volume: its compose project, &lt;key&gt;-&lt;session ID&gt;, then _tmp or _var-tmp.
+    /// </summary>
+    [GeneratedRegex(@"^(?<key>.+)-(?<id>[0-9a-f]{8})_(tmp|var-tmp)\z")]
+    private static partial Regex TempVolume();
 }
