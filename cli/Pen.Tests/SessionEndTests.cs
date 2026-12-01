@@ -698,7 +698,9 @@ public class SessionEndTests
 
         CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
 
-        var down = Assert.Single(File.ReadAllLines(Path.Combine(t.Path, "calls")), call => call.StartsWith("compose ", StringComparison.Ordinal));
+        var down = Assert.Single(
+            File.ReadAllLines(Path.Combine(t.Path, "calls")),
+            call => call.StartsWith("compose ", StringComparison.Ordinal));
         Assert.EndsWith($" -p {session.ComposeProject} down -t 1 --remove-orphans -v", down);
         Assert.False(session.IsOpen());
     }

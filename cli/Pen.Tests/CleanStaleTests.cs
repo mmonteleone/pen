@@ -183,7 +183,11 @@ public class CleanStaleTests
         Directory.Delete(goneDir);
 
         var entries = CleanStaleCommand.Find(host,
-            [$"{live}-89abcdef_var-tmp", $"{live}_dind", $"{live}-89abcdef_tmp", $"{gone}-01234567_var-tmp", $"{gone}-01234567_tmp"], []);
+            [
+                $"{live}-89abcdef_var-tmp", $"{live}_dind", $"{live}-89abcdef_tmp",
+                $"{gone}-01234567_var-tmp", $"{gone}-01234567_tmp"
+            ],
+            []);
 
         Assert.Equal([gone, live], entries.Select(e => e.Key));
         var liveEntry = Only(entries, live);
@@ -232,7 +236,8 @@ public class CleanStaleTests
     [InlineData("pen-foo-0123abcd-89abcdef_var-tmp", "pen-foo-0123abcd")]
     [InlineData("pen-a-b_c-0123abcd-89abcdef_tmp", "pen-a-b_c-0123abcd")]
     [InlineData("pen-foo-0123abcd-89abcdef-01234567_tmp", "pen-foo-0123abcd-89abcdef")] // a key starting with another
-    [InlineData("pen-foo-0123abcd-89abcdef_home", "pen-foo-0123abcd-89abcdef")] // that key's home, not pen-foo-0123abcd's
+    // that key's home, not pen-foo-0123abcd's
+    [InlineData("pen-foo-0123abcd-89abcdef_home", "pen-foo-0123abcd-89abcdef")]
     [InlineData("pen-foo-0123abcd-89abcdef_dind", "pen-foo-0123abcd-89abcdef")]
     [InlineData("pen-foo-0123abcd_tmp", null)] // pen-foo isn't a key
     [InlineData("pen-foo-0123abcd-89abcde_tmp", null)]
