@@ -167,8 +167,10 @@ internal static class ToolsImage
         Image.RunBuild(
             args,
             stdin => WriteContext(stdin, tools, catalog),
-            $"building the tools image {name} for {string.Join(' ', ToolSpec.Merge(catalog, tools))}",
-            "building the tools image failed");
+            new($"building the tools image {name} for {string.Join(' ', ToolSpec.Merge(catalog, tools))}",
+                ["this can take a few minutes, once: later sessions with these tools reuse it"]),
+            "building the tools image failed",
+            announceFirst: true);
         return name;
     }
 }

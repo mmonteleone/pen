@@ -30,9 +30,10 @@ internal static class Image
         var have = ReadCurrentHash();
         if (have == want)
             return;
-        Out.WriteLine(have is null
-            ? $"building {Name} (first run, this takes a few minutes)"
-            : $"rebuilding {Name}: its image files changed");
+        Out.Note(have is null ? $"building the base image {Name}" : $"rebuilding the base image {Name}",
+            [have is null
+                ? "this takes a few minutes, once: later sessions reuse it"
+                : "this version of Pen changed it, so this takes a few minutes, once: later sessions reuse it"]);
         Build(want, refresh: null, pull: false, noCache: false);
     }
 
@@ -100,7 +101,10 @@ internal static class Image
         if (baseImage != Name)
             args.AddRange(["--build-context", $"{Name}=docker-image://{baseImage}"]);
         args.AddRange(["-f", Path.Combine(context.Dir, "Dockerfile"), context.Dir]);
-        RunBuild(args, context: null, $"building the project layer {name} from .pen/Dockerfile",
+        RunBuild(args, context: null,
+            new($"building the project layer {name} from .pen/Dockerfile",
+                ["this can take a few minutes, once: later sessions reuse it until .pen/Dockerfile or the image "
+                    + "under it changes"]),
             "building the project layer from .pen/Dockerfile failed");
         return name;
     }
@@ -125,11 +129,19 @@ internal static class Image
     /// <summary>
     /// Runs docker build with <paramref name="args"/>, its output hidden unless the build is slow, when
     /// <paramref name="announce"/> and the output are shown, or fails, when the end of the output and
-    /// <paramref name="failure"/> are.
+    /// <paramref name="failure"/> are. With <paramref name="announceFirst"/>, for a build known to do real work,
+    /// <paramref name="announce"/> comes before the build starts instead, and the output still only once it's slow.
     /// </summary>
     /// <remarks>A non-null <paramref name="context"/> writes the tar context to docker's stdin.</remarks>
-    internal static void RunBuild(IReadOnlyList<string> args, Action<Stream>? context, string announce, string failure)
+    internal static void RunBuild(
+        IReadOnlyList<string> args,
+        Action<Stream>? context,
+        MessageParts announce,
+        string failure,
+        bool announceFirst = false)
     {
+        if (announceFirst)
+            Out.Note(announce);
         var startInfo = Proc.CreateStartInfo("docker", args);
         startInfo.RedirectStandardOutput = true;
         startInfo.RedirectStandardError = true;
@@ -144,7 +156,7 @@ internal static class Image
         if (context is not null)
             WriteContext(process, context);
         if (!process.WaitForExit(TimeSpan.FromSeconds(1.5)))
-            output.GoLive(announce);
+            output.GoLive(announceFirst ? null : announce);
         process.WaitForExit(); // also drains the output
         if (process.ExitCode != 0)
         {
@@ -201,12 +213,16 @@ internal static class Image
             }
         }
 
-        /// <summary>Shows <paramref name="announce"/> and the lines held back, and every line from now on.</summary>
-        public void GoLive(string announce)
+        /// <summary>
+        /// Shows <paramref name="announce"/> (unless null, when it's been shown), the lines held back, and every line
+        /// from now on.
+        /// </summary>
+        public void GoLive(MessageParts? announce)
         {
             lock (_gate)
             {
-                Out.WriteLine(announce);
+                if (announce is not null)
+                    Out.Note(announce);
                 foreach (var line in _buffered)
                     Out.WriteRaw(line);
                 _buffered.Clear();
