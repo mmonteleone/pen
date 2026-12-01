@@ -465,6 +465,7 @@ Headings (table headers, listing titles and help sections) are in capitals. On a
 ## Differences from running on the host
 
 - Pasting images into the sandboxed agent is unsupported. Save images in the project and give the agent their paths.
+- The sandbox's terminal is `TERM=xterm`. Pen passes your `COLORTERM` through, so agents still use your terminal's full color range. Set `COLORTERM` under `[env]` to override it.
 - Forward ports to reach sandbox servers from your browser. See [dev servers](#dev-servers).
 - The proxy carries HTTP and HTTPS only. GitHub SSH remotes are rewritten to HTTPS.
 - Use current time zone names such as `America/Los_Angeles`. To use a legacy name such as `US/Pacific`, select the [.NET tool](tools.md#net), which includes `tzdata-legacy`, or install that package in a [project Dockerfile](#extra-software-with-a-dockerfile).

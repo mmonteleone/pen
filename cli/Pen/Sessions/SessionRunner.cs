@@ -91,7 +91,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         var command = request.Command.Count > 0
             ? request.Command
             : InteractiveShell.For(context.Host.GetVariable("SHELL"));
-        var exitCode = new AgentRunner(session, env, signals).Run(command, prepared.Token, context.User.Env);
+        var agentEnv = AgentRunner.WithHostTerminal(context.User.Env, context.Host.GetVariable);
+        var exitCode = new AgentRunner(session, env, signals).Run(command, prepared.Token, agentEnv);
 
         EndAndRemind(session, clock);
         return exitCode;

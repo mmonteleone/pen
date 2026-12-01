@@ -47,6 +47,24 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
         }
     }
 
+    /// <summary>
+    /// Adds the host's COLORTERM to the env the agent gets, unless the user's [env] sets it. Docker sets TERM=xterm on
+    /// a session's terminal, so without it agents assume 16 colors and draw their truecolor accents with the terminal
+    /// theme's nearest ANSI colors.
+    /// </summary>
+    /// <param name="userEnv">The user's [env].</param>
+    /// <param name="getVariable">Reads a variable Pen was started with, or null if it isn't set.</param>
+    /// <returns>The user's [env], with COLORTERM first when it's added.</returns>
+    internal static IReadOnlyList<KeyValuePair<string, string>> WithHostTerminal(
+        IReadOnlyList<KeyValuePair<string, string>> userEnv,
+        Func<string, string?> getVariable)
+    {
+        const string name = "COLORTERM";
+        if (getVariable(name) is not { Length: > 0 } value || userEnv.Any(entry => entry.Key == name))
+            return userEnv;
+        return [new(name, value), .. userEnv];
+    }
+
     /// <summary>Reports Squid's stderr before teardown removes an exited proxy.</summary>
     private static void ReportExitedProxy(ComposeClient compose)
     {
