@@ -12,8 +12,9 @@ internal static class SignatureConfig
     /// <summary>Builds the settings for reading %G?, so that only the user's settings decide what verifies.</summary>
     /// <returns>The settings as "-c key=value" pairs, already split.</returns>
     /// <remarks>
-    /// <c>/dev/null</c> stands in for a file that isn't set or that the agent could write: no signers are trusted
-    /// and no keys are revoked.
+    /// For a file that isn't set or that the agent could write, <c>/dev/null</c> trusts no signers, and an empty
+    /// revocation file revokes no keys. An empty one, unlike <c>/dev/null</c>, keeps git from passing <c>-r</c>,
+    /// which some signing programs, such as 1Password's op-ssh-sign, reject.
     /// </remarks>
     public static IReadOnlyList<string> BuildForVerifying(HostGit git)
     {
@@ -21,7 +22,7 @@ internal static class SignatureConfig
         config.AddRange(FormatSetting("gpg.ssh.allowedSignersFile",
             KeepIfOutsideTheRepo(git.ReadGlobalValue("gpg.ssh.allowedSignersFile")) ?? "/dev/null"));
         config.AddRange(FormatSetting("gpg.ssh.revocationFile",
-            KeepIfOutsideTheRepo(git.ReadGlobalValue("gpg.ssh.revocationFile")) ?? "/dev/null"));
+            KeepIfOutsideTheRepo(git.ReadGlobalValue("gpg.ssh.revocationFile")) ?? ""));
         config.AddRange(FormatSetting("gpg.minTrustLevel", ReadMinTrust(git)));
         config.AddRange(FormatSetting("gpg.ssh.defaultKeyCommand",
             git.ReadGlobalValue("gpg.ssh.defaultKeyCommand") ?? ""));
