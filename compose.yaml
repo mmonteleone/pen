@@ -25,11 +25,14 @@
 # nothing here uses.
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
-# overlays on the project mount; in docker sessions (--profile docker), dind's
-# container name and its alias dind-<hash of the session's dir>, and the
-# agent's DOCKER_HOST naming that alias, NO_PROXY with it added and depends_on
-# dind; and with forwarded ports, a socat "ports" service on sandbox and a
-# non-internal "ports" network, publishing them on the host's 127.0.0.1.
+# overlays on the project mount; the agent's /tmp and /var/tmp as tmpfs mounts,
+# or in docker sessions as tmpfs-backed volumes that dind mounts too; in docker
+# sessions (--profile docker), dind's container name and its alias
+# dind-<hash of the session's dir>, and the agent's DOCKER_HOST naming that
+# alias, PEN_DOCKER_SHARED listing the paths dind shares, NO_PROXY with the
+# alias added and depends_on dind; and with forwarded ports, a socat "ports"
+# service on sandbox and a non-internal "ports" network, publishing them on
+# the host's 127.0.0.1.
 
 # NO_PROXY matches SessionCompose.NoProxy, to which a docker session's agent
 # adds its dind's alias.
@@ -69,9 +72,8 @@ services:
     # core_pattern is a plain file name, holding process memory (GH_TOKEN, keys).
     ulimits:
       core: 0
-    tmpfs:
-      - /tmp:exec,mode=1777,size=4g
-      - /var/tmp:exec,mode=1777,size=1g
+    # /tmp and /var/tmp come from the override: compose can't replace a tmpfs
+    # mount written here with the volume a docker session mounts at its path.
     volumes:
       - type: bind
         source: ${PROJECT_DIR}

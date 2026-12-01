@@ -46,9 +46,12 @@ public class DockerTests
         Assert.Equal("pen-p-1234abcd-0011aabb-dind", dind.GetProperty("container_name").GetString());
         // dind keeps a writable root: read_only is the agent's alone.
         Assert.False(dind.TryGetProperty("read_only", out _));
+        // The temp volumes have no read_only: they're writable.
         string Mounts(System.Text.Json.JsonElement svc) => string.Join(";", svc.GetProperty("volumes").EnumerateArray()
-            .Select(v => $"{v.GetProperty("source").GetString()}>{v.GetProperty("target").GetString()}:{v.GetProperty("read_only").GetBoolean()}"));
-        Assert.Equal("/p/.git>/p/.git:False;/p/.git/config>/p/.git/config:True;/p/.pen>/p/.pen:True", Mounts(dind));
+            .Select(v => $"{v.GetProperty("source").GetString()}>{v.GetProperty("target").GetString()}:" +
+                $"{v.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean()}"));
+        Assert.Equal("/p/.git>/p/.git:False;/p/.git/config>/p/.git/config:True;/p/.pen>/p/.pen:True;" +
+            "tmp>/tmp:False;var-tmp>/var/tmp:False", Mounts(dind));
         Assert.Equal(Mounts(agent), Mounts(dind));
     }
 
@@ -102,7 +105,7 @@ public class DockerTests
     [Fact]
     public void MountsWithoutASourceWriteTheSameOverrideAsBefore()
     {
-        // The exact bytes written before mounts could have a separate source: a path over itself.
+        // The bind mounts' exact bytes, as written before mounts could have a separate source: a path over itself.
         const string expected = """
             {
               "x-pen": "this session's mounts over the project mount and its services, written by pen",
@@ -113,7 +116,8 @@ public class DockerTests
                     "DOCKER_HOST": "tcp://dind-0011aabb:2375",
                     "NO_PROXY": "localhost,127.0.0.1,proxy,dind,dind-0011aabb",
                     "no_proxy": "localhost,127.0.0.1,proxy,dind,dind-0011aabb",
-                    "PEN_DOCKER": "1"
+                    "PEN_DOCKER": "1",
+                    "PEN_DOCKER_SHARED": "${PROJECT_DIR}:/tmp:/var/tmp"
                   },
                   "depends_on": {
                     "dind": {
@@ -146,6 +150,22 @@ public class DockerTests
                       "read_only": true,
                       "bind": {
                         "create_host_path": false
+                      }
+                    },
+                    {
+                      "type": "volume",
+                      "source": "tmp",
+                      "target": "/tmp",
+                      "volume": {
+                        "nocopy": true
+                      }
+                    },
+                    {
+                      "type": "volume",
+                      "source": "var-tmp",
+                      "target": "/var/tmp",
+                      "volume": {
+                        "nocopy": true
                       }
                     }
                   ]
@@ -186,8 +206,42 @@ public class DockerTests
                       "bind": {
                         "create_host_path": false
                       }
+                    },
+                    {
+                      "type": "volume",
+                      "source": "tmp",
+                      "target": "/tmp",
+                      "volume": {
+                        "nocopy": true
+                      }
+                    },
+                    {
+                      "type": "volume",
+                      "source": "var-tmp",
+                      "target": "/var/tmp",
+                      "volume": {
+                        "nocopy": true
+                      }
                     }
                   ]
+                }
+              },
+              "volumes": {
+                "tmp": {
+                  "driver": "local",
+                  "driver_opts": {
+                    "type": "tmpfs",
+                    "device": "tmpfs",
+                    "o": "size=4g,mode=1777,nosuid,nodev,exec"
+                  }
+                },
+                "var-tmp": {
+                  "driver": "local",
+                  "driver_opts": {
+                    "type": "tmpfs",
+                    "device": "tmpfs",
+                    "o": "size=1g,mode=1777,nosuid,nodev,exec"
+                  }
                 }
               }
             }
@@ -195,6 +249,70 @@ public class DockerTests
         Assert.Equal(expected + "\n", SessionCompose.GenerateOverride(
             [new("/p/.git", false), new("/p/a$b/config", true, Verify: true), new("/p/.pen", true)],
             readOnlyRoot: true, dind: new("x-dind", "dind-0011aabb"), ports: null));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void APlainSessionsAgentHasTmpfsTempDirsOfItsOwn(bool readOnlyRoot)
+    {
+        var root = System.Text.Json.JsonDocument.Parse(SessionCompose.GenerateOverride([new("/p/.pen", true)],
+            readOnlyRoot: readOnlyRoot, dind: null, ports: null)).RootElement;
+        var agent = root.GetProperty("services").GetProperty("agent");
+        Assert.Equal(["/tmp:exec,mode=1777,size=4g", "/var/tmp:exec,mode=1777,size=1g"],
+            agent.GetProperty("tmpfs").EnumerateArray().Select(e => e.GetString()));
+        Assert.Equal(["bind"],
+            agent.GetProperty("volumes").EnumerateArray().Select(v => v.GetProperty("type").GetString()));
+        Assert.False(root.TryGetProperty("volumes", out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADockerSessionsAgentSharesItsTempDirsWithDind_AsTmpfsVolumes(bool readOnlyRoot)
+    {
+        var root = System.Text.Json.JsonDocument.Parse(SessionCompose.GenerateOverride([new("/p/.pen", true)],
+            readOnlyRoot: readOnlyRoot, dind: new("x-dind", "dind-0011aabb"), ports: null)).RootElement;
+        var services = root.GetProperty("services");
+        Assert.False(services.GetProperty("agent").TryGetProperty("tmpfs", out _));
+        foreach (var service in new[] { services.GetProperty("agent"), services.GetProperty("dind") })
+        {
+            var temp = service.GetProperty("volumes").EnumerateArray()
+                .Where(v => v.GetProperty("type").GetString() == "volume")
+                .Select(v => $"{v.GetProperty("source").GetString()}>{v.GetProperty("target").GetString()}:" +
+                    $"nocopy={v.GetProperty("volume").GetProperty("nocopy").GetBoolean()}");
+            Assert.Equal(["tmp>/tmp:nocopy=True", "var-tmp>/var/tmp:nocopy=True"], temp);
+        }
+        var volumes = root.GetProperty("volumes");
+        Assert.Equal(["tmp", "var-tmp"], volumes.EnumerateObject().Select(volume => volume.Name));
+        foreach (var (name, size) in new[] { ("tmp", "4g"), ("var-tmp", "1g") })
+        {
+            var volume = volumes.GetProperty(name);
+            Assert.Equal("local", volume.GetProperty("driver").GetString());
+            var options = volume.GetProperty("driver_opts");
+            Assert.Equal("tmpfs", options.GetProperty("type").GetString());
+            Assert.Equal("tmpfs", options.GetProperty("device").GetString());
+            Assert.Equal($"size={size},mode=1777,nosuid,nodev,exec", options.GetProperty("o").GetString());
+        }
+    }
+
+    /// <summary>
+    /// PEN_DOCKER_SHARED names ${PROJECT_DIR} for compose to fill in, so it's the one string whose $ isn't doubled.
+    /// </summary>
+    [Fact]
+    public void PenDockerSharedLeavesProjectDirToCompose_WhileOtherDollarsAreDoubled()
+    {
+        var json = SessionCompose.GenerateOverride([new("/p/a$b/.pen", true)], readOnlyRoot: false,
+            dind: new("x-dind", "dind-0011aabb"), ports: new([80], "x$-ports", "x$-agent"));
+        var services = System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("services");
+
+        Assert.Equal("${PROJECT_DIR}:/tmp:/var/tmp",
+            services.GetProperty("agent").GetProperty("environment").GetProperty("PEN_DOCKER_SHARED").GetString());
+        Assert.Equal("/p/a$$b/.pen",
+            services.GetProperty("agent").GetProperty("volumes")[0].GetProperty("source").GetString());
+        Assert.Contains("TCP:x$$-agent:80", services.GetProperty("ports").GetProperty("command")[2].GetString(),
+            StringComparison.Ordinal);
+        Assert.Equal(1, json.Split("${PROJECT_DIR}").Length - 1);
     }
 
     [Fact]
