@@ -9,9 +9,13 @@ namespace Pen.Sessions;
 internal sealed record SessionRequest(IReadOnlyList<string> Command)
 {
     /// <summary>
-    /// Gets whether the session has Docker-in-Docker (pen --docker, or docker = true in .pen/config.toml).
+    /// Gets what gave the session Docker-in-Docker (pen --docker, or docker = true in .pen/config.toml), or null
+    /// when it has none.
     /// </summary>
-    public bool Docker { get; init; }
+    public DockerSource? DockerSource { get; init; }
+
+    /// <summary>Gets whether the session has Docker-in-Docker.</summary>
+    public bool Docker => DockerSource is not null;
 
     /// <summary>Gets the ports to forward from the host (pen --port and ports in .pen/config.toml, merged).</summary>
     public IReadOnlyList<Port> Ports { get; init; } = [];

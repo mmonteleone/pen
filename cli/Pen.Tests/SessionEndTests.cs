@@ -233,7 +233,7 @@ public class SessionEndTests
         var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
 
-        Assert.Equal(0, run.Run(new(["true"]) { Docker = true }));
+        Assert.Equal(0, run.Run(new(["true"]) { DockerSource = DockerSource.Flag }));
 
         var session = new SessionDir(project.Key, Assert.Single(Directory.GetDirectories(Path.Combine(runtime, "sessions"))));
         var phases = File.ReadAllLines(Path.Combine(t.Path, "probes")).Select(line => line.Split(' ')[0]).Distinct().ToList();

@@ -20,10 +20,21 @@ internal sealed class RunCommand(ProjectContext context, Answers answers, Recipe
     {
         var request = new SessionRequest(run.Command)
         {
-            Docker = run.Docker || context.ProjectConfig.Docker == true,
+            DockerSource = ChooseDockerSource(run),
             Ports = Port.Merge(context.ProjectConfig.Ports, run.Ports),
             FlagTools = run.Tools,
         };
         return new SessionRunner(context, answers, catalog, clock).Run(request);
+    }
+
+    /// <summary>Gets what gives <paramref name="run"/>'s session Docker-in-Docker, if anything does.</summary>
+    /// <returns>
+    /// docker = true when it's set, even with --docker too, since leaving out the flag wouldn't turn Docker off.
+    /// </returns>
+    private DockerSource? ChooseDockerSource(RunInvocation run)
+    {
+        if (context.ProjectConfig.Docker == true)
+            return DockerSource.ProjectConfig;
+        return run.Docker ? DockerSource.Flag : null;
     }
 }

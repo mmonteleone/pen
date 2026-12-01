@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
@@ -48,7 +49,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // One docker session per dir: each dir (the main checkout or a linked worktree) has its own dind volume, and
         // two daemons can't share one. A dind still using it (an earlier session's teardown failed) would be corrupted
         // by a second, so that's refused too.
-        using var dindLock = request.Docker ? TakeDindLock() : null;
+        using var dindLock = request.DockerSource is { } dockerSource ? TakeDindLock(dockerSource) : null;
 
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
         // compose run fails the run.
@@ -99,12 +100,19 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     }
 
     /// <summary>Takes the dir's dind lock, for a docker session.</summary>
+    /// <param name="source">What gave this session Docker, which the refusal names.</param>
     /// <returns>The lock; another docker session running in this dir, or a dind left over, throws.</returns>
-    private FileLock TakeDindLock()
+    private FileLock TakeDindLock(DockerSource source)
     {
         var dindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(RuntimeDir, Project.Dir), exclusive: true)
-            ?? throw new PenException("another --docker session is running in this directory, and only one can " +
-                "run in each at a time (they'd share its Docker volume): exit it, or start this one without --docker");
+            ?? throw new PenException(
+                $"another Docker session is running in this directory ({DescribeDockerSource(source)}), and only " +
+                "one can run in each at a time",
+                // pen worktree add needs a Git repo.
+                hint: Project.IsRepo
+                    ? "run pen attach to open a shell in it, or start this session in a linked worktree " +
+                        "(pen worktree add)"
+                    : "run pen attach to open a shell in it");
         var volume = GetDindVolumeName(Project);
         var stale = Docker.ListContainersUsing(volume);
         if (stale.Count > 0)
@@ -116,6 +124,14 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         }
         return dindLock;
     }
+
+    /// <summary>Describes what gave a session Docker, as the user would change it.</summary>
+    private static string DescribeDockerSource(DockerSource source) => source switch
+    {
+        DockerSource.Flag => "--docker",
+        DockerSource.ProjectConfig => "docker = true in .pen/config.toml",
+        _ => throw new UnreachableException(),
+    };
 
     /// <summary>Creates the dir's dind volume, for a docker session.</summary>
     private void CreateDindVolume()

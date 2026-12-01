@@ -70,7 +70,13 @@ public class TrustGateTests
         public bool HasSeen(string name) => File.Exists(Path.Combine(T.Path, name));
 
         public int Run(Answers answers, IReadOnlyList<ToolSpec>? flagTools = null, RecipeCatalog? recipes = null, string[]? command = null) =>
-            new SessionRunner(new ProjectContext(Host, Project, User, ProjectConfig), answers, recipes ?? RecipeCatalog.Embedded, TimeProvider.System).Run(new(command ?? ["true"]) { Docker = ProjectConfig.Docker == true, FlagTools = flagTools ?? [] });
+            new SessionRunner(new ProjectContext(Host, Project, User, ProjectConfig), answers,
+                    recipes ?? RecipeCatalog.Embedded, TimeProvider.System)
+                .Run(new(command ?? ["true"])
+                {
+                    DockerSource = ProjectConfig.Docker == true ? DockerSource.ProjectConfig : null,
+                    FlagTools = flagTools ?? [],
+                });
 
         public void AssertNothingReached()
         {

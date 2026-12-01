@@ -215,7 +215,8 @@ public sealed class SessionLockTests : IDisposable
 
             """);
         var firstExit = -1;
-        var thread = new Thread(() => firstExit = DockerRunner(first).Run(new(["true"]) { Docker = true }));
+        var thread = new Thread(() =>
+            firstExit = DockerRunner(first).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
         thread.Start();
         try
         {
@@ -247,24 +248,53 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
-    /// A second --docker session in the same dir is refused, before it publishes anything or creates a volume, while
-    /// the first is running and holds the dir's dind lock; the first then ends normally.
+    /// A second docker session in the same dir is refused, naming what gave it Docker and pointing at pen attach,
+    /// before it publishes anything or creates a volume, while the first is running and holds the dir's dind lock; the
+    /// first then ends normally.
     /// </summary>
-    [Fact]
-    public void ASecondDockerSessionInTheSameDirIsRefusedWhileTheFirstHoldsTheDindLock()
+    [Theory]
+    [InlineData(false, "--docker")]
+    [InlineData(true, "docker = true in .pen/config.toml")]
+    public void ASecondDockerSessionInTheSameDirIsRefusedWhileTheFirstHoldsTheDindLock(bool fromConfig, string named)
     {
+        var source = fromConfig ? DockerSource.ProjectConfig : DockerSource.Flag;
         var project = Project.Resolve(Git.Repo(_t.Sub("docker-repo")), _host);
         var sessions = Path.Combine(_host.GetRuntimeDir(project.Key), "sessions");
 
         WhileADockerSessionRuns(project, callsBefore =>
         {
-            var error = Assert.Throws<PenException>(() => DockerRunner(project).Run(new(["true"]) { Docker = true }));
+            var error = Assert.Throws<PenException>(() =>
+                DockerRunner(project).Run(new(["true"]) { DockerSource = source }));
 
-            Assert.Equal("another --docker session is running in this directory, and only one can run in each at a " +
-                "time (they'd share its Docker volume): exit it, or start this one without --docker", error.Message);
+            Assert.Equal($"""
+                pen: error: another Docker session is running in this directory ({named}), and only one can run in each at a time
+                  hint: run pen attach to open a shell in it, or start this session in a linked worktree (pen worktree add)
+                """, error.Text());
             Assert.Single(Directory.GetDirectories(sessions));
             Assert.DoesNotContain(CallsSince(callsBefore),
                 call => call.StartsWith("volume ", StringComparison.Ordinal) || call.StartsWith("compose ", StringComparison.Ordinal));
+        });
+    }
+
+    /// <summary>
+    /// In a dir that isn't a Git repo, where pen worktree add refuses, the refusal of a second docker session points
+    /// only at pen attach.
+    /// </summary>
+    [Fact]
+    public void ASecondDockerSessionInAPlainDirIsRefusedWithoutTheWorktreeHint()
+    {
+        var project = Project.Resolve(_t.Sub("docker-plain"), _host);
+        Assert.False(project.IsRepo);
+
+        WhileADockerSessionRuns(project, _ =>
+        {
+            var error = Assert.Throws<PenException>(() =>
+                DockerRunner(project).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
+
+            Assert.Equal("""
+                pen: error: another Docker session is running in this directory (--docker), and only one can run in each at a time
+                  hint: run pen attach to open a shell in it
+                """, error.Text());
         });
     }
 
@@ -284,7 +314,7 @@ public sealed class SessionLockTests : IDisposable
 
         WhileADockerSessionRuns(main, callsBefore =>
         {
-            Assert.Equal(0, DockerRunner(worktree).Run(new(["true"]) { Docker = true }));
+            Assert.Equal(0, DockerRunner(worktree).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
 
             var calls = CallsSince(callsBefore);
             Assert.Contains($"ps -a --filter volume={volume} --format {{{{.Names}}}}", calls);

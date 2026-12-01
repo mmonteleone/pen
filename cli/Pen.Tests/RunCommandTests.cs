@@ -57,6 +57,27 @@ public sealed class RunCommandTests : IDisposable
         Assert.Equal(dind, Calls.Contains($"volume create {_project.Key}_dind"));
     }
 
+    /// <summary>
+    /// A docker session refused for another holding the dir's dind lock names docker = true when it's set, with or
+    /// without --docker, and --docker otherwise.
+    /// </summary>
+    [Theory]
+    [InlineData("", true, "--docker")]
+    [InlineData("docker = true\n", true, "docker = true in .pen/config.toml")]
+    [InlineData("docker = true\n", false, "docker = true in .pen/config.toml")]
+    public void TheDindLockRefusalNamesWhatGaveTheSessionDocker(string toml, bool flag, string named)
+    {
+        var runtime = _host.GetRuntimeDir(_project.Key);
+        Directory.CreateDirectory(runtime);
+        using var held = FileLock.TryTake(SessionRegistry.GetDindLockFile(runtime, _project.Dir), exclusive: true);
+        Assert.NotNull(held);
+
+        var error = Assert.Throws<PenException>(() => Run(toml, docker: flag));
+
+        Assert.StartsWith($"another Docker session is running in this directory ({named}), ", error.Message,
+            StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ATakenPortIsRefusedFromTheFlagAndSkippedFromTheConfig()
     {

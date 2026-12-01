@@ -76,7 +76,7 @@ public class SessionFilesTests
         var run = new SessionRunner(new ProjectContext(host, project, user ?? UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, clock);
 
-        var error = Record.Exception(() => run.Run(new(["true"]) { Docker = docker }));
+        var error = Record.Exception(() => run.Run(new(["true"]) { DockerSource = docker ? DockerSource.Flag : null }));
 
         var session = new SessionDir(project.Key, Assert.Single(Directory.GetDirectories(sessions)));
         return new(error, session, File.ReadAllText(Path.Combine(t.Path, "calls")));

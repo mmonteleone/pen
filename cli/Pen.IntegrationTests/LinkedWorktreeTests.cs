@@ -193,7 +193,8 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
     [Fact(DisplayName = "...and a second --docker session in the worktree is refused")]
     public void SecondDockerSessionInTheWorktreeIsRefused() =>
         Assert.True(
-            fixture.SecondWorktreeDockerSession.IsRefusal("another --docker session is running in this directory"),
+            fixture.SecondWorktreeDockerSession.IsRefusal(
+                "another Docker session is running in this directory (--docker)"),
             fixture.SecondWorktreeDockerSession.Describe());
 
     /// <summary>
