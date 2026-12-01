@@ -8,7 +8,12 @@ namespace Pen.Platform;
 /// the items or their nested lines, escaped with <see cref="Out.Field"/>.
 /// </param>
 /// <param name="Items">The items, in order.</param>
-internal sealed record ListingSection(string? Title, IReadOnlyList<ListingItem> Items);
+/// <param name="Note">
+/// What the section means or what to do about it, written plainly under the title, or null for none. It keeps the
+/// title short, since the heading style capitalizes it. Like the title it's written at column 0, so it must be Pen's
+/// own text; a newline in it starts another line.
+/// </param>
+internal sealed record ListingSection(string? Title, IReadOnlyList<ListingItem> Items, string? Note = null);
 
 /// <summary>One item of a <see cref="ListingSection"/>.</summary>
 /// <param name="Columns">

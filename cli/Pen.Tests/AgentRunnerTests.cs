@@ -66,6 +66,25 @@ public class AgentRunnerTests
     }
 
     [Fact]
+    public void TheHostsColortermReachesTheAgent()
+    {
+        var env = AgentRunner.WithHostTerminal([new("FOO", "foo")],
+            name => name == "COLORTERM" ? "truecolor" : null);
+
+        Assert.Equal([new("COLORTERM", "truecolor"), new("FOO", "foo")], env);
+    }
+
+    [Fact]
+    public void TheUsersEnvKeepsItsColorterm_AndAnUnsetOneIsntAdded()
+    {
+        IReadOnlyList<KeyValuePair<string, string>> user = [new("COLORTERM", "24bit")];
+
+        Assert.Same(user, AgentRunner.WithHostTerminal(user, _ => "truecolor"));
+        Assert.Empty(AgentRunner.WithHostTerminal([], _ => null));
+        Assert.Empty(AgentRunner.WithHostTerminal([], _ => ""));
+    }
+
+    [Fact]
     public void AnAgentThatCantStartIsReportedAndReturnsOne()
     {
         using var t = new TempDir();

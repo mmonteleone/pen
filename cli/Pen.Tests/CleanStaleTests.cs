@@ -242,8 +242,7 @@ public class CleanStaleTests
         Assert.Contains($"KEPT, IN USE:\n  {live}  ({liveKey})", text);
         Assert.Contains("KEPT, PROJECT UNKNOWN", text);
         Assert.Contains("    docker volume rm pen-old-0123abcd_home", text);
-        Assert.Contains("TO REMOVE, MISSING", text);
-        Assert.Contains("ISN'T MOUNTED", text);
+        Assert.Contains("TO REMOVE, MISSING:\nthe dir is gone: if it's on a volume that isn't mounted", text);
         Assert.Contains($"  {gone}  ({goneKey})\n    {goneKey}_home, {goneKey}_nuget; {goneKey}:latest", text);
         Assert.DoesNotContain("moved", text);
         Assert.True(text.IndexOf("KEPT, IN USE", StringComparison.Ordinal) < text.IndexOf("TO REMOVE", StringComparison.Ordinal));
@@ -373,8 +372,8 @@ public class CleanStaleTests
         return (dir, key);
     }
 
-    private const string KeptHeading = "KEPT, SESSIONS THAT HAVEN'T ENDED (THEIR PROTECTED COPIES MAY BE THE ONLY GOOD ONES OF THE\n"
-        + "PROJECT'S GIT FILES):";
+    private const string KeptHeading = "KEPT, SESSIONS THAT HAVEN'T ENDED:\n"
+        + "their protected copies may be the only good ones of the project's git files";
 
     private static string CapturingStderr(Action action)
     {

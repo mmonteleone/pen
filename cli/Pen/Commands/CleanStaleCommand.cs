@@ -421,7 +421,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     {
         var sections = new List<ListingSection>();
         var removable = entries.Where(entry => entry.Removable).ToList();
-        void Group<T>(string title, IReadOnlyList<Entry> from, Func<Entry, T, ListingItem> describe)
+        void Group<T>(string title, string? note, IReadOnlyList<Entry> from, Func<Entry, T, ListingItem> describe)
             where T : Fate
         {
             var items = new List<ListingItem>();
@@ -431,24 +431,27 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
                     items.Add(describe(entry, fate));
             }
             if (items.Count > 0)
-                sections.Add(new(title, items));
+                sections.Add(new(title, items, note));
         }
 
-        Group<Fate.Live>("kept, in use:", entries,
+        Group<Fate.Live>("kept, in use:", null, entries,
             (entry, live) => new([Out.Field(host.Display(live.Dir)), $"({entry.Key})"]));
-        Group<Fate.Unknown>("kept, project unknown (pen hasn't run there since it began recording projects; run any\n"
-                                + "pen command in it to record it, or remove it by hand):", entries,
-            (entry, _) => DescribeUnknown(host, entry));
-        Group<Fate>("kept, sessions that haven't ended (their protected copies may be the only good ones of the\n"
-                        + "project's git files):",
+        Group<Fate.Unknown>("kept, project unknown:",
+            "pen hasn't run there since it began recording projects: run any pen command in it to record it, or\n"
+                + "remove it by hand",
+            entries, (entry, _) => DescribeUnknown(host, entry));
+        Group<Fate>("kept, sessions that haven't ended:",
+            "their protected copies may be the only good ones of the project's git files",
             [.. entries.Where(entry => !entry.Removable && entry.Status is Status.Moved or Status.Missing)],
             (entry, fate) => DescribeUnended(host, entry, fate));
-        Group<Fate.Moved>("to remove, moved (the dir now belongs to another project):", removable,
+        Group<Fate.Moved>("to remove, moved:", "the dir now belongs to another project", removable,
             (entry, moved) => new(
                 [Out.Field(host.Display(moved.Dir)), $"({entry.Key}, now {moved.CurrentKey})"],
                 DescribeContents(entry)));
-        Group<Fate.Missing>("to remove, missing (the dir is gone: if it's on a volume that isn't mounted, mount it\n"
-                                + "and run pen clean --stale again instead):", removable,
+        Group<Fate.Missing>("to remove, missing:",
+            "the dir is gone: if it's on a volume that isn't mounted, mount it and run pen clean --stale again\n"
+                + "instead",
+            removable,
             (entry, missing) => new([Out.Field(host.Display(missing.Dir)), $"({entry.Key})"], DescribeContents(entry)));
         return sections;
     }

@@ -32,7 +32,8 @@ public sealed class CleanStaleTests(CleanStaleTests.Fixture fixture) : IClassFix
                 $"{GoneKey}_home, {GoneKey}_nuget; {GoneKey}:{fixture.GoneToolsHash}, {GoneKey}:latest"));
 
     [Fact(DisplayName = "...noting it may be on a volume that isn't mounted")]
-    public void NotesAnUnmountedVolume() => AssertHas(fixture.AnsweredNo, "ISN'T MOUNTED");
+    public void NotesAnUnmountedVolume() =>
+        AssertHas(fixture.AnsweredNo, "TO REMOVE, MISSING:\nthe dir is gone: if it's on a volume that isn't mounted");
 
     [Fact(DisplayName = "...and the live one as kept")]
     public void ListsTheLiveOneAsKept() =>
