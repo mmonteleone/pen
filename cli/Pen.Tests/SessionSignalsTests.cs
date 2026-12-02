@@ -205,6 +205,107 @@ public class SessionSignalsAttachedTests
         }
     }
 
+    /// <summary>Closing a terminal on Linux hangs up Pen twice at once: its process group, then its shell.</summary>
+    [Fact]
+    public void HangupsTogetherWithTheGateHeldStopOnlyTheAgent()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        var clock = new ManualClock();
+        using var signals = new SessionSignals(clock) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child);
+
+            signals.RequestHangup();
+            clock.Advance(SessionSignals.HangupWindow / 2);
+            signals.RequestHangup();
+            clock.Advance(SessionSignals.HangupWindow / 2 - TimeSpan.FromTicks(1));
+            signals.RequestHangup(); // still within the window of the first
+
+            Assert.True(WaitForCalls(t, StopAgentCall), ReadCalls(t));
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
+            Assert.Equal(StopAgentCall, ReadCalls(t));
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    [Fact]
+    public void AHangupAfterTheWindowWithTheGateHeldEscalates()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        var clock = new ManualClock();
+        using var signals = new SessionSignals(clock) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child);
+            signals.RequestHangup();
+            Assert.True(WaitForCalls(t, StopAgentCall), ReadCalls(t));
+
+            clock.Advance(SessionSignals.HangupWindow);
+            signals.RequestHangup();
+
+            Assert.True(child.WaitForExit(Timeout), "the child kept running after a later hangup");
+            Assert.Equal(StopAgentCall + RemoveCall, ReadCalls(t));
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>Only hangups are merged: a SIGTERM right after one is a second stop.</summary>
+    [Fact]
+    public void ASigtermRightAfterAHangupWithTheGateHeldEscalates()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var signals = new SessionSignals(new ManualClock()) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child);
+            signals.RequestHangup();
+            Assert.True(WaitForCalls(t, StopAgentCall), ReadCalls(t));
+
+            signals.RequestStop();
+
+            Assert.True(child.WaitForExit(Timeout), "the child kept running after a SIGTERM");
+            Assert.Equal(StopAgentCall + RemoveCall, ReadCalls(t));
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>A clock that moves only when told to.</summary>
+    private sealed class ManualClock : TimeProvider
+    {
+        private long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
+
     /// <summary>The gate a session makes at its start is there but unheld until something attaches.</summary>
     [Fact]
     public void AStopWithTheGateUnheldEscalatesAsBefore()

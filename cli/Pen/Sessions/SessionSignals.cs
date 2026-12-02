@@ -10,7 +10,8 @@ namespace Pen.Sessions;
 /// SIGINT and SIGQUIT are ignored (the terminal delivers them to the agent). SIGHUP and SIGTERM don't stop Pen
 /// either: the child is stopped, and Pen then runs the normal end path. While a pen attach holds the session's gate,
 /// the first of them stops only the agent, and the session runs on until the attached processes exit; a second
-/// removes the container.
+/// removes the container. SIGHUPs that come together count as one stop: closing a terminal on Linux hangs up Pen's
+/// process group and then the shell that ran Pen passes its own hangup on to it.
 /// </remarks>
 internal sealed class SessionSignals : IDisposable
 {
@@ -19,6 +20,9 @@ internal sealed class SessionSignals : IDisposable
     /// container's PATH, which the user's [env] can set.
     /// </summary>
     internal const string EntrypointPath = "/usr/local/bin/pen-entrypoint";
+
+    /// <summary>How soon after a SIGHUP another counts as the same hangup rather than a second stop.</summary>
+    internal static readonly TimeSpan HangupWindow = TimeSpan.FromSeconds(1);
 
     private readonly PosixSignalRegistration[] _registrations;
     private readonly TimeProvider _clock;
@@ -32,6 +36,7 @@ internal sealed class SessionSignals : IDisposable
     private int _handled;
     private bool _agentStopped;
     private bool _escalated;
+    private long? _lastHangup;
 
     /// <summary>
     /// Records the agent's container, its session's gate and its project's runtime dir (all null when the child has
@@ -106,15 +111,40 @@ internal sealed class SessionSignals : IDisposable
         [
             PosixSignalRegistration.Create(PosixSignal.SIGINT, c => c.Cancel = true),
             PosixSignalRegistration.Create(PosixSignal.SIGQUIT, c => c.Cancel = true),
-            PosixSignalRegistration.Create(PosixSignal.SIGHUP, Stop),
+            PosixSignalRegistration.Create(PosixSignal.SIGHUP, HangUp),
             PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop),
         ];
     }
 
-    /// <summary>Handles SIGHUP and SIGTERM: keeps Pen running and stops the session.</summary>
+    /// <summary>Handles SIGTERM: keeps Pen running and stops the session.</summary>
     private void Stop(PosixSignalContext context)
     {
         context.Cancel = true;
+        RequestStop();
+    }
+
+    /// <summary>Handles SIGHUP: keeps Pen running and stops the session, unless it repeats a hangup just
+    /// had.</summary>
+    private void HangUp(PosixSignalContext context)
+    {
+        context.Cancel = true;
+        RequestHangup();
+    }
+
+    /// <summary>
+    /// Stops the session as SIGHUP does: as <see cref="RequestStop"/>, except that a hangup within
+    /// <see cref="HangupWindow"/> of the last is the same one, as when the terminal and then the shell hang up.
+    /// </summary>
+    internal void RequestHangup()
+    {
+        lock (_lock)
+        {
+            var now = _clock.GetTimestamp();
+            // Measured from the hangup that counted, so repeated hangups still make a second stop.
+            if (_lastHangup is { } last && _clock.GetElapsedTime(last, now) < HangupWindow)
+                return;
+            _lastHangup = now;
+        }
         RequestStop();
     }
 
