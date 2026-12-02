@@ -142,6 +142,83 @@ public class PsTests
         Assert.Equal("/srv/b   eeee0003                                         3s   c", rows[3]);
     }
 
+    /// <summary>Holds <paramref name="count"/> attach files in session <paramref name="id"/>.</summary>
+    private static AttachFile[] Attach(HostEnv host, string key, string id, int count)
+    {
+        var s = new SessionDir(key, Path.Combine(host.GetRuntimeDir(key), "sessions", id));
+        Directory.CreateDirectory(s.AttachDir);
+        return [.. Enumerable.Range(0, count).Select(_ => AttachFile.Create(s))];
+    }
+
+    /// <summary>
+    /// A session with pen attaches running is marked with how many; one whose attach files' holders died isn't.
+    /// </summary>
+    [Fact]
+    public void ASessionWithAttachedShellsIsMarkedWithTheirCount()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var two = Session(host, "pen-a-11111111", "abab0001", "/srv/a", ["a"], Now);
+        using var one = Session(host, "pen-a-11111111", "abab0002", "/srv/a", ["b"], Now.AddSeconds(1));
+        using var none = Session(host, "pen-a-11111111", "abab0003", "/srv/a", ["c"], Now.AddSeconds(2));
+        AttachFile[] attached =
+            [.. Attach(host, "pen-a-11111111", "abab0001", 2), .. Attach(host, "pen-a-11111111", "abab0002", 1)];
+        var stale = new SessionDir("pen-a-11111111",
+            Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions", "abab0003"));
+        Directory.CreateDirectory(stale.AttachDir);
+        File.WriteAllText(Path.Combine(stale.AttachDir, "4242-00000000deadbeef.lock"), "");
+        try
+        {
+            var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+            Assert.Equal("PROJECT  SESSION                DOCKER  EGRESS  PORTS  TOOLS  AGE  COMMAND", rows[0]);
+            Assert.Equal("/srv/a   abab0001 (2 attached)                                5s   a", rows[1]);
+            Assert.Equal("/srv/a   abab0002 (1 attached)                                4s   b", rows[2]);
+            Assert.Equal("/srv/a   abab0003                                             3s   c", rows[3]);
+        }
+        finally
+        {
+            foreach (var file in attached)
+                file.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// A paused session with attached shells carries both marks in one, and a session whose Pen exited is listed
+    /// while shells are attached to it; the columns stay tab-separated when piped.
+    /// </summary>
+    [Fact]
+    public void APausedSessionWithAttachedShellsIsMarkedWithBoth()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var owned = Session(host, "pen-a-11111111", "cdcd0001", "/srv/a", ["a"], Now);
+        using var ownerless = Session(host, "pen-a-11111111", "cdcd0002", "/srv/a", ["b"], Now.AddSeconds(1),
+            dead: true);
+        var ownerlessDir = new SessionDir("pen-a-11111111",
+            Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions", "cdcd0002"));
+        File.WriteAllText(ownerlessDir.AttachGateFile, "");
+        using var gate = FileLock.TryTake(ownerlessDir.AttachGateFile, exclusive: false);
+        File.WriteAllText(SessionPause.GetPausedFile(host.GetRuntimeDir("pen-a-11111111")),
+            "pen-a-11111111-cdcd0001-agent\n");
+        using var docker = new FakeDocker(t, PausedBody("pen-a-11111111-cdcd0001-agent"));
+        AttachFile[] attached =
+            [.. Attach(host, "pen-a-11111111", "cdcd0001", 2), .. Attach(host, "pen-a-11111111", "cdcd0002", 1)];
+        try
+        {
+            var sessions = SessionRegistry.FindRunningEverywhere(host);
+            var rows = Render(host, sessions, Now.AddSeconds(5)).Split('\n');
+            Assert.Equal("/srv/a   cdcd0001 (paused, 2 attached)                                5s   a", rows[1]);
+            Assert.Equal("/srv/a   cdcd0002 (1 attached)                                        4s   b", rows[2]);
+            var piped = PsCommand.ListRows(host, sessions, Now.AddSeconds(5));
+            Assert.Equal(["/srv/a", "cdcd0001 (paused, 2 attached)", "", "", "", "", "5s", "a"], piped[0]);
+        }
+        finally
+        {
+            foreach (var file in attached)
+                file.Dispose();
+        }
+    }
+
     /// <summary>A docker that lists only these containers as paused.</summary>
     private static string PausedBody(params string[] paused) => $$"""
         case "$*" in *status=paused*) for name in {{string.Join(' ', paused)}}; do

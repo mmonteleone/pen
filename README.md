@@ -87,6 +87,7 @@ Use [`pen sign`](docs/usage.md#commit-signing) if you want to sign the agent's c
 | Start another agent | `pen codex`, `pen opencode`, `pen pi` |
 | Open a sandbox shell | `pen` |
 | Run one command in the sandbox | `pen run npm ci` |
+| Open another shell in a running session | `pen attach` |
 | See blocked domains | `pen allow` |
 | Allow a domain | `pen allow example.com` |
 | Forward a dev server port | `pen --port 5173 claude` |

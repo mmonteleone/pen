@@ -139,4 +139,4 @@ Before adding or removing, Pen pauses every running session in the repo, includi
 
 The agent resumes where it was, though network connections can time out during the pause. Pen refuses if a session is starting or ending, or Docker can't pause it. Rootless Docker needs cgroup v2 for pausing. If pausing isn't available, exit the sessions before retrying or using plain `git worktree` commands.
 
-If Pen exits while sessions are paused, `pen ps` marks them `(paused)`. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. Don't remove session records by hand: they may hold the protected files needed for recovery.
+If Pen exits while sessions are paused, `pen ps` marks them `(paused)`, or `(paused, N attached)` with shells attached. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. Don't remove session records by hand: they may hold the protected files needed for recovery.

@@ -3,6 +3,7 @@
 This guide covers day-to-day use. See the [README](../README.md#getting-started) to install Pen and the [limitations](limitations.md) for what the sandbox protects.
 
  - [Running a session](#running-a-session)
+   - [attaching](#attaching-to-a-running-session)
  - [Git in the sandbox](#git-in-the-sandbox)
    - [signing](#commit-signing)
    - [worktrees](worktrees.md)
@@ -30,12 +31,15 @@ Run Pen from your project root. No `.pen/` config or Dockerfile is required:
 pen claude                  # or: pen codex, pen opencode, pen pi
 pen                         # interactive shell
 pen run npm ci              # run one command
+pen attach                  # open another shell in this directory's running session
 pen ps                      # list sessions across projects (from the host)
 ```
 
 Pen mounts the current directory at the same path inside the sandbox. It also works in a plain directory with no Git repo. The first session builds the sandbox image and installs the agent you named. Log in inside the sandbox when prompted. Your logins, settings and caches persist across sessions and linked worktrees of the same repo.
 
 A plain `pen` opens bash, zsh or fish to match your host's `$SHELL`, falling back to bash.
+
+Each `pen` starts a new sandbox. To work beside a running agent in its sandbox, with the same files, network and Docker daemon, use [`pen attach`](#attaching-to-a-running-session) from another terminal.
 
 **Project files are live and agents run with permission prompts off.** Keep host Git, IDE Git integrations and Git-aware prompts out of the checkout and all its worktrees until every session ends. See [what Pen protects](limitations.md#while-a-session-runs).
 
@@ -46,6 +50,55 @@ Ctrl-C goes to the program inside the sandbox. When the program exits, Pen ends 
 - Put Pen's options before the program name. Pen passes everything after that name to the program, so `pen --tool go claude --help` shows Claude's help.
 - Use `pen run` when a program shares a name with a Pen subcommand, such as `pen run clean`. Options can follow `run`, as in `pen run --docker claude`.
 - Use `pen run --` before a program name that begins with a dash.
+
+## Attaching to a running session
+
+`pen attach` runs a shell, or one command, in a session that's already running: in its agent's container, as the agent's user.
+
+```sh
+pen attach                      # a shell in the session running in this directory
+pen attach npm test             # one command; its exit code is pen attach's
+pen attach --session <id> …     # a session by its pen ps ID, from any directory
+```
+
+Put `--session` before the command. Everything from the command's name on goes to the command unchanged. Use `pen attach --` before a command whose name begins with a dash. Without a command, the shell matches your host's `$SHELL`, as with a plain `pen`.
+
+### Which session
+
+Without `--session`, `pen attach` picks the running session whose project directory is the current directory or one it's in, so a subdirectory of the project works too. Pen refuses rather than guess:
+
+- **None running here.** Run `pen ps` for the IDs, then `pen attach --session <id>` from anywhere.
+- **Several running here.** Pen lists each one's ID, age and command. Pick one with `--session`.
+- **The session is starting or ending.** Try again in a moment. An attach made just as the agent starts waits up to 30 seconds for it.
+- **Its agent has exited.** The session is ending, so nothing new can attach, even while other attached shells keep it up.
+- **Its Pen has exited** (it was killed). Run `pen true` in the project once no shells are attached, to end it.
+- **It was started by an older Pen.** Restart the session to attach to it.
+
+### What the attached command gets
+
+- **Working directory:** the current directory when it's inside the session's project directory, otherwise the project directory.
+- **Env:** the env the session's container started with, including proxy settings and the session's `GH_TOKEN` as it was approved at the start (`pen attach` passes no token of its own), plus `COLORTERM` from your terminal. The `[env]` in `~/.config/pen/config.toml` is read again and applied on top, so variables added or changed since the session started take effect. A variable removed from `[env]` since then keeps its start-time value. If that config can't be read, Pen warns and attaches without it, leaving the session's start-time values.
+- **Everything else** the agent has: the project mount, `/tmp`, the sandbox home, the allowlist and, in a `--docker` session, its Docker daemon.
+
+### How the session ends
+
+A session runs until its agent and every attached command have exited.
+
+- **The agent exits first.** The session's terminal shows how many attached shells are still running and waits for them. New attaches are refused. The session ends, with the usual Git check, once the last one exits. Press Ctrl-C in the session's terminal to end it at once. A background job left behind by an attached shell doesn't hold the session.
+- **A hangup or SIGTERM to the session's own Pen** (closing its terminal, or its pane, though [herdr](herdr.md#exit-the-agent-before-closing-its-pane) then kills it, as in the next case) stops only the agent while shells are attached. They keep running, and the session's Pen ends the session after them, with the usual Git check. Its warnings go to that terminal, so if you closed it you won't see them, including **"git wasn't checked: don't run git here"**. Pen finishes the check a moment after the last attached shell exits, not as it exits. Wait until `pen ps` no longer lists the session, then run `pen true` in the project to finish any cleanup left over, and look for `….pen-quarantine` files in the project and the Git directory before any host Git. A second hangup or SIGTERM removes the container and ends everything. An agent that ignores the stop keeps the session's Pen waiting after the attached shells exit, until a second hangup or SIGTERM.
+- **The session's Pen is killed outright.** The container keeps running while shells are attached, and the session still [counts as running](limitations.md#while-a-session-runs). When the last `pen attach` exits, it ends the session the way `pen true` would, stopping the agent if it's still running, with the Git check and its warnings in that terminal. If that `pen attach` is killed too, or its pane closed, nothing ends the session until the next Pen command in the project, and `pen ps` no longer lists it. Run `pen true` there before any host Git.
+
+If the session ends under an attached command, `pen attach` reports that the session ended and exits non-zero.
+
+`pen worktree add` and `pen worktree remove` pause the repo's sessions, attached commands included. A `pen attach` started meanwhile waits for them to resume before its command starts.
+
+### Signals
+
+On a terminal, Ctrl-C and Ctrl-\ go through it to the attached command. A hangup, SIGTERM, SIGINT or SIGQUIT sent to `pen attach` itself is passed on to the command. A signal before `pen attach` starts the command stops it without running the command. One that arrives while the command is starting waits for it, up to 45 seconds, with a note saying so if it has to wait.
+
+When the signal also reaches Docker's exec client (sent to the process group or the terminal, as with Ctrl-C without a terminal or a closed pane), the client stops relaying the command's output without waiting for it. Once `pen attach` has had a signal, it can't tell that exit from the command's own, so an exit of 0, of 128 plus the number of a signal it got, or of 2 after SIGQUIT makes it exit with 128 plus the first signal's number and warn that the command may still be running in the session. Otherwise it exits with the command's own status. After a hangup or SIGTERM, Pen gives the command 5 seconds to exit before it stops the exec.
+
+If `pen attach` is killed outright (SIGKILL), whatever it started may keep running until the session ends. While it runs, a session whose agent has exited keeps waiting for it, as long as the session's own Pen runs. If that Pen is gone too, nothing ends the session until the next Pen command in the project, and `pen ps` doesn't list it meanwhile, so run `pen true` there before any host Git.
 
 ## Git in the sandbox
 
@@ -366,7 +419,7 @@ For Testcontainers, Compose or image builds, give the session its own Docker dae
 
 **The agent controls a privileged daemon in this mode.** It can bypass Git protections and file-hiding mounts. Enable it only for projects that need it. See [Docker-in-Docker limitations](limitations.md#docker-in-docker-and-the-git-protections).
 
-The main checkout and each linked worktree can run one `--docker` session at a time. Each keeps its images and other daemon data in a separate Docker volume. Disk use grows with each checkout that uses `--docker`. Moving a worktree or deleting it with plain Git leaves its volume behind. Use `pen worktree remove` to remove both, even if the directory is already gone, or `pen clean` to reset the home and all of the repo's Docker data.
+The main checkout and each linked worktree can run one `--docker` session at a time. To work beside a running `--docker` session, open a shell in it with [`pen attach`](#attaching-to-a-running-session), which shares its daemon, or start the second session in a [linked worktree](worktrees.md). Each keeps its images and other daemon data in a separate Docker volume. Disk use grows with each checkout that uses `--docker`. Moving a worktree or deleting it with plain Git leaves its volume behind. Use `pen worktree remove` to remove both, even if the directory is already gone, or `pen clean` to reset the home and all of the repo's Docker data.
 
 Pen sets `DOCKER_HOST` and configures the Docker client so child containers and builds use the session proxy. You can use `docker` normally. If a script passes `-H`, use the exact value of `$DOCKER_HOST` (`tcp://dind-<hash>:2375`). Hard-coding `tcp://dind:2375` misses the proxy configuration. Published ports are reachable at `dind:<port>` inside the sandbox.
 
@@ -424,7 +477,8 @@ Run `pen --help` for the full CLI help or `pen <subcommand> --help` for one comm
 |---|---|
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
-| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects |
+| `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](#attaching-to-a-running-session) |
+| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects, marking paused sessions and those with attached shells |
 | `pen home` | Print the path of this repo's [sandbox home](#sandbox-home) on the host and warn about Git repos in it |
 | `pen worktree list`, `pen worktree ls` | List this repo's main checkout and [worktrees](#worktrees), with each one's branch and whether a session runs there |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](#worktrees), pausing the repo's sessions for the Git calls |

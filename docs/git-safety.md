@@ -13,11 +13,11 @@ For the normal commit, review and signing workflow, see [Git in the sandbox](usa
 
 ## While a session runs
 
-`.git` is untrusted until every session in the repo ends. Keep host Git out of the main checkout and all linked worktrees. IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
+`.git` is untrusted until every session in the repo ends. A session with [attached shells](usage.md#attaching-to-a-running-session) hasn't ended until they exit, even if its agent has exited or its Pen was killed. Exit the attached shells and wait for the session to end (and check its warnings) before using host Git. Keep host Git out of the main checkout and all linked worktrees. IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
 
 Some files can't be protected in advance. For example, a `.git/commondir` file redirects git to another directory's config and hooks. Mounting an empty one would break git, so an agent can create one pointing into the project. The next host `git status` can then run planted code. Pen moves it aside at session end. The [host settings below](#host-precautions) don't prevent this attack.
 
-`pen sign` refuses while a session runs in its own directory, but allows one in another worktree. Pen disables hooks, including [hooks named in config](#hooks-named-in-config), and `core.fsmonitor` for its Git calls. An agent in another worktree can still change the commits and other data being signed. Wait for all sessions to end before signing.
+`pen sign`, `pen clean` and `pen worktree remove` count a session with attached shells as running. `pen sign` refuses while a session runs in its own directory, but allows one in another worktree. Pen disables hooks, including [hooks named in config](#hooks-named-in-config), and `core.fsmonitor` for its Git calls. An agent in another worktree can still change the commits and other data being signed. Wait for all sessions to end before signing.
 
 Always use the same path to start Pen in a project. A macOS firmlink such as `/System/Volumes/Data/…`, or a Linux bind mount, can give the same repo a different project key. Sessions started through different paths won't share locks, protected-file baselines or submodule repo lists. Pen then can't account for what the other sessions' agents can write.
 
@@ -105,6 +105,8 @@ Some state files can't wait. `git-prompt.sh` can put their contents into a promp
 
 If a protected file can't be restored, Pen keeps its saved copies, refuses new sessions and prints a recovery command. **Run that command as printed, on one line.** It may fix directory permissions and run `pen true` to retry. Running `chmod` separately could let a Git-aware prompt execute planted code before the retry.
 
+If Pen was killed while shells were attached to its session, recovery skips that session: `pen true` and other commands warn how many shells are attached and that it wasn't ended, and treat its check as unfinished, so new sessions, `pen sign` and `pen worktree add` and `remove` in the repo refuse. Exit the attached shells. The last one to exit ends the session and runs the check, and its terminal shows the warnings.
+
 If the Git check can't finish, Pen ends the session, prints **"git wasn't checked: don't run git here"** with the reason, and runs no host Git itself. Inspect `.git` by hand before using git. This warning isn't remembered: a later session accepts the submodule repos it finds as its baseline, other than any that a session still open didn't have at its start, unless saved files are still waiting to be restored.
 
 <details>
@@ -159,7 +161,7 @@ If Git removes the entry but leaves files behind, Pen tries to remove them befor
 
 Sessions starting or ending, and `pen sign`, wait up to ten minutes for a worktree add or remove. If teardown times out, the session stays open with Git unchecked until the next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo finishes it.
 
-If Pen exits while sessions are paused, those same commands unpause them on their next run. Until then, `pen ps` marks them `(paused)`. Keep session records for recovery.
+If Pen exits while sessions are paused, those same commands unpause them on their next run. Until then, `pen ps` marks them `(paused)`, or `(paused, N attached)` with shells attached. Keep session records for recovery.
 
 ## Host precautions
 

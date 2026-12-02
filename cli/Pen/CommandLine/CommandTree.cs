@@ -854,7 +854,9 @@ internal sealed class CommandTree
         a session with Docker-in-Docker, open for one whose egress is open
         (allow = ["*"]), its ports and tools, how long it has been running, and its
         command, in aligned columns on a terminal and separated by tabs when piped.
-        The table starts with a header row, which --no-header leaves out.
+        An id is marked (paused) while its session is paused, (N attached) while N
+        pen attach commands run in it, or (paused, N attached) for both. The table
+        starts with a header row, which --no-header leaves out.
 
         """;
 
