@@ -218,11 +218,53 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
         Assert.True(
             fixture.Stopped.Stderr.Contains(TwoWaitMessage, StringComparison.Ordinal), fixture.Stopped.Describe());
 
-    [Fact(DisplayName = "...and a second one ends everything, with the agent's exit code")]
-    public void ASecondStopEndsEverything() =>
+    [Fact(DisplayName = "...a second --stop-agent alone doesn't end the wait")]
+    public void ASecondStopAgentDoesntEndTheWait() =>
+        Assert.True(
+            fixture.SecondStopAgent.ExitCode == 0 && fixture.AttachedSurvivedSecondStop,
+            $"{fixture.SecondStopAgent.Describe()}; {fixture.Stopped.Describe()}");
+
+    [Fact(DisplayName = "...and a hangup after both ends everything, with the exit code the agent gave on SIGHUP")]
+    public void AHangupAfterBothEndsEverything() =>
         Assert.True(
             fixture.Stopped.ExitCode == 4 && fixture.SecondHolder.ExitCode == 137,
             $"{fixture.Stopped.Describe()}; {fixture.SecondHolder.Describe()}");
+
+    [Theory(DisplayName = "--stop-agent and a hangup of the container's terminal (docker kill -s HUP, as tini passes "
+        + "it on) count as one stop in any order, so the session keeps waiting for the attached process; one more "
+        + "hangup then ends everything, with the exit code the agent gave on SIGHUP")]
+    [InlineData(StopOrder.HangupFirst)]
+    [InlineData(StopOrder.StopAgentFirst)]
+    [InlineData(StopOrder.HangupBetweenTheMarkerAndStopAgent)]
+    public void StopAgentAndAHangupCountAsOneStop(StopOrder order)
+    {
+        var stops = fixture.StopOrders[order];
+        Assert.True(
+            stops.StopAgent is { ExitCode: 0 } && stops.Waited && stops.Session.ExitCode == 4
+                && stops.Attached.ExitCode == 137,
+            $"waited: {stops.Waited}; {stops.StopAgent?.Describe()}; {stops.Session.Describe()}; "
+                + stops.Attached.Describe());
+    }
+
+    [Theory(DisplayName = "a second stop that isn't part of that pair ends the wait: two hangups without "
+        + "--stop-agent, or SIGTERM after --stop-agent")]
+    [InlineData(StopOrder.TwoHangups)]
+    [InlineData(StopOrder.StopAgentThenTerm)]
+    public void ASecondStopOutsideThePairEndsTheWait(StopOrder order)
+    {
+        var stops = fixture.StopOrders[order];
+        Assert.True(
+            stops.Session.ExitCode == 4 && stops.Attached.ExitCode == 137,
+            $"{stops.Session.Describe()}; {stops.Attached.Describe()}");
+    }
+
+    [Fact(DisplayName = "the agent can't create the marker of the owner's stop")]
+    public void TheAgentCantMarkTheOwnersStop()
+    {
+        Assert.SkipWhen(IntegrationEnvironment.IsRootless, "rootless Docker: the agent is UID 0, which owns /run/pen");
+
+        Assert.True(fixture.Tampering.HasStdoutLine("marker=no"), fixture.Tampering.Describe());
+    }
 
     [Theory(DisplayName = "the agent's exit code passes through")]
     [InlineData("exit 7", 7)]
@@ -285,6 +327,9 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
     public sealed class Fixture : IntegrationFixture
     {
         private static readonly TimeSpan WaitTimeout = TimeSpan.FromSeconds(30);
+
+        /// <summary>How long a stop that shouldn't end the wait is given to show that it doesn't.</summary>
+        private static readonly TimeSpan SettleTime = TimeSpan.FromSeconds(3);
 
         internal string EarlyRanBeforeReady { get; private set; } = null!;
 
@@ -382,6 +427,15 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
 
         internal CommandResult SecondHolder { get; private set; } = null!;
 
+        internal CommandResult SecondStopAgent { get; private set; } = null!;
+
+        /// <summary>Gets whether, a few seconds after the second --stop-agent, the attached process and the container
+        /// still ran.</summary>
+        internal bool AttachedSurvivedSecondStop { get; private set; }
+
+        /// <summary>Gets each session stopped twice in a given order, by the order.</summary>
+        internal Dictionary<StopOrder, StoppedSession> StopOrders { get; } = [];
+
         internal Dictionary<string, CommandResult> ExitCodes { get; } = [];
 
         internal CommandResult NotFound { get; private set; } = null!;
@@ -409,6 +463,8 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
             foreach (var shell in new[] { "bash", "zsh", "fish" })
                 Terminals[shell] = RunOnATerminal(shell);
             RunSignals();
+            foreach (var order in Enum.GetValues<StopOrder>())
+                StopOrders[order] = RunStops(order);
             foreach (var script in new[] { "exit 7", "kill -TERM $$", "kill -KILL $$", "kill -INT $$" })
                 ExitCodes[script] = Cli.Run("run", "sh", "-c", script);
             NotFound = Cli.Run("run", "pen-no-such-command");
@@ -486,6 +542,7 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
                 echo "1 1" >>/run/pen/attach/holder.pid 2>/dev/null && echo change=yes || echo change=no
                 rm -f /run/pen/attach/holder.pid 2>/dev/null
                 test -e /run/pen/attach/holder.pid && echo remove=no || echo remove=yes
+                touch /run/pen/agent-stopped 2>/dev/null && echo marker=yes || echo marker=no
                 """);
             InitSetting = session.Inspect("{{json .HostConfig.Init}}");
             var image = session.Inspect("{{.Config.Image}}");
@@ -554,8 +611,8 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
             SecondsToEndUnheld = (DateTime.UtcNow - released).TotalSeconds;
         }
 
-        /// <summary>Lets the agent exit while a process is attached, then sends INT to the container, as Ctrl-C
-        /// on the session's terminal or compose run's forwarding without one would.</summary>
+        /// <summary>Lets the agent exit while a process is attached, then sends INT to the container, which tini
+        /// passes on to the end wait as Ctrl-C on the session's terminal would reach it.</summary>
         private void RunInterrupt()
         {
             using var session = BackgroundSession.Start(Cli, Key, "run", "sh", "-c",
@@ -589,12 +646,13 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
             return terminal.GetAwaiter().GetResult();
         }
 
-        /// <summary>Signals an attached process, then stops the agent twice with another attached.</summary>
+        /// <summary>Signals an attached process, then runs --stop-agent twice with another attached, and then hangs up
+        /// the container.</summary>
         private void RunSignals()
         {
             // The agent orphans a process first, so PID 1 has a child besides the agent phase.
             using var session = BackgroundSession.Start(Cli, Key, "run", "sh", "-c",
-                "(sleep 600 &); trap 'exit 4' TERM; while :; do sleep 0.1; done");
+                "(sleep 600 &); trap 'exit 4' HUP; while :; do sleep 0.1; done");
             // The sleep runs in the background, where sh ignores INT and QUIT, so a signal ends only the wait.
             using var signalled = session.StartEntrypoint("--attach", "sig", "--", "sh", "-c", """
                 trap 'echo GOT-INT' INT
@@ -622,9 +680,77 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
 
             session.RunEntrypoint("--signal", "sig", "TERM");
             Signalled = signalled.WaitForExit();
-            session.RunEntrypoint("--stop-agent");
+            SecondStopAgent = session.RunEntrypoint("--stop-agent");
+            Thread.Sleep(SettleTime);
+            AttachedSurvivedSecondStop = !second.HasExited && session.IsContainerRunning();
+
+            // Not required to succeed: a session that ended at the second --stop-agent is reported by the checks.
+            Docker.Run("kill", "-s", "HUP", session.Container);
             Stopped = session.WaitForExit();
             SecondHolder = second.WaitForExit();
+        }
+
+        /// <summary>Stops the agent of a session with a process attached twice, in <paramref name="order"/>. A
+        /// hangup of the container's terminal is sent with docker kill -s HUP, which tini passes on as it does the
+        /// terminal's. When the two should count as one, it checks that the session waits, then hangs up once
+        /// more.</summary>
+        private StoppedSession RunStops(StopOrder order)
+        {
+            using var session = BackgroundSession.Start(Cli, Key, "run", "sh", "-c",
+                "trap 'exit 4' HUP; while :; do sleep 0.1; done");
+            using var attached = session.StartEntrypoint("--attach", "held", "--", "sleep", "600");
+            WaitForRegistration(session, "held");
+
+            // Neither is required to succeed: a session that ended at an earlier stop is reported by the checks.
+            void HangUp() => Docker.Run("kill", "-s", "HUP", session.Container);
+            CommandResult? stopAgent = null;
+            void StopAgent() => stopAgent = session.RunEntrypoint("--stop-agent");
+            void WaitForTheAgentToStop()
+            {
+                if (!session.WaitForOutput(WaitMessage, WaitTimeout))
+                    throw new InvalidOperationException($"the agent didn't stop: {session.Pen.OutputSoFar}");
+            }
+
+            switch (order)
+            {
+                case StopOrder.HangupFirst:
+                    HangUp();
+                    WaitForTheAgentToStop();
+                    StopAgent();
+                    break;
+                case StopOrder.StopAgentFirst:
+                    StopAgent();
+                    WaitForTheAgentToStop();
+                    HangUp();
+                    break;
+                case StopOrder.HangupBetweenTheMarkerAndStopAgent:
+                    // The marker as a FIFO, which an agent under rootless Docker could put there, still counts and
+                    // doesn't block --stop-agent.
+                    session.RunAsRoot("mkfifo", "/run/pen/agent-stopped").RequireSuccess();
+                    HangUp();
+                    WaitForTheAgentToStop();
+                    StopAgent();
+                    break;
+                case StopOrder.TwoHangups:
+                    HangUp();
+                    WaitForTheAgentToStop();
+                    HangUp();
+                    break;
+                case StopOrder.StopAgentThenTerm:
+                    StopAgent();
+                    WaitForTheAgentToStop();
+                    Docker.Run("kill", "-s", "TERM", session.Container);
+                    break;
+            }
+
+            var waited = false;
+            if (order is not (StopOrder.TwoHangups or StopOrder.StopAgentThenTerm))
+            {
+                Thread.Sleep(SettleTime);
+                waited = !attached.HasExited && session.IsContainerRunning();
+                HangUp();
+            }
+            return new(waited, stopAgent, session.WaitForExit(), attached.WaitForExit());
         }
 
         private static bool WaitForOutput(RunningCommand command, string text) =>
@@ -640,4 +766,32 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
                 throw new InvalidOperationException($"attach {id} didn't register");
         }
     }
+
+    /// <summary>The order in which <see cref="Fixture"/> stops a session's agent twice.</summary>
+    public enum StopOrder
+    {
+        /// <summary>A hangup, then --stop-agent.</summary>
+        HangupFirst,
+
+        /// <summary>--stop-agent, then a hangup.</summary>
+        StopAgentFirst,
+
+        /// <summary>The marker --stop-agent creates first, then a hangup, then --stop-agent.</summary>
+        HangupBetweenTheMarkerAndStopAgent,
+
+        /// <summary>Two hangups, without --stop-agent.</summary>
+        TwoHangups,
+
+        /// <summary>--stop-agent, then SIGTERM.</summary>
+        StopAgentThenTerm,
+    }
+
+    /// <summary>A session whose agent was stopped twice, with a process attached.</summary>
+    /// <param name="Waited">Whether the attached process and the container still ran a few seconds after both
+    /// stops, when they should count as one.</param>
+    /// <param name="StopAgent">The --stop-agent, if it ran.</param>
+    /// <param name="Session">The session's pen.</param>
+    /// <param name="Attached">The attached process's docker exec.</param>
+    internal sealed record StoppedSession(
+        bool Waited, CommandResult? StopAgent, CommandResult Session, CommandResult Attached);
 }

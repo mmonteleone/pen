@@ -33,11 +33,20 @@ internal static class Docker
     /// <exception cref="PenException">docker ps failed.</exception>
     public static bool IsPaused(string container) => HasStatus(container, "paused");
 
-    /// <summary>Checks whether a container named exactly <paramref name="container"/> has this status.</summary>
-    private static bool HasStatus(string container, string status)
+    /// <summary>
+    /// Checks whether <paramref name="container"/> is running or paused: a paused one carries on once unpaused.
+    /// </summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsRunningOrPaused(string container) => HasStatus(container, "running", "paused");
+
+    /// <summary>Checks whether a container named exactly <paramref name="container"/> has any of these.</summary>
+    private static bool HasStatus(string container, params ReadOnlySpan<string> statuses)
     {
-        var listed = Proc.Capture("docker", ["ps", "-a", "--filter", $"name=^/?{container}$",
-            "--filter", $"status={status}", "--format", "{{.Names}}"]);
+        List<string> arguments = ["ps", "-a", "--filter", $"name=^/?{container}$"];
+        foreach (var status in statuses)
+            arguments.AddRange(["--filter", $"status={status}"]); // docker ps matches any of a filter's values
+        arguments.AddRange(["--format", "{{.Names}}"]);
+        var listed = Proc.Capture("docker", arguments);
         if (listed.ExitStatus.ExitCode != 0)
             throw new PenException(DescribeFailure("ps", listed.StandardError, daemonQuery: true));
         return listed.StandardOutput

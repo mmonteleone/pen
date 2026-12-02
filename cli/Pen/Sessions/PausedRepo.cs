@@ -17,15 +17,18 @@ internal sealed class PausedRepo : IDisposable
 {
     private readonly SessionPause.AdminLock _lock;
     private readonly string _runtimeDir;
+    private readonly TimeProvider _clock;
     private readonly List<string> _attempted = [];
     private SessionSignals? _signals;
     private bool _wroteFile;
     private bool _disposed;
 
-    private PausedRepo(SessionPause.AdminLock adminLock, string runtimeDir, IReadOnlyList<SessionDir> sessions)
+    private PausedRepo(
+        SessionPause.AdminLock adminLock, string runtimeDir, TimeProvider clock, IReadOnlyList<SessionDir> sessions)
     {
         _lock = adminLock;
         _runtimeDir = runtimeDir;
+        _clock = clock;
         Sessions = sessions;
     }
 
@@ -88,7 +91,7 @@ internal sealed class PausedRepo : IDisposable
             }
             var open = SessionRegistry.FindOpen(project.Key, runtimeDir);
             var containers = SessionPause.ListToPause(open, refusal);
-            paused = new(adminLock, runtimeDir, open);
+            paused = new(adminLock, runtimeDir, clock, open);
             paused.PauseAll(containers, refusal);
             paused.RequireUnchanged(project, refusal);
             return paused;
@@ -113,7 +116,7 @@ internal sealed class PausedRepo : IDisposable
             return;
         SessionPause.WritePausedFile(_runtimeDir, containers);
         _wroteFile = true;
-        _signals = new SessionSignals();
+        _signals = new SessionSignals(_clock);
         foreach (var container in containers)
         {
             _attempted.Add(container);

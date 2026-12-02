@@ -11,7 +11,8 @@ namespace Pen.Sessions;
 /// <para>
 /// &lt;runtime dir&gt;/worktree-admin.lock is held exclusive by <see cref="PausedRepo"/> (pen worktree add and remove),
 /// and shared by a session's start around its repo check, its planning and the writing of its files, by its end
-/// check, by pen sign around its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
+/// check, by its owner's stop of the agent while processes are attached (docker exec needs the container unpaused),
+/// by pen sign around its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
 /// <see cref="LockWait"/>.
 /// </para>
 /// <para>

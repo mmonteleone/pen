@@ -27,9 +27,10 @@
 #   --signal ID SIGNAL     drop privileges, then send SIGNAL (INT, QUIT, TERM or
 #                          HUP) to attach ID's tini, which passes it on to CMD's
 #                          process group;
-#   --stop-agent           drop privileges, then send TERM to the agent's
-#                          process group (step 2 and the agent), leaving
-#                          attached processes running.
+#   --stop-agent           create /run/pen/agent-stopped (stop_marker), then
+#                          drop privileges and send HUP to the agent's process
+#                          group (step 2 and the agent), leaving attached
+#                          processes running.
 set -euo pipefail
 
 die() { echo "pen-entrypoint: $*" >&2; exit 1; }
@@ -54,6 +55,12 @@ die() { echo "pen-entrypoint: $*" >&2; exit 1; }
 attach_dir=/run/pen/attach
 state_dir=/run/pen/state
 registry_lock=/run/pen/attach.lock
+# Created by --stop-agent as root before it sends its HUP, so a HUP the agent
+# phase gets while it exists may be the owner's stop. Root owns /run/pen, so
+# the agent can't create it. Under rootless Docker it can, but that only lets
+# it merge two of its own hangups into one stop, and it can end the agent and
+# the attached processes itself anyway.
+stop_marker=/run/pen/agent-stopped
 
 usage="usage: pen-entrypoint --attach ID -- COMMAND [ARG...] | --signal ID INT|QUIT|TERM|HUP | --stop-agent"
 
@@ -339,8 +346,8 @@ count_attached() {
 }
 
 # After the agent exits: marks the session ending, then waits while attached
-# processes run. INT (Ctrl-C on the session's terminal) or a second TERM or
-# HUP ends the wait.
+# processes run. INT (Ctrl-C on the session's terminal) or a second stop (see
+# hang_up) ends the wait.
 end_wait() {
   interrupted=0
   trap 'interrupted=1' INT
@@ -393,8 +400,8 @@ forward() {
 #
 # The agent shares this script's process group, so TERM or HUP that the
 # agent's own processes send to the group (kill 0) counts as a stop here too
-# and can end the end wait. They gain nothing by it: as the same user, they
-# can end the attached processes themselves.
+# (see hang_up) and can end the end wait. They gain nothing by it: as the
+# same user, they can end the attached processes themselves.
 #
 # Every trap sets trapped, so a wait cut short by one is told from the
 # agent's exit and waited for again. A trap can also run just as wait returns
@@ -423,6 +430,27 @@ run_agent() {
   agent=""
 }
 
+# Counts a HUP as a stop, unless it and an earlier one are the owner's one
+# stop. Pen stops the agent of a session with attached processes through
+# --stop-agent, whose HUP comes after stop_marker exists. Closing the owner's
+# terminal also hangs up the container's own terminal, and tini passes that
+# HUP on here too: before the owner's, after it, or between the marker and
+# it. So while the marker exists, the first HUP after a counted one doesn't
+# count. Whichever of the two runs this second, the marker exists by then,
+# since the owner's HUP comes after it; and the first counts whether or not
+# it did. Only one HUP is merged, so a HUP after that pair, or a TERM, is a
+# second stop. A HUP that isn't the terminal's can be the one merged with
+# the owner's (a second --stop-agent, say): the owner's second stop removes
+# the container instead. A merged HUP is still passed on, as every HUP is.
+# The marker check only looks at the path (stat), so it never blocks.
+hang_up() {
+  if [ "$merged" = 0 ] && [ "$hangups" -gt 0 ] && [ -e "$stop_marker" ]; then
+    merged=1
+  else
+    stops=$((stops + 1)) hangups=$((hangups + 1))
+  fi
+}
+
 # The start's agent phase. Never returns.
 agent_phase() {
   # A session's start runs this as PID 1's child, so an attached process that
@@ -444,10 +472,12 @@ agent_phase() {
   # once it exits. Trapped, not ignored, so the agent gets the default
   # dispositions: Ctrl-C and Ctrl-\ (or tini passing them to the group without
   # a terminal) still reach it, and the script itself survives them. TERM and
-  # HUP reach the agent the same way; a second one ends the end wait. So does
-  # every other signal tini passes on that would end the script by default,
-  # as tini passed every signal to the agent's group when it was its child.
-  stops=0 interrupted=0 stop_status=0 status=0 trapped=0 agent=""
+  # HUP reach the agent the same way; a second stop ends the end wait, where
+  # the owner's --stop-agent and a hangup of the container's terminal count
+  # as one (hang_up). So does every other signal tini passes on that would
+  # end the script by default, as tini passed every signal to the agent's
+  # group when it was its child.
+  stops=0 hangups=0 merged=0 interrupted=0 stop_status=0 status=0 trapped=0 agent=""
   own_group=$$
   if read_stat "$$"; then
     own_group=$proc_group
@@ -459,7 +489,7 @@ agent_phase() {
   for ((signal = $(kill -l RTMIN); signal <= $(kill -l RTMAX); signal++)); do
     trap "trapped=1; forward $signal" "$signal"
   done
-  trap 'trapped=1 stops=$((stops + 1)) stop_status=129; forward HUP' HUP
+  trap 'trapped=1 stop_status=129; hang_up; forward HUP' HUP
   trap 'trapped=1 stops=$((stops + 1)) stop_status=143; forward TERM' TERM
   : 1<>"$state_dir/ready" || :
   if [ "$stops" = 0 ]; then
@@ -490,12 +520,16 @@ signal_attached() {
 }
 
 # --stop-agent, after the drop. tini put its child, the agent phase, in a
-# process group of its own, and the agent phase passes TERM on to an agent that
-# has left it. The agent phase is PID 1's oldest child (by start time, then
-# PID): an orphan tini adopts descends from it, so started no earlier and has
-# a higher PID. docker exec processes have no parent in the container, so
-# they're never PID 1's children. Found through /proc/*/stat, which every
-# kernel has, unlike /proc/1/task/1/children.
+# process group of its own, and the agent phase passes HUP on to an agent that
+# has left it. HUP, not TERM: an interactive bash or zsh (the default agent on
+# a terminal) ignores TERM, while HUP ends bash, zsh and fish, and by default
+# anything that doesn't handle it. The agent phase counts it and the hangup
+# that closing the owner's terminal causes as one stop (hang_up), so the end
+# wait still runs. The agent phase is PID 1's oldest child (by start time,
+# then PID): an orphan tini adopts descends from it, so started no earlier
+# and has a higher PID. docker exec processes have no parent in the
+# container, so they're never PID 1's children. Found through /proc/*/stat,
+# which every kernel has, unlike /proc/1/task/1/children.
 stop_agent() {
   local file pid agent="" agent_start=""
   for file in /proc/[0-9]*/stat; do
@@ -507,7 +541,7 @@ stop_agent() {
     fi
   done
   [ -n "$agent" ] || die "the agent isn't running"
-  kill -s TERM -- "-$agent"
+  kill -s HUP -- "-$agent"
 }
 
 # Refuses to go on with any capability: what runs after the drop never runs
@@ -561,6 +595,12 @@ if [ "$EUID" = 0 ] && [ "${PEN_PHASE:-}" != agent ] && [ "${PEN_PHASE:-}" != exe
       ;;
     --stop-agent)
       [ "$#" = 1 ] || die "$usage"
+      # Before the HUP, which the agent phase then always finds it for.
+      # Created exclusively and empty (dd's excl), so it never opens what's
+      # already there; one there already (an earlier --stop-agent) does as
+      # well.
+      dd of="$stop_marker" conv=excl status=none </dev/null 2>/dev/null \
+        || [ -e "$stop_marker" ] || [ -L "$stop_marker" ] || die "couldn't create $stop_marker"
       drop_privileges exec "$@"
       ;;
     *)

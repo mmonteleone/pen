@@ -25,7 +25,8 @@ public class AgentRunnerTests
     /// <summary>Long enough for a stop's asynchronous container removal to have reached the fake docker.</summary>
     private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(500);
 
-    private static SessionDir NewSession(TempDir t) => new("pen-repo-0123abcd", t.Sub("session"));
+    /// <summary>A session dir under runtime/ in <paramref name="t"/>, which is its runtime dir.</summary>
+    private static SessionDir NewSession(TempDir t) => new("pen-repo-0123abcd", t.Sub("runtime", "sessions", "s1"));
 
     private static string Calls(TempDir t) => Path.Combine(t.Path, "calls");
 
@@ -50,7 +51,7 @@ public class AgentRunnerTests
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(TimeProvider.System);
         var session = NewSession(t);
 
         var exit = new AgentRunner(session, new Dictionary<string, string>(), signals)
@@ -88,7 +89,7 @@ public class AgentRunnerTests
     public void AnAgentThatCantStartIsReportedAndReturnsOne()
     {
         using var t = new TempDir();
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(TimeProvider.System);
         var path = Environment.GetEnvironmentVariable("PATH");
         Environment.SetEnvironmentVariable("PATH", t.Sub("empty")); // no docker
         try
@@ -118,7 +119,7 @@ public class AgentRunnerTests
               " logs --tail 30 deadbeef ") echo 'access log'; echo 'squid failed to start' >&2 ;;
             esac
             """);
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
             new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
@@ -132,7 +133,7 @@ public class AgentRunnerTests
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(TimeProvider.System);
         signals.RequestStop();
 
         var (exit, stderr) = RunCapturingStderr(() =>
@@ -150,7 +151,7 @@ public class AgentRunnerTests
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
         File.WriteAllText(Path.Combine(t.Path, "wait"), "");
-        using var signals = new SessionSignals { Grace = TimeSpan.FromSeconds(5) };
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromSeconds(5) };
         var session = NewSession(t);
         var running = Path.Combine(t.Path, "running");
         var stopper = new Thread(() =>
@@ -175,7 +176,7 @@ public class AgentRunnerTests
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
-        using var signals = new SessionSignals { Grace = TimeSpan.FromMilliseconds(100) };
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
         var exit = new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []);
         signals.RequestStop(); // a hangup during teardown, say
@@ -184,5 +185,205 @@ public class AgentRunnerTests
         Assert.Equal(0, exit);
         var call = Assert.Single(File.ReadAllLines(Calls(t)));
         Assert.Contains(" run --rm ", call, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A fake docker whose compose run exits 129 at once, as compose does when the terminal's hangup reaches it,
+    /// leaving the container running unless there's a stopped file, or paused with a paused file (where docker exec
+    /// fails). Its docker wait gives the agent's status, 5 or what a status file holds, once the agent has been
+    /// stopped, or with a wait-for-removal file, 137 once rm -f has run.
+    /// </summary>
+    private static string HungUpCompose(SessionDir session) => $$"""
+        case " $* " in
+          *" run --rm "*) exit 129 ;;
+          " ps -a --filter name=^/?{{session.Container}}$ "*)
+            state=running; [ ! -e paused ] || state=paused; [ ! -e stopped ] || state=exited
+            case " $* " in *" --filter status=$state "*) echo {{session.Container}} ;; esac; exit 0 ;;
+          " exec -u 0 {{session.Container}} "*) [ ! -e paused ] || exit 1; : > agent-stopped; exit 0 ;;
+          " wait {{session.Container}} ")
+            if [ -e gone ]; then echo "Error response from daemon: No such container" >&2; exit 1; fi
+            if [ -e wait-for-removal ]; then
+              i=0; while [ ! -e removed ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; echo 137; exit 0
+            fi
+            i=0; while [ ! -e agent-stopped ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+            if [ -e status ]; then cat status; else echo 5; fi; exit 0 ;;
+          " rm -f "*) : > removed; exit 0 ;;
+        esac
+        exit 0
+
+        """;
+
+    private static string[] ReadCallLines(TempDir t) => File.ReadAllLines(Calls(t));
+
+    [Fact]
+    public void ComposeExitingUnderAContainerKeptForAttachedProcesses_StopsTheAgentAndEndsWithItsStatus()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+
+        Assert.Equal(5, exit);
+        Assert.Equal("", stderr);
+        Assert.True(signals.Stopping);
+        var calls = ReadCallLines(t);
+        Assert.Contains($"exec -u 0 {session.Container} /usr/local/bin/pen-entrypoint --stop-agent", calls);
+        Assert.Contains($"wait {session.Container}", calls);
+        Assert.DoesNotContain(calls, call => call.StartsWith("rm ", StringComparison.Ordinal));
+    }
+
+    /// <summary>An agent that exited 0 ends the session with 0, not with compose's status.</summary>
+    [Fact]
+    public void AWaitedStatusOfZeroIsTheSessions()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        File.WriteAllText(Path.Combine(t.Path, "status"), "0\n");
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+
+        Assert.Equal(0, exit);
+        Assert.Contains($"wait {session.Container}", ReadCallLines(t));
+    }
+
+    /// <summary>
+    /// A container paused by pen worktree add or remove is still waited for, and the agent is stopped once it's
+    /// unpaused, rather than teardown removing it under the attached processes.
+    /// </summary>
+    [Fact]
+    public void ComposeExitingUnderAPausedContainerKeptForAttachedProcesses_WaitsForIt()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        var paused = Path.Combine(t.Path, "paused");
+        File.WriteAllText(paused, "");
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var pausing = FileLock.TryTake(SessionPause.GetAdminLockFile(session.RuntimeDir), exclusive: true);
+        Assert.NotNull(pausing);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
+        var execWhilePaused = true;
+        var unpauser = new Thread(() =>
+        {
+            var waited = Stopwatch.StartNew();
+            while (!(File.Exists(Calls(t)) && ReadCallLines(t).Contains($"wait {session.Container}"))
+                && waited.Elapsed < TimeSpan.FromSeconds(20))
+            {
+                Thread.Sleep(10);
+            }
+            Thread.Sleep(Settle);
+            execWhilePaused = ReadCallLines(t).Any(call => call.StartsWith("exec ", StringComparison.Ordinal));
+            File.Delete(paused);
+            pausing.Dispose();
+        });
+        unpauser.Start();
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        unpauser.Join();
+
+        Assert.False(execWhilePaused, "the agent was stopped while the session was paused");
+        Assert.Equal(5, exit);
+        var calls = ReadCallLines(t);
+        Assert.Single(calls, call => call.StartsWith("exec ", StringComparison.Ordinal));
+        Assert.DoesNotContain(calls, call => call.StartsWith("rm ", StringComparison.Ordinal));
+    }
+
+    /// <summary>Without attached processes, compose's exit ends the session at once, with no docker call.</summary>
+    [Fact]
+    public void ComposeExitingWithoutAttachedProcessesEndsTheSessionAsBefore()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        File.WriteAllText(session.AttachGateFile, "");
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+
+        Assert.Equal(129, exit);
+        Assert.False(signals.Stopping);
+        Assert.DoesNotContain(ReadCallLines(t), call =>
+            call.StartsWith("ps -a ", StringComparison.Ordinal) || call.StartsWith("exec ", StringComparison.Ordinal)
+                || call.StartsWith("wait ", StringComparison.Ordinal));
+    }
+
+    /// <summary>A container that has stopped (compose's normal exit) leaves nothing to wait for.</summary>
+    [Fact]
+    public void ComposeExitingAfterTheContainerStoppedEndsTheSessionAsBefore()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        File.WriteAllText(Path.Combine(t.Path, "stopped"), "");
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+
+        Assert.Equal(129, exit);
+        Assert.False(signals.Stopping);
+        Assert.DoesNotContain(ReadCallLines(t), call =>
+            call.StartsWith("exec ", StringComparison.Ordinal) || call.StartsWith("wait ", StringComparison.Ordinal));
+    }
+
+    /// <summary>A container removed before docker wait saw it: the session ends with compose's status, quietly.</summary>
+    [Fact]
+    public void AContainerGoneBeforeTheWaitEndsTheSessionWithComposesStatus()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        File.WriteAllText(Path.Combine(t.Path, "gone"), "");
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+
+        Assert.Equal(129, exit);
+        Assert.Equal("", stderr);
+        Assert.Contains($"wait {session.Container}", ReadCallLines(t));
+    }
+
+    /// <summary>
+    /// The hangup that killed compose stops nothing more once it reaches Pen; a second removes the container, which
+    /// ends the wait with the status compose would have given.
+    /// </summary>
+    [Fact]
+    public void WhileWaitingASecondStopRemovesTheContainer()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, HungUpCompose(session));
+        File.WriteAllText(Path.Combine(t.Path, "wait-for-removal"), "");
+        using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromSeconds(5) };
+        var removedAfterFirst = true;
+        var stopper = new Thread(() =>
+        {
+            var waited = Stopwatch.StartNew();
+            while (!File.Exists(Path.Combine(t.Path, "agent-stopped")) && waited.Elapsed < TimeSpan.FromSeconds(20))
+                Thread.Sleep(10);
+            signals.RequestStop();
+            Thread.Sleep(Settle);
+            removedAfterFirst = File.Exists(Path.Combine(t.Path, "removed"));
+            signals.RequestStop();
+        });
+        stopper.Start();
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        stopper.Join();
+
+        Assert.False(removedAfterFirst, "the first stop removed the container");
+        Assert.Equal(137, exit);
+        Assert.Single(ReadCallLines(t), call => call.StartsWith("exec ", StringComparison.Ordinal));
+        Assert.Equal($"rm -f {session.Container}", ReadCallLines(t)[^1]);
     }
 }

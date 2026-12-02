@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using Pen.Platform;
 using Pen.Proxy;
@@ -29,9 +30,11 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
                 return 1;
             }
             using var child = Proc.Start(startInfo);
-            signals.Track(session.Container, child);
+            signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child);
             using var trimmer = ProxyLogTrimmer.Start(session, env);
             var exitCode = Proc.ToExitCode(child.WaitForExitStatus());
+            if (WaitForAttachedContainer() is { } agentExitCode)
+                return agentExitCode;
             if (exitCode != 0 && !signals.Stopping)
                 ReportExitedProxy(compose);
             return exitCode;
@@ -63,6 +66,66 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
         if (getVariable(name) is not { Length: > 0 } value || userEnv.Any(entry => entry.Key == name))
             return userEnv;
         return [new(name, value), .. userEnv];
+    }
+
+    /// <summary>
+    /// Waits for the container, once compose has exited, while it runs on with processes attached to it. Closing the
+    /// session's terminal hangs up compose too, which exits at once and leaves the container running. The agent is
+    /// stopped, unless a stop already did that, and the session ends when the container stops, as under compose.
+    /// </summary>
+    /// <returns>
+    /// The container's exit status, which is the agent's, as compose would have given it; or null when there's nothing
+    /// to wait for or the status couldn't be read, so the session ends with compose's. The status can't be read when
+    /// the container was removed meanwhile, or when a signal ended the docker wait: it runs in Pen's foreground
+    /// process group, so Ctrl-C or Ctrl-\ on a terminal still open ends it, and with it the session, whose teardown
+    /// then removes the container under the attached processes.
+    /// </returns>
+    /// <remarks>
+    /// The gate is probed first, so a session without attached processes ends with no docker call, as before.
+    /// Compose's normal exit comes after its container has stopped and been removed (--rm), so it never waits here.
+    /// A paused container (pen worktree add or remove pauses the repo's sessions) is waited for as a running one is.
+    /// </remarks>
+    private int? WaitForAttachedContainer()
+    {
+        if (!SessionSignals.IsAttached(session.AttachGateFile) || !IsRunningOrPaused(session.Container))
+            return null;
+        var startInfo = Proc.CreateStartInfo("docker", ["wait", session.Container]);
+        startInfo.RedirectStandardOutput = startInfo.RedirectStandardError = true;
+        using var wait = Proc.Start(startInfo);
+        if (!signals.TrackContainerWait(wait))
+        {
+            try
+            {
+                wait.Kill();
+            }
+            catch (InvalidOperationException) { } // already exited
+            wait.WaitForExit();
+            return null;
+        }
+        // docker wait prints one line, the status or why it failed, so reading one stream to its end and then the
+        // other can't block on a full pipe. What it says on failure isn't shown: the session has ended either way.
+        var printed = wait.StandardOutput.ReadToEnd();
+        wait.StandardError.ReadToEnd();
+        var waited = wait.WaitForExitStatus();
+        return waited.ExitCode == 0
+            && int.TryParse(printed.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var status)
+                ? status
+                : null;
+    }
+
+    /// <summary>
+    /// Checks whether the container runs or is paused, taking a failed query as no: teardown then reports it.
+    /// </summary>
+    private static bool IsRunningOrPaused(string container)
+    {
+        try
+        {
+            return Docker.IsRunningOrPaused(container);
+        }
+        catch (PenException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Reports Squid's stderr before teardown removes an exited proxy.</summary>

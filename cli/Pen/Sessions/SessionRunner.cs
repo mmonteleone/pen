@@ -62,7 +62,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         ProjectRuntime.RecordSandboxDirs(RuntimeDir, Project, clock);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(clock);
 
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
