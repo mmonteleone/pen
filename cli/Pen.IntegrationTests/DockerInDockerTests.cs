@@ -108,7 +108,8 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
     [Fact(DisplayName = "a second --docker session is refused")]
     public void SecondDockerSessionIsRefused() =>
-        AssertRefused(fixture.SecondDockerSession, "another Docker session is running in this directory (--docker)");
+        AssertRefused(fixture.SecondDockerSession, "another Docker session is running in this directory, and only " +
+            "one can run in each at a time (this session gets Docker from --docker)");
 
     [Fact(DisplayName = "after a plain session came and went, the docker session's builds still work")]
     public void BuildsStillWork() =>

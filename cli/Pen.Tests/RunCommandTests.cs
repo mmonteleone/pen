@@ -74,8 +74,8 @@ public sealed class RunCommandTests : IDisposable
 
         var error = Assert.Throws<PenException>(() => Run(toml, docker: flag));
 
-        Assert.StartsWith($"another Docker session is running in this directory ({named}), ", error.Message,
-            StringComparison.Ordinal);
+        Assert.Equal("another Docker session is running in this directory, and only one can run in each at a time " +
+            $"(this session gets Docker from {named})", error.Message);
     }
 
     [Fact]

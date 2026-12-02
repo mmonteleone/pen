@@ -373,7 +373,8 @@ public sealed class AttachLockTests : IDisposable
 
     /// <summary>
     /// A clock that, on its <paramref name="reads"/>th timestamp read while <paramref name="lockFile"/> is held (by
-    /// recovery, past its first take of the gate), runs <paramref name="release"/> once.
+    /// recovery, past its first take of the gate; or by the probe <paramref name="release"/> releases, from the first
+    /// wait for it), runs <paramref name="release"/> once.
     /// </summary>
     private sealed class ReleasingOnRead(string lockFile, int reads, Action release) : TimeProvider
     {
@@ -436,6 +437,62 @@ public sealed class AttachLockTests : IDisposable
             "  hint: exit it before using host Git here\n", output);
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));
+    }
+
+    /// <summary>
+    /// Recovery takes a session's session.lock once, unless told that session was found abandoned: one held by its Pen
+    /// doesn't hold it up for <see cref="FileLock.ProbeWait"/>, and the session is left running.
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData("00000002")]
+    public void RecoveryTakesASessionLockOnce_AndLeavesASessionWhosePenRuns(string? abandonedId)
+    {
+        var session = OpenSession();
+        using var docker = new FakeDocker(_t, "exit 0\n");
+        using var owner = FileLock.TryTake(session.LockFile, exclusive: true);
+        Assert.NotNull(owner);
+        var clock = TimeProvider.System;
+        var started = clock.GetTimestamp();
+        var finished = false;
+
+        var output = CapturingStderr(() =>
+            finished = SessionRecovery.FinishAbandoned(_project.Key, _runtime, clock, abandonedId).EveryCheckFinished);
+
+        Assert.True(clock.GetElapsedTime(started) < FileLock.ProbeWait);
+        Assert.True(finished);
+        Assert.Equal("", output);
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));
+    }
+
+    /// <summary>
+    /// Another Pen's probe of whether a session is running holds its session.lock exclusive for a moment. Recovery
+    /// told the session was found abandoned (by the last pen attach of a session whose Pen died) waits that probe out
+    /// and ends it, leaving another session whose Pen runs running.
+    /// </summary>
+    [Fact]
+    public void RecoveryOfASessionFoundAbandonedWaitsOutAProbeOfItsLock_AndEndsIt()
+    {
+        var abandoned = OpenSession("00000001");
+        var owned = OpenSession("00000002");
+        using var docker = new FakeDocker(_t, "exit 0\n");
+        using var owner = FileLock.TryTake(owned.LockFile, exclusive: true);
+        Assert.NotNull(owner);
+        var probe = FileLock.TryTake(abandoned.LockFile, exclusive: true);
+        Assert.NotNull(probe);
+        var clock = new ReleasingOnRead(abandoned.LockFile, reads: 1, probe.Dispose);
+        var finished = false;
+
+        var output = CapturingStderr(() => finished =
+            SessionRecovery.FinishAbandoned(_project.Key, _runtime, clock, abandoned.Id).EveryCheckFinished);
+
+        probe.Dispose();
+        Assert.True(finished);
+        Assert.Contains($"ending session {abandoned.Id}, whose pen exited without ending it", output);
+        Assert.DoesNotContain(owned.Id, output);
+        Assert.False(abandoned.IsOpen());
+        Assert.True(owned.IsOpen());
     }
 
     /// <summary>

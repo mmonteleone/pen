@@ -267,8 +267,8 @@ public sealed class SessionLockTests : IDisposable
                 DockerRunner(project).Run(new(["true"]) { DockerSource = source }));
 
             Assert.Equal($"""
-                pen: error: another Docker session is running in this directory ({named}), and only one can run in each at a time
-                  hint: run pen attach to open a shell in it, or start this session in a linked worktree (pen worktree add)
+                pen: error: another Docker session is running in this directory, and only one can run in each at a time (this session gets Docker from {named})
+                  hint: run pen attach to open a shell in the running one, or start this session in a linked worktree (pen worktree add)
                 """, error.Text());
             Assert.Single(Directory.GetDirectories(sessions));
             Assert.DoesNotContain(CallsSince(callsBefore),
@@ -292,8 +292,8 @@ public sealed class SessionLockTests : IDisposable
                 DockerRunner(project).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
 
             Assert.Equal("""
-                pen: error: another Docker session is running in this directory (--docker), and only one can run in each at a time
-                  hint: run pen attach to open a shell in it
+                pen: error: another Docker session is running in this directory, and only one can run in each at a time (this session gets Docker from --docker)
+                  hint: run pen attach to open a shell in the running one
                 """, error.Text());
         });
     }

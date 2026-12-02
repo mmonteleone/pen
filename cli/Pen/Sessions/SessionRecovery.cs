@@ -28,6 +28,14 @@ internal static class SessionRecovery
     /// Ends every session whose Pen crashed or was killed, and deletes ended sessions' dirs after
     /// <see cref="KeepEndedSessions"/>.
     /// </summary>
+    /// <param name="projectKey">The project's key.</param>
+    /// <param name="runtimeDir">The project's runtime dir.</param>
+    /// <param name="clock">The clock for ages and waits.</param>
+    /// <param name="abandonedId">
+    /// The id of a session the caller found abandoned, past other Pens' probes of its session.lock; null for none. Only
+    /// that session's lock is waited for while a probe holds it: any other's is taken once, so a session whose Pen runs
+    /// doesn't slow recovery down.
+    /// </param>
     /// <returns>Whether every ended session's check finished: if not, neither the caller nor this runs git.</returns>
     /// <remarks>
     /// First, whatever a Pen that died left paused in the repo is unpaused
@@ -37,7 +45,8 @@ internal static class SessionRecovery
     /// long for worktree-admin.lock stays open for the next run. One with shells attached is skipped, with a warning,
     /// and counts as a check that didn't finish.
     /// </remarks>
-    internal static RecoveryResult FinishAbandoned(string projectKey, string runtimeDir, TimeProvider clock)
+    internal static RecoveryResult FinishAbandoned(string projectKey, string runtimeDir, TimeProvider clock,
+        string? abandonedId = null)
     {
         SessionPause.UnpauseLeftover(projectKey, runtimeDir, clock);
         var sessions = Path.Combine(runtimeDir, "sessions");
@@ -49,7 +58,8 @@ internal static class SessionRecovery
             var session = new SessionDir(projectKey, path);
             if (session.IsOpen())
             {
-                if (TryEndAbandoned(session, clock) is { } result)
+                var waitOutProbes = session.Id == abandonedId;
+                if (TryEndAbandoned(session, clock, waitOutProbes) is { } result)
                     ended.Add(result);
             }
             else if (clock.GetUtcNow().UtcDateTime - ReadLastActivity(path) > KeepEndedSessions)
@@ -87,13 +97,24 @@ internal static class SessionRecovery
     /// warning; or null if its Pen is running or it ended while this looked.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// Its container is still up while shells are attached, so its agent can still write and host Git isn't safe. The
     /// gate held exclusive keeps new pen attaches out until it has ended; a session started by a Pen that made no gate
     /// has none to take.
+    /// </para>
+    /// <para>
+    /// Another Pen's probe of whether it's running (<see cref="SessionRegistry.IsOwned"/>) holds its lock exclusive for
+    /// a moment, which a single take finds held, leaving the session to the next recovery. With
+    /// <paramref name="waitOutProbes"/>, for a session already found abandoned, a failed take is retried briefly
+    /// instead.
+    /// </para>
     /// </remarks>
-    private static SessionEndResult? TryEndAbandoned(SessionDir session, TimeProvider clock)
+    private static SessionEndResult? TryEndAbandoned(SessionDir session, TimeProvider clock, bool waitOutProbes)
     {
-        using var sessionLock = FileLock.TryTake(session.LockFile, exclusive: true);
+        using var sessionLock = FileLock.TryTake(session.LockFile, exclusive: true)
+            ?? (waitOutProbes
+                ? FileLock.TryTakeExistingPastProbes(session.LockFile, exclusive: true, clock, out _)
+                : null);
         if (sessionLock is null || !session.IsOpen())
             return null; // running, or ended while we looked
         using var gate = TryTakeGate(session, clock, out var noGate);

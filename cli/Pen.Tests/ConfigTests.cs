@@ -354,7 +354,13 @@ public class ConfigTests
     [InlineData("[env]\nld_audit = \"v\"", "env.ld_audit: ld_audit would point")]
     [InlineData("[env]\nLd_Debug_Output = \"v\"", "env.Ld_Debug_Output: Ld_Debug_Output would point")]
     [InlineData("[env]\nGCONV_PATH = \"/tmp\"", "env.GCONV_PATH: GCONV_PATH would point")]
+    [InlineData("[env]\nNLSPATH = \"/tmp\"", "env.NLSPATH: NLSPATH would point")]
     [InlineData("[env]\nlocpath = \"/tmp\"", "env.locpath: locpath would point")]
+    [InlineData("[env]\nGETCONF_DIR = \"/tmp\"", "env.GETCONF_DIR: GETCONF_DIR would point")]
+    [InlineData("[env]\nHOSTALIASES = \"/tmp/h\"", "env.HOSTALIASES: HOSTALIASES would point")]
+    [InlineData("[env]\nMALLOC_TRACE = \"/tmp/m\"", "env.MALLOC_TRACE: MALLOC_TRACE would point")]
+    [InlineData("[env]\nRESOLV_HOST_CONF = \"/tmp/r\"", "env.RESOLV_HOST_CONF: RESOLV_HOST_CONF would point")]
+    [InlineData("[env]\nTZDIR = \"/tmp\"", "env.TZDIR: TZDIR would point")]
     [InlineData("[env]\nX = true", "env.X must be a non-empty string")]
     public void InvalidUserValues(string text, string message) =>
         Assert.StartsWith($"{UserFile}: {message}", Error(() => User(text)));

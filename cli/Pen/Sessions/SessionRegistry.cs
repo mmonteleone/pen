@@ -35,6 +35,17 @@ internal static class SessionRegistry
     }
 
     /// <summary>
+    /// Tells whether an open session's own Pen is still running, like <see cref="IsOwned"/>, but waiting out another
+    /// Pen's probe of session.lock, which holds it exclusive for a moment.
+    /// </summary>
+    /// <remarks>Takes up to <see cref="FileLock.ProbeWait"/> when it's owned.</remarks>
+    public static bool IsOwnedPastProbes(SessionDir session, TimeProvider clock)
+    {
+        using var probe = FileLock.TryTakeExistingPastProbes(session.LockFile, exclusive: true, clock, out var missing);
+        return probe is null && !missing;
+    }
+
+    /// <summary>
     /// Tells whether the session's gate is held: shared by a pen attach, or exclusive by a Pen ending the session.
     /// </summary>
     /// <remarks>False for a session started by a Pen that made no gate.</remarks>

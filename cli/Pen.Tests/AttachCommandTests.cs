@@ -628,6 +628,90 @@ public sealed class AttachCommandTests : IDisposable
     }
 
     /// <summary>
+    /// A clock that releases the probe it holds, another Pen's lock on a session's session.lock, on a timestamp read
+    /// once <paramref name="when"/> holds.
+    /// </summary>
+    private sealed class ReleasingProbes(Func<bool> when) : TimeProvider, IDisposable
+    {
+        private FileLock? _probe;
+
+        /// <summary>Takes a probe of <paramref name="lockFile"/> exclusive, to release on a later read.</summary>
+        public void Probe(string lockFile)
+        {
+            var probe = FileLock.TryTake(lockFile, exclusive: true);
+            Assert.NotNull(probe);
+            Interlocked.Exchange(ref _probe, probe)?.Dispose();
+        }
+
+        public override long GetTimestamp()
+        {
+            if (Volatile.Read(ref _probe) is not null && when())
+                Interlocked.Exchange(ref _probe, null)?.Dispose();
+            return base.GetTimestamp();
+        }
+
+        public void Dispose() => Interlocked.Exchange(ref _probe, null)?.Dispose();
+    }
+
+    /// <summary>
+    /// Another Pen's probe of whether the session is running holds its session.lock exclusive for a moment. Probes held
+    /// as the last pen attach of a session whose Pen died decides whether it's owned, and again as its recovery takes
+    /// the lock to end it, don't make it take the session for owned: it waits each out and ends the session.
+    /// </summary>
+    [Fact]
+    public async Task TheLastAttachWaitsOutAProbeOfTheSessionLock_AndEndsTheSession()
+    {
+        var session = Session("00000001");
+        var owner = _owners[^1];
+        using var docker = Docker(session,
+            $"touch exec-started; {WaitForRelease}; exit 4",
+            running: "[ ! -e exec-release ]");
+        var release = Path.Combine(_t.Path, "exec-release");
+        // Once the attach has released its attach file, as it decides and as it ends the session.
+        bool Deciding() => File.Exists(release) && !Directory.EnumerateFiles(session.AttachDir, "*.lock").Any();
+        using var clock = new ReleasingProbes(Deciding);
+        var command = new AttachCommand(_host, new StartDir(_repo), RecipeCatalog.Embedded, clock)
+        {
+            CreateSignals = signalClock =>
+            {
+                // Recovery holds signals from before it takes session.lock.
+                if (Deciding())
+                    clock.Probe(session.LockFile);
+                return new AttachSignals(signalClock);
+            },
+        };
+
+        var attach = Task.Run(() => RunWith(command, null, "make"));
+        Assert.True(SpinWait.SpinUntil(() => File.Exists(Path.Combine(_t.Path, "exec-started")),
+            TimeSpan.FromSeconds(20)), string.Join('\n', Calls));
+        owner.Dispose();
+        clock.Probe(session.LockFile);
+        File.WriteAllText(release, "");
+        var (exitCode, stderr) = await attach;
+
+        Assert.Equal(4, exitCode);
+        Assert.Contains("ending session 00000001, whose pen exited without ending it", stderr);
+        Assert.False(session.IsOpen());
+        Assert.Contains($"rm -f {session.Container}", Calls);
+    }
+
+    /// <summary>A pen attach that exits while the session's Pen runs leaves the session running.</summary>
+    [Fact]
+    public void AnAttachLeavesASessionWhosePenRunsRunning()
+    {
+        var session = Session("00000001");
+        using var docker = Docker(session, "exit 0");
+
+        var (exitCode, stderr) = Run(_repo, null, "true");
+
+        Assert.True(exitCode == 0, stderr);
+        Assert.True(session.IsOpen());
+        Assert.True(SessionRegistry.IsOwned(session));
+        Assert.DoesNotContain("ending session", stderr);
+        Assert.DoesNotContain(Calls, call => call.StartsWith("rm ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// When the last pen attach of a session whose Pen died can't end it (its container can't be removed), it says
     /// why, and its exit code is still the command's.
     /// </summary>
@@ -677,7 +761,8 @@ public sealed class AttachCommandTests : IDisposable
         var session = Session("00000001");
         using var docker = Docker(session,
             $"touch exec-started; {WaitForRelease}; exit 0");
-        var other = FileLock.TryTakeExisting(session.AttachGateFile, exclusive: false, out _);
+        var otherGate = FileLock.TryTakeExisting(session.AttachGateFile, exclusive: false, out _);
+        var otherFile = AttachFile.Create(session);
 
         var attach = Task.Run(() => Run(_repo, null, "true"));
         Assert.True(SpinWait.SpinUntil(() => File.Exists(Path.Combine(_t.Path, "exec-started")),
@@ -690,8 +775,10 @@ public sealed class AttachCommandTests : IDisposable
         Assert.True(session.IsOpen());
         Assert.True(SessionRegistry.IsRunning(session));
         Assert.DoesNotContain("ending session", stderr);
+        Assert.DoesNotContain("attached", stderr);
 
-        other!.Dispose();
+        otherFile.Dispose();
+        otherGate!.Dispose();
         Assert.False(SessionRegistry.IsRunning(session));
     }
 

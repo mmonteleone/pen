@@ -85,7 +85,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         var projectDir = ReadProjectDir(session)
             ?? throw new PenException($"can't read where session {Out.Field(session.Id)} started");
         using var locks = SessionRegistry.TakeForSession(session.RuntimeDir, projectDir);
-        if (FinishAbandoned(session))
+        if (FinishAbandoned(session, abandoned: false))
         {
             Out.WriteLine("stopped before the command started");
             return 1;
@@ -105,16 +105,22 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
     }
 
     /// <summary>Ends the session's project's abandoned sessions, holding signals meanwhile.</summary>
+    /// <param name="session">The attached session.</param>
+    /// <param name="abandoned">
+    /// Whether <paramref name="session"/> was found abandoned past other Pens' probes, so recovery waits out a probe of
+    /// its session.lock.
+    /// </param>
     /// <returns>Whether a hangup, Ctrl-C, Ctrl-\ or SIGTERM came meanwhile.</returns>
     /// <remarks>
     /// The signals are held, with nothing to pass them on to, so one doesn't cut a teardown and its Git check short,
     /// as a session's own Pen doesn't let them.
     /// </remarks>
     /// <exception cref="PenException">A session's writers can't be removed.</exception>
-    private bool FinishAbandoned(SessionDir session)
+    private bool FinishAbandoned(SessionDir session, bool abandoned)
     {
         using var signals = CreateSignals(clock);
-        _ = SessionRecovery.FinishAbandoned(session.ProjectKey, session.RuntimeDir, clock);
+        _ = SessionRecovery.FinishAbandoned(session.ProjectKey, session.RuntimeDir, clock,
+            abandoned ? session.Id : null);
         return signals.IsHolding;
     }
 
@@ -481,17 +487,28 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
 
     /// <summary>Ends the session's project's abandoned sessions if the session is open but no longer running.</summary>
     /// <remarks>
+    /// <para>
     /// Run with the project and worktree locks still held, once this pen attach has released its attach file and
     /// gate: the last pen attach of a session whose Pen died ends it, as pen true would. A failure is reported, and
     /// leaves the command's exit code as pen attach's.
+    /// </para>
+    /// <para>
+    /// Another Pen's probe of whether the session is running holds session.lock or the gate exclusive for a moment,
+    /// which a single probe of either would take for a holder. So another pen attach still running is found by its
+    /// attach file, which probes take shared, and a probe holding session.lock is waited out, both here and by the
+    /// recovery that ends the session; recovery also waits out one holding the gate.
+    /// </para>
     /// </remarks>
     private void EndIfAbandoned(SessionDir session)
     {
-        if (!session.IsOpen() || SessionRegistry.IsRunning(session))
+        if (!session.IsOpen() || AttachFile.CountHeld(session) > 0
+            || SessionRegistry.IsOwnedPastProbes(session, clock))
+        {
             return;
+        }
         try
         {
-            _ = FinishAbandoned(session);
+            _ = FinishAbandoned(session, abandoned: true);
         }
         catch (PenException error)
         {

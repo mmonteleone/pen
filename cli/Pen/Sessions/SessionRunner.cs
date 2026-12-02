@@ -109,13 +109,13 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     {
         var dindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(RuntimeDir, Project.Dir), exclusive: true)
             ?? throw new PenException(
-                $"another Docker session is running in this directory ({DescribeDockerSource(source)}), and only " +
-                "one can run in each at a time",
+                "another Docker session is running in this directory, and only one can run in each at a time " +
+                $"(this session gets Docker from {DescribeDockerSource(source)})",
                 // pen worktree add needs a Git repo.
                 hint: Project.IsRepo
-                    ? "run pen attach to open a shell in it, or start this session in a linked worktree " +
+                    ? "run pen attach to open a shell in the running one, or start this session in a linked worktree " +
                         "(pen worktree add)"
-                    : "run pen attach to open a shell in it");
+                    : "run pen attach to open a shell in the running one");
         var volume = GetDindVolumeName(Project);
         var stale = Docker.ListContainersUsing(volume);
         if (stale.Count > 0)
