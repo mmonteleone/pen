@@ -841,6 +841,16 @@ internal static partial class Native
     /// <summary>Checks whether the file descriptor <paramref name="fd"/> is a terminal, with isatty(3).</summary>
     public static bool IsATty(int fd) => IsATtyNative(fd) == 1;
 
+    [LibraryImport(Libc, EntryPoint = "kill")]
+    private static partial int KillNative(int pid, int signal);
+
+    /// <summary>SIGTERM's number, the same on macOS and Linux.</summary>
+    private const int SIGTERM = 15;
+
+    /// <summary>Sends SIGTERM to the process <paramref name="pid"/>, with kill(2).</summary>
+    /// <returns>Whether it was sent: false when there's no such process.</returns>
+    public static bool Terminate(int pid) => KillNative(pid, SIGTERM) == 0;
+
     /// <summary>Opens a lock file with O_CLOEXEC, creating it (mode 600) if needed.</summary>
     /// <exception cref="IOException">The file can't be opened.</exception>
     /// <remarks>Not through .NET's file APIs: their own advisory locking would interfere with flock below.</remarks>

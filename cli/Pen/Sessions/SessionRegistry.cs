@@ -98,14 +98,23 @@ internal static class SessionRegistry
     /// <summary>Takes what a session holds for its whole run.</summary>
     /// <returns>project.lock shared, then its dir's worktree lock shared.</returns>
     /// <remarks>pen clean takes project.lock exclusive, and pen sign in the same dir the worktree lock.</remarks>
-    public static Locks TakeForSession(string runtimeDir, Project project)
+    public static Locks TakeForSession(string runtimeDir, Project project) => TakeForSession(runtimeDir, project.Dir);
+
+    /// <summary>
+    /// Takes what a session started in <paramref name="dir"/> holds for its whole run, as pen attach does for the
+    /// session it attaches to.
+    /// </summary>
+    /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
+    /// <param name="dir">The dir the session started in (its PROJECT_DIR).</param>
+    /// <returns>project.lock shared, then the dir's worktree lock shared.</returns>
+    public static Locks TakeForSession(string runtimeDir, string dir)
     {
         var locks = new Locks();
         try
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
                 ?? throw new PenException("a pen clean is running in this project", hint: "try again once it's done"));
-            locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, project.Dir), exclusive: false)
+            locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, dir), exclusive: false)
                 ?? throw new PenException("a pen sign is running in this directory, or pen worktree remove is " +
                     "removing it", hint: "try again once it's done"));
             return locks;

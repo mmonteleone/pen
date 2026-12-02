@@ -36,6 +36,12 @@ internal sealed class AttachFile : IDisposable
     public string Path { get; }
 
     /// <summary>
+    /// Gets the attach's ID, the file's name without .lock: &lt;pid&gt;-&lt;random hex&gt;, so only a-z, 0-9 and -,
+    /// which the entrypoint's --attach and --signal take.
+    /// </summary>
+    public string Id => System.IO.Path.GetFileName(Path)[..^LockSuffix.Length];
+
+    /// <summary>
     /// Makes and locks a new attach file for this process in <paramref name="session"/>'s attach dir.
     /// </summary>
     /// <returns>The file, held exclusive until it's disposed.</returns>

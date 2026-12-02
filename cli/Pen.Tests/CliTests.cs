@@ -417,6 +417,8 @@ public class CliTests
     [Theory]
     [InlineData("run", "run", "--help")]
     [InlineData("run", "run", "-h")]
+    [InlineData("attach", "attach", "--help")]
+    [InlineData("attach", "attach", "--session", "x", "-h")]
     [InlineData("upgrade", "upgrade", "--help")]
     [InlineData("upgrade", "upgrade", "--no-cache", "-h")]
     [InlineData("allow", "allow", "--help")]
@@ -602,6 +604,7 @@ public class CliTests
         var subcommands = new Dictionary<string, string>
         {
             ["run"] = "Ctrl-C goes to the command",
+            ["attach"] = "The session runs on until its agent and every",
             ["tools"] = "each with its default version",
             ["upgrade"] = "Logins and config are kept",
             ["allow"] = "(last 7 days) that still aren't allowed",
@@ -649,7 +652,8 @@ public class CliTests
     public void RenderedHelpFitsEightyColumns()
     {
         string[] names =
-            ["run", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "worktree", "sign", "clean"];
+            ["run", "attach", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "worktree", "sign",
+                "clean"];
         foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"])
             .Append(["worktree", "list", "--help"]))
         {

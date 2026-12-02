@@ -29,6 +29,13 @@ internal sealed class Pty
     /// </summary>
     public string? StatusFile { get; init; }
 
+    /// <summary>
+    /// Gets whether pen runs under an sh that, once pen exits, prints TERMINAL-RESTORED if the terminal's settings
+    /// (stty -g) are as they were before pen started, or TERMINAL-CHANGED, then exits with pen's exit code.
+    /// <see cref="PidFile"/> then gets that sh's PID, pen's parent's.
+    /// </summary>
+    public bool ChecksTerminal { get; init; }
+
     /// <summary>Writes bytes to the terminal once the output matches, in the order added.</summary>
     /// <param name="pattern">A Python regex for the output so far.</param>
     /// <param name="bytes">The bytes, with Python escapes such as \x03 for Ctrl-C.</param>
@@ -60,7 +67,16 @@ internal sealed class Pty
         string[] status = StatusFile is { } file
             ? ["sh", "-c", "file=$1; shift; trap : HUP; \"$@\"; echo \"$?\" > \"$file\"", "sh", file]
             : [];
-        string[] wrapped = [.. shell, .. status, IntegrationEnvironment.PenPath, .. args];
+        string[] check = ChecksTerminal
+            ? ["sh", "-c", """
+                settings=$(stty -g)
+                "$@"
+                code=$?
+                if [ "$(stty -g)" = "$settings" ]; then echo TERMINAL-RESTORED; else echo TERMINAL-CHANGED; fi
+                exit "$code"
+                """, "sh"]
+            : [];
+        string[] wrapped = [.. shell, .. status, .. check, IntegrationEnvironment.PenPath, .. args];
         var command = pen.Wrap("python3", [.. options, "--", .. wrapped]) with
         {
             Timeout = limit,

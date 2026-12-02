@@ -384,8 +384,10 @@ public class SessionSignalsAttachedTests
     {
         using var t = new TempDir();
         var release = Path.Combine(t.Path, "release");
+        // An exec still waiting when the temp dir is deleted ends then, so the test leaves no process behind.
         using var fake = new FakeDocker(t,
-            $"case $1 in exec) until [ -e '{release}' ]; do sleep 0.05; done; exit 1 ;; esac\nexit 0\n");
+            $"case $1 in exec) until [ -e '{release}' ] || [ ! -d '{t.Path}' ]; do sleep 0.05; done; exit 1 ;; esac\n" +
+            "exit 0\n");
         var gate = Path.Combine(t.Path, "attach.lock");
         using var attached = FileLock.TryTake(gate, exclusive: false);
         using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };

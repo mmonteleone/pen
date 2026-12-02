@@ -26,7 +26,7 @@
 #                          that tini;
 #   --signal ID SIGNAL     drop privileges, then send SIGNAL (INT, QUIT, TERM or
 #                          HUP) to attach ID's tini, which passes it on to CMD's
-#                          process group;
+#                          process group; exits 3 if ID hasn't registered (yet);
 #   --stop-agent           create /run/pen/agent-stopped (stop_marker), then
 #                          drop privileges and send HUP to the agent's process
 #                          group (step 2 and the agent), leaving attached
@@ -512,11 +512,57 @@ run_attached() {
   exec -- "$@"
 }
 
-# --signal, after the drop: to attach ID's tini, only while it runs.
+# --signal, after the drop: to attach ID's tini, only while it runs. Exits 3
+# when ID has no registration, as while its --attach waits for ready or the
+# registry's lock, or one it hasn't finished: register has created the file
+# but not yet written it, or the process it names hasn't dropped privileges
+# yet, so the agent's user can't signal it. pen attach tries again on 3, for a
+# while. An attach that has ended gives 1 while its file is left, and 3 once
+# another attach's registration has swept it.
 signal_attached() {
-  local id=$1 signal=$2
-  is_running "$attach_dir/$id.pid" || die "attach $id isn't running"
+  local id=$1 signal=$2 registration
+  # Apart: local's words are all expanded before it sets id.
+  registration=$attach_dir/$id.pid
+  if ! is_running "$registration"; then
+    if { [ ! -e "$registration" ] && [ ! -L "$registration" ]; } || is_unwritten "$registration"; then
+      echo "pen-entrypoint: attach $id isn't registered" >&2
+      exit 3
+    fi
+    # register may have written its line between the two reads, so look once more.
+    is_running "$registration" || die "attach $id isn't running"
+  fi
+  # Under rootless Docker the agent's user is UID 0 too, and can signal it.
+  if [ "$EUID" != 0 ] && read_uid "$registered_pid" && [ "$proc_uid" = 0 ]; then
+    echo "pen-entrypoint: attach $id hasn't started its command" >&2
+    exit 3
+  fi
   kill -s "$signal" "$registered_pid"
+}
+
+# Succeeds if registration file $1 is a regular file without a whole line:
+# register creates it before it writes its one line, so it can be read empty.
+# An attach killed between the two leaves it so until the next registration's
+# sweep; pen attach's tries end with their window anyway. Reads it as
+# is_running does.
+is_unwritten() {
+  local text
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  # The dot keeps a trailing newline from the command substitution.
+  text=$(dd if="$1" iflag=nonblock,nofollow bs=64 count=1 status=none 2>/dev/null && echo .) || return 1
+  [[ $text != *$'\n'. ]]
+}
+
+# Reads process $1's real UID into proc_uid. Fails if there's no such process.
+read_uid() {
+  local key value
+  proc_uid=""
+  { while read -r key value _; do
+    if [ "$key" = Uid: ]; then
+      proc_uid=$value
+      break
+    fi
+  done <"/proc/$1/status"; } 2>/dev/null || return 1
+  [ -n "$proc_uid" ]
 }
 
 # --stop-agent, after the drop. tini put its child, the agent phase, in a

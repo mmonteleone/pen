@@ -92,6 +92,29 @@ internal sealed class CommandTree
                 result.AddError("missing the command to run");
         });
 
+        Attach = AddCommand("attach", "run a shell, or a command, in a running session", AttachDetails);
+        // Zero or one value, so a missing one gets Pen's own message.
+        AttachSession = new Option<string?>("--session")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            HelpName = "id",
+            Description = "the session, by its ID in pen ps, from any directory; without it, the session running " +
+                "in this directory or one it's in",
+        };
+        Attach.Options.Add(AttachSession);
+        AttachCommandLine = CreateCommandLine("the command to run and its arguments, passed to it unchanged; " +
+            "without one, an interactive shell");
+        Attach.Arguments.Add(AttachCommandLine);
+        Attach.Validators.Add(result =>
+        {
+            if (result.GetResult(AttachSession) is not { } session)
+                return;
+            if (session.Tokens.Count > 1)
+                result.AddError("--session: give one session's ID");
+            else if (session.Tokens is not [{ Value.Length: > 0 }])
+                result.AddError(AttachSessionMissing);
+        });
+
         Tools = AddCommand("tools", "list the agents and tools pen can install", ToolsDetails);
 
         Upgrade = AddCommand(
@@ -227,6 +250,18 @@ internal sealed class CommandTree
 
     /// <summary>Gets pen run's command to run, everything from its name on.</summary>
     public Argument<string[]> RunCommandLine { get; }
+
+    /// <summary>Gets pen attach: running a command, or a shell, in a running session.</summary>
+    public SclCommand Attach { get; }
+
+    /// <summary>Gets pen attach's --session: the session's ID, none or one.</summary>
+    public Option<string?> AttachSession { get; }
+
+    /// <summary>What's wrong when --session is given without its ID.</summary>
+    public const string AttachSessionMissing = "--session: missing the session's ID";
+
+    /// <summary>Gets pen attach's command to run, everything from its name on.</summary>
+    public Argument<string[]> AttachCommandLine { get; }
 
     public SclCommand Tools { get; }
 
@@ -711,6 +746,26 @@ internal sealed class CommandTree
 
         """;
 
+    private const string AttachDetails = """
+        pen attach [--session <id>] [<cmd…>]
+
+        Runs a command, or an interactive shell when there's none, in a running
+        session's sandbox: in its agent's container, as the agent's user, with the
+        same files, network and Docker. Everything from the command's name on is
+        passed to it unchanged; use pen attach -- for one whose name starts with a
+        dash. Its exit code is pen attach's. It gets the session's env and the [env]
+        in ~/.config/pen/config.toml as it is now, and starts in this directory when
+        that's in the session's, otherwise in the session's directory.
+
+        Without --session, the session is the one running in this directory or one
+        it's in; when there are several, pen lists them. --session takes an ID from
+        pen ps, from any directory. The session runs on until its agent and every
+        attached command have exited; a hangup or SIGTERM to pen attach is passed on
+        to the command. If pen attach is killed outright, what it started can run on
+        until the session ends.
+
+        """;
+
     private const string ToolsDetails = """
         Lists the agents and tools that --tool and tools = […] in either config.toml can
         name, each with its default version.
@@ -933,7 +988,7 @@ internal sealed record RunOptionSet(
     Option<List<ToolSpec>> Tool,
     RecipeCatalog Catalog)
 {
-    public IEnumerable<Option> All => [Docker, Port, Tool];
+    public IReadOnlyList<Option> All => [Docker, Port, Tool];
 
     /// <summary>Gets the options that take a value, with how their values are checked.</summary>
     public IEnumerable<ValuedOption> Valued =>

@@ -55,6 +55,30 @@ public class DispatchTierTests
         Assert.False(Directory.Exists(Path.Combine(home, ".config", "pen")));
     }
 
+    /// <summary>
+    /// pen attach runs at the host tier: with a broken project config, from a subdirectory, it creates no user config,
+    /// runs no git and no docker, and says no session is running.
+    /// </summary>
+    [Fact]
+    public void AttachRunsWithoutTheUserConfigOrTheProject()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        var project = Git.Repo(t.Sub("proj"));
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, t.Sub("proj", "src"), "attach", "make");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Equal("pen: error: no session is running here\n  hint: pen ps lists the running sessions; " +
+            "pen attach --session <id> attaches to one from any directory\n", result.Stderr);
+        Assert.False(Directory.Exists(Path.Combine(home, ".config", "pen")));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
     public static TheoryData<string, string> BrokenProjectConfigs => new()
     {
         { "allow = [\n", "pen: error: .pen/config.toml:2: " },

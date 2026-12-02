@@ -201,10 +201,37 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
     [Fact(DisplayName = "--signal refuses other signals")]
     public void SignalRefusesKill() => Assert.True(fixture.SignalKill.IsRefusal(Usage), fixture.SignalKill.Describe());
 
-    [Fact(DisplayName = "--signal refuses an attach that isn't running")]
+    [Fact(DisplayName = "--signal refuses an attach that hasn't registered with 3, which pen attach tries again on")]
     public void SignalRefusesAnUnknownAttach() =>
         Assert.True(
-            fixture.SignalUnknown.IsRefusal("attach nobody isn't running"), fixture.SignalUnknown.Describe());
+            fixture.SignalUnknown.ExitCode == 3
+                && fixture.SignalUnknown.Output.Contains("attach nobody isn't registered", StringComparison.Ordinal),
+            fixture.SignalUnknown.Describe());
+
+    [Fact(DisplayName = "--signal refuses with 3 an attach whose registration is still unwritten")]
+    public void SignalRefusesAnUnwrittenRegistration() =>
+        Assert.True(
+            fixture.SignalUnwritten.ExitCode == 3
+                && fixture.SignalUnwritten.Output.Contains(
+                    "attach unwritten isn't registered", StringComparison.Ordinal),
+            fixture.SignalUnwritten.Describe());
+
+    [Fact(DisplayName = "--signal refuses with 3 an attach that hasn't dropped privileges yet")]
+    public void SignalRefusesAnAttachStillRoot()
+    {
+        Assert.SkipWhen(IntegrationEnvironment.IsRootless, "rootless Docker: the agent is UID 0 and can signal it");
+        Assert.True(
+            fixture.SignalRooted.ExitCode == 3
+                && fixture.SignalRooted.Output.Contains(
+                    "attach rooted hasn't started its command", StringComparison.Ordinal),
+            fixture.SignalRooted.Describe());
+    }
+
+    [Fact(DisplayName = "--signal refuses an attach that has exited with 1")]
+    public void SignalRefusesAnEndedAttach() =>
+        Assert.True(
+            fixture.SignalEnded.ExitCode == 1 && fixture.SignalEnded.IsRefusal("attach sig isn't running"),
+            fixture.SignalEnded.Describe());
 
     [Fact(DisplayName = "--stop-agent stops the agent, not a process it orphaned, but leaves attached processes "
         + "running")]
@@ -412,6 +439,12 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
         internal CommandResult SignalKill { get; private set; } = null!;
 
         internal CommandResult SignalUnknown { get; private set; } = null!;
+
+        internal CommandResult SignalEnded { get; private set; } = null!;
+
+        internal CommandResult SignalUnwritten { get; private set; } = null!;
+
+        internal CommandResult SignalRooted { get; private set; } = null!;
 
         internal CommandResult Signalled { get; private set; } = null!;
 
@@ -673,6 +706,7 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
             }
             SignalKill = session.RunEntrypoint("--signal", "sig", "KILL");
             SignalUnknown = session.RunEntrypoint("--signal", "nobody", "TERM");
+            RunUnfinishedRegistrations(session);
 
             StopAgent = session.RunEntrypoint("--stop-agent");
             AgentStopped = session.WaitForOutput(TwoWaitMessage, WaitTimeout);
@@ -680,6 +714,8 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
 
             session.RunEntrypoint("--signal", "sig", "TERM");
             Signalled = signalled.WaitForExit();
+            // Its registration stays until another attach registers.
+            SignalEnded = session.RunEntrypoint("--signal", "sig", "TERM");
             SecondStopAgent = session.RunEntrypoint("--stop-agent");
             Thread.Sleep(SettleTime);
             AttachedSurvivedSecondStop = !second.HasExited && session.IsContainerRunning();
@@ -755,6 +791,29 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
 
         private static bool WaitForOutput(RunningCommand command, string text) =>
             Polling.WaitUntil(() => command.OutputSoFar.Contains(text, StringComparison.Ordinal), WaitTimeout);
+
+        /// <summary>
+        /// Signals an attach whose registration is created but not yet written, then one whose registered process,
+        /// as before an attach drops privileges, is still root's.
+        /// </summary>
+        private void RunUnfinishedRegistrations(BackgroundSession session)
+        {
+            session.RunAsRoot("touch", "/run/pen/attach/unwritten.pid").RequireSuccess();
+            SignalUnwritten = session.RunEntrypoint("--signal", "unwritten", "INT");
+
+            // A docker exec process, as an attach's is, whose registration the rename makes whole.
+            Docker.Run("exec", "-d", "-u", "0", session.Container, "sh", "-c", """
+                printf '%s %s\n' $$ "$(cut -d ' ' -f 22 /proc/$$/stat)" >/run/pen/attach/rooted.tmp
+                mv /run/pen/attach/rooted.tmp /run/pen/attach/rooted.pid
+                exec sleep 600
+                """).RequireSuccess();
+            WaitForRegistration(session, "rooted");
+            SignalRooted = session.RunEntrypoint("--signal", "rooted", "INT");
+            // Ended, so it doesn't hold the session's end wait.
+            // Under rootless Docker the signal has already ended it, so this may find nothing to kill.
+            session.RunAsRoot("sh", "-c", "kill \"$(cut -d ' ' -f 1 /run/pen/attach/rooted.pid)\" 2>/dev/null || :")
+                .RequireSuccess();
+        }
 
         /// <summary>Waits until attach <paramref name="id"/> has registered: its registration holds its PID and
         /// start time.</summary>

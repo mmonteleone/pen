@@ -130,9 +130,13 @@ internal static class CommandParser
     }
 
     /// <summary>Finds what to say when <paramref name="option"/> is given without its value.</summary>
-    private static string FindMissingValueMessage(CommandTree tree, Option option) =>
-        tree.RootOptions.Valued.Concat(tree.RunOptions.Valued).FirstOrDefault(v => v.Option == option)?.Missing
+    private static string FindMissingValueMessage(CommandTree tree, Option option)
+    {
+        if (option == tree.AttachSession)
+            return CommandTree.AttachSessionMissing;
+        return tree.RootOptions.Valued.Concat(tree.RunOptions.Valued).FirstOrDefault(v => v.Option == option)?.Missing
             ?? $"{option.Name}: missing the value";
+    }
 
     /// <summary>Refuses an argument starting with - before the command that isn't one of Pen's options.</summary>
     /// <remarks>
@@ -183,10 +187,10 @@ internal static class CommandParser
         if (result.UnmatchedTokens.Count > 0)
         {
             // The command to run takes every argument after it, up to the most the parser allows.
-            var commandLine = parsed == tree.Run ? tree.RunCommandLine : tree.RootCommandLine;
-            var most = commandLine.Arity.MaximumNumberOfValues;
-            var full = (parsed == tree.Root || parsed == tree.Run)
-                && result.GetResult(commandLine) is { } given && given.Tokens.Count >= most;
+            var commandLine = FindCommandLine(tree, parsed);
+            var most = commandLine?.Arity.MaximumNumberOfValues ?? 0;
+            var full = commandLine is not null && result.GetResult(commandLine) is { } given
+                && given.Tokens.Count >= most;
             var problem = full
                 ? string.Create(CultureInfo.InvariantCulture, $"too many arguments (at most {most:N0})")
                 : $"unexpected argument \"{result.UnmatchedTokens[0]}\"";
@@ -196,6 +200,17 @@ internal static class CommandParser
             ThrowIfRunOptionInvalid(result, tree.RunOptions, tree.Run);
         if (result.Errors.Count > 0)
             throw CreateUsageError(result.Errors[0].Message, parsed);
+    }
+
+    /// <summary>Finds the argument that holds the command to run, for the root, run and attach.</summary>
+    /// <returns>The argument, or null for a subcommand that runs none.</returns>
+    private static Argument<string[]>? FindCommandLine(CommandTree tree, SclCommand parsed)
+    {
+        if (parsed == tree.Root)
+            return tree.RootCommandLine;
+        if (parsed == tree.Run)
+            return tree.RunCommandLine;
+        return parsed == tree.Attach ? tree.AttachCommandLine : null;
     }
 
     /// <summary>Refuses an option for running given before a subcommand other than run.</summary>
@@ -220,6 +235,11 @@ internal static class CommandParser
             return CreateRun(result, tree.RootCommandLine, [tree.RootOptions], tree.Root, tree.Catalog);
         if (parsed == tree.Run)
             return CreateRun(result, tree.RunCommandLine, [tree.RootOptions, tree.RunOptions], tree.Run, tree.Catalog);
+        if (parsed == tree.Attach)
+        {
+            return new AttachInvocation(ReadTokens(result, tree.AttachSession) is [var id] ? id : null,
+                ReadTokens(result, tree.AttachCommandLine));
+        }
         if (parsed == tree.Allow)
         {
             if (result.GetValue(tree.AllowDefaults))

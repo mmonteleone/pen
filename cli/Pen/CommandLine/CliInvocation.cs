@@ -21,6 +21,11 @@ internal sealed record RunInvocation(
     IReadOnlyList<int> Ports,
     IReadOnlyList<ToolSpec> Tools) : CliInvocation;
 
+/// <summary>pen attach: runs a command, or a shell, in a running session's agent container.</summary>
+/// <param name="SessionId">The --session value, exactly as given; null to pick the session running here.</param>
+/// <param name="Command">The command to run, exactly as given; empty for a shell.</param>
+internal sealed record AttachInvocation(string? SessionId, IReadOnlyList<string> Command) : CliInvocation;
+
 /// <summary>pen allow &lt;domain…&gt;: adds domains to allow and applies them to running sessions.</summary>
 /// <param name="Domains">The domains, lowercased and without duplicates; never empty.</param>
 /// <param name="Global">Whether --global was given: the user's config.toml instead of the project's.</param>

@@ -18,7 +18,7 @@ internal sealed class SessionSignals : IDisposable
     /// The entrypoint's path in the image. docker exec runs it by this path, since it looks a bare name up on the
     /// container's PATH, which the user's [env] can set.
     /// </summary>
-    private const string EntrypointPath = "/usr/local/bin/pen-entrypoint";
+    internal const string EntrypointPath = "/usr/local/bin/pen-entrypoint";
 
     private readonly PosixSignalRegistration[] _registrations;
     private readonly TimeProvider _clock;
