@@ -76,7 +76,7 @@ public class SessionFilesTests
         var run = new SessionRunner(new ProjectContext(host, project, user ?? UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, clock);
 
-        var error = Record.Exception(() => run.Run(new(["true"]) { Docker = docker }));
+        var error = Record.Exception(() => run.Run(new(["true"]) { DockerSource = docker ? DockerSource.Flag : null }));
 
         var session = new SessionDir(project.Key, Assert.Single(Directory.GetDirectories(sessions)));
         return new(error, session, File.ReadAllText(Path.Combine(t.Path, "calls")));
@@ -118,7 +118,8 @@ public class SessionFilesTests
         Assert.Contains(" run --rm ", started.Calls, StringComparison.Ordinal);
         string[] expected =
         [
-            "allowlist.txt", "command", "compose.yaml", "denylist.txt", .. docker ? ["docker"] : Array.Empty<string>(),
+            "allowlist.txt", "attach", "attach.lock", "attachable", "command", "compose.yaml", "denylist.txt",
+            .. docker ? ["docker"] : Array.Empty<string>(),
             .. hide ? ["masks"] : Array.Empty<string>(), "modules", "open-egress.txt", "ports", "protected",
             "proxy.log", "seed", "session.env", "session.lock", "session.yaml", "squid.conf", "started",
             "started-with-git", "tool-domains", "tools",

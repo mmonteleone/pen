@@ -49,16 +49,16 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     /// <summary>Describes <paramref name="session"/>'s row, from the files its Pen recorded.</summary>
     /// <remarks>
     /// A session whose agent container its project's paused file lists (<see cref="SessionPause"/>) is marked
-    /// "(paused)".
+    /// "(paused)", and one with pen attaches running "(N attached)"; one with both, "(paused, N attached)". The marks
+    /// follow the ID so the columns stay as they are.
     /// </remarks>
     private static Row DescribeRow(HostEnv host, SessionDir session, DateTime now)
     {
         var started = session.ReadStarted();
         var project = session.ReadEnv().TryGetValue("PROJECT_DIR", out var dir) ? Out.Field(host.Display(dir)) : "?";
-        var paused = IsPaused(session);
         string[] cells =
         [
-            Out.Field(session.Id) + (paused ? " (paused)" : ""),
+            Out.Field(session.Id) + Mark(IsPaused(session), AttachFile.CountHeld(session)),
             File.Exists(session.DockerMarker) ? "docker" : "",
             session.HasOpenEgress() ? "open" : "",
             string.Join(',', session.ReadPorts()),
@@ -68,6 +68,15 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
         ];
         return new(project, started, cells);
     }
+
+    /// <summary>Marks a session's ID with its state: " (paused)", " (2 attached)", both, or nothing.</summary>
+    private static string Mark(bool paused, int attached) => (paused, attached) switch
+    {
+        (true, > 0) => $" (paused, {attached} attached)",
+        (true, _) => " (paused)",
+        (false, > 0) => $" ({attached} attached)",
+        _ => "",
+    };
 
     /// <summary>
     /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it and Docker says

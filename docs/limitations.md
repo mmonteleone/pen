@@ -21,6 +21,7 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 - [Network and credentials](#network-and-credentials)
 - [Hidden and replaced files](#hidden-and-replaced-files)
 - [Docker-in-Docker](#docker-in-docker-and-the-git-protections)
+- [Attached shells](#attached-shells)
 - [Terminal output](#terminal-output)
 
 ## While a session runs
@@ -28,6 +29,8 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 Treat `.git` as untrusted until every session in the repo has ended. An agent can create files that redirect host Git to config or hooks it controls. Even `git status`, an IDE scan or a shell prompt can then run code on the host.
 
 Pen's [worktree commands](worktrees.md) can list, add and remove worktrees while sessions run. Adding and removing pause the repo's sessions and check protected files before their Git calls. This doesn't make other host Git commands safe during a session. Pen disables hooks for its own Git calls, including [hooks named in config](git-safety.md#hooks-named-in-config). Your host Git still runs them.
+
+A session with [attached shells](usage.md#attaching-to-a-running-session) is running until they exit, even after its agent exits or its Pen is killed. Its container stays up and can still write the repo. Exit the attached shells and wait for the session to end (and check its warnings) before using host Git.
 
 Use a consistent path when starting Pen. Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
 
@@ -39,7 +42,7 @@ Pen warns about Git config mounts on case-insensitive filesystems and hooks stor
 
 Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings and review the agent's work before using host Git, even if the checks passed.
 
-If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. If Pen warns **"git wasn't checked: don't run git here"**, inspect the repo manually. Starting another session doesn't establish that it's safe.
+If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. A killed session with shells still attached isn't ended: `pen true` and the recovery other commands run warn how many are attached and leave it running, and new sessions, `pen sign` and `pen worktree add` in the repo refuse until they exit. `pen clean` and `pen worktree remove` refuse while it runs, and `pen clean --stale` skips it. The last attached shell to exit ends the session and runs the checks. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. If Pen warns **"git wasn't checked: don't run git here"**, inspect the repo manually. Starting another session doesn't establish that it's safe.
 
 See [Git precautions and recovery](git-safety.md) for what Pen checks, what it leaves in place, and how to handle failures.
 
@@ -129,6 +132,16 @@ With `--docker`, the agent controls a privileged daemon, and `hide` and `[replac
 The session-end check restores the protected single files. **It doesn't check hooks.** A hook planted this way can run on the host without warning. Read `.git/hooks` and submodule `hooks` directories under `.git/modules` before using host git.
 
 Project settings that expand access still require approval, and approvals live outside the project. Whether a privileged inner container can reach those records through the Docker VM hasn't been tested.
+
+## Attached shells
+
+[`pen attach`](usage.md#attaching-to-a-running-session) runs its command through `docker exec`, whose client handles signals itself:
+
+- **Without a terminal** (`pen attach make | tee log`, or a script), Ctrl-C reaches `pen attach`, Docker's client and the rest of the pipeline together. Pen passes it on to the command, but the client stops relaying at once, so `pen attach` exits 130 and warns that the command may still be running. Output after that is lost. Ctrl-\ also makes the client print a Go stack dump.
+- **A signal before `pen attach` starts the command** stops it without running the command. One that arrives while the command is starting waits for it, up to 45 seconds, then is dropped.
+- **`pen attach` killed outright,** as herdr does a second after closing a pane, leaves its command running until the command exits or the session ends. Nothing reports it. While it runs, a session whose agent has exited keeps waiting for it, as long as the session's own Pen runs. If that Pen is gone too and the last `pen attach` is killed, nothing ends the session until the next Pen command's recovery, and `pen ps` doesn't list it. Run `pen true` before host Git.
+
+An attached command gets the `GH_TOKEN` the session started with, along with the current `[env]`. A token you've changed since then reaches only new sessions.
 
 ## Terminal output
 

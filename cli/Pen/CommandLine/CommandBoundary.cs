@@ -9,10 +9,11 @@ namespace Pen.CommandLine;
 /// can't express, so a -- goes in before the name and the parser takes everything after it as the command.
 /// Scanning from the start, the options for running are skipped with their values; the first other argument
 /// decides. One starting with - (--, help, version or an unknown option) is left to the parser, as is a
-/// subcommand's name, except run's: after run and its options for running, help and -- are left to the
-/// parser and anything else is the command. Any other argument is the command. Option and subcommand names
-/// come from <see cref="CommandTree"/>, and values are found as the parser finds them: attached after the
-/// first : or = of a known option, otherwise the next argument, whatever it starts with, unless it's --.
+/// subcommand's name, except run's and attach's: after run and its options for running, or attach and its
+/// --session, help and -- are left to the parser and anything else is the command. Any other argument is the
+/// command. Option and subcommand names come from <see cref="CommandTree"/>, and values are found as the parser
+/// finds them: attached after the first : or = of a known option, otherwise the next argument, whatever it starts
+/// with, unless it's --.
 /// </remarks>
 internal static class CommandBoundary
 {
@@ -23,12 +24,13 @@ internal static class CommandBoundary
     public static IReadOnlyList<string> Insert(IReadOnlyList<string> args, CommandTree tree)
     {
         var result = args.ToList();
-        var index = SkipRunOptions(args, 0, tree.RootOptions);
+        var index = SkipOptions(args, 0, tree.RootOptions.All);
         if (index == args.Count || args[index].StartsWith('-'))
             return result;
-        if (IsNamed(tree.Run, args[index]))
+        if (IsNamed(tree.Run, args[index]) || IsNamed(tree.Attach, args[index]))
         {
-            index = SkipRunOptions(args, index + 1, tree.RunOptions);
+            var options = IsNamed(tree.Run, args[index]) ? tree.RunOptions.All : [tree.AttachSession];
+            index = SkipOptions(args, index + 1, options);
             if (index == args.Count || args[index] == EndOfOptions || IsNamed(tree.Help, args[index]))
                 return result;
         }
@@ -41,9 +43,9 @@ internal static class CommandBoundary
         return result;
     }
 
-    /// <summary>Skips the options for running, with their values, from <paramref name="start"/>.</summary>
+    /// <summary>Skips <paramref name="options"/>, with their values, from <paramref name="start"/>.</summary>
     /// <returns>The index of the first argument that isn't one of them or a value, or the count when none is.</returns>
-    private static int SkipRunOptions(IReadOnlyList<string> args, int start, RunOptionSet options)
+    private static int SkipOptions(IReadOnlyList<string> args, int start, IReadOnlyList<Option> options)
     {
         var index = start;
         while (index < args.Count && FindOption(args[index], options) is { } found)
@@ -56,17 +58,19 @@ internal static class CommandBoundary
         return index;
     }
 
-    /// <summary>Finds the option for running <paramref name="arg"/> is, alone or with a value after : or =.</summary>
+    /// <summary>
+    /// Finds which of <paramref name="options"/> <paramref name="arg"/> is, alone or with a value after : or =.
+    /// </summary>
     /// <returns>The option and the attached value (null when there's none), or null if it isn't one.</returns>
-    private static FoundOption? FindOption(string arg, RunOptionSet options)
+    private static FoundOption? FindOption(string arg, IReadOnlyList<Option> options)
     {
-        if (options.All.FirstOrDefault(option => IsNamed(option, arg)) is { } exact)
+        if (options.FirstOrDefault(option => IsNamed(option, arg)) is { } exact)
             return new(exact, null);
         var split = arg.AsSpan().IndexOfAny(':', '=');
         if (split < 0)
             return null;
         var name = arg[..split];
-        return options.All.FirstOrDefault(option => IsNamed(option, name)) is { } option
+        return options.FirstOrDefault(option => IsNamed(option, name)) is { } option
             ? new(option, arg[(split + 1)..])
             : null;
     }
@@ -76,7 +80,7 @@ internal static class CommandBoundary
     private static bool IsNamed(SclCommand command, string arg) => command.Name == arg || command.Aliases.Contains(arg);
 
     /// <summary>
-    /// An option for running found in the arguments, with its value after : or = (possibly empty), or null when it's
+    /// An option found in the arguments, with its value after : or = (possibly empty), or null when it's
     /// given without one.
     /// </summary>
     private sealed record FoundOption(Option Option, string? Attached);

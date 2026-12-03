@@ -8,60 +8,143 @@ namespace Pen.Sessions;
 /// <summary>Handles the signals Pen gets while a session runs, from creation until disposed.</summary>
 /// <remarks>
 /// SIGINT and SIGQUIT are ignored (the terminal delivers them to the agent). SIGHUP and SIGTERM don't stop Pen
-/// either: the child is stopped, and Pen then runs the normal end path.
+/// either: the child is stopped, and Pen then runs the normal end path. While a pen attach holds the session's gate,
+/// the first of them stops only the agent, and the session runs on until the attached processes exit; a second
+/// removes the container. SIGHUPs that come together count as one stop: closing a terminal on Linux hangs up Pen's
+/// process group and then the shell that ran Pen passes its own hangup on to it.
 /// </remarks>
 internal sealed class SessionSignals : IDisposable
 {
+    /// <summary>
+    /// The entrypoint's path in the image. docker exec runs it by this path, since it looks a bare name up on the
+    /// container's PATH, which the user's [env] can set.
+    /// </summary>
+    internal const string EntrypointPath = "/usr/local/bin/pen-entrypoint";
+
+    /// <summary>How soon after a SIGHUP another counts as the same hangup rather than a second stop.</summary>
+    internal static readonly TimeSpan HangupWindow = TimeSpan.FromSeconds(1);
+
     private readonly PosixSignalRegistration[] _registrations;
+    private readonly TimeProvider _clock;
+    private readonly Lock _lock = new();
     private Process? _child;
-    private volatile string? _container;
+    private string? _container;
+    private string? _attachGate;
+    private string? _runtimeDir;
     private int _stopping;
-    private int _stopIssued;
+    private int _requested;
+    private int _handled;
+    private bool _agentStopped;
+    private bool _escalated;
+    private long? _lastHangup;
 
     /// <summary>
-    /// Records the agent's container (null when the child has none), which a stop removes first, and then its running
-    /// child.
+    /// Records the agent's container, its session's gate and its project's runtime dir (all null when the child has
+    /// none), which a stop goes by, and then its running child.
     /// </summary>
     /// <remarks>
-    /// The container is recorded before the child, so a stop that sees the child sees the container too. A stop
-    /// requested before the child was recorded (a signal between starting the child and recording it) stops it now.
-    /// The exchanges on both sides are full fences, so either the signal sees the child or this method sees
-    /// <see cref="Stopping"/>.
+    /// A stop requested before the child was recorded (a signal between starting the child and recording it) is
+    /// acted on now. Both run under one lock, so each stop is acted on exactly once.
     /// </remarks>
-    public void Track(string? container, Process child)
+    public void Track(string? container, string? attachGate, string? runtimeDir, Process child)
     {
-        _container = container;
-        Interlocked.Exchange(ref _child, child);
-        if (Stopping)
-            StopChild();
+        lock (_lock)
+        {
+            _container = container;
+            _attachGate = attachGate;
+            _runtimeDir = runtimeDir;
+            _child = child;
+            ActOnStops();
+        }
+    }
+
+    /// <summary>
+    /// Records <paramref name="wait"/>, a docker wait on the container, as the child, once compose has exited while
+    /// the container runs on for attached processes. Unless a stop has already stopped the agent, this stops it.
+    /// </summary>
+    /// <returns>False when a stop is already removing the container, so it isn't waited for.</returns>
+    /// <remarks>
+    /// Closing the session's terminal hangs up compose along with Pen, and compose can exit before Pen's own handler
+    /// runs. That hangup then finds the agent stopped and does nothing more, so it's still the second stop that
+    /// removes the container, and the docker wait with it.
+    /// </remarks>
+    public bool TrackContainerWait(Process wait)
+    {
+        lock (_lock)
+        {
+            if (_escalated || _container is not { } container || _runtimeDir is not { } runtimeDir)
+                return false;
+            Interlocked.Exchange(ref _stopping, 1);
+            _child = wait;
+            if (!_agentStopped)
+            {
+                _agentStopped = true;
+                StopAgent(container, runtimeDir);
+            }
+            return true;
+        }
     }
 
     /// <summary>Forgets the child, so a later stop leaves it alone: it has ended, or wasn't waited on.</summary>
-    public void Untrack() => Interlocked.Exchange(ref _child, null);
+    public void Untrack()
+    {
+        lock (_lock)
+            _child = null;
+    }
 
-    /// <summary>Gets whether SIGHUP or SIGTERM has asked the session to stop.</summary>
+    /// <summary>
+    /// Gets whether SIGHUP or SIGTERM has asked the session to stop, or compose exited under a container kept for
+    /// attached processes.
+    /// </summary>
     public bool Stopping => Volatile.Read(ref _stopping) == 1;
 
     /// <summary>Gets how long the child gets after each step before the next, harder one.</summary>
     internal TimeSpan Grace { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Starts handling the signals.</summary>
+    /// <param name="clock">The clock a stop's wait for a paused session to be unpaused is measured on.</param>
     [SuppressMessage("Reliability", "CA2000", Justification = "Kept in a field that Dispose disposes")]
-    public SessionSignals()
+    public SessionSignals(TimeProvider clock)
     {
+        _clock = clock;
         _registrations =
         [
             PosixSignalRegistration.Create(PosixSignal.SIGINT, c => c.Cancel = true),
             PosixSignalRegistration.Create(PosixSignal.SIGQUIT, c => c.Cancel = true),
-            PosixSignalRegistration.Create(PosixSignal.SIGHUP, Stop),
+            PosixSignalRegistration.Create(PosixSignal.SIGHUP, HangUp),
             PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop),
         ];
     }
 
-    /// <summary>Handles SIGHUP and SIGTERM: keeps Pen running and stops the session.</summary>
+    /// <summary>Handles SIGTERM: keeps Pen running and stops the session.</summary>
     private void Stop(PosixSignalContext context)
     {
         context.Cancel = true;
+        RequestStop();
+    }
+
+    /// <summary>Handles SIGHUP: keeps Pen running and stops the session, unless it repeats a hangup just
+    /// had.</summary>
+    private void HangUp(PosixSignalContext context)
+    {
+        context.Cancel = true;
+        RequestHangup();
+    }
+
+    /// <summary>
+    /// Stops the session as SIGHUP does: as <see cref="RequestStop"/>, except that a hangup within
+    /// <see cref="HangupWindow"/> of the last is the same one, as when the terminal and then the shell hang up.
+    /// </summary>
+    internal void RequestHangup()
+    {
+        lock (_lock)
+        {
+            var now = _clock.GetTimestamp();
+            // Measured from the hangup that counted, so repeated hangups still make a second stop.
+            if (_lastHangup is { } last && _clock.GetElapsedTime(last, now) < HangupWindow)
+                return;
+            _lastHangup = now;
+        }
         RequestStop();
     }
 
@@ -69,23 +152,118 @@ internal sealed class SessionSignals : IDisposable
     internal void RequestStop()
     {
         Interlocked.Exchange(ref _stopping, 1);
-        StopChild(); // no child yet or any more: the end path runs anyway
+        lock (_lock)
+        {
+            _requested++;
+            ActOnStops(); // no child yet or any more: the end path runs anyway
+        }
     }
 
-    /// <summary>Stops the child, once, if there is one: the container first, then compose, harder each grace.</summary>
-    private void StopChild()
+    /// <summary>
+    /// Acts on the stops not acted on yet, if there's a child. The first stops only the agent while a pen attach
+    /// holds the session's gate, unless that's done already; otherwise a stop removes the container and then ends the
+    /// child.
+    /// </summary>
+    /// <remarks>Runs under <see cref="_lock"/>.</remarks>
+    private void ActOnStops()
     {
-        var child = Volatile.Read(ref _child);
-        if (child is null || Interlocked.Exchange(ref _stopIssued, 1) == 1)
+        if (_child is not { } child || _escalated || _handled == _requested)
             return;
-        var container = _container;
+        _handled = _requested;
+        if (_requested == 1 && _container is { } container && _attachGate is { } gate && _runtimeDir is { } runtimeDir
+            && IsAttached(gate))
+        {
+            if (!_agentStopped)
+            {
+                _agentStopped = true;
+                StopAgent(container, runtimeDir);
+            }
+            return;
+        }
+        Escalate(child, _container);
+    }
+
+    /// <summary>Checks whether a pen attach holds the session's gate.</summary>
+    /// <returns>
+    /// False also when the gate isn't there (a session started without one, which the probe never makes) or can't be
+    /// opened, so Pen goes on as it does without attached processes.
+    /// </returns>
+    internal static bool IsAttached(string gate)
+    {
+        try
+        {
+            return FileLock.IsHeld(gate);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Stops the agent alone, leaving the container up for the attached processes, which end the session when the
+    /// last one exits. The child, compose or the docker wait on the container, is left to exit with the container.
+    /// If the agent couldn't be stopped while there's still a child, the stop escalates as one without attached
+    /// processes does.
+    /// </summary>
+    /// <remarks>
+    /// It runs off the signal thread, since it can wait for a paused session to be unpaused (see
+    /// <see cref="TryStopAgent"/>); a second stop meanwhile escalates without waiting for it.
+    /// </remarks>
+    private void StopAgent(string container, string runtimeDir) =>
+        _ = Task.Run(() =>
+        {
+            if (TryStopAgent(container, runtimeDir))
+                return;
+            lock (_lock)
+            {
+                if (_child is { } child)
+                    Escalate(child, container);
+            }
+        });
+
+    /// <summary>
+    /// Runs the entrypoint's --stop-agent in the container, holding worktree-admin.lock shared meanwhile. docker exec
+    /// fails in a paused container, so while pen worktree add or remove has the repo's sessions paused this waits for
+    /// them to be unpaused, up to <see cref="SessionPause.LockWait"/>, and the lock keeps them from being paused again
+    /// until the exec is done. Nothing else is taken while the lock is held.
+    /// </summary>
+    /// <param name="container">The agent's container.</param>
+    /// <param name="runtimeDir">The project's runtime dir, which holds worktree-admin.lock.</param>
+    /// <returns>False if the agent wasn't stopped: the wait ran out, or the lock, docker or the exec failed.</returns>
+    private bool TryStopAgent(string container, string runtimeDir)
+    {
+        try
+        {
+            using var adminLock = SessionPause.WaitShared(runtimeDir, _clock);
+            if (adminLock is null)
+                return false;
+            var stopped = Proc.Capture("docker", ["exec", "-u", "0", container, EntrypointPath, "--stop-agent"]);
+            return stopped.ExitStatus.ExitCode == 0;
+        }
+        catch (Exception error) when (error is PenException or IOException or UnauthorizedAccessException)
+        {
+            return false; // docker couldn't be run, or the lock file couldn't be opened
+        }
+    }
+
+    /// <summary>
+    /// Stops the child, once: the container first, then compose, harder each grace.
+    /// </summary>
+    /// <remarks>Runs under <see cref="_lock"/>.</remarks>
+    private void Escalate(Process child, string? container)
+    {
+        if (_escalated)
+            return;
+        _escalated = true;
         var grace = Grace;
         _ = Task.Run(() =>
         {
             try
             {
-                // With a TTY, compose forwards neither signal and keeps waiting on the container, so the container
-                // goes first (as in the end path), and compose then exits on its own.
+                // Compose forwards neither signal to the container, with a TTY or without, so the container goes
+                // first (as in the end path), and compose, or the docker wait on the container, then exits on its
+                // own.
                 if (container is not null)
                     Proc.Capture("docker", ["rm", "-f", container]);
                 if (!child.WaitForExit(grace))

@@ -20,6 +20,17 @@ internal static partial class TomlReader
         "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "DOCKER_HOST",
     };
 
+    // Besides every LD_ name, the names on glibc's list for setuid programs that point it at files to load code
+    // from, read or write. A config's env reaches the container's env, where the entrypoint's bash starts as root
+    // and glibc would act on them before the script could unset them, so a file the agent wrote could run or be
+    // read as root. The list's other names carry values rather than paths (GLIBC_TUNABLES, LOCALDOMAIN,
+    // RES_OPTIONS, NIS_PATH and the MALLOC_ knobs) and stay allowed, as does TMPDIR: root's default, /tmp, is the
+    // agent's to write already.
+    private static readonly HashSet<string> LoaderEnv = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "GCONV_PATH", "GETCONF_DIR", "HOSTALIASES", "LOCPATH", "MALLOC_TRACE", "NLSPATH", "RESOLV_HOST_CONF", "TZDIR",
+    };
+
     /// <summary>Parses TOML text into its untyped table; errors call the file <paramref name="displayPath"/>.</summary>
     internal static TomlTable ParseToml(string text, string displayPath) =>
         TryParseToml(text, displayPath, out var table, out var error) ? table : throw new PenException(error);
@@ -62,11 +73,29 @@ internal static partial class TomlReader
         }
     }
 
-    /// <summary>Tells whether an environment variable is Pen's own, so no config may set it.</summary>
-    internal static bool IsReservedEnv(string name) =>
-        ReservedEnv.Contains(name)
+    /// <summary>
+    /// Tells whether no config may set an environment variable, because it's Pen's own or it points glibc at files
+    /// as root, with <paramref name="reason"/> saying which as the end of a sentence that starts with the name.
+    /// </summary>
+    internal static bool IsReservedEnv(string name, [NotNullWhen(true)] out string? reason)
+    {
+        if (ReservedEnv.Contains(name)
             || name.StartsWith("PEN_", StringComparison.OrdinalIgnoreCase)
-            || name.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase);
+            || name.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "is set by pen and can't be overridden";
+            return true;
+        }
+
+        if (LoaderEnv.Contains(name) || name.StartsWith("LD_", StringComparison.OrdinalIgnoreCase))
+        {
+            reason = "would point glibc at files while the sandbox starts as root, so it can't be set";
+            return true;
+        }
+
+        reason = null;
+        return false;
+    }
 
     /// <summary>Returns <paramref name="value"/> as a table, or throws <paramref name="error"/>'s exception.</summary>
     internal static TomlTable RequireTable(object value, string key, Func<string, PenException> error) =>

@@ -215,7 +215,8 @@ public sealed class SessionLockTests : IDisposable
 
             """);
         var firstExit = -1;
-        var thread = new Thread(() => firstExit = DockerRunner(first).Run(new(["true"]) { Docker = true }));
+        var thread = new Thread(() =>
+            firstExit = DockerRunner(first).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
         thread.Start();
         try
         {
@@ -247,25 +248,111 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
-    /// A second --docker session in the same dir is refused, before it publishes anything or creates a volume, while
-    /// the first is running and holds the dir's dind lock; the first then ends normally.
+    /// A second docker session in the same dir is refused, naming what gave it Docker and pointing at pen attach,
+    /// before it publishes anything or creates a volume, while the first is running and holds the dir's dind lock; the
+    /// first then ends normally.
     /// </summary>
-    [Fact]
-    public void ASecondDockerSessionInTheSameDirIsRefusedWhileTheFirstHoldsTheDindLock()
+    [Theory]
+    [InlineData(false, "--docker")]
+    [InlineData(true, "docker = true in .pen/config.toml")]
+    public void ASecondDockerSessionInTheSameDirIsRefusedWhileTheFirstHoldsTheDindLock(bool fromConfig, string named)
     {
+        var source = fromConfig ? DockerSource.ProjectConfig : DockerSource.Flag;
         var project = Project.Resolve(Git.Repo(_t.Sub("docker-repo")), _host);
         var sessions = Path.Combine(_host.GetRuntimeDir(project.Key), "sessions");
 
         WhileADockerSessionRuns(project, callsBefore =>
         {
-            var error = Assert.Throws<PenException>(() => DockerRunner(project).Run(new(["true"]) { Docker = true }));
+            var error = Assert.Throws<PenException>(() =>
+                DockerRunner(project).Run(new(["true"]) { DockerSource = source }));
 
-            Assert.Equal("another --docker session is running in this directory, and only one can run in each at a " +
-                "time (they'd share its Docker volume): exit it, or start this one without --docker", error.Message);
+            Assert.Equal($"""
+                pen: error: another Docker session is running in this directory, and only one can run in each at a time (this session gets Docker from {named})
+                  hint: run pen attach to open a shell in the running one, or start this session in a linked worktree (pen worktree add)
+                """, error.Text());
             Assert.Single(Directory.GetDirectories(sessions));
             Assert.DoesNotContain(CallsSince(callsBefore),
                 call => call.StartsWith("volume ", StringComparison.Ordinal) || call.StartsWith("compose ", StringComparison.Ordinal));
         });
+    }
+
+    /// <summary>
+    /// In a dir that isn't a Git repo, where pen worktree add refuses, the refusal of a second docker session points
+    /// only at pen attach.
+    /// </summary>
+    [Fact]
+    public void ASecondDockerSessionInAPlainDirIsRefusedWithoutTheWorktreeHint()
+    {
+        var project = Project.Resolve(_t.Sub("docker-plain"), _host);
+        Assert.False(project.IsRepo);
+
+        WhileADockerSessionRuns(project, _ =>
+        {
+            var error = Assert.Throws<PenException>(() =>
+                DockerRunner(project).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
+
+            Assert.Equal("""
+                pen: error: another Docker session is running in this directory, and only one can run in each at a time (this session gets Docker from --docker)
+                  hint: run pen attach to open a shell in the running one
+                """, error.Text());
+        });
+    }
+
+    /// <summary>
+    /// A docker session whose Pen dies (after this start's recovery saw it running) while a shell is attached to it
+    /// keeps its dind, so the dind lock is free but the volume is in use: the start is refused, naming the session,
+    /// instead of being told to remove the dind as one left over.
+    /// </summary>
+    [Fact]
+    public void ADindStillUsedByASessionWithAttachedShellsIsRefusedByName()
+    {
+        var project = Project.Resolve(Git.Repo(_t.Sub("docker-repo")), _host);
+        ProjectRuntime.EnsureRuntimeDir(_host, project);
+        var runtime = _host.GetRuntimeDir(project.Key);
+        var attached = new SessionDir(project.Key, Path.Combine(runtime, "sessions", "aaaa0001"));
+        Directory.CreateDirectory(attached.ProtectedDir);
+        File.WriteAllText(attached.ProtectedManifest, ProtectedFiles.Serialize(new([], [])));
+        File.WriteAllText(attached.EnvFile, $"PROJECT_DIR={project.Dir}\nPEN_PROJECT={project.Key}\n");
+        File.WriteAllText(attached.StartedWithGit, project.CommonGitDir + "\n");
+        File.WriteAllText(attached.ModulesFile, "");
+        File.WriteAllText(attached.DockerMarker, "");
+        File.WriteAllText(attached.AttachGateFile, "");
+        File.WriteAllText(attached.ComposeFile, "");
+        var owner = FileLock.TryTake(attached.LockFile, exclusive: true);
+        using var gate = FileLock.TryTakeExisting(attached.AttachGateFile, exclusive: false, out _);
+        var dying = Path.Combine(_t.Path, "owner-dying");
+        var died = Path.Combine(_t.Path, "owner-died");
+        // The first docker call comes after recovery: the owner dies there.
+        using var docker = new FakeDocker(_t, $$"""
+            if [ ! -e '{{died}}' ]; then
+              : > '{{dying}}'
+              i=0; while [ ! -e '{{died}}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
+            fi
+            case "$*" in "ps -a --filter volume="*) echo '{{attached.DindContainer}}' ;; esac
+            exit 0
+
+            """);
+        Exception? error = null;
+        var start = new Thread(() =>
+            error = Record.Exception(() => DockerRunner(project).Run(new(["true"]) { DockerSource = DockerSource.Flag })));
+        start.Start();
+        try
+        {
+            Assert.True(SpinWait.SpinUntil(() => File.Exists(dying), TimeSpan.FromSeconds(30)), "docker was never called");
+            owner?.Dispose();
+        }
+        finally
+        {
+            File.WriteAllText(died, "");
+            start.Join();
+        }
+
+        Assert.Equal("""
+            pen: error: a session with attached shells still uses this directory's Docker (session aaaa0001)
+              hint: exit its attached shells, then try again
+            """, Assert.IsType<PenException>(error).Text());
+        Assert.Equal(["aaaa0001"], Directory.GetDirectories(Path.Combine(runtime, "sessions")).Select(Path.GetFileName));
+        Assert.DoesNotContain(CallsSince(0), call => call.StartsWith("volume ", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -284,7 +371,7 @@ public sealed class SessionLockTests : IDisposable
 
         WhileADockerSessionRuns(main, callsBefore =>
         {
-            Assert.Equal(0, DockerRunner(worktree).Run(new(["true"]) { Docker = true }));
+            Assert.Equal(0, DockerRunner(worktree).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
 
             var calls = CallsSince(callsBefore);
             Assert.Contains($"ps -a --filter volume={volume} --format {{{{.Names}}}}", calls);

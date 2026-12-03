@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run a command on a fresh pseudo-terminal, as if typed in a terminal window.
 
-  pty-run.py [--send-on REGEX BYTES]... [--hangup-on REGEX] [--timeout SECS] -- cmd...
+  pty-run.py [--send-on REGEX BYTES]... [--hangup-on REGEX] [--timeout SECS] [--pid-file PATH] -- cmd...
 
 --send-on     once the output matches REGEX, write BYTES (Python escapes, e.g. '\\x03' for Ctrl-C);
               repeatable, applied in order
 --hangup-on   once the output matches REGEX, close the terminal (SIGHUP to its foreground group)
+--pid-file    write the command's PID to PATH once it has started, e.g. to signal it alone
 Prints the output (CRs removed), then "EXIT <code>" and, after a hangup,
 "AFTER-HANGUP <seconds>" (how long the command took to exit after it).
 Exits 1 on timeout.
@@ -16,6 +17,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--send-on", nargs=2, action="append", default=[], metavar=("REGEX", "BYTES"))
 ap.add_argument("--hangup-on")
 ap.add_argument("--timeout", type=float, default=120)
+ap.add_argument("--pid-file")
 ap.add_argument("cmd", nargs=argparse.REMAINDER)
 a = ap.parse_args()
 cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
@@ -23,6 +25,10 @@ cmd = a.cmd[1:] if a.cmd[:1] == ["--"] else a.cmd
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(cmd[0], cmd)
+if a.pid_file:
+    with open(a.pid_file + ".tmp", "w") as f:
+        f.write("%d\n" % pid)
+    os.replace(a.pid_file + ".tmp", a.pid_file)
 
 sends = [(re.compile(r), b.encode().decode("unicode_escape").encode("latin-1")) for r, b in a.send_on]
 out = b""

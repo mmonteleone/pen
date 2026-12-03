@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
@@ -48,7 +49,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // One docker session per dir: each dir (the main checkout or a linked worktree) has its own dind volume, and
         // two daemons can't share one. A dind still using it (an earlier session's teardown failed) would be corrupted
         // by a second, so that's refused too.
-        using var dindLock = request.Docker ? TakeDindLock() : null;
+        using var dindLock = request.DockerSource is { } dockerSource ? TakeDindLock(dockerSource) : null;
 
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
         // compose run fails the run.
@@ -61,7 +62,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         ProjectRuntime.RecordSandboxDirs(RuntimeDir, Project, clock);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
-        using var signals = new SessionSignals();
+        using var signals = new SessionSignals(clock);
 
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
@@ -99,23 +100,49 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     }
 
     /// <summary>Takes the dir's dind lock, for a docker session.</summary>
-    /// <returns>The lock; another docker session running in this dir, or a dind left over, throws.</returns>
-    private FileLock TakeDindLock()
+    /// <param name="source">What gave this session Docker, which the refusal names.</param>
+    /// <returns>
+    /// The lock; another docker session running in this dir, or a dind left over or still used by a session whose pen
+    /// exited while shells are attached to it, throws.
+    /// </returns>
+    private FileLock TakeDindLock(DockerSource source)
     {
         var dindLock = FileLock.TryTake(SessionRegistry.GetDindLockFile(RuntimeDir, Project.Dir), exclusive: true)
-            ?? throw new PenException("another --docker session is running in this directory, and only one can " +
-                "run in each at a time (they'd share its Docker volume): exit it, or start this one without --docker");
+            ?? throw new PenException(
+                "another Docker session is running in this directory, and only one can run in each at a time " +
+                $"(this session gets Docker from {DescribeDockerSource(source)})",
+                // pen worktree add needs a Git repo.
+                hint: Project.IsRepo
+                    ? "run pen attach to open a shell in the running one, or start this session in a linked worktree " +
+                        "(pen worktree add)"
+                    : "run pen attach to open a shell in the running one");
         var volume = GetDindVolumeName(Project);
         var stale = Docker.ListContainersUsing(volume);
         if (stale.Count > 0)
         {
             dindLock.Dispose();
+            // A session whose pen died runs on while shells are attached to it, its dind with it.
+            if (SessionRegistry.FindRunning(Project.Key, RuntimeDir)
+                    .FirstOrDefault(session => stale.Contains(session.DindContainer, StringComparer.Ordinal))
+                is { } attached)
+            {
+                throw new PenException("a session with attached shells still uses this directory's Docker " +
+                    $"(session {attached.Id})", hint: "exit its attached shells, then try again");
+            }
             throw new PenException($"{string.Join(", ", stale)} still uses {volume}, left over from an " +
                 "earlier session",
                 hint: $"remove it with docker rm -f {string.Join(' ', stale)}, then try again");
         }
         return dindLock;
     }
+
+    /// <summary>Describes what gave a session Docker, as the user would change it.</summary>
+    private static string DescribeDockerSource(DockerSource source) => source switch
+    {
+        DockerSource.Flag => "--docker",
+        DockerSource.ProjectConfig => "docker = true in .pen/config.toml",
+        _ => throw new UnreachableException(),
+    };
 
     /// <summary>Creates the dir's dind volume, for a docker session.</summary>
     private void CreateDindVolume()

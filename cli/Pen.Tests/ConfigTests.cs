@@ -38,6 +38,24 @@ public class ConfigTests
     }
 
     [Fact]
+    public void EnvAllowsNamesThatOnlyContainLdOrCarryValuesForGlibc()
+    {
+        var c = User("""
+            [env]
+            BUILD_DIR = "a"
+            OLD_PATH = "b"
+            LDFLAGS = "c"
+            TMPDIR = "/tmp/x"
+            GLIBC_TUNABLES = "glibc.malloc.arena_max=2"
+            MALLOC_ARENA_MAX = "2"
+            BASH_ENV = "/home/agent/.bash_env"
+            """);
+        Assert.Equal(
+            ["BUILD_DIR", "OLD_PATH", "LDFLAGS", "TMPDIR", "GLIBC_TUNABLES", "MALLOC_ARENA_MAX", "BASH_ENV"],
+            c.Env.Select(setting => setting.Key));
+    }
+
+    [Fact]
     public void CrLfLineEndings() =>
         Assert.Equal("v", User("[env]\r\nX = \"v\"\r\n").Env.Single().Value);
 
@@ -330,6 +348,19 @@ public class ConfigTests
     [InlineData("[env]\nPEN_DOCKER_SHARED = \"v\"", "env.PEN_DOCKER_SHARED: PEN_DOCKER_SHARED is set by pen")]
     [InlineData("[env]\nNUGET_SCRATCH = \"v\"", "env.NUGET_SCRATCH: NUGET_SCRATCH is set by pen")]
     [InlineData("[env]\nhttps_proxy = \"v\"", "env.https_proxy:")]
+    [InlineData("[env]\nLD_PRELOAD = \"/home/agent/x.so\"",
+        "env.LD_PRELOAD: LD_PRELOAD would point glibc at files while the sandbox starts as root, so it can't be set")]
+    [InlineData("[env]\nLD_LIBRARY_PATH = \"/home/agent/lib\"", "env.LD_LIBRARY_PATH: LD_LIBRARY_PATH would point")]
+    [InlineData("[env]\nld_audit = \"v\"", "env.ld_audit: ld_audit would point")]
+    [InlineData("[env]\nLd_Debug_Output = \"v\"", "env.Ld_Debug_Output: Ld_Debug_Output would point")]
+    [InlineData("[env]\nGCONV_PATH = \"/tmp\"", "env.GCONV_PATH: GCONV_PATH would point")]
+    [InlineData("[env]\nNLSPATH = \"/tmp\"", "env.NLSPATH: NLSPATH would point")]
+    [InlineData("[env]\nlocpath = \"/tmp\"", "env.locpath: locpath would point")]
+    [InlineData("[env]\nGETCONF_DIR = \"/tmp\"", "env.GETCONF_DIR: GETCONF_DIR would point")]
+    [InlineData("[env]\nHOSTALIASES = \"/tmp/h\"", "env.HOSTALIASES: HOSTALIASES would point")]
+    [InlineData("[env]\nMALLOC_TRACE = \"/tmp/m\"", "env.MALLOC_TRACE: MALLOC_TRACE would point")]
+    [InlineData("[env]\nRESOLV_HOST_CONF = \"/tmp/r\"", "env.RESOLV_HOST_CONF: RESOLV_HOST_CONF would point")]
+    [InlineData("[env]\nTZDIR = \"/tmp\"", "env.TZDIR: TZDIR would point")]
     [InlineData("[env]\nX = true", "env.X must be a non-empty string")]
     public void InvalidUserValues(string text, string message) =>
         Assert.StartsWith($"{UserFile}: {message}", Error(() => User(text)));

@@ -3,15 +3,29 @@ namespace Pen.Platform;
 /// <summary>Queries and changes to the Docker daemon that a session's setup and teardown depend on.</summary>
 internal static class Docker
 {
+    /// <summary>How long <see cref="RemoveWriter"/> waits between tries while another removal is in progress.</summary>
+    private static readonly TimeSpan RemovalInProgressDelay = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>How many more tries <see cref="RemoveWriter"/> makes while another removal runs: 10 s.</summary>
+    private const int RemovalInProgressTries = 40;
+
     /// <summary>Removes a container that can write to the project, before the Git check.</summary>
     /// <exception cref="PenException">The container's absence can't be established.</exception>
     /// <remarks>
     /// A failed rm is safe only when a successful daemon query establishes that the container is absent.
-    /// Never infer absence from an inspect error (the daemon may be down).
+    /// Never infer absence from an inspect error (the daemon may be down). A stop's escalation can be removing the
+    /// container already, and the daemon refuses a second removal until that one finishes, so that refusal is
+    /// retried for a while.
     /// </remarks>
     public static void RemoveWriter(string container)
     {
         var removed = Proc.Capture("docker", ["rm", "-f", container]);
+        for (var tries = 0; tries < RemovalInProgressTries && removed.ExitStatus.ExitCode != 0
+            && IsRemovalInProgress(removed.StandardError); tries++)
+        {
+            Retry.Wait(RemovalInProgressDelay);
+            removed = Proc.Capture("docker", ["rm", "-f", container]);
+        }
         if (removed.ExitStatus.ExitCode == 0)
             return;
         var remaining = Proc.Capture("docker",
@@ -25,6 +39,10 @@ internal static class Docker
         throw new PenException($"couldn't establish that {container} has stopped: {string.Join(' ', said)}".Trim());
     }
 
+    /// <summary>Checks whether docker rm refused because another removal of the container hasn't finished.</summary>
+    internal static bool IsRemovalInProgress(string stderr) =>
+        stderr.Contains("is already in progress", StringComparison.Ordinal);
+
     /// <summary>Checks whether <paramref name="container"/> is running: not paused, stopped or gone.</summary>
     /// <exception cref="PenException">docker ps failed.</exception>
     public static bool IsRunning(string container) => HasStatus(container, "running");
@@ -33,11 +51,20 @@ internal static class Docker
     /// <exception cref="PenException">docker ps failed.</exception>
     public static bool IsPaused(string container) => HasStatus(container, "paused");
 
-    /// <summary>Checks whether a container named exactly <paramref name="container"/> has this status.</summary>
-    private static bool HasStatus(string container, string status)
+    /// <summary>
+    /// Checks whether <paramref name="container"/> is running or paused: a paused one carries on once unpaused.
+    /// </summary>
+    /// <exception cref="PenException">docker ps failed.</exception>
+    public static bool IsRunningOrPaused(string container) => HasStatus(container, "running", "paused");
+
+    /// <summary>Checks whether a container named exactly <paramref name="container"/> has any of these.</summary>
+    private static bool HasStatus(string container, params ReadOnlySpan<string> statuses)
     {
-        var listed = Proc.Capture("docker", ["ps", "-a", "--filter", $"name=^/?{container}$",
-            "--filter", $"status={status}", "--format", "{{.Names}}"]);
+        List<string> arguments = ["ps", "-a", "--filter", $"name=^/?{container}$"];
+        foreach (var status in statuses)
+            arguments.AddRange(["--filter", $"status={status}"]); // docker ps matches any of a filter's values
+        arguments.AddRange(["--format", "{{.Names}}"]);
+        var listed = Proc.Capture("docker", arguments);
         if (listed.ExitStatus.ExitCode != 0)
             throw new PenException(DescribeFailure("ps", listed.StandardError, daemonQuery: true));
         return listed.StandardOutput

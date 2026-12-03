@@ -841,6 +841,16 @@ internal static partial class Native
     /// <summary>Checks whether the file descriptor <paramref name="fd"/> is a terminal, with isatty(3).</summary>
     public static bool IsATty(int fd) => IsATtyNative(fd) == 1;
 
+    [LibraryImport(Libc, EntryPoint = "kill")]
+    private static partial int KillNative(int pid, int signal);
+
+    /// <summary>SIGTERM's number, the same on macOS and Linux.</summary>
+    private const int SIGTERM = 15;
+
+    /// <summary>Sends SIGTERM to the process <paramref name="pid"/>, with kill(2).</summary>
+    /// <returns>Whether it was sent: false when there's no such process.</returns>
+    public static bool Terminate(int pid) => KillNative(pid, SIGTERM) == 0;
+
     /// <summary>Opens a lock file with O_CLOEXEC, creating it (mode 600) if needed.</summary>
     /// <exception cref="IOException">The file can't be opened.</exception>
     /// <remarks>Not through .NET's file APIs: their own advisory locking would interfere with flock below.</remarks>
@@ -858,6 +868,20 @@ internal static partial class Native
         if (fd < 0)
             throw new IOException($"can't open {path}: {Marshal.GetLastPInvokeErrorMessage()}");
         return new SafeFileHandle(fd, ownsHandle: true);
+    }
+
+    /// <summary>Opens a lock file that's already there with O_CLOEXEC, never creating it.</summary>
+    /// <returns>The handle, or null if nothing is at the path (ENOENT, or ENOTDIR on the way).</returns>
+    /// <exception cref="IOException">The file is there but can't be opened.</exception>
+    public static SafeFileHandle? OpenExistingLockFile(string path)
+    {
+        var fd = OpenNative(path, O_RDWR | O_CLOEXEC);
+        if (fd >= 0)
+            return new SafeFileHandle(fd, ownsHandle: true);
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno is ENOENT or ENOTDIR)
+            return null;
+        throw new IOException($"can't open {path}: {Marshal.GetPInvokeErrorMessage(errno)}");
     }
 
     /// <summary>Applies or removes a lock on an open file, with flock(2).</summary>

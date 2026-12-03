@@ -164,8 +164,8 @@ internal static class ConfigParser
         {
             if (!TomlReader.EnvNameRegex().IsMatch(name))
                 throw error($"env.{name}: \"{name}\" isn't a valid environment variable name");
-            if (TomlReader.IsReservedEnv(name))
-                throw error($"env.{name}: {name} is set by pen and can't be overridden");
+            if (TomlReader.IsReservedEnv(name, out var reason))
+                throw error($"env.{name}: {name} {reason}");
             config.Env.Add(new(name, TomlReader.RequireString(setting, $"env.{name}", error)));
         }
     }

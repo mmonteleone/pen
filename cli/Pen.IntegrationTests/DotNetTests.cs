@@ -75,6 +75,16 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     public void HasDnx() =>
         Assert.True(fixture.Dnx.ExitCode == 0, fixture.Dnx.Describe());
 
+    /// <summary>The identity and capabilities of a session's process, and the SDK it reaches.</summary>
+    private const string IdentityProbe = """
+        echo "$(id -u):$(id -g):$(id -un):$USER:$LOGNAME:$HOME"
+        getent passwd "$(id -u)" | cut -d: -f6
+        stat -c %u:%g "$HOME"
+        touch "$HOME/writable"
+        grep -E '^(CapEff|CapBnd|NoNewPrivs):' /proc/self/status
+        dotnet --list-sdks
+        """;
+
     [Theory(DisplayName = "the app account does not prevent Pen from using the host UID/GID")]
     [InlineData("1654", "1654", "app")]
     [InlineData("1654", "20", "app")]
@@ -82,19 +92,44 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     public void AppAccountDoesNotPreventSessionIdentity(string uid, string gid, string user)
     {
         var result = Docker.Run(
-            "run", "--rm", "--network", "none", "--cap-drop", "ALL",
-            "--cap-add", "CHOWN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
-            "--security-opt", "no-new-privileges:true", "--tmpfs", "/home/agent",
-            "-e", $"PEN_UID={uid}", "-e", $"PEN_GID={gid}", "-e", "PROJECT_DIR=/tmp",
-            fixture.ToolsImage, "bash", "-ec", """
-                echo "$(id -u):$(id -g):$(id -un):$USER:$LOGNAME:$HOME"
-                getent passwd "$(id -u)" | cut -d: -f6
-                stat -c %u:%g "$HOME"
-                touch "$HOME/writable"
-                grep -E '^(CapEff|CapBnd|NoNewPrivs):' /proc/self/status
-                dotnet --list-sdks
-                """);
+            [.. SessionRunOptions(uid, gid), fixture.ToolsImage, "bash", "-ec", IdentityProbe]);
 
+        AssertIdentity(result, uid, gid, user);
+    }
+
+    [Theory(DisplayName = "...and a process attached to the session gets the same identity")]
+    [InlineData("1654", "1654", "app")]
+    [InlineData("501", "1654", "agent")]
+    public void AppAccountThroughAttach(string uid, string gid, string user)
+    {
+        var container = $"{fixture.Key}-attach-{uid}-{gid}";
+        Docker.Run([.. SessionRunOptions(uid, gid), "-d", "--name", container, fixture.ToolsImage, "sleep", "300"])
+            .RequireSuccess();
+        try
+        {
+            var result = Docker.Run(
+                "exec", "-u", "0", container, BackgroundSession.EntrypointPath, "--attach", "probe", "--", "bash",
+                "-ec", IdentityProbe);
+
+            AssertIdentity(result, uid, gid, user);
+        }
+        finally
+        {
+            Docker.Run("rm", "-f", container);
+        }
+    }
+
+    /// <summary>Gets docker run's options for a session's agent: its capabilities, home and identity.</summary>
+    private static string[] SessionRunOptions(string uid, string gid) =>
+    [
+        "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+        "--cap-add", "CHOWN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
+        "--security-opt", "no-new-privileges:true", "--tmpfs", "/home/agent",
+        "-e", $"PEN_UID={uid}", "-e", $"PEN_GID={gid}", "-e", "PROJECT_DIR=/tmp",
+    ];
+
+    private static void AssertIdentity(CommandResult result, string uid, string gid, string user)
+    {
         Assert.True(result.ExitCode == 0, result.Describe());
         Assert.True(result.HasStdoutLine($"{uid}:{gid}:{user}:{user}:{user}:/home/agent"), result.Describe());
         Assert.True(result.HasStdoutLine("/home/agent"), result.Describe());

@@ -524,6 +524,39 @@ public class CleanStaleTests
             Render(host, [e]));
     }
 
+    /// <summary>
+    /// A session whose Pen died but which a pen attach holds (its gate held, its session.lock free) is still running:
+    /// it's marked so, gets no removal advice, and the removal skips its key.
+    /// </summary>
+    [Fact]
+    public void ASessionHeldOnlyByAnAttachIsRunning_AndItsKeyIsSkipped()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (dir, key) = RecordMissing(t, host, "gone");
+        var attached = OpenSession(host, key, "s1");
+        File.WriteAllText(attached.AttachGateFile, "");
+        using var gate = FileLock.TryTakeExisting(attached.AttachGateFile, exclusive: false, out _);
+        Assert.NotNull(gate);
+
+        var e = Only(CleanStaleCommand.Find(host, [$"{key}_home"], []), key);
+        Assert.True(Assert.Single(e.OpenSessions).Running);
+        Assert.Equal(
+            KeptHeading + $"\n  {dir}  ({key})"
+                + $"\n    {key}-s1-agent is still running: exit it first"
+                + "\n    then run pen clean --stale again",
+            Render(host, [e]));
+
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var removed = true;
+        var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
+        Assert.False(removed);
+        Assert.Equal($"pen: warning: skipping {key}: a session, pen sign, pen clean, or pen worktree add or remove is "
+            + "running in it\n", stderr);
+        Assert.Empty(Calls(t, "volume rm"));
+        Assert.True(attached.IsOpen());
+    }
+
     [Fact]
     public void AKeyWhoseSessionsAllRunGetsNoRemovalAdvice()
     {

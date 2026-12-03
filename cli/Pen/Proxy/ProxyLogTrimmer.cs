@@ -11,6 +11,9 @@ namespace Pen.Proxy;
 /// <para>Squid holds the log open with O_APPEND, so it's never renamed. The truncate runs in the proxy container:
 /// on a VM-backed Docker, a truncate on the host leaves the container appending at its old offset, after a run of
 /// NULs.</para>
+/// <para>The session's Pen and each of its pen attaches run a trimmer. Each trim holds the session's trim.lock
+/// exclusive (<see cref="SessionDir.TrimLockFile"/>), taken without waiting, and checks the size again once it holds
+/// it, so any number of trimmers act as one.</para>
 /// </remarks>
 internal sealed class ProxyLogTrimmer : IDisposable
 {
@@ -74,10 +77,24 @@ internal sealed class ProxyLogTrimmer : IDisposable
 
     /// <summary>Trims the log if it's over <see cref="Limit"/>.</summary>
     /// <returns>Whether it did.</returns>
-    internal bool TrimIfOver()
+    internal bool TrimIfOver() => IsOver() && TrimIfStillOver();
+
+    /// <summary>Checks whether the log is over <see cref="Limit"/>.</summary>
+    private bool IsOver()
     {
         var log = new FileInfo(_session.ProxyLog);
-        if (!log.Exists || log.Length <= Limit)
+        return log.Exists && log.Length > Limit;
+    }
+
+    /// <summary>
+    /// Takes trim.lock without waiting and, holding it, trims the log if it's still over <see cref="Limit"/>.
+    /// </summary>
+    /// <returns>Whether it did; false too when another trimmer holds the lock.</returns>
+    internal bool TrimIfStillOver()
+    {
+        using var trimLock = FileLock.TryTake(_session.TrimLockFile, exclusive: true);
+        // Another trimmer is at it, or has trimmed the log since it was looked at.
+        if (trimLock is null || !IsOver())
             return false;
         var tail = _tailAndTruncate();
         if (tail is null)

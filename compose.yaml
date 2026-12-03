@@ -67,6 +67,10 @@ services:
     cap_drop: [ALL]
     cap_add: [CHOWN, SETUID, SETGID, SETPCAP]
     security_opt: ["no-new-privileges:true"]
+    # The entrypoint tells a session's start by being PID 1 and runs its own
+    # tini there, so Docker's init stays off even where the daemon turns it on
+    # by default.
+    init: false
     pids_limit: 4096
     # No core dumps: they'd land in the project dir (cwd) on hosts whose
     # core_pattern is a plain file name, holding process memory (GH_TOKEN, keys).
@@ -75,6 +79,14 @@ services:
     # /tmp and /var/tmp come from the override: compose can't replace a tmpfs
     # mount written here with the volume a docker session mounts at its path.
     volumes:
+      # The entrypoint's state and the registrations of attached processes
+      # (see image/entrypoint.sh), apart from /tmp so the agent can't wipe
+      # them with it, and writable under a read-only root filesystem. The
+      # agent's own: dind doesn't mount it. A tmpfs mount here is noexec,
+      # nosuid and nodev.
+      - type: tmpfs
+        target: /run/pen
+        tmpfs: {size: 1m, mode: 0755}
       - type: bind
         source: ${PROJECT_DIR}
         target: ${PROJECT_DIR}

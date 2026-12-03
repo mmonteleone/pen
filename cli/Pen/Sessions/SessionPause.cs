@@ -11,17 +11,20 @@ namespace Pen.Sessions;
 /// <para>
 /// &lt;runtime dir&gt;/worktree-admin.lock is held exclusive by <see cref="PausedRepo"/> (pen worktree add and remove),
 /// and shared by a session's start around its repo check, its planning and the writing of its files, by its end
-/// check, by pen sign around its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
+/// check, by its owner's stop of the agent while processes are attached (docker exec needs the container unpaused),
+/// by pen attach around its check that the container runs and around each signal it passes on, by pen sign around
+/// its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
 /// <see cref="LockWait"/>.
 /// </para>
 /// <para>
-/// Lock order: project.lock, a worktree lock, a dind lock, a session's lock, then this lock. Those four are only ever
-/// tried once, never waited for, and nothing that holds this lock takes any other Pen lock; the other locks Pen waits
-/// for (a layer build's, sandbox-dirs.lock, a trust store's, a session's acl.lock) are never held while this one is
-/// taken. So no wait can close a cycle between Pens. Within one Pen, flock(2) makes a second take of it conflict with
-/// the first, so a take while this process holds it exclusive, or an exclusive take while it holds it shared, would
-/// wait on itself: <see cref="AdminLock"/> throws instead, and a <see cref="PausedRepo"/> ends abandoned sessions,
-/// whose end checks take it shared, before it takes the lock.
+/// Lock order: project.lock, a worktree lock, a dind lock, a session's lock, the session's gate, an attach file, then
+/// this lock. Those six are only ever tried once, never waited for, and nothing that holds this lock takes any other
+/// Pen lock; the other locks Pen waits for (a layer build's, sandbox-dirs.lock, a trust store's, a session's acl.lock)
+/// are never held while this one is taken. A session's trim.lock is a leaf: tried once, and nothing else is taken
+/// while it's held. So no wait can close a cycle between Pens. Within one Pen, flock(2) makes a second take of it
+/// conflict with the first, so a take while this process holds it exclusive, or an exclusive take while it holds it
+/// shared, would wait on itself: <see cref="AdminLock"/> throws instead, and a <see cref="PausedRepo"/> ends abandoned
+/// sessions, whose end checks take it shared, before it takes the lock.
 /// </para>
 /// </remarks>
 internal static class SessionPause
