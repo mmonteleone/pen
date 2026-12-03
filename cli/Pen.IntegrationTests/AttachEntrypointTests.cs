@@ -79,7 +79,7 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
     {
         Assert.SkipWhen(IntegrationEnvironment.IsRootless, "rootless Docker: the agent is UID 0, which owns them");
 
-        Assert.True(fixture.Tampering.HasStdoutLine($"{operation}=no"), fixture.Tampering.Describe());
+        Assert.True(fixture.Tampering!.HasStdoutLine($"{operation}=no"), fixture.Tampering.Describe());
     }
 
     [Fact(DisplayName = "FIFOs in place of the registry's lock and of an attach's registration don't block an attach "
@@ -290,7 +290,7 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
     {
         Assert.SkipWhen(IntegrationEnvironment.IsRootless, "rootless Docker: the agent is UID 0, which owns /run/pen");
 
-        Assert.True(fixture.Tampering.HasStdoutLine("marker=no"), fixture.Tampering.Describe());
+        Assert.True(fixture.Tampering!.HasStdoutLine("marker=no"), fixture.Tampering.Describe());
     }
 
     [Theory(DisplayName = "the agent's exit code passes through")]
@@ -384,8 +384,8 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
         internal CommandResult Registration { get; private set; } = null!;
 
         /// <summary>Gets create=, change= and remove= lines: whether the agent could do each to a
-        /// registration.</summary>
-        internal CommandResult Tampering { get; private set; } = null!;
+        /// registration; null under rootless Docker, where it could, and the probe isn't run.</summary>
+        internal CommandResult? Tampering { get; private set; }
 
         /// <summary>Gets the attach that ran with FIFOs in place of the registry's lock and of its
         /// registration.</summary>
@@ -570,13 +570,18 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
                 read -r pid start </run/pen/attach/holder.pid
                 echo "$(stat -c %u:%a /run/pen/attach/holder.pid) $(cat "/proc/$pid/comm")"
                 """);
-            Tampering = session.RunAsAgent("sh", "-c", """
-                echo "1 1" >/run/pen/attach/forged.pid 2>/dev/null && echo create=yes || echo create=no
-                echo "1 1" >>/run/pen/attach/holder.pid 2>/dev/null && echo change=yes || echo change=no
-                rm -f /run/pen/attach/holder.pid 2>/dev/null
-                test -e /run/pen/attach/holder.pid && echo remove=no || echo remove=yes
-                touch /run/pen/agent-stopped 2>/dev/null && echo marker=yes || echo marker=no
-                """);
+            // Under rootless Docker the agent can do all of these, and would remove the holder's registration and
+            // mark the owner's stop, so the session would end at the agent's exit instead of waiting.
+            if (!IntegrationEnvironment.IsRootless)
+            {
+                Tampering = session.RunAsAgent("sh", "-c", """
+                    echo "1 1" >/run/pen/attach/forged.pid 2>/dev/null && echo create=yes || echo create=no
+                    echo "1 1" >>/run/pen/attach/holder.pid 2>/dev/null && echo change=yes || echo change=no
+                    rm -f /run/pen/attach/holder.pid 2>/dev/null
+                    test -e /run/pen/attach/holder.pid && echo remove=no || echo remove=yes
+                    touch /run/pen/agent-stopped 2>/dev/null && echo marker=yes || echo marker=no
+                    """);
+            }
             InitSetting = session.Inspect("{{json .HostConfig.Init}}");
             var image = session.Inspect("{{.Config.Image}}");
             UnderInit = RunAsAStart(image, "--init");
@@ -733,7 +738,10 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
         private StoppedSession RunStops(StopOrder order)
         {
             using var session = BackgroundSession.Start(Cli, Key, "run", "sh", "-c",
-                "trap 'exit 4' HUP; while :; do sleep 0.1; done");
+                "trap 'exit 4' HUP; echo TRAPPED; while :; do sleep 0.1; done");
+            // An attach can register before the agent has set its trap, and a hangup then kills it outright.
+            if (!session.WaitForOutput("TRAPPED", WaitTimeout))
+                throw new InvalidOperationException($"the agent didn't start: {session.Pen.OutputSoFar}");
             using var attached = session.StartEntrypoint("--attach", "held", "--", "sleep", "600");
             WaitForRegistration(session, "held");
 
