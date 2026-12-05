@@ -187,8 +187,12 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
     }
 
     [Fact(DisplayName = "...and an inner container in each reaches the network through its own session's proxy")]
-    public void EachInnerContainerUsesItsOwnProxy() =>
+    public void EachInnerContainerUsesItsOwnProxy()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.NotEqual(OwnProxyOf(fixture.WorktreeDockerOutput), OwnProxyOf(fixture.MainDockerOutput));
+    }
 
     [Fact(DisplayName = "...and a second --docker session in the worktree is refused")]
     public void SecondDockerSessionInTheWorktreeIsRefused() =>

@@ -321,21 +321,26 @@ public class TrustGateTests
         File.SetUnixFileMode(good, mode);
 
         using var stop = new CancellationTokenSource();
+        using var swapping = new ManualResetEventSlim();
         var swapper = Task.Factory.StartNew(() =>
         {
             while (!stop.IsCancellationRequested)
             {
                 File.Copy(evil, next, overwrite: true);
                 File.Move(next, dockerfile, overwrite: true);
+                swapping.Set();
                 Thread.Sleep(1);
                 File.Copy(good, next, overwrite: true);
                 File.Move(next, dockerfile, overwrite: true);
-                Thread.Sleep(5);
+                Thread.Sleep(20); // longer than the evil one's turn, so builds can land between swaps
             }
         }, TaskCreationOptions.LongRunning);
+        Assert.True(swapping.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken), "the swapper never swapped");
 
+        // At least 60 tries, then on until one is built, so the approved one does get built between swaps.
         var built = new List<string>();
-        for (int i = 0; i < 60; i++)
+        var clock = Stopwatch.StartNew();
+        for (var tries = 0; (tries < 60 || built.Count == 0) && clock.Elapsed < TimeSpan.FromSeconds(30); tries++)
         {
             var seen = Path.Combine(f.T.Path, "seen-context");
             if (Directory.Exists(seen)) Directory.Delete(seen, recursive: true);

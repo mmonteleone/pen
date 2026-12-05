@@ -7,17 +7,31 @@ namespace Pen.IntegrationTests;
 public sealed class BaseRuntimeTests(BaseRuntimeTests.Fixture fixture) : IClassFixture<BaseRuntimeTests.Fixture>
 {
     [Fact(DisplayName = "node: npm installs a package from the registry, and node runs it")]
-    public void NpmInstallsAPackage() => AssertHas(fixture.Node, "hello node 1m");
+    public void NpmInstallsAPackage()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Node, "hello node 1m");
+    }
 
     [Fact(DisplayName = "...and npm builds a native addon with node-gyp")]
-    public void NpmBuildsAnAddon() => AssertHas(fixture.Node, "hello addon");
+    public void NpmBuildsAnAddon()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Node, "hello addon");
+    }
 
     [Fact(DisplayName =
         "...on the base's node, with Node's headers downloaded from nodejs.org through the proxy")]
-    public void AddonDownloadsNodesHeaders() =>
+    public void AddonDownloadsNodesHeaders()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             HasLine(fixture.Node, "header-download") && HasLine(fixture.Node, "node=/usr/local/bin/node"),
             fixture.Node.Describe());
+    }
 
     [Fact(DisplayName = "...without npm's Unknown env config warning")]
     public void NpmHasNoUnknownConfigWarning() =>
@@ -27,8 +41,12 @@ public sealed class BaseRuntimeTests(BaseRuntimeTests.Fixture fixture) : IClassF
             fixture.Node.Describe());
 
     [Fact(DisplayName = "...and fetch gets 200 through the proxy")]
-    public void FetchGoesThroughTheProxy() =>
+    public void FetchGoesThroughTheProxy()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.Node.HasStdoutLine("fetch 200"), fixture.Node.Describe());
+    }
 
     // Only Node's own fetch is checked: node-gyp's header download runs npm's bundled undici, which may print it.
     [Fact(DisplayName = "...without Node's experimental proxy agent warning from fetch")]
@@ -38,32 +56,61 @@ public sealed class BaseRuntimeTests(BaseRuntimeTests.Fixture fixture) : IClassF
             fixture.Node.Describe());
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void NodeHasNothingBlocked() => AssertNothingBlocked(fixture.Node);
+    public void NodeHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasLine(fixture.Node, "hello addon"));
+
+        AssertNothingBlocked(fixture.Node);
+    }
 
     [Fact(DisplayName = "python: pip installs a package from PyPI into a venv from python3 -m venv")]
-    public void PipInstallsIntoAVenv() => AssertMatches(fixture.Python, @"^venv six 1\.");
+    public void PipInstallsIntoAVenv()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertMatches(fixture.Python, @"^venv six 1\.");
+    }
 
     [Fact(DisplayName = "...uv adds a package and runs it on the system Python, downloading none")]
-    public void UvUsesTheSystemPython() =>
+    public void UvUsesTheSystemPython()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             Matches(fixture.Python, @"^hello six 1\.")
                 && HasLine(fixture.Python, "base=/usr")
                 && HasLine(fixture.Python, "no-python-download"),
             fixture.Python.Describe());
+    }
 
     [Fact(DisplayName = "...and gcc builds a C program against Python.h from python3-config --includes")]
     public void PythonConfigGivesHeaders() =>
         Assert.True(HasLine(fixture.Python, "python-h-ok"), fixture.Python.Describe());
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void PythonHasNothingBlocked() => AssertNothingBlocked(fixture.Python);
+    public void PythonHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(
+            Matches(fixture.Python, @"^venv six 1\.") && Matches(fixture.Python, @"^hello six 1\."));
+
+        AssertNothingBlocked(fixture.Python);
+    }
 
     [Fact(DisplayName = "uv venv -p 3.13 downloads that Python into the sandbox home (~/.local/share/uv/python)")]
-    public void UvDownloadsAnotherPython() =>
+    public void UvDownloadsAnotherPython()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         AssertMatches(fixture.OtherPython, @"^v13=/home/agent/\.local/share/uv/python/cpython-3\.13");
+    }
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void OtherPythonHasNothingBlocked() => AssertNothingBlocked(fixture.OtherPython);
+    public void OtherPythonHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(Matches(fixture.OtherPython, "^v13="));
+
+        AssertNothingBlocked(fixture.OtherPython);
+    }
 
     [Fact(DisplayName = "codex, pi and codegraph: --version runs for each")]
     public void AgentsRun()

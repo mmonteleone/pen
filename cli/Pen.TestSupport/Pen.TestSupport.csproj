@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The version xunit.v3 brings to the test projects, for the skips in GitFeatures. -->
+    <PackageReference Include="xunit.v3.assert" Version="4.0.2" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="../Pen/Pen.csproj" />
   </ItemGroup>
 

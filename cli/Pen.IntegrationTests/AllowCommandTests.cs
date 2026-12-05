@@ -7,20 +7,33 @@ namespace Pen.IntegrationTests;
 public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClassFixture<AllowCommandTests.Fixture>
 {
     [Fact(DisplayName = "pen allow applies to both running sessions")]
-    public void AppliesToBothSessions() => AssertHas(fixture.Allow, "applied to 2 running sessions");
+    public void AppliesToBothSessions()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Allow, "applied to 2 running sessions");
+    }
 
     [Fact(DisplayName = "...and both reach the domain with no restart")]
-    public void BothReachTheDomain() =>
+    public void BothReachTheDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Multiple(
             () => AssertHas(fixture.FirstSession, "got-200"),
             () => AssertHas(fixture.SecondSession, "got-200"));
+    }
 
     [Fact(DisplayName = "...whose end line no longer suggests allowing it")]
-    public void EndLineNoLongerSuggestsIt() =>
+    public void EndLineNoLongerSuggestsIt()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.FirstSession.OutputComplete
                 && !fixture.FirstSession.Output.Contains("pen allow example.com", StringComparison.Ordinal),
             fixture.FirstSession.Describe());
+    }
 
     [Fact(DisplayName = "it creates .pen/config.toml from the commented project template")]
     public void CreatesTheProjectTemplate()
@@ -46,10 +59,20 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
                 fixture.ProjectConfigLinesAfterAgain.Count(line => line == "  \"example.com\",")));
 
     [Fact(DisplayName = "pen allow applies to a session with a tool")]
-    public void AppliesToASessionWithATool() => AssertHas(fixture.AllowWithTool, "applied to 1 running session");
+    public void AppliesToASessionWithATool()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.AllowWithTool, "applied to 1 running session");
+    }
 
     [Fact(DisplayName = "...which keeps the domains its tool brought")]
-    public void ToolSessionKeepsItsDomains() => AssertHas(fixture.ToolSession, "tool-domain-200");
+    public void ToolSessionKeepsItsDomains()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.ToolSession, "tool-domain-200");
+    }
 
     [Fact(DisplayName = "pen allow --global adds to ~/.config/pen/config.toml, keeping what was there")]
     public void GlobalAddsToTheUserConfig()
@@ -64,14 +87,20 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
     }
 
     [Fact(DisplayName = "...and reaches a running session of another project")]
-    public void GlobalReachesAnotherProject() =>
+    public void GlobalReachesAnotherProject()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Multiple(
             () => AssertHas(fixture.AllowGlobal, "applied to 1 running session"),
             () => AssertHas(fixture.OtherSession, "got-200"));
+    }
 
     [Fact(DisplayName = "...whose reconfigure with .github.com plus api.github.com is clean")]
     public void GlobalReconfigureIsClean()
     {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         var log = fixture.OtherProxyLog;
 
         // A reconfigured Squid, no longer root, logs "ERROR: Cannot open cache_log (/dev/stderr)" and keeps
@@ -83,14 +112,23 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
     }
 
     [Fact(DisplayName = "pen deny applies to a running session")]
-    public void DenyAppliesLive() => AssertHas(fixture.Deny, "applied to 1 running session");
+    public void DenyAppliesLive()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Deny, "applied to 1 running session");
+    }
 
     [Fact(DisplayName = "...which can no longer reach the host it reached before")]
-    public void DeniedHostIsBlocked() =>
+    public void DeniedHostIsBlocked()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.EgressSession.OutputSoFar.Contains("com-reachable", StringComparison.Ordinal)
                 && fixture.EgressSession.OutputSoFar.Contains("com-denied", StringComparison.Ordinal),
             fixture.EgressSession.OutputSoFar);
+    }
 
     [Fact(DisplayName = "pen allow warns when a deny still covers the domain")]
     public void AllowWarnsThatDenyWins() =>
@@ -104,25 +142,37 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
             fixture.DenyListing.Describe());
 
     [Fact(DisplayName = "pen allow '*' opens a running session's egress")]
-    public void StarOpensLive() =>
+    public void StarOpensLive()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Multiple(
             () => AssertHas(fixture.AllowStar, "applied to 1 running session"),
             () => Assert.True(
                 fixture.EgressSession.OutputSoFar.Contains("org-open", StringComparison.Ordinal),
                 fixture.EgressSession.OutputSoFar));
+    }
 
     [Fact(DisplayName = "...and pen ps marks it open")]
-    public void PsMarksItOpen() =>
+    public void PsMarksItOpen()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.PsWhileOpen.StdoutLines.Any(line => line.Contains(fixture.EgressSessionId, StringComparison.Ordinal)
                 && line.Split('\t')[3] == "open"),
             $"session {fixture.EgressSessionId}; {fixture.PsWhileOpen.Describe()}");
+    }
 
     [Fact(DisplayName = "...and once '*' is out of the config, the next pen deny closes it again")]
-    public void TheNextDenyClosesIt() =>
+    public void TheNextDenyClosesIt()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Multiple(
             () => AssertHas(fixture.DenyAfterClosing, "applied to 1 running session"),
             () => AssertHas(fixture.EgressSessionResult, "org-closed"));
+    }
 
     private static void AssertHas(CommandResult result, string text) =>
         Assert.True(result.Output.Contains(text, StringComparison.Ordinal), $"no \"{text}\"; {result.Describe()}");
@@ -184,6 +234,12 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
         protected override void Prepare()
         {
             Home.MakeToolFree();
+            if (IntegrationEnvironment.IsNested)
+            {
+                // Every session here waits for a domain to become reachable or blocked, which no nested one can.
+                RunAllowAndDenyWithoutSessions();
+                return;
+            }
             RunAllowWithTwoSessions();
             RunAllowWithATool();
             RunAllowGlobal();
@@ -205,6 +261,25 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
             ProjectConfigLines = File.ReadAllLines(ProjectConfig);
             AllowAgain = Cli.Run("allow", "example.com").RequireSuccess();
             ProjectConfigLinesAfterAgain = File.ReadAllLines(ProjectConfig);
+        }
+
+        /// <summary>Runs pen allow, pen allow --global and pen deny with no session running, for the checks of
+        /// what they write and list.</summary>
+        private void RunAllowAndDenyWithoutSessions()
+        {
+            Cli.Run("allow", "example.com").RequireSuccess();
+            ProjectConfigLines = File.ReadAllLines(ProjectConfig);
+            AllowAgain = Cli.Run("allow", "example.com").RequireSuccess();
+            ProjectConfigLinesAfterAgain = File.ReadAllLines(ProjectConfig);
+
+            Home.WriteConfig("# none", "allow = [\".github.com\"]");
+            Cli.Run("allow", "--global", "example.net").RequireSuccess();
+            UserConfigLines = File.ReadAllLines(Home.ConfigPath);
+            UserConfigMode = Files.GetMode(Home.ConfigPath);
+
+            Cli.Run("deny", "example.com").RequireSuccess();
+            AllowDenied = Cli.Run("allow", "example.com").RequireSuccess();
+            DenyListing = Cli.Run("deny").RequireSuccess();
         }
 
         /// <summary>Runs pen allow while a session with a tool waits: only the session knows about the flag, so its

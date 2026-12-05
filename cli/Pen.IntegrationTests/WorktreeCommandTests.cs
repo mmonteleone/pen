@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Pen.TestSupport;
 
 namespace Pen.IntegrationTests;
 
@@ -75,8 +76,11 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => Assert.True(fixture.ChangedConfigQuarantined, fixture.ChangingSession.Describe()));
 
     [Fact(DisplayName = "...so host Git in the new worktree doesn't run that hook afterwards")]
-    public void AgentsHookDoesntRunAfterwards() =>
+    public void AgentsHookDoesntRunAfterwards()
+    {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         Assert.True(fixture.AgentHookRanAfterwards == false, fixture.ChangingSession.Describe());
+    }
 
     [Fact(DisplayName = "a planted hazard in .git makes add refuse, with nothing made")]
     public void HazardRefuses() =>

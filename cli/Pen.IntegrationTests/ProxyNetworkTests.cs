@@ -11,7 +11,12 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     private ProbeResult Probes => fixture.Probes;
 
     [Fact(DisplayName = "github.com → 200 through the proxy")]
-    public void GitHubIsAllowed() => AssertCode("github", "200", connect: false);
+    public void GitHubIsAllowed()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertCode("github", "200", connect: false);
+    }
 
     [Fact(DisplayName = "example.com → 403 from the proxy")]
     public void ExampleComIsDenied() => AssertCode("example", "403", connect: true);
@@ -23,7 +28,12 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     public void BareIpIsDenied() => AssertCode("bare_ip", "403", connect: true);
 
     [Fact(DisplayName = "--noproxy '*' fails (fail-closed)")]
-    public void NoProxyFails() => Assert.True(Probes.HasPassed("noproxy_fails"), Probes.Describe());
+    public void NoProxyFails()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasGitHubAnswered);
+
+        Assert.True(Probes.HasPassed("noproxy_fails"), Probes.Describe());
+    }
 
     [Fact(DisplayName = "api.anthropic.com → 403 in a session without agents or tools (they bring their domains)")]
     public void AnthropicIsDeniedWithoutAgents() => AssertCode("api_anthropic_com", "403", connect: true);
@@ -35,10 +45,14 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     public void OpenCodeIsDeniedWithoutAgents() => AssertCode("opencode_ai", "403", connect: true);
 
     [Fact(DisplayName = "registry.npmjs.org and pypi.org are allowed in a session without agents or tools (defaults)")]
-    public void PackageRegistriesAreAllowedWithoutTools() =>
+    public void PackageRegistriesAreAllowedWithoutTools()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Multiple(
             () => AssertCode("registry_npmjs_org", "200", connect: true),
             () => AssertCode("pypi_org", "200", connect: true));
+    }
 
     [Fact(DisplayName = "port other than 443 refused for CONNECT")]
     public void OtherPortsAreRefused() => AssertCode("port_8443", "403", connect: true);
@@ -51,8 +65,12 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     public void ProxyNameResolves() => Assert.True(Probes.HasPassed("proxy_resolves"), Probes.Describe());
 
     [Fact(DisplayName = "external names don't resolve inside the sandbox")]
-    public void ExternalNamesDontResolve() =>
+    public void ExternalNamesDontResolve()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasGitHubAnswered);
+
         Assert.True(Probes.HasPassed("external_doesnt_resolve"), Probes.Describe());
+    }
 
     [Fact(DisplayName = "proxy.log records the denial (TCP_DENIED example.com:443)")]
     public void ProxyLogRecordsTheDenial() =>
@@ -66,8 +84,17 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     public void ProxyLogHasNoHealthchecks() => Assert.DoesNotMatch(new Regex(" 127.0.0.1 "), fixture.ProxyLog);
 
     [Fact(DisplayName = "first request after start succeeds 10/10 (proxy healthcheck)")]
-    public void FirstRequestAfterStartSucceeds() =>
+    public void FirstRequestAfterStartSucceeds()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.FirstRequestFailures.Count == 0, string.Join("\n\n", fixture.FirstRequestFailures));
+    }
+
+    /// <summary>Gets whether github.com answered through the proxy, which shows that a request or lookup that skipped
+    /// it could have got out too.</summary>
+    private bool HasGitHubAnswered =>
+        Probes.Session.StdoutLines.Any(line => line.StartsWith("github=200 ", StringComparison.Ordinal));
 
     /// <summary>Checks a request's curl -w '%{http_code} %{http_connect}': the HTTP code, or the CONNECT
     /// code for a tunnel the proxy refused.</summary>
@@ -136,6 +163,9 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
             NewDanglingVolumes = [.. ListDanglingVolumes().Except(danglingBefore)];
             ProxyLog = File.ReadAllText(Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log"));
 
+            // No nested request gets past the proxy, so a nested run leaves out the first-request sessions.
+            if (IntegrationEnvironment.IsNested)
+                return;
             List<string> failures = [];
             for (var i = 0; i < 10; i++)
             {
@@ -150,8 +180,19 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
         private static IReadOnlyList<string> ListDanglingVolumes() =>
             Docker.ReadLines("volume", "ls", "-q", "--filter", "dangling=true");
 
-        private static string FindGitHubAddress() =>
-            Dns.GetHostAddresses("github.com").First(address => address.AddressFamily == AddressFamily.InterNetwork)
-                .ToString();
+        /// <summary>Finds an IPv4 address of github.com, or one of GitHub's where the test host can't resolve
+        /// names, as in a nested run: the proxy refuses a bare IP by its form either way.</summary>
+        private static string FindGitHubAddress()
+        {
+            try
+            {
+                return Dns.GetHostAddresses("github.com")
+                    .First(address => address.AddressFamily == AddressFamily.InterNetwork).ToString();
+            }
+            catch (SocketException)
+            {
+                return "140.82.112.4";
+            }
+        }
     }
 }

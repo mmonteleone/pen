@@ -94,6 +94,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void EveryHookEvent_IsKnownToGit()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "have git hook list");
         var repo = Git.Repo(_t.Sub("repo"));
         foreach (var hookEvent in ConfigPrograms.HookEvents)
         {
@@ -163,6 +164,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void WithoutFilters_ChecksOutWithNoDriverOrConfigHookRunning_AndPlainGitWouldRunThemAll()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var (repo, markers) = RepoWithPrograms();
         var ob = Path.Combine(_t.Path, "ob");
         var outside = new Dictionary<string, string>(NoUserConfig) { ["GIT_CONFIG_PARAMETERS"] = "'hook.evil.enabled'='true'" };
@@ -240,6 +242,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void EveryCall_RunsNoHookFromConfig_HoweverNamedOrWhereverConfigured_AndPlainGitRunsThemAll()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var (repo, markers, env) = RepoWithConfigHooks();
         var trace = Path.Combine(_t.Path, "trace");
         var git = new HostGit(repo, [], new Dictionary<string, string>(env) { ["GIT_TRACE"] = trace });
@@ -267,6 +270,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void TheHooksAreListedForEachCall_SoOneAddedAfterAnEarlierCallIsOffToo()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var markers = _t.Sub("markers");
         var repo = Git.Repo(_t.Sub("repo"));
         var git = new HostGit(repo, [], NoUserConfig);
@@ -286,6 +290,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void WithHooksOff_TurnsOffHooksNamedOnlyInTheConfigOfAnotherDirThatAChildReads()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var markers = _t.Sub("markers");
         var repo = Git.Repo(_t.Sub("repo"));
         File.WriteAllText(Path.Combine(repo, "f"), "committed\n");
@@ -437,6 +442,7 @@ public sealed class ConfigProgramsTests : IDisposable
     [Fact]
     public void AHookTheListingNeverSaw_IsOffByItsEventsSwitch_AloneAndPlainGitRunsIt()
     {
+        GitFeatures.SkipUnlessGit(2, 55, "turn off an event's hooks with hook.<event>.enabled");
         var markers = _t.Sub("markers");
         var repo = Git.Repo(_t.Sub("repo"));
         var late = Path.Combine(_t.Path, "late.gitconfig");

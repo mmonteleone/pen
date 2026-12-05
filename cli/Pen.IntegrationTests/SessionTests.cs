@@ -87,12 +87,20 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
     }
 
     [Fact(DisplayName = "a second session runs alongside the first")]
-    public void SecondSessionRunsAlongside() =>
+    public void SecondSessionRunsAlongside()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.Second.CapturedStdout == "200", fixture.Second.Describe());
+    }
 
     [Fact(DisplayName = "the first still works after the second exits")]
-    public void FirstStillWorks() =>
+    public void FirstStillWorks()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.First.Output.Contains("after:200", StringComparison.Ordinal), fixture.First.Describe());
+    }
 
     [Fact(DisplayName = "docker ps is clean after the last session exits")]
     public void NoContainersAreLeft() => Assert.Equal(0, fixture.ContainersAfter);

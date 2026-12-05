@@ -6,10 +6,19 @@ namespace Pen.IntegrationTests.Harness;
 /// Docker.</summary>
 internal static class IntegrationEnvironment
 {
+    /// <summary>The reason a check that needs a nested session to reach the network skips in a nested run.</summary>
+    public const string NoNestedEgress =
+        "a session inside a Pen session can't reach the network: its proxy has no route out";
+
+    /// <summary>The reason a check of a forwarded port skips in a nested run.</summary>
+    public const string NoNestedPorts =
+        "inside a Pen session, forwarded ports publish on the outer session's dind, not here";
+
     private static readonly Lazy<string> LazyPenPath = new(FindPen);
     private static readonly Lazy<string> LazyDockerPath = new(() => FindOnPath("docker")
         ?? throw new InvalidOperationException("docker not found on PATH"));
     private static readonly Lazy<bool> LazyIsRootless = new(ReadIsRootless);
+    private static readonly Lazy<string> LazyRealHome = new(FindRealHome);
 
     /// <summary>Gets the absolute path of the pen under test: $PEN, or pen on PATH.</summary>
     public static string PenPath => LazyPenPath.Value;
@@ -17,15 +26,35 @@ internal static class IntegrationEnvironment
     /// <summary>Gets the absolute path of the real docker, found on PATH at the start.</summary>
     public static string DockerPath => LazyDockerPath.Value;
 
+    /// <summary>Gets whether the tests run inside a Pen --docker session, which sets both PEN_DOCKER_SHARED and
+    /// DOCKER_HOST.</summary>
+    public static bool IsNested { get; } =
+        NonEmpty("PEN_DOCKER_SHARED") is not null && NonEmpty("DOCKER_HOST") is not null;
+
+    /// <summary>Gets whether the tests run in a Pen session without --docker, which sets PEN_UID but not
+    /// PEN_DOCKER_SHARED.</summary>
+    public static bool IsInSessionWithoutDocker =>
+        NonEmpty("PEN_UID") is not null && NonEmpty("PEN_DOCKER_SHARED") is null;
+
     /// <summary>Gets the HOME the tests were started with.</summary>
-    public static string RealHome { get; } = ReadRealHome();
+    public static string StartHome { get; } = ReadStartHome();
+
+    /// <summary>Gets the HOME the throwaway projects go under and real-HOME sessions run with, which in a nested run
+    /// whose dind can't see <see cref="StartHome"/> is a pen-integration-home.* directory under /tmp made once per
+    /// run.</summary>
+    public static string RealHome => LazyRealHome.Value;
+
+    /// <summary>Gets whether <see cref="RealHome"/> is a directory made for the run rather than
+    /// <see cref="StartHome"/>.</summary>
+    public static bool IsHomeRelocated => RealHome != StartHome;
 
     /// <summary>Gets the host's NuGet folder that sessions mount: $NUGET_PACKAGES or ~/.nuget/packages.</summary>
     public static string NuGetPackages { get; } = NonEmpty("NUGET_PACKAGES")
         ?? Path.Combine(RealHome, ".nuget", "packages");
 
-    /// <summary>Gets the Docker client config pen uses under any HOME: $DOCKER_CONFIG or ~/.docker.</summary>
-    public static string DockerConfig { get; } = NonEmpty("DOCKER_CONFIG") ?? Path.Combine(RealHome, ".docker");
+    /// <summary>Gets the Docker client config pen uses under any HOME: $DOCKER_CONFIG or <see cref="StartHome"/>'s
+    /// ~/.docker, which in a nested run holds the outer proxy that inner builds use.</summary>
+    public static string DockerConfig { get; } = NonEmpty("DOCKER_CONFIG") ?? Path.Combine(StartHome, ".docker");
 
     /// <summary>Gets the repo root, which holds tests/pty-run.py.</summary>
     public static string RepoRoot { get; } = FindRepoRoot();
@@ -51,6 +80,23 @@ internal static class IntegrationEnvironment
     /// <summary>Gets whether INTEGRATION_SLOW=1 asks for the slow checks too
     /// (<see cref="SlowFactAttribute"/>).</summary>
     public static bool IsSlow => Environment.GetEnvironmentVariable("INTEGRATION_SLOW") == "1";
+
+    /// <summary>Skips the calling test in a nested run.</summary>
+    /// <remarks>
+    /// Call it from a fact, never from a fixture, as with <see cref="RequireCredential"/>: a fixture leaves out the
+    /// session, or the part of its script, that can't work nested, and the facts that read it call this.
+    /// </remarks>
+    /// <param name="reason"><see cref="NoNestedEgress"/> or <see cref="NoNestedPorts"/>.</param>
+    public static void SkipIfNested(string reason) => Assert.SkipWhen(IsNested, reason);
+
+    /// <summary>Skips the calling test in a nested run unless what it checks shows it happened.</summary>
+    /// <remarks>
+    /// Nested, a refusal or an absence passes by itself when the inner container never started or the request never
+    /// got out, so a check like that calls this with its evidence. On the host it never skips.
+    /// </remarks>
+    /// <param name="happened">Whether the session's inner containers ran or its requests got out, e.g. a sibling
+    /// probe's "ok" line or a 200.</param>
+    public static void SkipIfNestedUnless(bool happened) => Assert.SkipWhen(IsNested && !happened, NoNestedEgress);
 
     /// <summary>Gets a credential from the environment, or skips the calling test when it isn't set.</summary>
     /// <remarks>
@@ -104,11 +150,25 @@ internal static class IntegrationEnvironment
         return info.Stdout.Contains("name=rootless", StringComparison.Ordinal);
     }
 
-    private static string ReadRealHome()
+    private static string ReadStartHome()
     {
         var home = NonEmpty("HOME") ?? throw new InvalidOperationException("HOME isn't set");
         return home.TrimEnd('/');
     }
+
+    /// <summary>Gets <see cref="StartHome"/>, or in a nested run where it isn't under one of PEN_DOCKER_SHARED's
+    /// paths, which the session's dind sees at the same paths, a new directory under /tmp.</summary>
+    private static string FindRealHome()
+    {
+        if (!IsNested || IsSharedWithDind(StartHome))
+            return StartHome;
+        return Files.CreateUniqueDir("/tmp", "pen-integration-home.");
+    }
+
+    private static bool IsSharedWithDind(string path) =>
+        (NonEmpty("PEN_DOCKER_SHARED") ?? "").Split(':', StringSplitOptions.RemoveEmptyEntries)
+            .Select(shared => shared.TrimEnd('/'))
+            .Any(shared => path == shared || path.StartsWith(shared + "/", StringComparison.Ordinal));
 
     private static string FindRepoRoot()
     {

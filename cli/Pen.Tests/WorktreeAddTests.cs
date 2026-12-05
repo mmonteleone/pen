@@ -217,6 +217,7 @@ public sealed class WorktreeAddTests : IDisposable
     [Fact]
     public void TheRecord_StopsVouching_OnceAHookIsNamedInGitsCopy_AndTheSessionsEndQuarantinesIt()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         Git.Run(_repo, "config", "extensions.worktreeConfig", "true");
         File.WriteAllText(Path.Combine(_git, "config.worktree"), WorktreeConfig);
         var session = Started(_repo, "aaaaaaaa");
