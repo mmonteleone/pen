@@ -145,9 +145,13 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
     [InlineData("127.0.0.2.nip.io")]
     public void OpenEgressBlocks(string host)
     {
-        // A nip.io name reaches the private-address rule only once the proxy resolves it.
-        if (host.EndsWith(".nip.io", StringComparison.Ordinal))
+        // A deny, or the private-address rule a nip.io name reaches, is told apart from a failed lookup (which also
+        // gets 403) only once the proxy resolves names.
+        if (host.EndsWith(".nip.io", StringComparison.Ordinal)
+            || host.StartsWith("gist", StringComparison.OrdinalIgnoreCase))
+        {
             IntegrationEnvironment.SkipIfNestedUnless(HasOpenProxyResolved);
+        }
 
         Assert.True(Codes(fixture.Open).GetValueOrDefault(host) == "403", fixture.Open.Describe());
     }
