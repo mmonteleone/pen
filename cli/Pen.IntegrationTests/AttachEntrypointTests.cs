@@ -33,10 +33,14 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
     public void AttachedIsRefusedABlockedDomain() => AssertShared("blocked=403");
 
     [Fact(DisplayName = "...and reaches an allowed one (github.com → 200 through the proxy)")]
-    public void AttachedReachesAnAllowedDomain() =>
+    public void AttachedReachesAnAllowedDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.Shared.HasStdoutLine("allowed=200"),
             $"{fixture.Shared.Describe()}; the agent's own request: {fixture.AgentsAllowedRequest}");
+    }
 
     [Fact(DisplayName = "an attached command's exit code passes through docker exec")]
     public void AttachedExitCodePassesThrough() =>

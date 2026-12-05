@@ -26,7 +26,12 @@ public sealed class ProjectLayerTests(ProjectLayerTests.Fixture fixture) : IClas
     public void LayerIsTaggedByTheKey() => Assert.True(fixture.LayerAfterApproved);
 
     [Fact(DisplayName = "...and the .pen/config.toml allow entry is reachable")]
-    public void ProjectAllowIsReachable() => AssertHas(fixture.Approved, "code=200");
+    public void ProjectAllowIsReachable()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Approved, "code=200");
+    }
 
     [Fact(DisplayName = "a FROM pen:latest layer picks up a base-image rebuild")]
     public void LayerPicksUpABaseRebuild() => Assert.Equal("rebuilt", fixture.RebuiltLabel);
@@ -124,9 +129,13 @@ public sealed class ProjectLayerTests(ProjectLayerTests.Fixture fixture) : IClas
             ContainersAfterUnapproved = Docker.CountContainers(Key);
             Cli.Run("trust", "--yes").RequireSuccess();
             SecondTrust = Cli.Run("trust", "--yes");
-            Approved = Cli.Run("run", "bash", "-c", """
-                cat /etc/pen-integration-layer; curl -s -o /dev/null -w "code=%{http_code}\n" -I https://example.org
-                """).RequireSuccess();
+            // A nested session can't reach example.org, so there it only reads the layer's file.
+            var approvedScript = IntegrationEnvironment.IsNested
+                ? "cat /etc/pen-integration-layer"
+                : """
+                    cat /etc/pen-integration-layer; curl -s -o /dev/null -w "code=%{http_code}\n" -I https://example.org
+                    """;
+            Approved = Cli.Run("run", "bash", "-c", approvedScript).RequireSuccess();
             Cli.Run("run", "true").RequireSuccess();
             LayerAfterApproved = HasImage(Layer);
             _replaced.Note(Layer);

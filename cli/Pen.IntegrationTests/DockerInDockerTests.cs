@@ -9,7 +9,12 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     : IClassFixture<DockerInDockerTests.Fixture>
 {
     [Fact(DisplayName = "pen --docker: docker run hello-world works")]
-    public void HelloWorldWorks() => AssertHas(fixture.HelloWorld, "Hello from Docker!");
+    public void HelloWorldWorks()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.HelloWorld, "Hello from Docker!");
+    }
 
     [Fact(DisplayName = "...and no dind is left after exit")]
     public void NoDindIsLeft() => Assert.Equal(0, fixture.ContainersAfterHelloWorld);
@@ -24,26 +29,51 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     public void DindVolumeIsNamedByTheKeyAndOutlivesTheSession() => Assert.True(fixture.HasDindVolume);
 
     [Fact(DisplayName = "an inner container (-v $PWD:/src) can't write .git/config")]
-    public void InnerContainerCantWriteGitConfig() => AssertLine(fixture.Inner, "fail: config");
+    public void InnerContainerCantWriteGitConfig()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasInnerContainerRun);
+
+        AssertLine(fixture.Inner, "fail: config");
+    }
 
     [Fact(DisplayName = "...or .git/hooks")]
-    public void InnerContainerCantWriteHooks() => AssertLine(fixture.Inner, "fail: hook");
+    public void InnerContainerCantWriteHooks()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasInnerContainerRun);
+
+        AssertLine(fixture.Inner, "fail: hook");
+    }
 
     [Fact(DisplayName = "...or .pen/")]
-    public void InnerContainerCantWritePenDir() => AssertLine(fixture.Inner, "fail: pen");
+    public void InnerContainerCantWritePenDir()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasInnerContainerRun);
+
+        AssertLine(fixture.Inner, "fail: pen");
+    }
 
     [Fact(DisplayName = "...or move .git")]
-    public void InnerContainerCantMoveGit() => AssertLine(fixture.Inner, "fail: mvgit");
+    public void InnerContainerCantMoveGit()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasInnerContainerRun);
+
+        AssertLine(fixture.Inner, "fail: mvgit");
+    }
 
     [Fact(DisplayName = "...but can write the project")]
-    public void InnerContainerCanWriteTheProject() =>
+    public void InnerContainerCanWriteTheProject()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.Inner.HasLine("ok: write") && fixture.InnerFile == "inner",
             $"inner-file: {fixture.InnerFile}; {fixture.Inner.Describe()}");
+    }
 
     [Fact(DisplayName = "...and the file an inner root container wrote belongs to the host user")]
     public void InnerFileBelongsToTheHostUser()
     {
+        IntegrationEnvironment.SkipIfNestedUnless(HasInnerContainerRun);
         Assert.SkipUnless(
             IntegrationEnvironment.IsRootless || OperatingSystem.IsMacOS(),
             $"rootful Linux: the file an inner root container wrote is owned by UID {fixture.InnerFileOwner} "
@@ -53,38 +83,76 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     }
 
     [Fact(DisplayName = "an inner container sees a file the agent wrote under mktemp -d")]
-    public void InnerContainerSeesTheAgentsTmp() => AssertHasLine(fixture.SharedTmp, "tmp=agent-tmp");
+    public void InnerContainerSeesTheAgentsTmp()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHasLine(fixture.SharedTmp, "tmp=agent-tmp");
+    }
 
     [Fact(DisplayName = "...and under mktemp -d -p /var/tmp")]
-    public void InnerContainerSeesTheAgentsVarTmp() => AssertHasLine(fixture.SharedTmp, "var-tmp=agent-var-tmp");
+    public void InnerContainerSeesTheAgentsVarTmp()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHasLine(fixture.SharedTmp, "var-tmp=agent-var-tmp");
+    }
 
     [Fact(DisplayName = "...and the agent sees a file the inner container wrote there")]
-    public void AgentSeesTheInnerContainersFile() => AssertHasLine(fixture.SharedTmp, "back=inner-tmp");
+    public void AgentSeesTheInnerContainersFile()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHasLine(fixture.SharedTmp, "back=inner-tmp");
+    }
 
     [Fact(DisplayName = "PEN_DOCKER_SHARED lists the project dir, /tmp and /var/tmp")]
     public void SharedPathsAreListed() =>
         AssertHasLine(fixture.SharedTmp, $"shared={fixture.Project.Dir}:/tmp:/var/tmp");
 
     [Fact(DisplayName = "a compose stack with a bind mount from the project works")]
-    public void ComposeStackWorks() => AssertHas(fixture.Compose, "hello-compose");
+    public void ComposeStackWorks()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Compose, "hello-compose");
+    }
 
     [Fact(DisplayName = "a docker build RUN step reaches an allowed domain")]
-    public void BuildReachesAnAllowedDomain() =>
+    public void BuildReachesAnAllowedDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Matches(new Regex("^#[0-9]+ [0-9.]+ allowed-ok", RegexOptions.Multiline), fixture.Build.Output);
+    }
 
     [Fact(DisplayName = "...and not one that isn't allowed")]
-    public void BuildDoesntReachOthers() =>
+    public void BuildDoesntReachOthers()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             Regex.IsMatch(fixture.Build.Output, "^#[0-9]+ [0-9.]+ blocked-ok", RegexOptions.Multiline)
                 && fixture.Build.OutputComplete
                 && !Regex.IsMatch(fixture.Build.Output, "^#[0-9]+ [0-9.]+ SHOULD-FAIL", RegexOptions.Multiline),
             fixture.Build.Describe());
+    }
 
     [Fact(DisplayName = "...which shows up in the blocked line")]
-    public void BuildShowsInTheBlockedLine() => AssertHas(fixture.Build, "blocked: example.com");
+    public void BuildShowsInTheBlockedLine()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Build, "blocked: example.com");
+    }
 
     [Fact(DisplayName = "a container inside dind reaches an allowed domain through the proxy")]
-    public void InnerContainerReachesAnAllowedDomain() => AssertHas(fixture.InnerCurl, "200");
+    public void InnerContainerReachesAnAllowedDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.InnerCurl, "200");
+    }
 
     [Fact(DisplayName = "without --docker, docker ps fails")]
     public void WithoutDockerDockerPsFails() =>
@@ -112,9 +180,13 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
             "one can run in each at a time (this session gets Docker from --docker)");
 
     [Fact(DisplayName = "after a plain session came and went, the docker session's builds still work")]
-    public void BuildsStillWork() =>
+    public void BuildsStillWork()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.Background.Contains("build-after-plain:ok", StringComparison.Ordinal), fixture.Background);
+    }
 
     [Fact(DisplayName = "after a SIGKILL'd docker session, its dind is still up")]
     public void DindOutlivesAKilledPen() => Assert.True(fixture.DindAfterKill);
@@ -140,12 +212,16 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     public void DindLockIsFreeAgain() => Assert.True(fixture.DindLockFreeAfterStale);
 
     [Fact(DisplayName = "an inner container's .git/commondir is quarantined at session end")]
-    public void InnerCommondirIsQuarantined() =>
+    public void InnerCommondirIsQuarantined()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             !fixture.CommondirAfter && fixture.CommondirQuarantined
                 && GitWarnings.In(fixture.Commondir.Output),
             $"commondir there: {fixture.CommondirAfter}, quarantined: {fixture.CommondirQuarantined}; "
                 + fixture.Commondir.Describe());
+    }
 
     [Fact(DisplayName = "docker = true isn't used until approved")]
     public void DockerTrueNeedsApproval() => AssertHas(fixture.DockerTrueUnapproved, "docker = true");
@@ -161,6 +237,9 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
     [Fact(DisplayName = "...and no session's temp volumes are left")]
     public void NoTempVolumesAreLeftAtEnd() => Assert.Empty(fixture.TempVolumesAtEnd);
+
+    /// <summary>Gets whether the inner containers ran, as the probe that writes the project shows.</summary>
+    private bool HasInnerContainerRun => fixture.Inner.HasLine("ok: write");
 
     private static void AssertHas(CommandResult result, string text) =>
         Assert.True(result.Output.Contains(text, StringComparison.Ordinal), $"no \"{text}\"; {result.Describe()}");

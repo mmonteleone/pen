@@ -62,6 +62,28 @@ Optional integration checks:
 
 Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful and rootless Docker on Linux. macOS testing so far uses OrbStack. Results from other engines are welcome.
 
+### Run the tests in a Pen session
+
+An agent can build Pen and run its tests in a Pen session on this repo. The session needs Docker and the `dotnet:11` tool, which the repo's `.pen/config.toml` already asks for, so start it with `pen` or `pen --docker`. The Pen that starts it must include [#15](https://github.com/mmonteleone/pen/pull/15), which shares `/tmp` and `/var/tmp` with the session's Docker. In a session without Docker, the integration suite stops at the start and says so.
+
+There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`:
+
+```sh
+out=$(mktemp -d)
+cli/install.sh --container --out "$out"
+cd cli
+PEN="$out/pen" dotnet run --project Pen.IntegrationTests
+```
+
+The harness adjusts to the session by itself, and each skip gives its reason:
+
+- It moves `HOME` for the run to a new `pen-integration-home.*` directory under `/tmp`, since the session's Docker sees only the project, `/tmp` and `/var/tmp`. It says so at the start and removes the directory at the end.
+- It skips the checks where a session started inside the session needs the network, since its proxy has no route out.
+- It skips the checks of forwarded ports, which publish on the session's Docker rather than in the sandbox.
+- It skips the checks that need a newer Git than the image's, such as hooks named in config (Git 2.54+). `dotnet test` skips those unit tests as well.
+
+A run in a session doesn't replace the host run. Changes to the proxy, `pen allow` and `pen deny`, ports, tools, agents, Docker-in-Docker (`--docker`) or the base image (`image/`) still need the suite on the host, as described above.
+
 ## Where to make changes
 
 | Path | Purpose |

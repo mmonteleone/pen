@@ -24,18 +24,38 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
             fixture.NothingBlocked.Describe());
 
     [Fact(DisplayName = "a domain in .pen/config.toml's allow becomes reachable")]
-    public void ProjectAllowIsReachable() => AssertStdout(fixture.ProjectAllowed, "200");
+    public void ProjectAllowIsReachable()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertStdout(fixture.ProjectAllowed, "200");
+    }
 
     [Fact(DisplayName = "a domain no one allowed stays blocked")]
-    public void UnallowedDomainStaysBlocked() =>
+    public void UnallowedDomainStaysBlocked()
+    {
+        // The same request with a tool that allows the domain shows whether a 200 could come back at all.
+        IntegrationEnvironment.SkipIfNestedUnless(fixture.FlagTool.CapturedStdout == "200");
+
         Assert.True(
             !fixture.NoOneAllowed.Stdout.Contains("200", StringComparison.Ordinal), fixture.NoOneAllowed.Describe());
+    }
 
     [Fact(DisplayName = "...and a --tool's recipe adds its domains to the session's allowlist")]
-    public void FlagToolAddsItsDomains() => AssertStdout(fixture.FlagTool, "200");
+    public void FlagToolAddsItsDomains()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertStdout(fixture.FlagTool, "200");
+    }
 
     [Fact(DisplayName = "...as does one in ~/.config/pen/config.toml")]
-    public void UserToolAddsItsDomains() => AssertStdout(fixture.UserTool, "200");
+    public void UserToolAddsItsDomains()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertStdout(fixture.UserTool, "200");
+    }
 
     [Fact(DisplayName = ".github.com plus the default api.github.com: the proxy reports no overlap")]
     public void WildcardGivesNoOverlap() =>
@@ -45,19 +65,27 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
             fixture.WildcardProxyLog);
 
     [Fact(DisplayName = "...and api.github.com is reachable")]
-    public void WildcardReachesApiGitHub() =>
+    public void WildcardReachesApiGitHub()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.Wildcard.ExitCode == 0
             && Regex.IsMatch(fixture.Wildcard.CapturedStdout, "^CONNECT 200, HTTPS [1-5][0-9]{2}$"),
             fixture.Wildcard.Describe());
+    }
 
     [Fact(DisplayName = "...and the proxy starts with empty deny and open-egress files, warning about each")]
-    public void EmptyDenyAndOpenFilesStartFine() =>
+    public void EmptyDenyAndOpenFilesStartFine()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.WildcardProxyLog.Contains("WARNING: empty ACL: acl denied dstdomain", StringComparison.Ordinal)
                 && fixture.WildcardProxyLog.Contains(
                     "WARNING: empty ACL: acl open dstdom_regex", StringComparison.Ordinal)
                 && fixture.Wildcard.ExitCode == 0,
             fixture.WildcardProxyLog);
+    }
 
     [Fact(DisplayName = "a project deny under the user's wildcard blocks that host, in any spelling")]
     public void DenyUnderAWildcardBlocksTheHost()
@@ -68,9 +96,13 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
     }
 
     [Fact(DisplayName = "...and a sibling under the wildcard stays reachable")]
-    public void DenyUnderAWildcardKeepsTheSibling() =>
+    public void DenyUnderAWildcardKeepsTheSibling()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(Codes(fixture.DenyUnderWildcard).GetValueOrDefault("education.github.com") == "200",
             fixture.DenyUnderWildcard.Describe());
+    }
 
     [Fact(DisplayName = "...and the session-end line shows it as denied, with no pen allow for it")]
     public void DenyUnderAWildcardIsReportedAsDenied() =>
@@ -81,7 +113,10 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
             fixture.DenyUnderWildcard.Describe());
 
     [Fact(DisplayName = "allow = [\"*\"] reaches an arbitrary domain, and warns at the start")]
-    public void OpenEgressReachesAnyDomain() =>
+    public void OpenEgressReachesAnyDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             Codes(fixture.Open).GetValueOrDefault("curl example.org") == "200"
                 && Codes(fixture.Open).GetValueOrDefault("example.org") == "200"
@@ -89,6 +124,7 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
                     "pen: warning: egress is open: any domain is allowed (allow = [\"*\"] in ",
                     StringComparison.Ordinal),
             fixture.Open.Describe());
+    }
 
     [Theory(DisplayName =
         "...but not a denied one, nor a raw IP or a name that resolves privately or not at all, by CONNECT or HTTP")]
@@ -107,19 +143,30 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
     [InlineData("pen-unresolvable.invalid")]
     [InlineData("GET pen-unresolvable.invalid")]
     [InlineData("127.0.0.2.nip.io")]
-    public void OpenEgressBlocks(string host) =>
+    public void OpenEgressBlocks(string host)
+    {
+        // A nip.io name reaches the private-address rule only once the proxy resolves it.
+        if (host.EndsWith(".nip.io", StringComparison.Ordinal))
+            IntegrationEnvironment.SkipIfNestedUnless(HasOpenProxyResolved);
+
         Assert.True(Codes(fixture.Open).GetValueOrDefault(host) == "403", fixture.Open.Describe());
+    }
 
     [Fact(DisplayName = "...while a domain allowed by name gets past the proxy's rules, though it resolves privately")]
     public void OpenEgressKeepsTheNamedDomains()
     {
+        IntegrationEnvironment.SkipIfNestedUnless(HasOpenProxyResolved);
+
         // 127.0.0.1:443 in the proxy's container refuses, so squid answers 503; 403 would mean its rules refused it.
         var code = Codes(fixture.Open).GetValueOrDefault("127.0.0.1.nip.io");
         Assert.True(code != null && code != "403" && Regex.IsMatch(code, "^[0-9]{3}$"), fixture.Open.Describe());
     }
 
     [Fact(DisplayName = "...and the session-end lines group them, with no pen allow")]
-    public void OpenEgressReportsGroups() =>
+    public void OpenEgressReportsGroups()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.Open.Output.Contains("pen: denied by config: gist.github.com\n", StringComparison.Ordinal)
                 && fixture.Open.Output.Contains(
@@ -128,6 +175,11 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
                     StringComparison.Ordinal)
                 && !fixture.Open.Output.Contains("pen allow", StringComparison.Ordinal),
             fixture.Open.Describe());
+    }
+
+    /// <summary>Gets whether the open-egress session's proxy resolved and reached a public name, without which no
+    /// name gets as far as its private-address rule.</summary>
+    private bool HasOpenProxyResolved => Codes(fixture.Open).GetValueOrDefault("example.org") == "200";
 
     /// <summary>Reads the "&lt;probe&gt; &lt;status&gt;" lines a <see cref="Fixture.Probe"/> session printed.</summary>
     private static Dictionary<string, string> Codes(CommandResult result) =>

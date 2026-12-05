@@ -12,8 +12,8 @@ internal static class GitFeatures
     /// <summary>
     /// Skips the calling test unless the Git on the PATH is <paramref name="major"/>.<paramref name="minor"/> or later.
     /// </summary>
-    /// <param name="major">The first Git's major version.</param>
-    /// <param name="minor">The first Git's minor version.</param>
+    /// <param name="major">The major version of the first Git that has the feature.</param>
+    /// <param name="minor">The minor version of the first Git that has the feature.</param>
     /// <param name="what">What an older Git doesn't do, after "doesn't", such as "run hooks named in config".</param>
     public static void SkipUnlessGit(int major, int minor, string what)
     {

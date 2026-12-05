@@ -99,7 +99,12 @@ public sealed class ToolsImageTests(ToolsImageTests.Fixture fixture) : IClassFix
     public void ApprovedToolRuns() => Assert.Equal(fixture.U, fixture.ApprovedRun.CapturedStdout);
 
     [Fact(DisplayName = "...and reaches its domain")]
-    public void ApprovedToolReachesItsDomain() => Assert.Equal("200", fixture.ApprovedDomain.CapturedStdout);
+    public void ApprovedToolReachesItsDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        Assert.Equal("200", fixture.ApprovedDomain.CapturedStdout);
+    }
 
     [Fact(DisplayName = "a domain the approval doesn't record asks again")]
     public void UnrecordedDomainAsksAgain() =>

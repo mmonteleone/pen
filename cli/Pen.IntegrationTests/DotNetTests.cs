@@ -35,10 +35,14 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
         Assert.True(FormatMajors(fixture.DotNet8.StdoutLines.Skip(2)) == "8 ", fixture.DotNet8.Describe());
 
     [Fact(DisplayName = "with the tool, NuGet is reachable")]
-    public void WithTheToolNuGetIsReachable() =>
+    public void WithTheToolNuGetIsReachable()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             string.Join('\n', fixture.NuGet.StdoutLines.Select(line => FieldOf(line, 0))) == "200",
             fixture.NuGet.Describe());
+    }
 
     [Fact(DisplayName = "dotnet alone lists the SDK of the default version, 11")]
     public void DefaultVersionIs11() =>
@@ -151,35 +155,55 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     }
 
     [Fact(DisplayName = "dotnet new console, a NuGet restore and dotnet run work")]
-    public void ConsoleAppRuns() =>
+    public void ConsoleAppRuns()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.ConsoleApp.Output.Contains("Hello, World!", StringComparison.Ordinal),
             fixture.ConsoleApp.Describe());
+    }
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void ConsoleAppHasNothingBlocked() =>
+    public void ConsoleAppHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasConsoleAppRestored);
+
         Assert.True(
             fixture.ConsoleApp.OutputComplete
                 && !fixture.ConsoleApp.Output.Contains("blocked:", StringComparison.Ordinal),
             fixture.ConsoleApp.Describe());
+    }
 
     [Fact(DisplayName = "a second restore finds the package in the shared cache (no download)")]
-    public void SecondRestoreDownloadsNothing() =>
+    public void SecondRestoreDownloadsNothing()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasConsoleAppRestored);
+
         Assert.True(
             fixture.SecondRestore.OutputComplete
                 && !Regex.IsMatch(fixture.SecondRestore.Output, "GET https://[^ ]*humanizer", RegexOptions.IgnoreCase),
             fixture.SecondRestore.Describe());
+    }
 
     [Fact(DisplayName = "NUGET_PACKAGES is the host's path, backed by the shared cache")]
-    public void NuGetPackagesIsTheHostsPath() =>
+    public void NuGetPackagesIsTheHostsPath()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.Equal(
             $"{IntegrationEnvironment.NuGetPackages} humanizer.core ",
             string.Concat(fixture.NuGetPackages.StdoutLines.Take(2).Select(line => line + " ")));
+    }
 
     [Fact(DisplayName = "...whose packages are in ~/.cache/pen/nuget/packages on the host")]
-    public void TheSharedCacheIsOnTheHost() =>
+    public void TheSharedCacheIsOnTheHost()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.PackageInSharedCache, $"no humanizer.core in {fixture.Home.NuGetCacheDir}");
+    }
 
     [Fact(DisplayName = "obj/project.assets.json records the host's NUGET_PACKAGES path")]
     public void AssetsRecordTheHostsPath() =>
@@ -188,7 +212,10 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
             $"packageFolders: {string.Join(", ", fixture.AssetsPackageFolders)}");
 
     [Fact(DisplayName = "a restore in another repo finds the package in the shared cache (no package download)")]
-    public void AnotherRepoSharesTheCache() =>
+    public void AnotherRepoSharesTheCache()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             fixture.OtherRepoRestore.ExitCode == 0
                 && fixture.OtherRepoRestore.OutputComplete
@@ -197,12 +224,15 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
                     @"GET https://[^ ]*humanizer[^ ]*\.nupkg",
                     RegexOptions.IgnoreCase),
             fixture.OtherRepoRestore.Describe());
+    }
 
     [Theory(DisplayName = "concurrent restores in two repos both succeed")]
     [InlineData(0)]
     [InlineData(1)]
     public void ConcurrentRestoresSucceed(int which)
     {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         var restore = fixture.ConcurrentRestores[which];
 
         Assert.True(restore.ExitCode == 0 && restore.HasStdoutLine("restored"), restore.Describe());
@@ -227,6 +257,8 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     [Fact(DisplayName = "host build and run after the sandbox's build")]
     public void HostBuildsAfterTheSandbox()
     {
+        IntegrationEnvironment.SkipIfNestedUnless(HasConsoleAppRestored);
+
         var hostBuild = RequireHostDotNet().HostBuild;
 
         Assert.True(hostBuild.ExitCode == 0, hostBuild.Describe());
@@ -235,6 +267,8 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     [Fact(DisplayName = "...then the sandbox builds again")]
     public void SandboxBuildsAfterTheHost()
     {
+        IntegrationEnvironment.SkipIfNestedUnless(HasConsoleAppRestored);
+
         var sandboxBuild = RequireHostDotNet().SandboxBuild;
 
         Assert.True(
@@ -244,10 +278,17 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
     [Fact(DisplayName = "a new web app builds and serves on the forwarded port 8080")]
     public void WebAppServesOnTheForwardedPort()
     {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.SkipWhen(fixture.WebApp == null, "port 8080 is in use on this machine: skipped the web app check");
 
         Assert.True(fixture.WebApp.Served == "Hello World!", fixture.WebApp.Session.Describe());
     }
+
+    /// <summary>Gets whether the console app ran, which it does only once dotnet add package has added Humanizer.Core
+    /// and restored it.</summary>
+    private bool HasConsoleAppRestored =>
+        fixture.ConsoleApp.Output.Contains("Hello, World!", StringComparison.Ordinal);
 
     /// <summary>Gets the first field of a line split on spaces, as cut -d' ' -f does (fields count from 0).</summary>
     private static string FieldOf(string? line, int field) => line?.Split(' ').ElementAtOrDefault(field) ?? "";
@@ -384,7 +425,8 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
                 RoundTrip = RunHostRoundTrip();
             Files.DeleteTree(Path.Combine(Project.Dir, "app"));
 
-            if (!IsPortOpen(WebPort))
+            // Nested, the forwarded port publishes where nothing here can reach it.
+            if (!IntegrationEnvironment.IsNested && !IsPortOpen(WebPort))
                 WebApp = RunWebApp();
         }
 

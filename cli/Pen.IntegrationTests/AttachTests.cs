@@ -33,7 +33,12 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
     public void TheCommandIsRefusedABlockedDomain() => AssertShared("blocked=403");
 
     [Fact(DisplayName = "...and reaches an allowed one (github.com → 200 through the proxy)")]
-    public void TheCommandReachesAnAllowedDomain() => AssertShared("allowed=200");
+    public void TheCommandReachesAnAllowedDomain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertShared("allowed=200");
+    }
 
     [Fact(DisplayName = "...gets the session's GitHub token from the container, though the user config has changed")]
     public void TheCommandGetsTheSessionsToken() => AssertShared("token=[ghp_attach_fake_session_token]");
@@ -251,8 +256,12 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
                 + fixture.LastAttach.Describe());
 
     [Fact(DisplayName = "in a --docker session, docker ps in pen attach shows a container the agent started")]
-    public void AnAttachSeesTheSessionsDocker() =>
+    public void AnAttachSeesTheSessionsDocker()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(fixture.DockerPs.HasStdoutLine("pen-attach-inner"), fixture.DockerPs.Describe());
+    }
 
     /// <summary>
     /// Checks that a <paramref name="signal"/> to pen attach's whole process group reached the command once, and

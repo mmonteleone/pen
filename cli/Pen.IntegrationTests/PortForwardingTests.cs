@@ -15,71 +15,142 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
     private const int Port = Fixture.Port;
 
     [Fact(DisplayName = "pen --port 8765: the host reaches a server in the sandbox at 127.0.0.1:8765")]
-    public void HostReachesTheServer() => AssertServed(fixture.ByAddress, "served-from-sandbox");
+    public void HostReachesTheServer()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertServed(fixture.ByAddress, "served-from-sandbox");
+    }
 
     [Fact(DisplayName = "...and at localhost:8765")]
-    public void HostReachesTheServerAtLocalhost() => AssertServed(fixture.ByName, "served-from-sandbox");
+    public void HostReachesTheServerAtLocalhost()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertServed(fixture.ByName, "served-from-sandbox");
+    }
 
     [Fact(DisplayName = "...published on the host's 127.0.0.1 only")]
-    public void PublishedOnLoopbackOnly() => Assert.Equal($"{Port}/tcp=127.0.0.1:{Port} ", fixture.Bindings);
+    public void PublishedOnLoopbackOnly()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.Equal($"{Port}/tcp=127.0.0.1:{Port} ", fixture.Bindings);
+    }
 
     [Fact(DisplayName = "the forwarder runs as nobody, with no capabilities, on a read-only root")]
-    public void ForwarderIsLockedDown() =>
+    public void ForwarderIsLockedDown()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.Equal("nobody [ALL] true [no-new-privileges:true]", fixture.ForwarderSettings);
+    }
 
     [Fact(DisplayName = "the agent is still on the sandbox network alone")]
-    public void AgentIsOnTheSandboxNetworkAlone() =>
+    public void AgentIsOnTheSandboxNetworkAlone()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.Matches(new Regex("^[^ ]+_sandbox $", RegexOptions.Multiline), fixture.AgentNetworks);
+    }
 
     [Fact(DisplayName = "the agent still can't reach the internet directly")]
-    public void AgentCantReachTheInternet() => AssertLine(fixture.Probes, "fail: direct");
+    public void AgentCantReachTheInternet()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertLine(fixture.Probes, "fail: direct");
+    }
 
     [Fact(DisplayName = "...nor through the forwarder: ports:8765 leads back to the agent itself")]
-    public void PortsLeadsBackToTheAgent() => AssertLine(fixture.Probes, "ok: loopback");
+    public void PortsLeadsBackToTheAgent()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertLine(fixture.Probes, "ok: loopback");
+    }
 
     [Fact(DisplayName = "...so using it as a proxy fails")]
-    public void ForwarderIsNoProxy() => AssertLine(fixture.Probes, "fail: viaports");
+    public void ForwarderIsNoProxy()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertLine(fixture.Probes, "fail: viaports");
+    }
 
     [Fact(DisplayName = "...and the forwarder listens on no other port")]
-    public void ForwarderListensOnNoOtherPort() => AssertLine(fixture.Probes, "fail: otherport");
+    public void ForwarderListensOnNoOtherPort()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertLine(fixture.Probes, "fail: otherport");
+    }
 
     [Fact(DisplayName = "the session's ports file lists 8765")]
-    public void PortsFileListsThePort() => Assert.Equal($"{Port}", fixture.PortsFile);
+    public void PortsFileListsThePort()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.Equal($"{Port}", fixture.PortsFile);
+    }
 
     [Fact(DisplayName = "pen ps shows the forwarded port")]
-    public void PsShowsThePort() =>
+    public void PsShowsThePort()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.Matches(
             new Regex(
                 $"^{Regex.Escape(fixture.ProjectDisplay)}\t{fixture.FirstId}\t[^\t]*\t[^\t]*\t{Port}\t"
                     + $"{fixture.FirstToolsCell}\t[0-9]+[smhd]",
                 RegexOptions.Multiline),
             fixture.Ps.Stdout);
+    }
 
     [Fact(DisplayName = "the same --port in a second session is an error")]
-    public void SamePortIsAnError() =>
+    public void SamePortIsAnError()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.True(
             fixture.SamePort.ExitCode == 1
                 && fixture.SamePort.Output.Contains(
                     $"pen: error: --port {Port}: port {Port} is already in use on this machine",
                     StringComparison.Ordinal),
             fixture.SamePort.Describe());
+    }
 
     [Fact(DisplayName = "...and leaves no session behind")]
-    public void SamePortLeavesNoSession() => Assert.Equal(1, fixture.AgentsAfterSamePort);
+    public void SamePortLeavesNoSession()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.Equal(1, fixture.AgentsAfterSamePort);
+    }
 
     [Fact(DisplayName = "the same port from .pen/config.toml: a second session starts")]
-    public void ConfigPortSessionStarts() =>
+    public void ConfigPortSessionStarts()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.True(fixture.Second.Split('\n').Contains("started"), fixture.Second);
+    }
 
     [Fact(DisplayName = "...with a warning")]
-    public void ConfigPortSessionWarns() =>
+    public void ConfigPortSessionWarns()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.Contains(
             $"pen: warning: not forwarding port {Port} (from .pen/config.toml): it's already in use", fixture.Second,
             StringComparison.Ordinal);
+    }
 
     [Fact(DisplayName = "...forwarding nothing: an empty ports file, no ports service or forwarder")]
     public void ConfigPortSessionForwardsNothing()
     {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         var second = fixture.SecondForwarding;
 
         Assert.True(
@@ -89,31 +160,65 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
     }
 
     [Fact(DisplayName = "...and pen ps shows no ports for it")]
-    public void PsShowsNoPorts() =>
+    public void PsShowsNoPorts()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
         Assert.Matches(
             new Regex(
                 $"^{Regex.Escape(fixture.ProjectDisplay)}\t{fixture.SecondId}\t[^\t]*\t[^\t]*\t\t"
                     + $"{fixture.SecondToolsCell}\t[0-9]+[smhd]\t",
                 RegexOptions.Multiline),
             fixture.SecondPs.Stdout);
+    }
 
     [Fact(DisplayName = "the first session still forwards 8765")]
-    public void FirstStillForwards() => AssertServed(fixture.StillServed, "served-from-sandbox");
+    public void FirstStillForwards()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        AssertServed(fixture.StillServed, "served-from-sandbox");
+    }
 
     [Fact(DisplayName = "the forwarder goes with its session")]
-    public void ForwarderGoesWithItsSession() => Assert.False(fixture.ForwarderAfter);
+    public void ForwarderGoesWithItsSession()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.False(fixture.ForwarderAfter);
+    }
 
     [Fact(DisplayName = "...as does its network")]
-    public void NetworkGoesWithItsSession() => Assert.Empty(fixture.NetworksAfter);
+    public void NetworkGoesWithItsSession()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.Empty(fixture.NetworksAfter);
+    }
 
     [Fact(DisplayName = "...and the port is free again")]
-    public void PortIsFreeAgain() => Assert.False(fixture.PortOpenAfter);
+    public void PortIsFreeAgain()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.False(fixture.PortOpenAfter);
+    }
 
     [Fact(DisplayName = "ports = [8765] in .pen/config.toml alone forwards it")]
-    public void ConfigPortAloneForwards() => Assert.True(fixture.ConfigPortServed);
+    public void ConfigPortAloneForwards()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.True(fixture.ConfigPortServed);
+    }
 
     [Fact(DisplayName = "nothing is left running")]
-    public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);
+    public void NothingIsLeftRunning()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedPorts);
+
+        Assert.Equal(0, fixture.ContainersAtEnd);
+    }
 
     private static void AssertServed(CommandResult curl, string text) =>
         Assert.True(curl.Stdout.Contains(text, StringComparison.Ordinal), curl.Describe());
@@ -204,6 +309,9 @@ public sealed class PortForwardingTests(PortForwardingTests.Fixture fixture)
 
         protected override void Prepare()
         {
+            // Nested, ports publish where nothing here can reach them, and every check skips.
+            if (IntegrationEnvironment.IsNested)
+                return;
             if (IsPortOpen(Port))
             {
                 throw new InvalidOperationException(

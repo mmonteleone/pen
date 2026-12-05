@@ -6,30 +6,60 @@ namespace Pen.IntegrationTests;
 public sealed class ToolRecipeTests(ToolRecipeTests.Fixture fixture) : IClassFixture<ToolRecipeTests.Fixture>
 {
     [Fact(DisplayName = "go: a module with dependencies builds and runs")]
-    public void GoBuildsAndRuns() => AssertHas(fixture.Go, "Hello Go");
+    public void GoBuildsAndRuns()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Go, "Hello Go");
+    }
 
     [Fact(DisplayName = "...with the recipe's default, the newest Go 1.27")]
-    public void GoDefaultIs127() => AssertMatches(fixture.Go, @"^go version go1\.27(\.[0-9]+)? linux/");
+    public void GoDefaultIs127()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertMatches(fixture.Go, @"^go version go1\.27(\.[0-9]+)? linux/");
+    }
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void GoHasNothingBlocked() => AssertNothingBlocked(fixture.Go);
+    public void GoHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(fixture.Go.Output.Contains("Hello Go", StringComparison.Ordinal));
+
+        AssertNothingBlocked(fixture.Go);
+    }
 
     [Fact(DisplayName = "go: cgo is on, and a package that imports \"C\" passes go test -race")]
-    public void GoCgoPassesRace() =>
+    public void GoCgoPassesRace()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(HasLine(fixture.Cgo, "cgo=1") && HasLine(fixture.Cgo, "race-ok"), fixture.Cgo.Describe());
+    }
 
     [Fact(DisplayName = "rust: a crate with a dependency builds, runs and passes clippy and rustfmt")]
-    public void RustBuildsAndRuns() => AssertHas(fixture.Rust, "hello rust 42");
+    public void RustBuildsAndRuns()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Rust, "hello rust 42");
+    }
 
     [Fact(DisplayName = "...and its build script compiles C++ with the cc crate")]
-    public void RustBuildsCpp() =>
+    public void RustBuildsCpp()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         Assert.True(
             HasLine(fixture.Rust, "hello rust 42 5") && fixture.Rust.HasLineStartingWith("GNU Make "),
             fixture.Rust.Describe());
+    }
 
     [Fact(DisplayName = "...with rustup in the image and cargo's cache in the sandbox home")]
     public void RustupInImageCargoCacheInHome()
     {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
         var last = fixture.Rust.OutputLines.LastOrDefault(line => !line.StartsWith("pen:", StringComparison.Ordinal));
 
         Assert.True(
@@ -38,10 +68,20 @@ public sealed class ToolRecipeTests(ToolRecipeTests.Fixture fixture) : IClassFix
     }
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void RustHasNothingBlocked() => AssertNothingBlocked(fixture.Rust);
+    public void RustHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(HasLine(fixture.Rust, "hello rust 42 5"));
+
+        AssertNothingBlocked(fixture.Rust);
+    }
 
     [Fact(DisplayName = "java: a Maven project with a dependency builds and runs")]
-    public void JavaBuildsAndRuns() => AssertHas(fixture.Java, "Hello java");
+    public void JavaBuildsAndRuns()
+    {
+        IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
+
+        AssertHas(fixture.Java, "Hello java");
+    }
 
     [Fact(DisplayName = "...with the recipe's default, JDK 21")]
     public void JavaDefaultIs21() => AssertMatches(fixture.Java, "^openjdk version \"21\\.");
@@ -50,7 +90,12 @@ public sealed class ToolRecipeTests(ToolRecipeTests.Fixture fixture) : IClassFix
     public void JavaUserHomeIsTheSandboxHome() => AssertMatches(fixture.Java, @"^ +user\.home = /home/agent$");
 
     [Fact(DisplayName = "...with nothing blocked")]
-    public void JavaHasNothingBlocked() => AssertNothingBlocked(fixture.Java);
+    public void JavaHasNothingBlocked()
+    {
+        IntegrationEnvironment.SkipIfNestedUnless(fixture.Java.Output.Contains("Hello java", StringComparison.Ordinal));
+
+        AssertNothingBlocked(fixture.Java);
+    }
 
     [Fact(DisplayName = "codegraph: indexes a project and finds a symbol")]
     public void CodeGraphFindsASymbol() =>
