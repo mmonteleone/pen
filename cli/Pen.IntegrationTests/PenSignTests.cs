@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Pen.TestSupport;
 
 namespace Pen.IntegrationTests;
 
@@ -143,7 +144,11 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
                 fixture.HookMarkersAfterSign.Count == 0, string.Join(", ", fixture.HookMarkersAfterSign)));
 
     [Fact(DisplayName = "...though the user's own Git runs them")]
-    public void ConfigHooksRunInHostGit() => Assert.Contains("repo-hook", fixture.HookMarkersAfterHostGit);
+    public void ConfigHooksRunInHostGit()
+    {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
+        Assert.Contains("repo-hook", fixture.HookMarkersAfterHostGit);
+    }
 
     [Fact(DisplayName = "pen sign refuses when a commit is already on a remote branch")]
     public void RefusesWhenOnARemoteBranch() =>

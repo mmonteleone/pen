@@ -100,6 +100,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void SessionEnd_QuarantinesANewConfigWorktree_ThatNamesAHook()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         Git.Run(_repo, "config", "extensions.worktreeConfig", "true");
         var session = Started(_repo);
         var (checkout, file) = ForgeWorktree("forged");
@@ -117,6 +118,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void SessionEnd_PutsBackTheReposConfig_ThatAHookWasAddedTo()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var config = Path.Combine(_git, "config");
         var original = File.ReadAllText(config);
         var session = Started(_repo);
@@ -133,6 +135,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void SessionEnd_QuarantinesAModuleRepoMadeDuringTheSession_WhoseConfigNamesAHook()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var session = Started(_repo);
         var (module, checkout) = PlantModule("sub");
         File.AppendAllText(Path.Combine(module, "config"), ConfigHook);
@@ -148,6 +151,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void SessionEnd_PutsBackAModuleReposConfig_ThatAHookWasAddedTo()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var (module, checkout) = PlantModule("sub");
         var config = Path.Combine(module, "config");
         var original = File.ReadAllText(config);
@@ -166,6 +170,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void AStartAdoptsALateConfigWorktree_ThatNamesAHook_AndItsEndQuarantinesIt_Unchanged()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         Git.Run(_repo, "config", "extensions.worktreeConfig", "true");
         var first = Started(_repo);
         var (checkout, file) = ForgeWorktree("forged");
@@ -183,6 +188,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     [Fact]
     public void TheCheckPenWorktreeAddRuns_TakesARepoInTheGitDirApart_WhoseConfigNamesAHook()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         var planted = Path.Combine(_git, "foo", "bar");
         Git.Run(_git, "init", "-q", "--bare", planted);
         File.AppendAllText(Path.Combine(planted, "config"), ConfigHook);

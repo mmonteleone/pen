@@ -671,6 +671,7 @@ public class SignTests
     [Fact]
     public void HooksNamedInConfig_RunInNoneOfPenSignsCalls()
     {
+        GitFeatures.SkipUnlessGit(2, 54, "run hooks named in config");
         using var f = new Fixture(trustKey: false);
         SetBase(f);
         f.Commit("a", "1", "A <a@x.io>", "2026-01-01T00:00:00Z", "one");
