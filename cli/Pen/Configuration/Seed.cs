@@ -6,7 +6,8 @@ namespace Pen.Configuration;
 /// <summary>Creates the home seed, ~/.config/pen/home/: sandbox-wide agent config laid out like $HOME.</summary>
 /// <remarks>
 /// Each session stages a copy of it in its own dir (<see cref="SeedStaging"/>), mounted read-only at /etc/pen/seed
-/// and copied into the project's home by sync-seed.sh. See docs/usage.md's agent config section for ownership.
+/// and copied into the project's home by sync-seed.sh. Seed files replace their copies there at each start (only
+/// mcpServers, for .claude.json); everything else in the home is the agent's.
 /// </remarks>
 internal static class Seed
 {

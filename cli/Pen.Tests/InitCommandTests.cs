@@ -104,7 +104,7 @@ public class InitCommandTests
         var e = Assert.Throws<PenException>(() => Init(host, project));
 
         Assert.Equal(1, e.ExitCode);
-        Assert.Equal(".pen/config.toml already exists: edit it (docs/usage.md#project-settings)", e.Message);
+        Assert.Equal(".pen/config.toml already exists: edit it", e.Message);
         Assert.Equal("tools = [\n", File.ReadAllText(project.ProjectConfigPath));
     }
 

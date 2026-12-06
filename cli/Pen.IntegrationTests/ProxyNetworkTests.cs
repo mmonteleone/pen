@@ -154,7 +154,7 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
             var probe = new SandboxProbe { Setup = setup.ToString(), Runner = SandboxProbe.EvalInSubshell }
                 .Add("noproxy_fails", "! curl -s -m 10 -o /dev/null --noproxy '*' https://github.com")
                 // Docker Engine 23.0.11, 25.0.5 and 26.0+ don't forward DNS from an internal network
-                // (CVE-2024-29018); docs/usage.md#network relies on that.
+                // (CVE-2024-29018), so DNS can't carry data out past the proxy.
                 .Add("proxy_resolves", "getent hosts proxy >/dev/null")
                 .Add("external_doesnt_resolve", "! getent hosts example.com >/dev/null");
 

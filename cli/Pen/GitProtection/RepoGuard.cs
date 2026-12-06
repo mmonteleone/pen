@@ -5,7 +5,7 @@ namespace Pen.GitProtection;
 
 /// <summary>Refuses repo layouts the sandbox can't protect, and plans the mounts that protect the rest.</summary>
 /// <remarks>
-/// The mounts keep the agent from changing what host git runs. See AGENTS.md's Git protection architecture.
+/// The mounts keep the agent from changing what host git runs.
 /// Everything here reads files directly and never runs git, since the agent may have planted git config and hooks.
 /// </remarks>
 internal static class RepoGuard

@@ -5,7 +5,7 @@ namespace Pen.IntegrationTests;
 /// <summary>The GitHub token chosen by the origin's owner: the notice when there's none, GH_TOKEN, github_owner,
 /// and a private fetch without a token.</summary>
 /// <remarks>Checks with a real token (gh repo view, clone, push 403, per-owner tokens) are manual: use a
-/// read-only PAT as described in docs/usage.md#github.</remarks>
+/// fine-grained PAT for the origin's owner with read-only Contents access.</remarks>
 public sealed class GitHubTokenTests(GitHubTokenTests.Fixture fixture) : IClassFixture<GitHubTokenTests.Fixture>
 {
     private const string Owner = Fixture.Owner;
