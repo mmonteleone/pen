@@ -1,0 +1,112 @@
+# Troubleshooting
+
+Common problems, grouped by when they show up, with the fix and a link to the details. Pen's own messages start with `pen:`, and many end with a `hint:` line naming the command to run next.
+
+- [Starting a session](#starting-a-session)
+- [During a session](#during-a-session)
+- [Docker-in-Docker](#docker-in-docker)
+- [After a session](#after-a-session)
+
+## Starting a session
+
+### Pen refuses to run in this directory
+
+Pen runs from the root of a project or repo. It refuses a subdirectory of a Git repo (`… is inside the git repo at …: run pen from the repo root`), your home directory, and directories that overlap Pen's own config, state or cache. `cd` to the repo root and try again.
+
+### Pen asks to approve project settings, or won't start without a terminal
+
+The project's `.pen/` asks for something that expands access, such as new domains, tools, `docker = true` or a Dockerfile. Run `pen trust --list` to see what, then `pen trust` to review and approve it. Without a terminal, a session starts only when existing approvals cover every request. See [approving project settings](configuration.md#approving-project-settings).
+
+### The first start is slow
+
+The first session builds the base image and installs the agent and any tools, which can take a few minutes. Later sessions reuse the images. A new tool combination or a `pen upgrade` builds again.
+
+### A port is already in use
+
+An explicit `--port` that's taken on the host fails, while a port from config is skipped with a warning. Another Pen session may hold it: `pen ps` lists each session's ports. See [dev servers](sessions.md#dev-servers).
+
+### Pen refuses because of a session that's still open
+
+Messages that name an open or unfinished session usually mean an earlier session ended badly. Exit the session named, or run `pen true` in the project if its Pen was killed. See [after a session](#after-a-session).
+
+## During a session
+
+### A download or API call fails
+
+The proxy probably blocked it. On the host, in the same project directory, run `pen allow` to see what was blocked in the last 7 days, then `pen allow <domain>` and retry. A domain that's allowed but still fails may be covered by a `deny` rule (`pen deny` lists them), be a raw IP address, or resolve to a private address in [open egress](network.md#open-egress). Only HTTP and HTTPS go through the proxy, so other protocols, including SSH, don't work. See [network](network.md).
+
+### The agent asks me to log in in every repo
+
+Logins live in each repo's sandbox home, so each repo needs its own. To skip that, put a token under `[env]` in your user config, such as `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. See [logins and API keys](configuration.md#logins-and-api-keys).
+
+### Git or `gh` can't reach a private repo
+
+Add a fine-grained GitHub token for the repo's owner under `[github]` in your user config. Pen passes only the token for the owner of `origin`, or for `github_owner` in project config. SSH remotes are rewritten to HTTPS inside the sandbox, so they use the token too. See [GitHub](configuration.md#github).
+
+### I can't reach the dev server from the host
+
+Start the session with `--port <n>`, or set `ports` in `.pen/config.toml`, and make the server listen on `0.0.0.0` rather than `localhost`. See [dev servers](sessions.md#dev-servers).
+
+### `npm install -g`, `pip install` or `go install` doesn't work as expected
+
+The image's Node and system Python are read-only during a session. Use `npx` or project dependencies for Node, and `uv sync` or a virtual environment for Python. `go install` and `cargo install` put commands in `~/go/bin` and `~/.cargo/bin`, which aren't on `PATH`. See [Node and Python](tools.md#node-and-python).
+
+### A toolchain or system package is missing
+
+Add a toolchain with `--tool` or `tools` in config (`pen tools` lists them). For other software, add a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile).
+
+### `pen attach` finds no session
+
+It looks for a session started in the current directory or one it's in. Run `pen ps` for session IDs, then `pen attach --session <id>` from anywhere. A session whose agent has exited takes no new attaches. See [which session](sessions.md#which-session).
+
+### A hidden file is still visible
+
+Hide rules are matched when the session starts, so files created later aren't hidden. On macOS's default case-insensitive filesystem, another spelling of the name can reach the real file. Hiding a directory is sturdier. With `--docker`, hiding isn't enforced at all. See [hidden and replaced files](limitations.md#hidden-and-replaced-files).
+
+### A pasted image doesn't reach the agent
+
+Pasting images into the sandboxed agent isn't supported. Save the image in the project and give the agent its path.
+
+### The terminal is garbled after the agent exits
+
+An agent can leave the terminal in a mode such as the alternate screen, which can also hide the warnings Pen printed after it. Run `reset`.
+
+## Docker-in-Docker
+
+### A bind mount is empty, or `not a directory`
+
+Bind-mount sources resolve inside the session's Docker daemon, which shares only the project, `/tmp` and `/var/tmp` with the sandbox. Copy the files under one of those first, and keep `TMPDIR` at its default. See [Docker-in-Docker](sessions.md#docker-in-docker).
+
+### Containers started by the agent can't reach the network or each other
+
+Pen configures the Docker client so containers and builds use the session proxy, so the domains they need must be allowed. A script that passes `-H` must use `$DOCKER_HOST` exactly. Add service names to `NO_PROXY` when containers talk to each other.
+
+### A second `--docker` session is refused
+
+Each checkout runs one `--docker` session at a time. Open another shell in the running one with `pen attach`, or start the second session in a [linked worktree](worktrees.md).
+
+## After a session
+
+### Pen was killed, or its terminal or pane closed
+
+Before any host Git, run `pen true` in the project. It finishes the cleanup and Git check that the killed Pen didn't. Then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
+
+### Pen printed "git wasn't checked: don't run git here"
+
+The Git check couldn't finish. Inspect the repo by hand before using Git on the host. Starting another session doesn't mean it's safe. See [when a check or restore fails](git-safety.md#when-a-check-or-restore-fails).
+
+### Pen printed a recovery command
+
+Run it exactly as printed, on one line. Running parts of it separately could let a Git-aware shell prompt run planted code. Keep the session files until it succeeds, because they may hold the only good copies of protected Git files.
+
+### `….pen-quarantine` files appeared
+
+Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
+
+### Sessions show `(paused)` in `pen ps`
+
+A `pen worktree add` or `remove` was interrupted while it had the repo's sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
+
+### `pen sign` or `pen clean` refuses
+
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.

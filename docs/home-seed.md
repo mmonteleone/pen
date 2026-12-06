@@ -2,7 +2,7 @@
 
 Use `~/.config/pen/home/` for instructions, skills, MCP settings and shell config you want in every repo's sandbox. It saves configuring each agent separately without sharing your whole host home directory.
 
-Pen copies settings from the seed into each repo's [sandbox home](usage.md#sandbox-home), where the agent keeps its logins, transcripts, history and caches.
+Pen copies settings from the seed into each repo's [sandbox home](configuration.md#sandbox-home), where the agent keeps its logins, transcripts, history and caches.
 
 ## Add shared settings
 
@@ -19,9 +19,9 @@ Lay out files as they would appear under `~` inside the sandbox. For example:
 
 Pen creates a starter seed on first run. Its `.gitconfig` uses your host's global Git name and email when available. Edit it if you want a different identity for agent commits. It doesn't copy your host `.gitconfig`, signing keys or credential helpers.
 
-The [settings table](usage.md#agent-config-the-home-seed) lists each agent's instruction and MCP paths. MCP servers run inside the sandbox, so use Linux paths and install the programs they need there. See the [CodeGraph example](tools.md#codegraph), or add software with a [project Dockerfile](usage.md#extra-software-with-a-dockerfile).
+The [settings table](configuration.md#agent-config-the-home-seed) lists each agent's instruction and MCP paths. MCP servers run inside the sandbox, so use Linux paths and install the programs they need there. See the [CodeGraph example](tools.md#codegraph), or add software with a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile).
 
-Log in [inside the sandbox](usage.md#logins-and-api-keys), or supply tokens through `[env]` in your user config.
+Log in [inside the sandbox](configuration.md#logins-and-api-keys), or supply tokens through `[env]` in your user config.
 
 ## Link skills and settings
 

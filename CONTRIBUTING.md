@@ -64,7 +64,7 @@ Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful 
 
 ### Run the tests in a Pen session
 
-An agent can build Pen and run its tests in a Pen session on this repo. The session needs Docker and the `dotnet:11` tool, which the repo's `.pen/config.toml` already asks for, so start it with `pen` or `pen --docker`. The Pen that starts it must include [#15](https://github.com/mmonteleone/pen/pull/15), which shares `/tmp` and `/var/tmp` with the session's Docker. In a session without Docker, the integration suite stops at the start and says so.
+An agent can build Pen and run its tests in a Pen session on this repo. The session needs Docker and the `dotnet:11` tool. The repo's `.pen/config.toml` already asks for both, so a plain `pen` or `pen claude` gets them once you approve the request. The Pen that starts the session must include [#15](https://github.com/mmonteleone/pen/pull/15), which shares `/tmp` and `/var/tmp` with the session's Docker. In a session without Docker, the integration suite stops at the start and says so.
 
 There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`:
 
@@ -123,7 +123,9 @@ Update the [tools reference](docs/tools.md) and run the relevant integration cla
 
 ### Documentation
 
-Check examples against the CLI and reread each edited page in full. Keep the README focused on installation and a first session, `docs/usage.md` on everyday tasks, and detailed behavior in the linked reference pages. Check relative links and heading anchors after moving sections. Docs-only edits outside the embedded folders don't need a CLI rebuild.
+Check examples against the CLI and reread each edited page in full. Keep the README focused on what Pen is, installation and a first session. Each page under `docs/` covers one topic: everyday sessions, network, configuration, the command reference, troubleshooting, and detailed behavior in the remaining pages. Add common errors to `docs/troubleshooting.md`.
+
+Don't name doc files in code, messages or templates. The docs aren't installed with the binary, and the paths break when pages move. Make messages and template comments complete on their own, pointing at `pen <command> --help` when more is needed. The config templates may link the project's home page, but nothing deeper. Check relative links and heading anchors after moving sections. Docs-only edits outside the embedded folders don't need a CLI rebuild.
 
 ## Code style
 
@@ -148,7 +150,7 @@ In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs
 
 ## Messages and output
 
-Everything Pen prints goes through `Out`, which sanitizes each part and then adds its own labels and colors. See [Output](docs/usage.md#output) for what users see.
+Everything Pen prints goes through `Out`, which sanitizes each part and then adds its own labels and colors. See [Output](docs/reference.md#output) for what users see.
 
 - **Levels:** use `Out.Error` when something the user asked for didn't happen and the command exits non-zero. A command that fails partway prints one error per failure. Use `Out.Warning` when the request succeeded but carries a risk the user should act on or know about (a warning doesn't change the exit code by itself: `pen clean --stale` warns for each item it skips and exits 1 because a skip counts as a failure), and `Out.Note` for information only. There is one warning level: don't raise one's importance with capitals.
 - **Labels:** `Out` adds `pen: error:`, `pen: warning:` and `pen: `. Call sites and `PenException` messages never contain a label, and they don't repeat the command name (no `pen worktree add:` prefix). `Program` and `AgentRunner` label caught `PenException`s as errors.
