@@ -77,7 +77,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
         Assert.SkipUnless(
             IntegrationEnvironment.IsRootless || OperatingSystem.IsMacOS(),
             $"rootful Linux: the file an inner root container wrote is owned by UID {fixture.InnerFileOwner} "
-                + "(expected: root; see docs/usage.md#docker-in-docker)");
+                + "(expected: root)");
 
         Assert.Equal(IntegrationEnvironment.HostUid, fixture.InnerFileOwner);
     }

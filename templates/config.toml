@@ -4,6 +4,7 @@
 # its allow, deny, tools and hide add to these.
 # Changes apply to the next session. Keep this file private (mode 600): it
 # holds secrets.
+# Docs: https://github.com/mmonteleone/pen
 
 # --- Network -----------------------------------------------------------------------
 # Extra domains the sandbox may reach, on top of Pen's defaults (GitHub, npm, PyPI,
@@ -32,7 +33,7 @@ allow = [
 # .pen/config.toml can also show a different file in place of one, e.g.
 #   [replace]
 #   ".env" = ".pen/agent.env"
-# Not enforced with --docker. See docs/usage.md, "Hiding files from the agent".
+# Not enforced with --docker.
 
 # hide = [".env", "secrets/", "**/*.pem"]
 

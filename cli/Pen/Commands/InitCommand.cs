@@ -54,14 +54,14 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
         if (File.Exists(Path.Combine(project.PenDir, ConfigLoader.LegacyName)))
         {
             throw new PenException($".pen/{ConfigLoader.LegacyName}, pen's old config format, already exists: " +
-                $"move its settings to {Where} (docs/usage.md#project-settings), then delete it");
+                $"move its settings to {Where}, then delete it");
         }
         if (Path.Exists(project.ProjectConfigPath))
             throw CreateExistsError();
     }
 
     private static PenException CreateExistsError() =>
-        new($"{Where} already exists: edit it (docs/usage.md#project-settings)");
+        new($"{Where} already exists: edit it");
 
     /// <summary>Checks that the rendered text is a valid project config.</summary>
     /// <exception cref="InvalidOperationException">It isn't: the template or its rendering is wrong.</exception>

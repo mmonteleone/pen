@@ -6,7 +6,7 @@
 # origin's need your approval: the next session asks, or run `pen trust`.
 # Changes apply to the next session; `pen allow` and `pen deny` also apply them to
 # running ones. Everything is optional: uncomment what this project needs.
-# See docs/usage.md, "Project settings".
+# Docs: https://github.com/mmonteleone/pen
 
 # --- Tools -------------------------------------------------------------------------
 # Toolchains for this project's sandbox, as name or name:version (dotnet:10,
@@ -41,7 +41,6 @@
 # name matches at any depth; a leading or inner / anchors to the project; a trailing
 # / means a directory; * ? ** work as in .gitignore, ignoring case. They add to your
 # user config's hide. No approval needed. Not enforced with --docker.
-# See docs/usage.md, "Hiding files from the agent".
 
 # hide = [".env", "secrets/", "/config/prod.yaml"]
 {{hide}}
@@ -76,7 +75,6 @@
 # For software beyond the tools, add a .pen/Dockerfile starting FROM pen:latest.
 # Its build steps have direct network access, outside the allowlist. It and the
 # rest of .pen/ (except this file) need approval.
-# See docs/usage.md, "Extra software with a Dockerfile".
 
 # --- GitHub ------------------------------------------------------------------------
 # Whose token from [github] in ~/.config/pen/config.toml to use. By default it's

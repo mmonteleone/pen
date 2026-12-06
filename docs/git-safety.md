@@ -2,7 +2,7 @@
 
 Pen lets an agent change Git history and repository data while keeping config and hooks read-only. Some Git files can't be protected in advance, so Pen also checks the repository when a session ends. These checks cover known hazards, not every way Git or another host tool could run code.
 
-For the normal commit, review and signing workflow, see [Git in the sandbox](usage.md#git-in-the-sandbox). For the wider sandbox boundaries, see [limitations](limitations.md).
+For the normal commit, review and signing workflow, see [Git in the sandbox](sessions.md#git-in-the-sandbox). For the wider sandbox boundaries, see [limitations](limitations.md).
 
 - [While a session runs](#while-a-session-runs)
 - [At session start](#at-session-start)
@@ -13,7 +13,7 @@ For the normal commit, review and signing workflow, see [Git in the sandbox](usa
 
 ## While a session runs
 
-`.git` is untrusted until every session in the repo ends. A session with [attached shells](usage.md#attaching-to-a-running-session) hasn't ended until they exit, even if its agent has exited or its Pen was killed. Exit the attached shells and wait for the session to end (and check its warnings) before using host Git. Keep host Git out of the main checkout and all linked worktrees. IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
+`.git` is untrusted until every session in the repo ends. A session with [attached shells](sessions.md#how-the-session-ends) hasn't ended until they exit, even if its agent has exited or its Pen was killed. Keep host Git out of the main checkout and all linked worktrees. IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
 
 Some files can't be protected in advance. For example, a `.git/commondir` file redirects git to another directory's config and hooks. Mounting an empty one would break git, so an agent can create one pointing into the project. The next host `git status` can then run planted code. Pen moves it aside at session end. The [host settings below](#host-precautions) don't prevent this attack.
 

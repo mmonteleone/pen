@@ -12,9 +12,9 @@ Pen limits an agent's access to your machine and network. It doesn't make the ag
 - **Review changes before using host tools.** Build scripts, agent settings and editor config can run commands with your host credentials. Include ignored files in that review.
 - **Treat the sandbox home as untrusted.** It's a host directory the agent writes. Keep host Git, IDEs and Git-aware shell prompts out of it.
 
-See [usage](usage.md) for configuration. The boundaries below apply even when a session finishes without warnings.
+See [configuration](configuration.md) for the settings mentioned here. The boundaries below apply even when a session finishes without warnings.
 
-- [Git during and after a session](#while-a-session-runs)
+- [Git during and after a session](#git-during-and-after-a-session)
 - [Project files host tools act on](#project-files-host-tools-act-on)
 - [The sandbox home](#the-sandbox-home)
 - [Shared caches](#shared-caches)
@@ -24,31 +24,25 @@ See [usage](usage.md) for configuration. The boundaries below apply even when a 
 - [Attached shells](#attached-shells)
 - [Terminal output](#terminal-output)
 
-## While a session runs
+## Git during and after a session
 
-Treat `.git` as untrusted until every session in the repo has ended. An agent can create files that redirect host Git to config or hooks it controls. Even `git status`, an IDE scan or a shell prompt can then run code on the host.
+Treat `.git` as untrusted until every session in the repo has ended. An agent can create files that redirect host Git to config or hooks it controls. Even `git status`, an IDE scan or a shell prompt can then run code on the host. Pen disables hooks for its own Git calls, including [hooks named in config](git-safety.md#hooks-named-in-config), but your host Git still runs them.
 
-Pen's [worktree commands](worktrees.md) can list, add and remove worktrees while sessions run. Adding and removing pause the repo's sessions and check protected files before their Git calls. This doesn't make other host Git commands safe during a session. Pen disables hooks for its own Git calls, including [hooks named in config](git-safety.md#hooks-named-in-config). Your host Git still runs them.
+- **Pen's [worktree commands](worktrees.md) are the exception.** `pen worktree add` and `remove` pause the repo's sessions and check protected files before their Git calls. That doesn't make other host Git commands safe during a session.
+- **Attached shells keep a session running** until they exit, even after its agent exits or its Pen is killed, and its container can still write the repo. See [how such a session ends](sessions.md#how-the-session-ends).
+- **Start Pen through a consistent path.** Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
 
-A session with [attached shells](usage.md#attaching-to-a-running-session) is running until they exit, even after its agent exits or its Pen is killed. Its container stays up and can still write the repo. Exit the attached shells and wait for the session to end (and check its warnings) before using host Git.
+At session start, Pen warns about Git config mounts on case-insensitive filesystems and hooks stored in writable project directories, such as `.husky/`. Review those hooks before host use. Submodules can have writable hooks without a warning. See [startup checks](git-safety.md#at-session-start).
 
-Use a consistent path when starting Pen. Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
+At session end, Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings and review the agent's work before using host Git, even if the checks passed.
 
-## At session start
+If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. If Pen warns **"git wasn't checked: don't run git here"**, inspect the repo manually. Starting another session doesn't establish that it's safe.
 
-Pen warns about Git config mounts on case-insensitive filesystems and hooks stored in writable project directories, such as `.husky/`. Those hooks need review before host use. Submodules can have writable hooks without a warning. See [startup checks](git-safety.md#at-session-start).
+A killed session that still has shells attached isn't recovered. `pen true` says how many are attached and leaves it running, and new sessions, `pen sign`, `pen clean` and the worktree commands in the repo refuse until they exit. The last attached shell to exit ends the session and runs the checks.
 
-## At session end
-
-Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings and review the agent's work before using host Git, even if the checks passed.
-
-If Pen was killed, run `pen true` in the checkout to finish recovery before using host Git. A killed session with shells still attached isn't ended: `pen true` and the recovery other commands run warn how many are attached and leave it running, and new sessions, `pen sign` and `pen worktree add` in the repo refuse until they exit. `pen clean` and `pen worktree remove` refuse while it runs, and `pen clean --stale` skips it. The last attached shell to exit ends the session and runs the checks. If it prints a recovery command, follow that advice and keep the session files: they may hold the only good copies of protected files. If Pen warns **"git wasn't checked: don't run git here"**, inspect the repo manually. Starting another session doesn't establish that it's safe.
+On the host, `git config --global safe.bareRepository explicit` and turning off VS Code's automatic repository detection reduce accidental exposure. They don't make host Git safe while agents can write to the repo. See [host precautions](git-safety.md#host-precautions).
 
 See [Git precautions and recovery](git-safety.md) for what Pen checks, what it leaves in place, and how to handle failures.
-
-## Host precautions
-
-Set `git config --global safe.bareRepository explicit` to stop Git from discovering bare repos implicitly. In VS Code, disable automatic repository detection and close the repo's Git integration during sessions. These settings reduce accidental exposure, but host Git is still unsafe while agents can write to the repo. See [host setup details](git-safety.md#host-precautions).
 
 ## Project files host tools act on
 
@@ -89,7 +83,7 @@ The allowlist limits destinations, not what the agent sends. AI providers, GitHu
 
 ### Matching by name
 
-The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can request an allowed name, then send a different TLS SNI or HTTP `Host`. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](usage.md#denying-domains) blocks requests for a name, not every way of reaching the service.
+The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can request an allowed name, then send a different TLS SNI or HTTP `Host`. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](network.md#denying-domains) blocks requests for a name, not every way of reaching the service.
 
 ### Open egress
 
@@ -99,9 +93,9 @@ In open mode `deny` is weaker still: it blocks the names you list, but any other
 
 Blocking private destinations is best-effort too: it goes by the address Squid resolves for the name, which it keeps for about a minute. Testing with DNS answers that change between lookups (rebinding to a private address) found no way past it, but that isn't a guarantee. A domain allowed by name still reaches private addresses, even in open mode. Raw IPs stay blocked either way.
 
-The session allowlist doesn't apply when building a [`.pen/Dockerfile`](usage.md#project-settings). Its build steps reach the network directly, which is part of what you approve.
+The session allowlist doesn't apply when building a [`.pen/Dockerfile`](configuration.md#project-settings). Its build steps reach the network directly, which is part of what you approve.
 
-Use [read-only GitHub tokens](usage.md#github), scoped to the repos you need. Pen passes tokens through without checking their permissions. Logins or keys you add inside the sandbox carry their usual permissions too.
+Use [read-only GitHub tokens](configuration.md#github), scoped to the repos you need. Pen passes tokens through without checking their permissions. Logins or keys you add inside the sandbox carry their usual permissions too.
 
 <details>
 <summary>Older Docker Engines can leak DNS queries</summary>
@@ -114,7 +108,7 @@ The fix is in 23.0.11 and later 23.0 releases, 25.0.5 and later 25.0 releases, a
 
 ## Hidden and replaced files
 
-[`hide` and `[replace]`](usage.md#hiding-files-from-the-agent) change only what the sandbox sees, with read-only mounts. They're best-effort, and these gaps remain:
+[`hide` and `[replace]`](configuration.md#hiding-files-from-the-agent) change only what the sandbox sees, with read-only mounts. They're best-effort, and these gaps remain:
 
 - **Case-insensitive filesystems.** Where the filesystem ignores case (macOS's default), another spelling of a hidden file's name (`.ENV` for `.env`) or of a replaced file's target can reach the host's real file past its single-file mount. Pen probes `.pen/` and warns when the filesystem isn't known to be case-sensitive. Hiding the directory resists other spellings. On macOS, any APFS volume, even a case-sensitive one, also reaches a file under another Unicode normalization spelling of its name (precomposed NFC or decomposed NFD), and Pen warns when a hidden or replaced file's name isn't ASCII.
 - **`--docker`.** Hidden and replaced files aren't enforced: the agent controls a privileged daemon that can undo the mounts. Pen says so at session start.
@@ -135,11 +129,10 @@ Project settings that expand access still require approval, and approvals live o
 
 ## Attached shells
 
-[`pen attach`](usage.md#attaching-to-a-running-session) runs its command through `docker exec`, whose client handles signals itself:
+[`pen attach`](sessions.md#attaching-to-a-running-session) runs its command through `docker exec`, whose client handles signals itself:
 
-- **Without a terminal** (`pen attach make | tee log`, or a script), Ctrl-C reaches `pen attach`, Docker's client and the rest of the pipeline together. Pen passes it on to the command, but the client stops relaying at once, so `pen attach` exits 130 and warns that the command may still be running. Output after that is lost. Ctrl-\ also makes the client print a Go stack dump.
-- **A signal before `pen attach` starts the command** stops it without running the command. One that arrives while the command is starting waits for it, up to 45 seconds, then is dropped.
-- **`pen attach` killed outright,** as herdr does a second after closing a pane, leaves its command running until the command exits or the session ends. Nothing reports it. While it runs, a session whose agent has exited keeps waiting for it, as long as the session's own Pen runs. If that Pen is gone too and the last `pen attach` is killed, nothing ends the session until the next Pen command's recovery, and `pen ps` doesn't list it. Run `pen true` before host Git.
+- **Without a terminal** (`pen attach make | tee log`, or a script), Ctrl-C stops Docker's client from relaying output at once. Pen passes the signal on to the command, but anything it prints afterwards is lost, and `pen attach` exits 130 with a warning that the command may still be running.
+- **A killed `pen attach`**, as herdr does a second after closing a pane, leaves its command running until it exits or the session ends, and nothing reports it. A session whose agent has exited keeps waiting for that command.
 
 An attached command gets the `GH_TOKEN` the session started with, along with the current `[env]`. A token you've changed since then reaches only new sessions.
 

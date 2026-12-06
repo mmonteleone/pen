@@ -11,7 +11,7 @@ Remove the sidebar's ahead/behind count in `~/.config/herdr/config.toml`:
 rows = [["state_icon", "workspace"], ["branch"]]
 ```
 
-The count runs host `git rev-list` when refs change, including after agent commits, while [`.git` is untrusted](limitations.md#while-a-session-runs). With these rows, no Git ran in our tests. You can keep the branch name because herdr reads it directly from `.git`.
+The count runs host `git rev-list` when refs change, including after agent commits, while [`.git` is untrusted](limitations.md#git-during-and-after-a-session). With these rows, no Git ran in our tests. You can keep the branch name because herdr reads it directly from `.git`.
 
 ## Start an agent
 
@@ -35,7 +35,7 @@ Without the hint, herdr times out while the session keeps running.
 
 If this happens, run `pen true` in the project before any host Git to finish cleanup. Look for `….pen-quarantine` files in the project and the Git directory, because Pen doesn't repeat quarantine notices.
 
-With [attached shells](usage.md#attaching-to-a-running-session) in other panes, closing the session's pane stops only the agent, and herdr then kills its Pen. The attached shells keep running. Until they exit, `pen true` and other Pen commands in the project say how many shells are attached and leave the session running. Exit the last one, rather than closing its pane, and it ends the session and shows the warnings in its pane. Closing that last pane cuts its teardown short, as closing the agent's pane does: `pen ps` shows nothing, so run `pen true` in the project and look for `….pen-quarantine` files before any host Git.
+With [attached shells](sessions.md#attaching-to-a-running-session) in other panes, closing the session's pane stops only the agent, and herdr then kills its Pen. The attached shells keep running, and `pen true` leaves the session alone until they exit. Exit the last one with `exit` rather than closing its pane: it then ends the session and shows the warnings in its pane. Closing that last pane cuts its teardown short too, so run `pen true` and look for quarantine files as above.
 
 ## Attach panes to a session
 
@@ -43,15 +43,14 @@ Open more panes in a running session's sandbox with `pen attach`, from the proje
 
 Splitting a pane that's running Pen opens the new pane in `~/.local/state/pen`, which isn't in any project, so `pen attach` there finds no session. Run `pen attach --session <id>`, or split with herdr's `--cwd` set to the project.
 
-Closing an attached pane sends `pen attach` a hangup, which it passes on to the shell, then kills it about a second later. A shell or command that ignores the hangup keeps running in the session until it exits or the session ends, and holds the session open after its agent exits. If the session's own pane was already closed, closing its last attached pane leaves nothing to end the session until `pen true` or another Pen command in the project does, so run `pen true` [as above](#exit-the-agent-before-closing-its-pane). Exit attached shells before closing their panes.
+Closing an attached pane sends `pen attach` a hangup, which it passes on to the shell, then kills it about a second later. A shell or command that ignores the hangup keeps running in the session, and holds the session open after its agent exits. Exit attached shells before closing their panes.
 
 ## Other notes
 
 - Multiple panes work, including one per worktree. Use [`pen worktree add` and `pen worktree remove`](worktrees.md) to manage them while sessions run. Use herdr's own worktree actions only between sessions: they run host Git without pausing agents.
 - Detaching (`ctrl+b q`) or closing the attached terminal leaves sessions running. Reattaching finds them again.
-- Splitting a pane that's running Pen opens the new pane in `~/.local/state/pen`. Split from a shell or pass `--cwd`, or [attach](#attach-panes-to-a-session) with `--session`.
 - A stopped agent can leave bracketed-paste mode on and garble what herdr types next. Run `reset` in that pane.
 
 ## Keep herdr's socket out of the sandbox
 
-herdr's API can run host commands. Pen doesn't pass `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH` or `SSH_AUTH_SOCK` into the sandbox, and our test session had no `HERDR_*` variables or `~/.config/herdr`. Don't add these variables to `[env]` or put herdr's config directory inside the mounted project. herdr's agent integrations aren't needed for state tracking, so leave them out of the [home seed](usage.md#agent-config-the-home-seed).
+herdr's API can run host commands. Pen doesn't pass `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH` or `SSH_AUTH_SOCK` into the sandbox, and our test session had no `HERDR_*` variables or `~/.config/herdr`. Don't add these variables to `[env]` or put herdr's config directory inside the mounted project. herdr's agent integrations aren't needed for state tracking, so leave them out of the [home seed](configuration.md#agent-config-the-home-seed).

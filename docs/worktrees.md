@@ -30,7 +30,7 @@ Removal keeps the branch, but deletes the checkout, including ignored files, and
 
 A linked worktree is plain Git, and `git worktree add` and `remove` work fine between sessions. Pen adds its own commands because those two Git commands are unsafe while an agent runs, and because Pen keeps per-checkout data that Git doesn't know about.
 
-**Git trusts files an agent can write.** Agents can edit `.git`, so config, hooks, filter drivers and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. Agents can also create new entries in `.git/worktrees`, and on a case-insensitive filesystem change `.git/config` through `.git/CONFIG`. This is why Pen asks you to keep host Git out of the repo while sessions run. See [what Pen protects](limitations.md#while-a-session-runs).
+**Git trusts files an agent can write.** Agents can edit `.git`, so config, hooks, filter drivers and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. Agents can also create new entries in `.git/worktrees`, and on a case-insensitive filesystem change `.git/config` through `.git/CONFIG`. This is why Pen asks you to keep host Git out of the repo while sessions run. See [what Pen protects](limitations.md#git-during-and-after-a-session).
 
 Worktrees are the exception because you need to create and remove them while agents work. To make that safe, `pen worktree add` and `remove` do what plain Git can't:
 
@@ -49,10 +49,10 @@ Pen also manages what Git doesn't track. Each checkout has its own Docker-in-Doc
 |---|---|
 | Files being edited | Separate checkout per worktree |
 | Git objects, refs and history | Shared across the repo |
-| Agent logins, settings and home caches | One [sandbox home](usage.md#sandbox-home) for the repo |
+| Agent logins, settings and home caches | One [sandbox home](configuration.md#sandbox-home) for the repo |
 | Tool images | Reused across projects selecting the same tools |
 | `.pen/` settings | Each checkout has its own files |
-| Project approvals | Stored per checkout, with [matching approvals reused](usage.md#approving-project-settings) automatically |
+| Project approvals | Stored per checkout, with [matching approvals reused](configuration.md#approving-project-settings) automatically |
 | Local `pen allow` and `pen deny` updates | That checkout's sessions, or all projects with `--global` |
 | Docker-in-Docker daemon, images and volumes | Separate per checkout, with one `--docker` session at a time in each |
 
@@ -84,16 +84,16 @@ Refs may have been moved by an agent, so review the new checkout like any agent'
 pen worktree list
 ```
 
-This works from the main checkout or any worktree. It never runs Git, so you can use it while sessions run. After a `PATH`, `BRANCH`, `STATE` header row, which `--no-header` leaves out, each line has three tab-separated fields: path, branch and state. The main checkout comes first, then linked worktrees sorted by path.
+This works from the main checkout or any worktree. It never runs Git, so you can use it while sessions run. It prints a `PATH`, `BRANCH`, `STATE` table with the main checkout first, then linked worktrees sorted by path. Columns are aligned on a terminal and tab-separated when piped, and `--no-header` leaves out the header row.
 
 | State | Meaning |
 |---|---|
-| `running` | A session runs there under a live `pen` process |
-| `idle` | No live Pen session is recorded there |
+| `running` | A session is running there |
+| `idle` | No running session is recorded there |
 | `prunable` | The directory is gone. Use `pen worktree remove <path>` to remove its entry |
 | `unreadable` | Pen can't read the entry and shows the entry's own path |
 
-The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session. Check `pen ps` for sessions whose Pen process died and [finish recovery](git-safety.md#at-session-end) before using host Git.
+The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session left by a killed Pen, which `pen ps` doesn't list either. If a Pen was killed there, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
 
 Entries made after an agent's session started are writable by that agent. Treat the paths and branches shown as untrusted.
 
@@ -135,8 +135,6 @@ If you remove the worktree your shell is in, Pen reminds you to `cd` out. Other 
 
 ## Pausing and recovery
 
-Before adding or removing, Pen pauses every running session in the repo, including containers inside Docker-in-Docker, and checks protected Git files against the sessions' saved copies. It also checks for known Git hazards and refuses if it has to move anything aside. See [the checks in detail](git-safety.md#while-pen-manages-worktrees).
+While Pen adds or removes a worktree, every session in the repo is paused, including containers inside Docker-in-Docker. Agents resume where they were, though network connections can time out. Pen refuses if a session is starting or ending, or Docker can't pause it. Rootless Docker needs cgroup v2 for pausing. If pausing isn't available, exit the sessions first.
 
-The agent resumes where it was, though network connections can time out during the pause. Pen refuses if a session is starting or ending, or Docker can't pause it. Rootless Docker needs cgroup v2 for pausing. If pausing isn't available, exit the sessions before retrying or using plain `git worktree` commands.
-
-If Pen exits while sessions are paused, `pen ps` marks them `(paused)`, or `(paused, N attached)` with shells attached. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. Don't remove session records by hand: they may hold the protected files needed for recovery.
+If Pen exits while sessions are paused, `pen ps` marks them `(paused)`. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. Don't remove session records by hand: they may hold the protected files needed for recovery. See [the checks in detail](git-safety.md#while-pen-manages-worktrees).

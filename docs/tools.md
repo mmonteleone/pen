@@ -15,13 +15,13 @@ pen --tool go claude                        # add Go for this session
 pen --tool dotnet:8 --tool dotnet:10 codex  # pick versions
 ```
 
-Use `name` for the default version or `name:version` to choose one. To use the same tools every time, add them to your [user or project config](usage.md#configuration):
+Use `name` for the default version or `name:version` to choose one. To use the same tools every time, add them to your [user or project config](configuration.md):
 
 ```toml
 tools = ["go", "rust"]
 ```
 
-User config, project config and repeatable `--tool` flags add together. Tools requested by a project's `.pen/config.toml` need [approval](usage.md#approving-project-settings).
+User config, project config and repeatable `--tool` flags add together. Tools requested by a project's `.pen/config.toml` need [approval](configuration.md#approving-project-settings).
 
 | Tool | Version format | Multiple versions together |
 |---|---|---|
@@ -33,7 +33,7 @@ User config, project config and repeatable `--tool` flags add together. Tools re
 
 Versions are literal, so `go:1.27` works and `go:1.27.0` is refused. Run `pen tools` for the defaults in your build. The [recipes](../tools/) define the accepted versions and the domains each tool adds to the allowlist.
 
-For software that isn't available as a tool, use a [project Dockerfile](usage.md#extra-software-with-a-dockerfile).
+For software that isn't available as a tool, use a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile).
 
 ## Agents
 
@@ -52,9 +52,9 @@ pen --tool claude run timeout 60 claude
 pen --tool claude                    # open a shell with Claude installed
 ```
 
-You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](usage.md#upgrading-and-cleaning-up) to refresh it.
+You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](reference.md#upgrading-and-cleaning-up) to refresh it.
 
-For login, API keys and shared agent settings, see [configuration](usage.md#logins-and-api-keys).
+For login, API keys and shared agent settings, see [configuration](configuration.md#logins-and-api-keys).
 
 OpenCode and Pi can reach Anthropic and OpenAI by default. Use `pen allow` for another provider's API domain.
 
@@ -64,7 +64,7 @@ Use `npx` or project dependencies for Node packages. `npm install -g` can't writ
 
 For Python packages, use `uv sync` or a virtual environment from `uv venv` or `python3 -m venv`. The system Python is read-only. uv can download a project's Python version and cache it in the sandbox home.
 
-For a different system Node or Python, use a [project Dockerfile](usage.md#extra-software-with-a-dockerfile). Put the new binary ahead of the base image's on `PATH`, or install it in place of the original.
+For a different system Node or Python, use a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile). Put the new binary ahead of the base image's on `PATH`, or install it in place of the original.
 
 ## .NET
 
@@ -74,7 +74,7 @@ NuGet packages are cached across repos, so a package downloaded in one sandbox c
 
 The package cache is mounted even without the .NET tool. Sandboxes also share NuGet's lock directory (`NUGET_SCRATCH`), so concurrent restores coordinate.
 
-To reach an ASP.NET Core dev server from the host, see [dev servers](usage.md#dev-servers).
+To reach an ASP.NET Core dev server from the host, see [dev servers](sessions.md#dev-servers).
 
 <details>
 <summary>SDK image defaults and environment variables</summary>
@@ -128,7 +128,7 @@ Java ignores `HTTPS_PROXY`, so Pen configures each JDK to use `proxy:3128` and s
 
 [CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) installs from npm into `/opt/pen/codegraph` and runs on its bundled Node. Git ignores `.codegraph/` in every session.
 
-To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server in the [home seed](usage.md#agent-config-the-home-seed). For Claude, use `.claude.json`:
+To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server in the [home seed](configuration.md#agent-config-the-home-seed). For Claude, use `.claude.json`:
 
 ```json
 { "mcpServers": { "codegraph": { "type": "stdio", "command": "codegraph", "args": ["serve", "--mcp"] } } }
