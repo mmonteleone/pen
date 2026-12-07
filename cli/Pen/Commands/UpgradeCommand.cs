@@ -8,7 +8,8 @@ using Pen.Trust;
 namespace Pen.Commands;
 
 /// <summary>
-/// Runs pen upgrade: rebuilds pen:latest, the tools and project layer in use here, and pulls sidecar images.
+/// Runs pen upgrade: rebuilds pen:latest, the tools and project layer in use here, pulls sidecar images, and makes sure
+/// Docker has Pen's proxy image.
 /// </summary>
 /// <param name="host">The host user's environment.</param>
 /// <param name="user">The user's ~/.config/pen/config.toml.</param>
@@ -31,6 +32,8 @@ internal sealed class UpgradeCommand(
     /// <returns>0; a failure throws.</returns>
     public int Run(bool noCache)
     {
+        // Resolved first, so a bad PEN_PROXY_IMAGE stops the upgrade before its builds.
+        var proxyImage = ProxyImage.Resolve(host);
         Out.WriteLine($"upgrading {Image.Name}{(noCache ? " from scratch (--no-cache)" : "")}");
         var refresh = clock.GetUtcNow().ToUnixTimeSeconds().ToString();
         Image.Build(Embedded.ComputeImageHash(), refresh: refresh, pull: true, noCache: noCache);
@@ -42,6 +45,7 @@ internal sealed class UpgradeCommand(
             RebuildProjectLayer(project, noCache, tools);
 
         PullSidecarImages();
+        ProxyImage.EnsurePresent(proxyImage);
         Out.WriteLine("upgrade done");
         return 0;
     }

@@ -108,13 +108,13 @@ A run in a session doesn't replace the host run. Changes to the proxy, `pen allo
 | `cli/Pen.Shared/` | Pure code the CLI and `pen-proxy` both use, with no I/O (its tests are in `cli/Pen.Tests/`) |
 | `compose.yaml` | Agent, proxy and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
-| `proxy/` | Squid proxy config and default domain allowlist |
+| `proxy/` | Squid proxy config and default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
 | `templates/` | Initial user config and agent home seed |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
 | `docs/` | User guides and references, linked from the README |
 
-**Container files and templates are embedded in the CLI.** The installed pen never reads this checkout. Reinstall after changing `compose.yaml`, `image/`, `proxy/`, `templates/` or `tools/`, just as you would after a CLI change. Changes under `image/` trigger an image rebuild on the next session.
+**Container files and templates are embedded in the CLI.** The installed pen never reads this checkout. Reinstall after changing `compose.yaml`, `image/`, `proxy/`, `templates/` or `tools/`, just as you would after a CLI change. Changes under `image/` trigger an image rebuild on the next session. The rest of `proxy/`, `cli/Pen.Proxy/` and `cli/Pen.Shared/` go into Pen's proxy image, which `cli/install.sh` builds (see [Build and update options](#build-and-update-options)).
 
 See [Entry points in AGENTS.md](AGENTS.md#entry-points) for command dispatch, configuration approval, session locking and host Git safeguards.
 
@@ -181,6 +181,12 @@ cli/install.sh                   # build and install for this machine
 cli/install.sh --out DIR         # build only; leave the binary in DIR
 cli/install.sh --container --out DIR  # build a Linux binary in a container, even on macOS
 ```
+
+Every build also builds Pen's proxy image locally. `cli/install.sh` builds `pen-proxy` as a linux-musl Native AOT binary for the host's architecture in an Alpine .NET SDK container, on macOS too, since Linux AOT can't cross-compile. It then builds the image from `proxy/Dockerfile` and `proxy/start.sh`, tags it `pen-proxy:<version>-<commit>-<image ID>` and `pen-proxy:dev`, and bakes the first tag into the CLI, `--out` builds included. The image ID keeps a test build from retagging the image the installed pen runs, even from the same commit. Set `PEN_PROXY_BUILD_IMAGE` to use a different build image; keep the Alpine in `proxy/Dockerfile` at least as new as the build image's. `--proxy-image REF` skips the image and bakes `REF` instead.
+
+A plain `dotnet build` or `dotnet run` bakes in `pen-proxy:dev`, the image the latest `cli/install.sh` built. To bake another reference, pass `-p:PenProxyImage=REF`. Pen never pulls a reference without a `/`, such as `pen-proxy:dev`, because only a local build has one. It says to run `cli/install.sh` when that image is missing.
+
+To run a different proxy image without rebuilding the CLI, set `PEN_PROXY_IMAGE` in the environment you start `pen` in. Pen reads it only from the host environment, never from `.pen/` or the user config. An empty value counts as unset, and a value that isn't an image reference is refused. `pen upgrade` makes sure the image is present and pulls it if needed.
 
 Container builds target the host machine's architecture. To install on another machine, build there or copy a binary built for the same OS and architecture to its `~/.local/bin/pen`.
 
