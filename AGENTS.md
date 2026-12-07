@@ -33,11 +33,11 @@ Pen's host CLI lives in `cli/Pen/` and ships as a .NET Native AOT binary. See [C
 
 - Keep the CLI AOT- and trim-safe. Use source-generated serialization and put native imports in `Platform/Native.cs`.
 - Write every message and listing through `Out`, following the [message conventions](CONTRIBUTING.md#messages-and-output).
-- Keep CLI code synchronous, except the file server in `cli/Pen/GitFs/`, which is async. Handle cancellation through POSIX signals in `SessionSignals`. Use `Proc` for process calls and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the `TimeProvider` supplied by `Program` for the clock. `Program` loads and passes the embedded recipe catalog. See `cli/Pen/BannedSymbols.txt` and `.editorconfig` for the enforced API boundaries.
+- Keep CLI code synchronous. Handle cancellation through POSIX signals in `SessionSignals`. Use `Proc` for process calls and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the `TimeProvider` supplied by `Program` for the clock. `Program` loads and passes the embedded recipe catalog. See `cli/Pen/BannedSymbols.txt` and `.editorconfig` for the enforced API boundaries.
 
 ### pen-proxy
 
-`pen-proxy` (`cli/Pen.Proxy/`) is the long-running service in Pen's proxy container, a Linux Native AOT executable. The CLI's synchronous rule and its banned symbols apply to `cli/Pen/` only. In `pen-proxy`:
+`pen-proxy` (`cli/Pen.Proxy/`) is the long-running service in Pen's proxy container, a Linux Native AOT executable. The CLI's synchronous rule and its banned symbols apply to `cli/Pen/` only. Pure code both need (no I/O) lives in `cli/Pen.Shared/`, which both reference. In `pen-proxy`:
 
 - Code is async. Await rather than block: `cli/Pen.Proxy/BannedSymbols.txt` bans task waits, `Thread.Sleep`, starting processes, and the clock, console and environment outside `Program`. Delays go through the injected `TimeProvider`.
 - P/Invoke lives in one `Native` class.

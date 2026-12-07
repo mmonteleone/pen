@@ -1,5 +1,6 @@
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 

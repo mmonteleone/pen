@@ -105,6 +105,7 @@ A run in a session doesn't replace the host run. Changes to the proxy, `pen allo
 | `cli/Pen.Proxy/` | `pen-proxy`, the service in Pen's proxy container (.NET 11, Linux Native AOT) |
 | `cli/Pen.Proxy.Tests/` | `pen-proxy`'s unit and service tests (xunit v3 on Microsoft.Testing.Platform) |
 | `cli/Pen.Proxy.Benchmarks/` | `pen-proxy`'s benchmarks (BenchmarkDotNet, run by hand) |
+| `cli/Pen.Shared/` | Pure code the CLI and `pen-proxy` both use, with no I/O (its tests are in `cli/Pen.Tests/`) |
 | `compose.yaml` | Agent, proxy and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
 | `proxy/` | Squid proxy config and default domain allowlist |
@@ -142,7 +143,7 @@ Don't name doc files in code, messages or templates. The docs aren't installed w
 
 ## Code style
 
-Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](AGENTS.md#pen-proxy). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/` and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
+Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](AGENTS.md#pen-proxy). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/`, `cli/Pen.Shared/` and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
 
 The build enforces formatting and style through [`.editorconfig`](.editorconfig) and treats warnings as errors. `SourceStyleTests` also checks line length, restricts native imports to `Platform/Native.cs`, and keeps `RepoGuard` from calling `HostGit` or `Proc`.
 

@@ -1,5 +1,5 @@
-using Pen.GitFs;
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 

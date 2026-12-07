@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Pure code both pen (cli/Pen) and pen-proxy (cli/Pen.Proxy) use: no I/O, AOT- and trim-safe. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Pen.Shared</RootNamespace>
+    <IsPackable>false</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <!-- Code style (.editorconfig) and XML doc comments are checked in the build; members needn't all have docs. -->
+    <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="pen" />
+    <InternalsVisibleTo Include="pen-proxy" />
+    <InternalsVisibleTo Include="Pen.Tests" />
+    <InternalsVisibleTo Include="Pen.Proxy.Tests" />
+    <InternalsVisibleTo Include="Pen.Proxy.Benchmarks" />
+  </ItemGroup>
+
+</Project>

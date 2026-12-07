@@ -11,6 +11,8 @@
     <PublishAot>true</PublishAot>
     <IsAotCompatible>true</IsAotCompatible>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- The P/Invoke source generator in Native needs it; no other code is unsafe. -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
     <UseSystemResourceKeys>true</UseSystemResourceKeys>
     <StripSymbols>true</StripSymbols>
@@ -40,6 +42,10 @@
     <!-- Generic Host, DI, options, JSON configuration, console logging and metrics; AOT- and trim-safe with the
          configuration-binding and options-validation source generators. -->
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="11.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Pen.Shared/Pen.Shared.csproj" />
   </ItemGroup>
 
   <ItemGroup>

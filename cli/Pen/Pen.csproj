@@ -38,6 +38,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Pen.Shared/Pen.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- RS0030: the APIs in BannedSymbols.txt are used only by their owners. Analyzer only, nothing ships. -->
     <PackageReference Include="Microsoft.CodeAnalysis.BannedApiAnalyzers" Version="5.6.0" PrivateAssets="all" />
     <AdditionalFiles Include="BannedSymbols.txt" />

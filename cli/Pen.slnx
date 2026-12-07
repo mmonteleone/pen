@@ -4,6 +4,7 @@
   <Project Path="Pen.Proxy/Pen.Proxy.csproj" />
   <Project Path="Pen.Proxy.Benchmarks/Pen.Proxy.Benchmarks.csproj" />
   <Project Path="Pen.Proxy.Tests/Pen.Proxy.Tests.csproj" />
+  <Project Path="Pen.Shared/Pen.Shared.csproj" />
   <Project Path="Pen.TestSupport/Pen.TestSupport.csproj" />
   <Project Path="Pen.Tests/Pen.Tests.csproj" />
 </Solution>

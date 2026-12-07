@@ -20,7 +20,10 @@ public class SourceStyleTests
 
     // The projects held to the code style in CONTRIBUTING.md (Pen.Tests isn't).
     private static readonly string[] StyledProjects =
-        ["Pen", "Pen.IntegrationTests", "Pen.TestSupport", "Pen.Proxy", "Pen.Proxy.Tests", "Pen.Proxy.Benchmarks"];
+        [
+            "Pen", "Pen.IntegrationTests", "Pen.TestSupport", "Pen.Proxy", "Pen.Proxy.Tests", "Pen.Proxy.Benchmarks",
+            "Pen.Shared",
+        ];
 
     [Fact]
     public void NoLineInTheCliSourcesIsOverMaxLength()

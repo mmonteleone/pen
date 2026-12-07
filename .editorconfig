@@ -40,7 +40,7 @@ indent_style = tab
 indent_size = 2
 
 # Style enforced in the build (EnforceCodeStyleInBuild in each of these projects).
-[cli/{Pen,Pen.IntegrationTests,Pen.TestSupport,Pen.Proxy,Pen.Proxy.Tests,Pen.Proxy.Benchmarks}/**.cs]
+[cli/{Pen,Pen.IntegrationTests,Pen.TestSupport,Pen.Proxy,Pen.Proxy.Tests,Pen.Proxy.Benchmarks,Pen.Shared}/**.cs]
 # Unnecessary usings and formatting.
 dotnet_diagnostic.IDE0005.severity = warning
 dotnet_diagnostic.IDE0055.severity = warning
@@ -120,9 +120,9 @@ dotnet_diagnostic.IDE0051.severity = suggestion
 dotnet_diagnostic.IDE0052.severity = suggestion
 dotnet_diagnostic.IDE0060.severity = suggestion
 
-# Modern syntax and simplification rules the code already meets. Enabled for cli/Pen and cli/Pen.Proxy only; the
-# rest of the style table follows once its diagnostics are fixed.
-[cli/{Pen,Pen.Proxy}/**.cs]
+# Modern syntax and simplification rules the code already meets. Enabled for cli/Pen, cli/Pen.Proxy and
+# cli/Pen.Shared only; the rest of the style table follows once its diagnostics are fixed.
+[cli/{Pen,Pen.Proxy,Pen.Shared}/**.cs]
 csharp_style_namespace_declarations = file_scoped
 dotnet_diagnostic.IDE0161.severity = warning
 dotnet_diagnostic.IDE0019.severity = warning

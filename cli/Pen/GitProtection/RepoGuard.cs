@@ -1,5 +1,6 @@
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 
@@ -340,7 +341,7 @@ internal static class RepoGuard
             return false;
         var relative = Path.GetRelativePath(super, repoDir);
         // No advice from a file that can't be read.
-        return GitConfigFile.TryParseFile(gitmodules, out var entries, out _, out _) && entries.Any(e =>
+        return GitConfigReader.TryParseFile(gitmodules, out var entries, out _, out _) && entries.Any(e =>
             e.Section == "submodule" && e.Key == "path" && e.Value.TrimEnd('/') == relative);
     }
 
@@ -384,7 +385,7 @@ internal static class RepoGuard
         // Reads only the common config, not config.worktree (git also reads core.bare there when
         // extensions.worktreeConfig is on); one the agent planted is quarantined by the session-end check.
         // Only core.bare itself: git ignores a bare key in a subsection such as [core "x"].
-        var bare = GitConfigFile.FindLast(GitConfigFile.ParseFile(Path.Combine(common, "config")), "core", "bare");
+        var bare = GitConfigFile.FindLast(GitConfigReader.ParseFile(Path.Combine(common, "config")), "core", "bare");
         return bare is null || !GitConfigFile.IsTrue(bare);
     }
 

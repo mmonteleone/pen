@@ -149,7 +149,7 @@ public class UnreadablePathTests
         var file = Path.Combine(t.Path, "config");
         File.WriteAllText(file, "[core]\n");
         using var _ = new Chmod(file);
-        Assert.Contains(file, Assert.Throws<PenException>(() => GitConfigFile.ParseFile(file)).Message);
+        Assert.Contains(file, Assert.Throws<PenException>(() => GitConfigReader.ParseFile(file)).Message);
     }
 
     [Fact]

@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 

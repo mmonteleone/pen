@@ -41,7 +41,7 @@ public class GitConfigDifferentialTests
     {
         try
         {
-            return GitConfigFile.ParseFile(file).Select(e =>
+            return GitConfigReader.ParseFile(file).Select(e =>
                 (e.Section.Length == 0 && e.Subsection == null ? e.Key
                     : e.Subsection == null ? $"{e.Section}.{e.Key}"
                     : $"{e.Section}.{e.Subsection}.{e.Key}", e.Value)).ToList();
@@ -301,7 +301,7 @@ public class GitConfigDifferentialTests
         using var t = new TempDir();
         var file = Path.Combine(t.Path, "config");
         File.WriteAllBytes(file, B("# first\n" + text));
-        var e = Assert.Throws<PenException>(() => GitConfigFile.ParseFile(file));
+        var e = Assert.Throws<PenException>(() => GitConfigReader.ParseFile(file));
         Assert.Contains(file, e.Message);
         Assert.Contains("line ", e.Message);
     }
