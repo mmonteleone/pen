@@ -76,7 +76,7 @@ internal static class DotGit
     }
 
     /// <summary>Tells whether HFS+ ignores a code point in names: joiners, direction marks and the BOM.</summary>
-    private static bool IsHfsIgnored(int codePoint) =>
+    internal static bool IsHfsIgnored(int codePoint) =>
         codePoint is >= 0x200C and <= 0x200F or >= 0x202A and <= 0x202E or >= 0x206A and <= 0x206F or 0xFEFF;
 
     /// <summary>
