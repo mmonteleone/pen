@@ -1,0 +1,791 @@
+using System.Diagnostics;
+using System.Text;
+using Pen.GitFs;
+
+namespace Pen.Tests;
+
+public class ExportFileSystemTests
+{
+    private static readonly FsCaller Caller = new(1234, 5678);
+
+    private static ExportFileSystem Open(string root) => new(root, Policy.ForWorkingTree(), TimeProvider.System);
+
+    private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
+    {
+        var found = await fs.LookupAsync(directoryId, name, Caller);
+        Assert.Equal(FsStatus.Ok, found.Status);
+        return found.Value;
+    }
+
+    private static async Task<FsStatus> LookupStatusAsync(ExportFileSystem fs, ulong directoryId, string name) =>
+        (await fs.LookupAsync(directoryId, name, Caller)).Status;
+
+    private static async Task<FsStatus> GetAttrStatusAsync(ExportFileSystem fs, ulong id, FsCaller? caller = null) =>
+        (await fs.GetAttrAsync(id, caller ?? Caller)).Status;
+
+    private static async Task<FsStatus> ReadDirStatusAsync(ExportFileSystem fs, ulong directoryId) =>
+        (await fs.ReadDirAsync(directoryId, 0, 10, Caller)).Status;
+
+    private static async Task<(ReadResult Result, string Text)> ReadAsync(
+        ExportFileSystem fs, ulong id, long offset, int count)
+    {
+        var buffer = new byte[count];
+        var result = await fs.ReadAsync(id, offset, buffer);
+        return (result, Encoding.UTF8.GetString(buffer, 0, result.Count));
+    }
+
+    private static async Task<List<DirEntry>> ListAllAsync(ExportFileSystem fs, ulong directoryId, int pageSize = 100)
+    {
+        List<DirEntry> all = [];
+        ulong cookie = 0;
+        while (true)
+        {
+            var (status, listing) = await fs.ReadDirAsync(directoryId, cookie, pageSize, Caller);
+            Assert.Equal(FsStatus.Ok, status);
+            Assert.True(listing.Entries.Count <= pageSize);
+            all.AddRange(listing.Entries);
+            if (listing.IsComplete)
+                return all;
+            Assert.NotEmpty(listing.Entries);
+            cookie = listing.Entries[^1].Cookie;
+        }
+    }
+
+    [Fact]
+    public async Task TheRootsIdIsOne()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        var (status, root) = await fs.GetAttrAsync(NodeIds.RootId, Caller);
+
+        Assert.Equal(FsStatus.Ok, status);
+
+        Assert.Equal(1UL, root.Id);
+        Assert.Equal(FsNodeType.Directory, root.Type);
+    }
+
+    [Fact]
+    public async Task LookupsGiveAFileTheSameIdEachTime()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        Directory.CreateDirectory(Path.Combine(root, "refs", "heads"));
+        File.WriteAllText(Path.Combine(root, "refs", "heads", "main"), "abc\n");
+        using var fs = Open(root);
+
+        var refs = await LookAsync(fs, NodeIds.RootId, "refs");
+        var heads = await LookAsync(fs, refs.Id, "heads");
+        var main = await LookAsync(fs, heads.Id, "main");
+
+        Assert.Equal(main.Id, (await LookAsync(fs, heads.Id, "main")).Id);
+        Assert.Equal(heads.Id, (await LookAsync(fs, refs.Id, "heads")).Id);
+        Assert.Equal(new FsResult<FsAttributes>(FsStatus.Ok, main), await fs.GetAttrAsync(main.Id, Caller));
+        Assert.Equal(4, main.Size);
+        Assert.Equal(FsNodeType.File, main.Type);
+        Assert.NotEqual(NodeIds.RootId, main.Id);
+        Assert.Equal(3, new[] { refs.Id, heads.Id, main.Id }.Distinct().Count());
+    }
+
+    [Fact]
+    public async Task TheOwnerIsTheCaller()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "ref: refs/heads/main\n");
+        File.SetUnixFileMode(Path.Combine(root, "HEAD"), (UnixFileMode)0x1A4);
+        using var fs = Open(root);
+        var other = new FsCaller(1, 2);
+
+        var head = await LookAsync(fs, NodeIds.RootId, "HEAD");
+        var (status, asOther) = await fs.GetAttrAsync(head.Id, other);
+        Assert.Equal(FsStatus.Ok, status);
+
+        Assert.Equal(Caller, head.Owner);
+        Assert.Equal(other, asOther.Owner);
+        Assert.Equal(0x1A4u, head.Mode);
+        Assert.Equal(1u, head.LinkCount);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData("a/b")]
+    [InlineData("/a")]
+    [InlineData("a\0b")]
+    public async Task NamesThatArentOneEntryAreRefused(string name)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        Directory.CreateDirectory(Path.Combine(root, "a", "b"));
+        using var fs = Open(root);
+
+        Assert.Equal(FsStatus.Invalid, await LookupStatusAsync(fs, NodeIds.RootId, name));
+    }
+
+    [Fact]
+    public async Task ALongNameIsRefused()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        Assert.Equal(FsStatus.NameTooLong, await LookupStatusAsync(fs, NodeIds.RootId, new string('é', 128)));
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, NodeIds.RootId, new string('a', 255)));
+    }
+
+    [Fact]
+    public async Task LookingUpAMissingNameIsNotFound()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, NodeIds.RootId, "missing"));
+    }
+
+    [Fact]
+    public async Task AnUnknownIdIsStale()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, 0));
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, 2));
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, ulong.MaxValue));
+    }
+
+    [Fact]
+    public async Task AnIdIsStaleOnceItsFileIsRemoved()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var file = Path.Combine(root, "ORIG_HEAD");
+        File.WriteAllText(file, "abc\n");
+        Directory.CreateDirectory(Path.Combine(root, "dir"));
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "ORIG_HEAD")).Id;
+        var dir = (await LookAsync(fs, NodeIds.RootId, "dir")).Id;
+
+        File.Delete(file);
+        Directory.Delete(Path.Combine(root, "dir"));
+
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, id));
+        Assert.Equal(FsStatus.Stale, (await fs.ReadAsync(id, 0, new byte[8])).Status);
+        Assert.Equal(FsStatus.Stale, await ReadDirStatusAsync(fs, dir));
+        Assert.Equal(FsStatus.Stale, await LookupStatusAsync(fs, dir, "x"));
+    }
+
+    [Fact]
+    public async Task AnIdIsStaleOnceItsPathHoldsAnotherType_AndThePathGetsANewId()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var path = Path.Combine(root, "thing");
+        File.WriteAllText(path, "x");
+        using var fs = Open(root);
+        var asFile = (await LookAsync(fs, NodeIds.RootId, "thing")).Id;
+
+        File.Delete(path);
+        Directory.CreateDirectory(path);
+
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, asFile));
+        var asDirectory = await LookAsync(fs, NodeIds.RootId, "thing");
+        Assert.NotEqual(asFile, asDirectory.Id);
+        Assert.Equal(FsNodeType.Directory, asDirectory.Type);
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, asFile));
+    }
+
+    [Fact]
+    public async Task IdsFromAnEarlierRunAreStale()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "ref: refs/heads/main\n");
+        ulong earlier;
+        using (var first = Open(root))
+            earlier = (await LookAsync(first, NodeIds.RootId, "HEAD")).Id;
+
+        using var fs = Open(root);
+
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, earlier));
+        Assert.NotEqual(earlier, (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id);
+        Assert.Equal(FsStatus.Ok, await GetAttrStatusAsync(fs, NodeIds.RootId));
+    }
+
+    [Fact]
+    public async Task AMovedDirectoryKeepsItsIdAndItsFilesIds()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        Directory.CreateDirectory(Path.Combine(root, "from", "inner"));
+        File.WriteAllText(Path.Combine(root, "from", "inner", "file"), "moved");
+        using var fs = Open(root);
+        var from = (await LookAsync(fs, NodeIds.RootId, "from")).Id;
+        var inner = (await LookAsync(fs, from, "inner")).Id;
+        var file = (await LookAsync(fs, inner, "file")).Id;
+
+        Directory.Move(Path.Combine(root, "from"), Path.Combine(root, "to"));
+        fs.Ids.Moved(from, Path.Combine(root, "from"), Path.Combine(root, "to"));
+
+        Assert.Equal(from, (await LookAsync(fs, NodeIds.RootId, "to")).Id);
+        Assert.Equal(inner, (await LookAsync(fs, from, "inner")).Id);
+        Assert.Equal(file, (await LookAsync(fs, inner, "file")).Id);
+        var (result, text) = await ReadAsync(fs, file, 0, 100);
+        Assert.Equal(FsStatus.Ok, result.Status);
+        Assert.Equal("moved", text);
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, NodeIds.RootId, "from"));
+    }
+
+    [Fact]
+    public void TheExportRootMustBeARealDirectory()
+    {
+        using var t = new TempDir();
+        var real = t.Sub("real");
+        var link = Path.Combine(t.Path, "link");
+        File.CreateSymbolicLink(link, real);
+        var file = Path.Combine(t.Path, "file");
+        File.WriteAllText(file, "");
+
+        Assert.Throws<IOException>(() => Open(link));
+        Assert.Throws<IOException>(() => Open(file));
+        Assert.Throws<IOException>(() => Open(Path.Combine(t.Path, "missing")));
+        Assert.Throws<ArgumentException>(() => Open("relative"));
+        Assert.Throws<ArgumentException>(() => Open(real + "/"));
+        Assert.Throws<ArgumentException>(() => Open(Path.Combine(real, "..", "real")));
+    }
+
+    [Fact]
+    public async Task AnExportRootReplacedByASymlinkServesNothing()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "ours");
+        var outside = t.Sub("outside");
+        File.WriteAllText(Path.Combine(outside, "HEAD"), "secret");
+        using var fs = Open(root);
+        var head = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+
+        Directory.Move(root, Path.Combine(t.Path, "moved"));
+        File.CreateSymbolicLink(root, outside);
+
+        Assert.Equal(FsStatus.SymlinkInPath, await GetAttrStatusAsync(fs, NodeIds.RootId));
+        Assert.Equal(FsStatus.SymlinkInPath, await LookupStatusAsync(fs, NodeIds.RootId, "HEAD"));
+        Assert.Equal(FsStatus.SymlinkInPath, await ReadDirStatusAsync(fs, NodeIds.RootId));
+        var (result, text) = await ReadAsync(fs, head, 0, 100);
+        Assert.Equal(FsStatus.SymlinkInPath, result.Status);
+        Assert.Equal("", text);
+    }
+
+    [Fact]
+    public async Task ASymlinkIsReportedAsItself_AndNeverReadThrough()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var outside = t.Sub("outside");
+        var secret = Path.Combine(outside, "secret");
+        File.WriteAllText(secret, "secret");
+        File.SetUnixFileMode(secret, UnixFileMode.UserRead);
+        File.CreateSymbolicLink(Path.Combine(root, "dir-link"), outside);
+        File.CreateSymbolicLink(Path.Combine(root, "file-link"), secret);
+        using var fs = Open(root);
+
+        var dirLink = await LookAsync(fs, NodeIds.RootId, "dir-link");
+        var fileLink = await LookAsync(fs, NodeIds.RootId, "file-link");
+
+        Assert.Equal(FsNodeType.Symlink, dirLink.Type);
+        Assert.Equal(FsNodeType.Symlink, fileLink.Type);
+        Assert.Equal(0x1FFu, fileLink.Mode);
+        Assert.Equal(Encoding.UTF8.GetByteCount(secret), fileLink.Size);
+        Assert.Equal(new FsResult<string>(FsStatus.Ok, secret), await fs.ReadLinkAsync(fileLink.Id));
+        var (result, text) = await ReadAsync(fs, fileLink.Id, 0, 100);
+        Assert.Equal(FsStatus.Invalid, result.Status);
+        Assert.Equal("", text);
+        Assert.Equal(FsStatus.NotDirectory, await LookupStatusAsync(fs, dirLink.Id, "secret"));
+        Assert.Equal(FsStatus.NotDirectory, await ReadDirStatusAsync(fs, dirLink.Id));
+    }
+
+    [Fact]
+    public async Task ADirectoryReplacedByASymlinkRefusesWhatWasUnderIt()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var dir = Path.Combine(root, "objects");
+        Directory.CreateDirectory(Path.Combine(dir, "ab"));
+        File.WriteAllText(Path.Combine(dir, "ab", "cd"), "ours");
+        var outside = t.Sub("outside");
+        Directory.CreateDirectory(Path.Combine(outside, "ab"));
+        File.WriteAllText(Path.Combine(outside, "ab", "cd"), "secret");
+        using var fs = Open(root);
+        var objects = (await LookAsync(fs, NodeIds.RootId, "objects")).Id;
+        var ab = (await LookAsync(fs, objects, "ab")).Id;
+        var cd = (await LookAsync(fs, ab, "cd")).Id;
+
+        Directory.Move(dir, Path.Combine(root, "moved-away"));
+        File.CreateSymbolicLink(dir, outside);
+
+        var (result, text) = await ReadAsync(fs, cd, 0, 100);
+        Assert.Equal(FsStatus.SymlinkInPath, result.Status);
+        Assert.Equal("", text);
+        Assert.Equal(FsStatus.SymlinkInPath, await GetAttrStatusAsync(fs, cd));
+        Assert.Equal(FsStatus.SymlinkInPath, await ReadDirStatusAsync(fs, ab));
+        Assert.Equal(FsStatus.SymlinkInPath, await LookupStatusAsync(fs, ab, "cd"));
+        Assert.Equal(FsStatus.Stale, await ReadDirStatusAsync(fs, objects));
+        Assert.Equal(FsNodeType.Symlink, (await LookAsync(fs, NodeIds.RootId, "objects")).Type);
+    }
+
+    [Fact]
+    public async Task ReadingALinkThatIsntOneIsInvalid()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "x");
+        using var fs = Open(root);
+
+        var head = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+
+        Assert.Equal(new FsResult<string>(FsStatus.Invalid, ""), await fs.ReadLinkAsync(head));
+        Assert.Equal(FsStatus.Invalid, (await fs.ReadLinkAsync(NodeIds.RootId)).Status);
+    }
+
+    [Fact]
+    public async Task ListingsHoldEveryEntry_DotNamesIncluded()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, ".tmp-123-pack"), "");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "");
+        Directory.CreateDirectory(Path.Combine(root, ".hidden-dir"));
+        Directory.CreateDirectory(Path.Combine(root, "objects"));
+        File.CreateSymbolicLink(Path.Combine(root, "link"), "/nowhere");
+        using var fs = Open(root);
+
+        var entries = await ListAllAsync(fs, NodeIds.RootId);
+
+        Assert.Equal(
+            [".", "..", ".hidden-dir", ".tmp-123-pack", "HEAD", "link", "objects"],
+            entries.Select(e => e.Name));
+        Assert.All(entries.Take(2), e => Assert.Equal(NodeIds.RootId, e.Attributes.Id));
+        Assert.Equal((await LookAsync(fs, NodeIds.RootId, ".tmp-123-pack")).Id, entries[3].Attributes.Id);
+        Assert.Equal(FsNodeType.Symlink, entries[5].Attributes.Type);
+        Assert.All(entries, e => Assert.Equal(Caller, e.Attributes.Owner));
+    }
+
+    [Fact]
+    public async Task ASubdirectorysDotDotIsItsParent()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        Directory.CreateDirectory(Path.Combine(root, "refs", "heads"));
+        using var fs = Open(root);
+        var refs = (await LookAsync(fs, NodeIds.RootId, "refs")).Id;
+        var heads = (await LookAsync(fs, refs, "heads")).Id;
+
+        var entries = await ListAllAsync(fs, heads);
+
+        Assert.Equal([(".", heads), ("..", refs)], entries.Select(e => (e.Name, e.Attributes.Id)));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(7)]
+    public async Task ListingsResumeFromACookie(int pageSize)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        for (var i = 0; i < 12; i++)
+            File.WriteAllText(Path.Combine(root, $"{(i % 2 == 0 ? "." : "")}f{i:D2}"), "");
+        using var fs = Open(root);
+        var whole = await ListAllAsync(fs, NodeIds.RootId);
+
+        var paged = await ListAllAsync(fs, NodeIds.RootId, pageSize);
+
+        Assert.Equal(14, whole.Count);
+        Assert.Equal(whole.Select(e => e.Name), paged.Select(e => e.Name));
+        Assert.Equal(whole.Select(e => e.Attributes.Id), paged.Select(e => e.Attributes.Id));
+    }
+
+    [Fact]
+    public async Task AListingPastTheEndIsEmptyAndComplete()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        var (status, listing) = await fs.ReadDirAsync(NodeIds.RootId, 99, 10, Caller);
+
+        Assert.Equal(FsStatus.Ok, status);
+
+        Assert.Empty(listing.Entries);
+        Assert.True(listing.IsComplete);
+        Assert.Equal(FsStatus.Invalid, (await fs.ReadDirAsync(NodeIds.RootId, 0, 0, Caller)).Status);
+    }
+
+    [Fact]
+    public async Task ListingAFileIsRefused()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "");
+        using var fs = Open(root);
+
+        var head = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+
+        Assert.Equal(FsStatus.NotDirectory, await ReadDirStatusAsync(fs, head));
+        Assert.Equal(FsStatus.NotDirectory, await LookupStatusAsync(fs, head, "x"));
+    }
+
+    [Fact]
+    public async Task ReadsAreBoundedAndReportTheEnd()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "file"), "0123456789");
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+
+        Assert.Equal((new ReadResult(FsStatus.Ok, 4, false), "0123"), await ReadAsync(fs, id, 0, 4));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 4, false), "4567"), await ReadAsync(fs, id, 4, 4));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 2, true), "89"), await ReadAsync(fs, id, 8, 4));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 2, false), "01"), await ReadAsync(fs, id, 0, 2));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 10, true), "0123456789"), await ReadAsync(fs, id, 0, 10));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 0, true), ""), await ReadAsync(fs, id, 10, 4));
+        Assert.Equal((new ReadResult(FsStatus.Ok, 0, true), ""), await ReadAsync(fs, id, 1000, 4));
+        Assert.Equal(FsStatus.Invalid, (await fs.ReadAsync(id, -1, new byte[4])).Status);
+    }
+
+    [Fact]
+    public async Task OneReadReturnsAtMostTheLimit()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllBytes(Path.Combine(root, "pack"), new byte[ExportFileSystem.MaxReadCount + 10]);
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "pack")).Id;
+
+        var first = await fs.ReadAsync(id, 0, new byte[ExportFileSystem.MaxReadCount * 2]);
+        var rest = await fs.ReadAsync(id, first.Count, new byte[ExportFileSystem.MaxReadCount * 2]);
+
+        Assert.Equal(new ReadResult(FsStatus.Ok, ExportFileSystem.MaxReadCount, false), first);
+        Assert.Equal(new ReadResult(FsStatus.Ok, 10, true), rest);
+    }
+
+    [Fact]
+    public async Task ReadingADirectoryIsRefused()
+    {
+        using var t = new TempDir();
+        using var fs = Open(t.Sub("export"));
+
+        Assert.Equal(FsStatus.IsDirectory, (await fs.ReadAsync(NodeIds.RootId, 0, new byte[4])).Status);
+    }
+
+    [Fact]
+    public async Task ARenameSwappingASymlinkInForAFile_UnderTheCoresLocks_IsNeverReadThrough()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var directory = t.Sub("export", "a");
+        var leaf = Path.Combine(directory, "secret.txt");
+        File.WriteAllText(leaf, "ours");
+        var outside = Path.Combine(t.Sub("outside"), "host.txt");
+        File.WriteAllText(outside, "host");
+        var link = Path.Combine(directory, "link");
+        var spare = Path.Combine(directory, "spare");
+        using var fs = Open(root);
+        var a = (await LookAsync(fs, NodeIds.RootId, "a")).Id;
+
+        // A symlink made and renamed over the file, then a file renamed back over it, as the core's symlink and
+        // rename take their locks.
+        async Task SwapAsync(CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using (await fs.Gate.SharedAsync())
+                using (await fs.Locks.LockAsync(spare))
+                    File.WriteAllText(spare, "ours");
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(link))
+                    File.CreateSymbolicLink(link, outside);
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(link, leaf))
+                    File.Move(link, leaf, overwrite: true);
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(spare, leaf))
+                    File.Move(spare, leaf, overwrite: true);
+                Linger();
+            }
+        }
+
+        var (ours, host) = await RaceReadsAsync(fs, SwapAsync, async () =>
+        {
+            var found = await fs.LookupAsync(a, "secret.txt", Caller);
+            return found.Status == FsStatus.Ok ? found.Value.Id : null;
+        });
+
+        Assert.Equal(0, host);
+        Assert.True(ours > 0);
+    }
+
+    [Fact]
+    public async Task ARenameSwappingASymlinkInForADirectoryOnTheWay_UnderTheCoresLocks_IsNeverReadThrough()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var directory = t.Sub("export", "d");
+        File.WriteAllText(Path.Combine(directory, "secret.txt"), "ours");
+        var outside = t.Sub("outside");
+        File.WriteAllText(Path.Combine(outside, "secret.txt"), "host");
+        var aside = Path.Combine(root, "aside");
+        var link = Path.Combine(root, "link");
+        using var fs = Open(root);
+
+        // A directory renamed away and a symlink renamed into its place, and back. Each pair runs back to back under
+        // the locks either rename takes, as two requests in a row do on an idle server.
+        async Task SwapAsync(CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(link))
+                    File.CreateSymbolicLink(link, outside);
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(directory, aside, link))
+                {
+                    Directory.Move(directory, aside);
+                    Directory.Move(link, directory);
+                }
+
+                using (await fs.Gate.ExclusiveAsync())
+                using (await fs.Locks.LockAsync(aside, directory))
+                {
+                    File.Delete(directory);
+                    Directory.Move(aside, directory);
+                }
+
+                Linger();
+            }
+        }
+
+        var (ours, host) = await RaceReadsAsync(fs, SwapAsync, async () =>
+        {
+            var d = await fs.LookupAsync(NodeIds.RootId, "d", Caller);
+            if (d.Status != FsStatus.Ok)
+                return null;
+            var found = await fs.LookupAsync(d.Value.Id, "secret.txt", Caller);
+            return found.Status == FsStatus.Ok ? found.Value.Id : null;
+        });
+
+        Assert.Equal(0, host);
+        Assert.True(ours > 0);
+    }
+
+    [Fact]
+    public async Task EveryOperationWaitsWhileTheGateIsHeldExclusive()
+    {
+        using var t = new TempDir();
+        var (fs, operations) = await OperationsAsync(t);
+        using var _ = fs;
+
+        foreach (var (_, operation) in operations)
+        {
+            var gate = await fs.Gate.ExclusiveAsync();
+            await AssertWaitsAsync(operation, gate.Dispose);
+        }
+    }
+
+    [Fact]
+    public async Task EveryOperationWaitsForTheStripeOfThePathItUses()
+    {
+        using var t = new TempDir();
+        var (fs, operations) = await OperationsAsync(t);
+        using var _ = fs;
+
+        foreach (var (path, operation) in operations)
+        {
+            var stripe = await fs.Locks.LockAsync(path);
+            await AssertWaitsAsync(operation, stripe.Dispose);
+        }
+    }
+
+    /// <summary>Opens an export and lists each kind of operation with the path whose stripe it takes.</summary>
+    private static async Task<(ExportFileSystem Fs, List<(string Path, Func<Task> Run)> Operations)> OperationsAsync(
+        TempDir t)
+    {
+        var root = t.Sub("export");
+        var head = Path.Combine(root, "HEAD");
+        File.WriteAllText(head, "ref: refs/heads/main\n");
+        var refs = t.Sub("export", "refs");
+        var link = Path.Combine(root, "link");
+        File.CreateSymbolicLink(link, "HEAD");
+        var fs = Open(root);
+        var headId = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+        var refsId = (await LookAsync(fs, NodeIds.RootId, "refs")).Id;
+        var linkId = (await LookAsync(fs, NodeIds.RootId, "link")).Id;
+        List<(string, Func<Task>)> operations =
+        [
+            (head, async () => Assert.Equal(FsStatus.Ok, await GetAttrStatusAsync(fs, headId))),
+            (head, async () => Assert.Equal(FsStatus.Ok, await LookupStatusAsync(fs, NodeIds.RootId, "HEAD"))),
+            (head, async () => Assert.Equal(FsStatus.Ok, (await fs.ReadAsync(headId, 0, new byte[4])).Status)),
+            (link, async () => Assert.Equal(FsStatus.Ok, (await fs.ReadLinkAsync(linkId)).Status)),
+            (refs, async () => Assert.Equal(FsStatus.Ok, await ReadDirStatusAsync(fs, refsId))),
+        ];
+        return (fs, operations);
+    }
+
+    /// <summary>Starts an operation, checks it waits, then releases what it waits for and lets it finish.</summary>
+    private static async Task AssertWaitsAsync(Func<Task> operation, Action release)
+    {
+        var running = Task.Run(operation, TestContext.Current.CancellationToken);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.False(running.IsCompleted);
+
+        release();
+        await running.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    /// <summary>Keeps the export as it was for a moment between swaps.</summary>
+    /// <remarks>
+    /// Readers take the gate once per operation, and a lookup and a read in a row must find the file in place.
+    /// </remarks>
+    private static void Linger()
+    {
+        var until = Stopwatch.GetTimestamp() + Stopwatch.Frequency / 20_000;
+        while (Stopwatch.GetTimestamp() < until)
+            Thread.SpinWait(10);
+    }
+
+    /// <summary>Reads a file over and over from several tasks while a swapper runs, for a second.</summary>
+    /// <param name="find">Looks the file up, at the start and once its ID is forgotten.</param>
+    /// <returns>How many reads returned the export's content, and how many the host file's.</returns>
+    private static async Task<(int Ours, int Host)> RaceReadsAsync(
+        ExportFileSystem fs, Func<CancellationToken, Task> swap, Func<Task<ulong?>> find)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        stop.CancelAfter(TimeSpan.FromSeconds(1));
+        var ours = 0;
+        var host = 0;
+
+        async Task ReadAsync()
+        {
+            var buffer = new byte[16];
+            ulong? id = null;
+            while (!stop.IsCancellationRequested)
+            {
+                id ??= await find();
+                if (id is not { } known)
+                {
+                    await Task.Yield();
+                    continue;
+                }
+
+                var result = await fs.ReadAsync(known, 0, buffer);
+                if (result.Status != FsStatus.Ok)
+                {
+                    if (!fs.Ids.TryGetPath(known, out _, out _))
+                        id = null;
+                    continue;
+                }
+
+                var text = Encoding.UTF8.GetString(buffer, 0, result.Count);
+                Interlocked.Increment(ref text == "host" ? ref host : ref ours);
+            }
+        }
+
+        var swapping = Task.Run(() => swap(stop.Token), TestContext.Current.CancellationToken);
+        var readers = Enumerable.Range(0, 4).Select(_ => Task.Run(ReadAsync, TestContext.Current.CancellationToken));
+        await Task.WhenAll([swapping, .. readers]);
+        return (ours, host);
+    }
+
+    [Fact]
+    public async Task OnAFileSystemThatFoldsNames_ALookupFindsOnlyTheOnDiskSpelling()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "index"), "");
+        File.WriteAllText(Path.Combine(root, "caf\u00e9"), "");
+        Directory.CreateDirectory(Path.Combine(root, "refs"));
+        using var fs = Open(root);
+        Assert.SkipUnless(fs.FoldsNames, "the temp dir's file system tells names apart by case and normalization");
+
+        var index = await LookAsync(fs, NodeIds.RootId, "index");
+        var cafe = await LookAsync(fs, NodeIds.RootId, "caf\u00e9");
+        var refs = await LookAsync(fs, NodeIds.RootId, "refs");
+
+        foreach (var spelling in new[] { "INDEX", "Index", "indeX", "CAF\u00c9", "cafe\u0301", "REFS", "Refs" })
+            Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, NodeIds.RootId, spelling));
+        Assert.Equal(index.Id, (await LookAsync(fs, NodeIds.RootId, "index")).Id);
+        Assert.Equal(cafe.Id, (await LookAsync(fs, NodeIds.RootId, "caf\u00e9")).Id);
+        Assert.Equal(FsNodeType.Directory, refs.Type);
+        Assert.Equal(4, fs.Ids.Count);
+    }
+
+    [Fact]
+    public async Task OnAFileSystemThatFoldsNames_ANewNameSpelledLikeAnEntryAnotherWayIsTaken()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "index"), "");
+        File.WriteAllText(Path.Combine(root, "caf\u00e9"), "");
+        using var fs = Open(root);
+        Assert.SkipUnless(fs.FoldsNames, "the temp dir's file system tells names apart by case and normalization");
+        var (_, directory) = await fs.GetAttrAsync(NodeIds.RootId, Caller);
+
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(root, directory, "index"));
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(root, directory, "index.lock"));
+        Assert.Equal(FsStatus.Exists, fs.CheckNewName(root, directory, "INDEX"));
+        Assert.Equal(FsStatus.Exists, fs.CheckNewName(root, directory, "cafe\u0301"));
+
+        // A change through the server drops the snapshot; one by the host shows in the directory's time.
+        File.WriteAllText(Path.Combine(root, "TMPIDX"), "");
+        fs.Names.Invalidate(NodeIds.RootId);
+        var (_, changed) = await fs.GetAttrAsync(NodeIds.RootId, Caller);
+        Assert.Equal(FsStatus.Exists, fs.CheckNewName(root, changed, "tmpidx"));
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(root, changed, "TMPIDX"));
+        Assert.Equal(FsStatus.Ok, (await fs.LookupAsync(NodeIds.RootId, "TMPIDX", Caller)).Status);
+    }
+
+    [Fact]
+    public async Task OnAFileSystemThatTellsNamesApart_EverySpellingIsItsOwn()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "index"), "");
+        using var fs = Open(root);
+        Assert.SkipWhen(fs.FoldsNames, "the temp dir's file system folds names");
+        var (_, directory) = await fs.GetAttrAsync(NodeIds.RootId, Caller);
+
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, NodeIds.RootId, "INDEX"));
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(root, directory, "INDEX"));
+    }
+
+    [Fact]
+    public async Task OpeningAnExportLeavesNothingBehind()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "");
+        using var fs = Open(root);
+
+        Assert.Equal(["HEAD"], Directory.EnumerateFileSystemEntries(root).Select(Path.GetFileName));
+        Assert.Equal([".", "..", "HEAD"], (await ListAllAsync(fs, NodeIds.RootId)).Select(e => e.Name));
+    }
+
+    [Fact]
+    public async Task AListingSeesTheHostsChanges()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "b"), "");
+        using var fs = Open(root);
+        var before = await ListAllAsync(fs, NodeIds.RootId);
+        var time = Directory.GetLastWriteTimeUtc(root);
+
+        File.WriteAllText(Path.Combine(root, "a"), "");
+        File.Delete(Path.Combine(root, "b"));
+        Directory.SetLastWriteTimeUtc(root, time.AddSeconds(1));
+
+        Assert.Equal([".", "..", "b"], before.Select(e => e.Name));
+        Assert.Equal([".", "..", "a"], (await ListAllAsync(fs, NodeIds.RootId)).Select(e => e.Name));
+    }
+}
