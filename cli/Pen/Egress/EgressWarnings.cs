@@ -2,7 +2,7 @@ using Pen.Configuration;
 using Pen.Projects;
 using Pen.Tools;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>Words the warnings about a session's egress: open egress, and deny taking what tools need.</summary>
 internal static class EgressWarnings

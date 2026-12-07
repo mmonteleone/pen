@@ -1,10 +1,10 @@
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Images;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Tools;
 using Pen.Trust;
 

@@ -1,8 +1,8 @@
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Sessions;
 using Pen.Tools;
 

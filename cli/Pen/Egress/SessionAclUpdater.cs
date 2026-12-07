@@ -4,7 +4,7 @@ using Pen.Platform;
 using Pen.Sessions;
 using Pen.Tools;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>
 /// Regenerates a running session's ACL files from the current config files and has its Squid reload them, once its

@@ -1,4 +1,4 @@
-using Pen.Proxy;
+using Pen.Egress;
 
 namespace Pen.CommandLine;
 

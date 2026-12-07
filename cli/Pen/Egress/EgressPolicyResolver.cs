@@ -5,7 +5,7 @@ using Pen.Sessions;
 using Pen.Tools;
 using Pen.Trust;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>
 /// Resolves what a session's proxy allows and denies: at session start, for pen allow's listing, and for a live

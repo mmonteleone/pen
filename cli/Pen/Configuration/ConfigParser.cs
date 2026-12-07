@@ -1,6 +1,6 @@
+using Pen.Egress;
 using Pen.Masking;
 using Pen.Platform;
-using Pen.Proxy;
 using Pen.Sessions;
 using Pen.Tools;
 using Tomlyn.Model;

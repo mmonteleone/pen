@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 using Pen.Configuration;
 using Pen.Platform;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>
 /// Parses, merges and matches the proxy's allow and deny lists, renders its ACL files, and finds the blocked hosts

@@ -1,7 +1,7 @@
 using System.Globalization;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Tools;
 
 namespace Pen.Sessions;

@@ -1,8 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using Pen.Egress;
 using Pen.Platform;
-using Pen.Proxy;
 
 namespace Pen.Sessions;
 

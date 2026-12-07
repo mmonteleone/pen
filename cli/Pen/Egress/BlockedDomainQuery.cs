@@ -1,7 +1,7 @@
 using System.Globalization;
 using Pen.Sessions;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>
 /// Finds the hosts a project's sessions had blocked, in the proxy logs kept in its runtime dir, and groups them by

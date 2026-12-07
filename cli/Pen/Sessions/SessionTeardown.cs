@@ -1,6 +1,6 @@
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Platform;
-using Pen.Proxy;
 
 namespace Pen.Sessions;
 

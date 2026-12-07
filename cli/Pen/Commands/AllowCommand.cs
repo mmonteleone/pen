@@ -1,8 +1,8 @@
 using System.Globalization;
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Sessions;
 using Pen.Tools;
 using Pen.Trust;

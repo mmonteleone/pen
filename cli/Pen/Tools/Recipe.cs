@@ -1,8 +1,8 @@
 using System.Text.RegularExpressions;
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.Images;
 using Pen.Platform;
-using Pen.Proxy;
 using Tomlyn.Model;
 
 namespace Pen.Tools;

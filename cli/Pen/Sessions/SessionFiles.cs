@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 
 namespace Pen.Sessions;
 

@@ -1,7 +1,7 @@
 using Pen.Platform;
 using Pen.Sessions;
 
-namespace Pen.Proxy;
+namespace Pen.Egress;
 
 /// <summary>Keeps a running session's proxy.log bounded, from creation until disposed.</summary>
 /// <remarks>
