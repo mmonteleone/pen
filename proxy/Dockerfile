@@ -6,7 +6,8 @@
 # The build context holds this file, start.sh and bin/<arch>/pen-proxy for each
 # TARGETARCH (amd64, arm64), built natively on that architecture: Linux AOT
 # can't cross-compile from macOS, and the x64 compiler crashes under emulation.
-# cli/install.sh assembles that context for the host's architecture.
+# cli/install.sh assembles that context for the host's architecture, and the
+# release workflow for both.
 #
 # Bases are pinned by digest (multi-arch indexes), and packages by version.
 # Nothing runs a package manager at runtime: setpriv comes from the alpine stage
@@ -19,20 +20,21 @@ ARG BUSYBOX=busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b0
 FROM ${BUSYBOX} AS busybox
 
 FROM ${ALPINE} AS runtime
-ARG TARGETARCH
-COPY --chmod=0755 bin/${TARGETARCH}/pen-proxy /out/usr/local/bin/pen-proxy
 # The musl loader (libc.musl-* is a symlink to it, kept as one), and setpriv
-# with the libraries it links. Then each program's libraries are resolved with
-# only the image's files (chroot), so one that's missing fails the build rather
-# than every start. Alpine's index keeps only each package's latest revision,
-# so these exact pins stop building once one is bumped: update them with the
-# ALPINE digest.
+# with the libraries it links. This layer comes before pen-proxy, so rebuilding
+# pen-proxy reuses it rather than running apk again. Alpine's index keeps only
+# each package's latest revision, so these exact pins stop building once one is
+# bumped: update them with the ALPINE digest.
 RUN apk add --no-cache setpriv=2.42.4-r3 libcap-ng=0.9.6-r0 libeconf=0.8.8-r0 \
  && mkdir -p /out/lib /out/usr/lib /out/bin \
  && cp -a /lib/ld-musl-*.so.1 /lib/libc.musl-*.so.1 /out/lib/ \
  && cp -L /usr/lib/libcap-ng.so.0 /usr/lib/libeconf.so.0 /out/usr/lib/ \
- && cp /bin/setpriv /out/bin/setpriv \
- && loader=$(echo /out/lib/ld-musl-*.so.1) \
+ && cp /bin/setpriv /out/bin/setpriv
+ARG TARGETARCH
+COPY --chmod=0755 bin/${TARGETARCH}/pen-proxy /out/usr/local/bin/pen-proxy
+# Each program's libraries are resolved with only the image's files (chroot),
+# so one that's missing fails the build rather than every start.
+RUN loader=$(echo /out/lib/ld-musl-*.so.1) \
  && chroot /out "${loader#/out}" --list /bin/setpriv \
  && chroot /out "${loader#/out}" --list /usr/local/bin/pen-proxy
 

@@ -8,6 +8,7 @@
 #                                  (produces a Linux binary; use with --out)
 #   cli/install.sh --proxy-image REF
 #                                  build no proxy image; the CLI runs REF
+#   cli/install.sh --proxy-out DIR build only pen-proxy, leaving it in DIR
 #
 # macOS: uses the host .NET 11 SDK and Xcode's command-line tools.
 # Linux: builds inside a .NET 11 SDK container, so the host needs only Docker.
@@ -21,6 +22,7 @@
 #   overrides it) on every OS, then built into the image from proxy/. The image
 #   is tagged pen-proxy:<version>-<commit>-<image ID> and pen-proxy:dev, and the
 #   CLI is built to run the first, which no other build's image can take.
+#   Each rebuild leaves the previous build's tag behind (see CONTRIBUTING.md).
 set -euo pipefail
 
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -30,13 +32,14 @@ BUILD_IMAGE=${PEN_BUILD_IMAGE:-mcr.microsoft.com/dotnet/sdk:11.0-azurelinux3.0-a
 PROXY_BUILD_IMAGE=${PEN_PROXY_BUILD_IMAGE:-mcr.microsoft.com/dotnet/sdk:11.0-alpine-aot@sha256:a6a89666d050f5d4806aa03edbc677291c7fb92191b5b2a8f3bccdec869ab87a}
 DEST=$HOME/.local/bin
 
-out= container= proxy_image=
+out='' container='' proxy_image='' proxy_out=''
 while [ $# -gt 0 ]; do
   case $1 in
     --out) out=${2:?--out needs a directory}; shift 2 ;;
     --container) container=1; shift ;;
     --proxy-image) proxy_image=${2:?--proxy-image needs an image reference}; shift 2 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    --proxy-out) proxy_out=${2:?--proxy-out needs a directory}; shift 2 ;;
+    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "install.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -47,6 +50,9 @@ case $(uname -m) in
   *) echo "install.sh: unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
 [ "$(uname -s)" = Linux ] && container=1
+if [ -n "$proxy_out" ] && [ -n "$out$proxy_image" ]; then
+  echo "install.sh: --proxy-out builds only pen-proxy, so it takes no --out or --proxy-image" >&2; exit 2
+fi
 
 stage=$(mktemp -d "${TMPDIR:-/tmp}/pen-install.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -55,6 +61,30 @@ trap 'rm -rf "$stage"' EXIT
 # metadata or build output, into the directory that follows it, so no
 # root-owned obj/ or bin/ lands in the repo.
 copy_repo='tar --exclude="./cli/*/bin" --exclude="./cli/*/obj" --exclude=./.git -cf - . | tar -xf - -C'
+
+# Builds pen-proxy (linux-musl, this machine's architecture) into the directory
+# $1, which must exist. Linux Native AOT can't cross-compile from macOS, so it
+# always builds in a container.
+build_pen_proxy() {
+  echo "building pen-proxy (linux-musl-$arch) in $PROXY_BUILD_IMAGE"
+  docker run --rm \
+    -v "$REPO:/src:ro" -v "$1:/out" -v pen-cli-build-nuget:/root/.nuget/packages \
+    -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
+    "$PROXY_BUILD_IMAGE" sh -euc "
+      mkdir /build && cd /src && $copy_repo /build
+      dotnet publish /build/cli/Pen.Proxy/Pen.Proxy.csproj -c Release -r linux-musl-$arch -o /build/out -v quiet -nologo
+      cp /build/out/pen-proxy /out/pen-proxy
+      chown $(id -u):$(id -g) /out/pen-proxy
+    "
+}
+
+if [ -n "$proxy_out" ]; then
+  mkdir -p "$proxy_out"
+  proxy_out=$(cd "$proxy_out" && pwd)
+  build_pen_proxy "$proxy_out"
+  echo "built $proxy_out/pen-proxy (linux/$docker_arch)"
+  exit 0
+fi
 
 if [ -n "$proxy_image" ]; then
   # It's passed to MSBuild through a shell, so only a reference's characters.
@@ -67,18 +97,7 @@ else
   commit=$(git -C "$REPO" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)
   context=$stage/proxy-context
   mkdir -p "$context/bin/$docker_arch"
-  echo "building pen-proxy (linux-musl-$arch) in $PROXY_BUILD_IMAGE"
-  # Linux Native AOT can't cross-compile from macOS, so pen-proxy always builds
-  # in a container, for this machine's architecture.
-  docker run --rm \
-    -v "$REPO:/src:ro" -v "$context/bin/$docker_arch:/out" -v pen-cli-build-nuget:/root/.nuget/packages \
-    -e DOTNET_CLI_TELEMETRY_OPTOUT=1 -e DOTNET_NOLOGO=1 \
-    "$PROXY_BUILD_IMAGE" sh -euc "
-      mkdir /build && cd /src && $copy_repo /build
-      dotnet publish /build/cli/Pen.Proxy/Pen.Proxy.csproj -c Release -r linux-musl-$arch -o /build/out -v quiet -nologo
-      cp /build/out/pen-proxy /out/pen-proxy
-      chown $(id -u):$(id -g) /out/pen-proxy
-    "
+  build_pen_proxy "$context/bin/$docker_arch"
   cp "$REPO/proxy/Dockerfile" "$REPO/proxy/start.sh" "$context/"
   echo "building the proxy image"
   image_id=$(docker build --quiet --platform "linux/$docker_arch" \

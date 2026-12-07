@@ -180,9 +180,12 @@ Everything Pen prints goes through `Out`, which sanitizes each part and then add
 cli/install.sh                   # build and install for this machine
 cli/install.sh --out DIR         # build only; leave the binary in DIR
 cli/install.sh --container --out DIR  # build a Linux binary in a container, even on macOS
+cli/install.sh --proxy-out DIR   # build only pen-proxy for this machine's architecture
 ```
 
 Every build also builds Pen's proxy image locally. `cli/install.sh` builds `pen-proxy` as a linux-musl Native AOT binary for the host's architecture in an Alpine .NET SDK container, on macOS too, since Linux AOT can't cross-compile. It then builds the image from `proxy/Dockerfile` and `proxy/start.sh`, tags it `pen-proxy:<version>-<commit>-<image ID>` and `pen-proxy:dev`, and bakes the first tag into the CLI, `--out` builds included. The image ID keeps a test build from retagging the image the installed pen runs, even from the same commit. Set `PEN_PROXY_BUILD_IMAGE` to use a different build image; keep the Alpine in `proxy/Dockerfile` at least as new as the build image's. `--proxy-image REF` skips the image and bakes `REF` instead.
+
+Each rebuild leaves the previous build's `pen-proxy:<version>-<commit>-<image ID>` tag in Docker. `cli/install.sh` doesn't remove them, because it can't tell which one the installed pen or an `--out` binary still runs, and removing that tag would stop its sessions starting. List them with `docker image ls pen-proxy` and remove the ones no binary you keep runs with `docker image rm pen-proxy:<tag>`.
 
 A plain `dotnet build` or `dotnet run` bakes in `pen-proxy:dev`, the image the latest `cli/install.sh` built. To bake another reference, pass `-p:PenProxyImage=REF`. Pen never pulls a reference without a `/`, such as `pen-proxy:dev`, because only a local build has one. It says to run `cli/install.sh` when that image is missing.
 
@@ -201,7 +204,7 @@ cli/install.sh
 
 ## Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dotnet build` and `dotnet test` on macOS and Linux, then `cli/install.sh` and the integration suite on Linux with rootful Docker and fish. The CI integration run uses no agent credentials and leaves the slow checks disabled. Run macOS and rootless Docker integration tests locally as described above.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dotnet build` and `dotnet test` on macOS and Linux, then `cli/install.sh` and the integration suite on Linux with rootful Docker and fish. The integration job records the proxy image's size in its summary and fails when it's over 15 MB compressed, about four times its size today, so a distro or .NET runtime base, or debug symbols, can't slip in. The CI integration run uses no agent credentials and leaves the slow checks disabled. Run macOS and rootless Docker integration tests locally as described above.
 
 Pull requests skip the build, unit tests and integration tests when every path in the PR diff, counting both paths of a rename, is under `docs/`, is `LICENSE`, or is Markdown outside `cli/`, `image/`, `proxy/`, `templates/` and `tools/`. Those folders are excluded because the CLI embeds some of their Markdown. All other PRs, manual runs and release runs use the full CI workflow. The `CI result` check reports the docs-only skip or the test outcomes.
 
@@ -214,7 +217,11 @@ Push a `vX.Y.Z` tag to make a release. Other pushes don't trigger releases.
 1. Bump `<Version>` in `cli/Pen/Pen.csproj` and commit.
 2. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `<Version>` and runs CI. It then builds Native AOT binaries for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out`, building natively for each target. Linux builds use the Azure Linux container to support glibc 2.34+. After checking each binary's architecture and `pen --version`, the workflow publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release with generated notes.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `<Version>` and runs CI. Meanwhile it builds `pen-proxy` with `cli/install.sh --proxy-out` natively on Linux x64 and arm64 runners, since the x64 AOT compiler crashes under emulation. Once CI passes, the `Publish the proxy image` job assembles the `linux/amd64` and `linux/arm64` image from those binaries with Buildx, pushes it to `ghcr.io/<owner>/pen-proxy:X.Y.Z` and attests its build provenance in the registry. Only the Dockerfile's package install and library checks run emulated for arm64. There's no `latest` tag, so prereleases push too and move nothing.
+
+The image is public as soon as it's pushed, so if `build`, `release` or `homebrew` then fails, an attested `X.Y.Z` image is left with no release. Re-running `proxy-image` pushes the tag again at a new digest and leaves the old digest untagged.
+
+The workflow then builds Native AOT binaries for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out DIR --proxy-image ghcr.io/<owner>/pen-proxy@sha256:<digest>`, building natively for each target. Every binary pins the pushed image by digest, so no leg builds the image, and the macOS legs need no Docker. Linux builds use the Azure Linux container to support glibc 2.34+. After checking each binary's architecture, `pen --version` and the pinned reference, the Linux legs pull the image, start it with an empty `proxy.json` as an arbitrary user and check that it runs with no capabilities and `no_new_privs`, and that stopping it exits 0. Before publishing, the `release` job checks that the image can be pulled without logging in, and fails if the package is still private: make it public as below, then re-run the failed jobs. The workflow then publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release. Its notes name the image's digest, followed by the generated notes.
 
 For a stable release, it also renders the Homebrew formula with [`packaging/homebrew/render-formula.sh`](packaging/homebrew/render-formula.sh) and commits it to `Formula/pen.rb` in [`mmonteleone/homebrew-tap`](https://github.com/mmonteleone/homebrew-tap). Versions with a `-` suffix, such as `0.2.0-rc.1`, are published as prereleases without updating the tap.
 
@@ -224,7 +231,16 @@ Before the first release:
 2. Create a fine-grained token with Contents read and write on that repo only.
 3. In this repo's settings, add an environment named `release` and limit its deployments to `v*` tags. Store the token there as `HOMEBREW_TAP_TOKEN`.
 
-Releases distribute the CLI only. The binary embeds the Dockerfile and supporting files so Docker can build the base image on the user's machine.
+On the first release, make the proxy image's package public, once, after `proxy-image` pushes it and before `release` runs, or re-run the failed `release` job after: a new GHCR package is private, and Pen pulls the image without logging in. Under the owner's **Packages**, open `pen-proxy`, then **Package settings**, **Change visibility**, **Public**. `release` fails until you do, so no pen is published that can't pull its proxy image. Check that `docker pull ghcr.io/<owner>/pen-proxy:X.Y.Z` works on a machine that isn't logged in to `ghcr.io`.
+
+To verify a release's proxy image, take the reference from its notes:
+
+```sh
+docker buildx imagetools inspect ghcr.io/<owner>/pen-proxy@sha256:<digest>   # linux/amd64 and linux/arm64
+gh attestation verify oci://ghcr.io/<owner>/pen-proxy@sha256:<digest> --repo <owner>/pen
+```
+
+Releases distribute the CLI and Pen's proxy image. The binary embeds the base image's Dockerfile and supporting files so Docker can build it on the user's machine, and pulls the proxy image it pins.
 
 Binaries aren't signed with a Developer ID or notarized. Homebrew doesn't quarantine what it installs, but a binary downloaded in a browser needs `xattr -d com.apple.quarantine pen`.
 
