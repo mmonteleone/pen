@@ -40,7 +40,7 @@ indent_style = tab
 indent_size = 2
 
 # Style enforced in the build (EnforceCodeStyleInBuild in each of these projects).
-[cli/{Pen,Pen.IntegrationTests,Pen.TestSupport}/**.cs]
+[cli/{Pen,Pen.IntegrationTests,Pen.TestSupport,Pen.Proxy,Pen.Proxy.Tests,Pen.Proxy.Benchmarks}/**.cs]
 # Unnecessary usings and formatting.
 dotnet_diagnostic.IDE0005.severity = warning
 dotnet_diagnostic.IDE0055.severity = warning
@@ -120,9 +120,9 @@ dotnet_diagnostic.IDE0051.severity = suggestion
 dotnet_diagnostic.IDE0052.severity = suggestion
 dotnet_diagnostic.IDE0060.severity = suggestion
 
-# Modern syntax and simplification rules the code already meets. Enabled for cli/Pen only; the rest of the
-# style table follows once its diagnostics are fixed.
-[cli/Pen/**.cs]
+# Modern syntax and simplification rules the code already meets. Enabled for cli/Pen and cli/Pen.Proxy only; the
+# rest of the style table follows once its diagnostics are fixed.
+[cli/{Pen,Pen.Proxy}/**.cs]
 csharp_style_namespace_declarations = file_scoped
 dotnet_diagnostic.IDE0161.severity = warning
 dotnet_diagnostic.IDE0019.severity = warning
@@ -189,8 +189,12 @@ dotnet_diagnostic.CA1822.severity = warning
 dotnet_diagnostic.CA1859.severity = warning
 dotnet_code_quality.CA1859.api_surface = private
 
-# APIs with one owner each (cli/Pen/BannedSymbols.txt): only their owners may use them.
+# APIs with one owner each (cli/Pen/BannedSymbols.txt, cli/Pen.Proxy/BannedSymbols.txt): only their owners may
+# use them.
 dotnet_diagnostic.RS0030.severity = warning
 
 [cli/Pen/{Program.cs,Platform/Out.cs,Platform/Proc.cs,Platform/HostEnv.cs,Platform/Retry.cs}]
+dotnet_diagnostic.RS0030.severity = none
+
+[cli/Pen.Proxy/Program.cs]
 dotnet_diagnostic.RS0030.severity = none

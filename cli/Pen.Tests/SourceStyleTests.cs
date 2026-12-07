@@ -19,7 +19,8 @@ public class SourceStyleTests
         new("^\\s*\"(?:[^\"\\\\]|\\\\.)*\"[)\\]]*[,;]?$", RegexOptions.Compiled);
 
     // The projects held to the code style in CONTRIBUTING.md (Pen.Tests isn't).
-    private static readonly string[] StyledProjects = ["Pen", "Pen.IntegrationTests", "Pen.TestSupport"];
+    private static readonly string[] StyledProjects =
+        ["Pen", "Pen.IntegrationTests", "Pen.TestSupport", "Pen.Proxy", "Pen.Proxy.Tests", "Pen.Proxy.Benchmarks"];
 
     [Fact]
     public void NoLineInTheCliSourcesIsOverMaxLength()
@@ -98,6 +99,19 @@ public class SourceStyleTests
             "native calls outside cli/Pen/Platform/Native.cs:\n" + string.Join("\n", offenders));
     }
 
+    [Fact]
+    public void OnlyNativeDeclaresPenProxysNativeCalls()
+    {
+        // pen-proxy's one Native class may live in any folder.
+        var offenders = FindCodeLines(NativeImport, "Pen.Proxy")
+            .Where(found => Path.GetFileName(found.File) != "Native.cs")
+            .Select(found => $"{found.File}:{found.Line}")
+            .ToList();
+
+        Assert.True(offenders.Count == 0,
+            "native calls outside pen-proxy's Native.cs:\n" + string.Join("\n", offenders));
+    }
+
     // GitProtection and Masking run at session start and end, when the agent may have planted git config and hooks,
     // so they read files directly and never run git or any other process. None of their files needs to: Pen's own
     // host git calls are in Signing (HostGit), and the session end runs them only after GitCheck returns.
@@ -130,11 +144,14 @@ public class SourceStyleTests
             "GitProtection or Masking refers to HostGit or Proc:\n" + string.Join("\n", offenders));
     }
 
-    /// <summary>Finds the lines of cli/Pen's sources, outside line comments, that match <paramref name="pattern"/>.</summary>
-    /// <returns>Each file relative to cli/Pen, with its line number.</returns>
-    private static List<(string File, int Line)> FindCodeLines(Regex pattern)
+    /// <summary>Finds the lines of a project's sources, outside line comments, that match <paramref name="pattern"/>.
+    /// </summary>
+    /// <param name="pattern">What to look for.</param>
+    /// <param name="project">The project's folder under cli/.</param>
+    /// <returns>Each file relative to the project's folder, with its line number.</returns>
+    private static List<(string File, int Line)> FindCodeLines(Regex pattern, string project = "Pen")
     {
-        var pen = Path.Combine(FindCliDir(), "Pen");
+        var pen = Path.Combine(FindCliDir(), project);
         var found = new List<(string File, int Line)>();
         var files = Directory.EnumerateFiles(pen, "*.cs", SearchOption.AllDirectories)
             .Where(f => !IsBuildOutput(Path.GetRelativePath(pen, f)))

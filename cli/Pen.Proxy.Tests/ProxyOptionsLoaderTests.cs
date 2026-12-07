@@ -1,0 +1,237 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Pen.Proxy.Configuration;
+using Pen.TestSupport;
+
+namespace Pen.Proxy.Tests;
+
+public partial class ProxyOptionsLoaderTests
+{
+    [Fact]
+    public void AnEmptyObjectKeepsEveryDefault()
+    {
+        using var dir = new TempDir();
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, "{}"));
+
+        Assert.Empty(options.Features);
+        Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownTimeout);
+        Assert.Equal(ControlOptions.DefaultSocketPath, options.Control.SocketPath);
+        Assert.Equal(4096, options.Events.SubscriberCapacity);
+    }
+
+    [Fact]
+    public void BindsEverySetting()
+    {
+        using var dir = new TempDir();
+        const string json = """
+            {
+              "Features": ["a", "b"],
+              "ShutdownTimeout": "00:00:01.500",
+              "Control": { "SocketPath": "/run/x/control.sock" },
+              "Events": { "SubscriberCapacity": 8 }
+            }
+            """;
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal(["a", "b"], options.Features);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), options.ShutdownTimeout);
+        Assert.Equal("/run/x/control.sock", options.Control.SocketPath);
+        Assert.Equal(8, options.Events.SubscriberCapacity);
+    }
+
+    [Theory]
+    [InlineData("""{ "Unknown": 1 }""", "Unknown")]
+    [InlineData("""{ "Unknown": null }""", "Unknown")]
+    [InlineData("""{ "Control": { "Unknown": [] } }""", "Unknown")]
+    [InlineData("""{ "Control": { "Socket": "/x" } }""", "Socket")]
+    [InlineData("""{ "ShutdownTimeout": "soon" }""", "ShutdownTimeout")]
+    [InlineData("""{ "Events": { "SubscriberCapacity": "many" } }""", "SubscriberCapacity")]
+    [InlineData("""{ "Events": { "SubscriberCapacity": 0 } }""", "SubscriberCapacity")]
+    [InlineData("""{ "Control": { "SocketPath": "" } }""", "SocketPath")]
+    [InlineData("""{ "ShutdownTimeout": "-00:00:01" }""", "ShutdownTimeout")]
+    [InlineData("""{ "ShutdownTimeout": "00:05:01" }""", "ShutdownTimeout")]
+    public void RefusesAnInvalidSetting_NamingIt(string json, string named)
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, json);
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.StartsWith($"invalid {path}: ", error.Message, StringComparison.Ordinal);
+        Assert.Contains(named, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""{ "Features": "egress" }""", "Features must be a list")]
+    [InlineData("""{ "Control": "x" }""", "Control must be an object")]
+    [InlineData("""{ "Events": 5 }""", "Events must be an object")]
+    [InlineData("""{ "Control": [] }""", "Control must be an object")]
+    [InlineData("""{ "Features": "" }""", "Features must be a list")]
+    [InlineData("""{ "ShutdownTimeout": { "a": 1 } }""", "ShutdownTimeout must be a value")]
+    [InlineData("""{ "ShutdownTimeout": [] }""", "ShutdownTimeout must be a value")]
+    [InlineData("""{ "Events": { "SubscriberCapacity": { "x": 1 } } }""", "Events:SubscriberCapacity must be a value")]
+    [InlineData("""{ "Control": { "SocketPath": { "x": 1 } } }""", "Control:SocketPath must be a value")]
+    [InlineData("""{ "control": { "socketPath": [ "/x" ] } }""", "control:socketPath must be a value")]
+    [InlineData("""{ "Features": [ [ "egress" ] ] }""", "Features:0 must be a value")]
+    [InlineData("""{ "Features": [ { "Name": "egress" } ] }""", "Features:0 must be a value")]
+    [InlineData("""{ "Features": null }""", "Features must not be null")]
+    [InlineData("""{ "Features": [ null ] }""", "Features:0 must not be null")]
+    [InlineData("""{ "Control": null }""", "Control must not be null")]
+    [InlineData("""{ "ShutdownTimeout": null }""", "ShutdownTimeout must not be null")]
+    [InlineData("""{ "Events": { "SubscriberCapacity": null } }""", "Events:SubscriberCapacity must not be null")]
+    public void RefusesJsonOfTheWrongKind(string json, string reason)
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, json);
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.Equal($"invalid {path}: {reason}", error.Message);
+    }
+
+    [Theory]
+    [InlineData("""{ "Inner": { "Deeper": 1 } }""", "Inner:Deeper must be an object")]
+    [InlineData("""{ "Inner": { "Items": "x" } }""", "Inner:Items must be a list")]
+    [InlineData("""{ "Inner": { "Items": [ { "Name": "a" }, "b" ] } }""", "Inner:Items:1 must be an object")]
+    [InlineData("""{ "inner": { "deeper": "x" } }""", "inner:deeper must be an object")]
+    [InlineData("""{ "Inner": { "Items": [ { "Name": { "a": 1 } } ] } }""", "Inner:Items:0:Name must be a value")]
+    [InlineData("""{ "Inner": { "Items": [ { "name": [] } ] } }""", "Inner:Items:0:name must be a value")]
+    [InlineData("""{ "Inner": { "Items": [ null ] } }""", "Inner:Items:0 must not be null")]
+    public void RefusesJsonOfTheWrongKind_AtAnyDepth(string json, string reason)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        var error = Assert.Throws<ProxyConfigurationException>(() =>
+            ProxyOptionsLoader.RejectMisshapenValues("proxy.json", document.RootElement, NestedShape.Default.Outer));
+
+        Assert.Equal($"invalid proxy.json: {reason}", error.Message);
+    }
+
+    [Theory]
+    [InlineData("""{ "Inner": { "Deeper": { "Name": "a" }, "Items": [ { "Name": "b" } ] }, "Name": "c" }""")]
+    [InlineData("""{ "Inner": { "Deeper": {}, "Items": [] } }""")]
+    [InlineData("""{ "Unknown": null, "Inner": { "Other": [ { } ] } }""")]
+    public void AcceptsObjectsAndListsAtAnyDepth(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+
+        ProxyOptionsLoader.RejectMisshapenValues("proxy.json", document.RootElement, NestedShape.Default.Outer);
+    }
+
+    [Theory]
+    [InlineData("""{ "Features": [] }""")]
+    [InlineData("""{ "features": [], "Control": {}, "Events": {} }""")]
+    public void AcceptsEmptyListsAndObjects(string json)
+    {
+        using var dir = new TempDir();
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Empty(options.Features);
+        Assert.Equal(ControlOptions.DefaultSocketPath, options.Control.SocketPath);
+    }
+
+    public sealed class Outer
+    {
+        public string Name { get; set; } = "";
+
+        public Inner Inner { get; set; } = new();
+    }
+
+    public sealed class Inner
+    {
+        public Leaf Deeper { get; set; } = new();
+
+        public List<Leaf> Items { get; set; } = [];
+    }
+
+    public sealed class Leaf
+    {
+        public string Name { get; set; } = "";
+    }
+
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+    [JsonSerializable(typeof(Outer))]
+    internal sealed partial class NestedShape : JsonSerializerContext;
+
+    [Theory]
+    [InlineData("run/control.sock", "Control:SocketPath must be an absolute path")]
+    [InlineData("./control.sock", "Control:SocketPath must be an absolute path")]
+    // 108 bytes: one over, counted in UTF-8 (é is two bytes).
+    [InlineData("/run/é", "Control:SocketPath must be at most 107 bytes", 101)]
+    public void RefusesASocketPathThatCantBeBound(string socketPath, string reason, int padding = 0)
+    {
+        using var dir = new TempDir();
+        socketPath += new string('s', padding);
+        var path = TestProxyHost.WriteConfig(dir, $$"""{ "Control": { "SocketPath": "{{socketPath}}" } }""");
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.Equal($"invalid {path}: {reason}", error.Message);
+    }
+
+    [Fact]
+    public void AcceptsASocketPathOfTheLongestLength()
+    {
+        using var dir = new TempDir();
+        var socketPath = "/" + new string('s', ControlOptions.MaxSocketPathBytes - 1);
+        var path = TestProxyHost.WriteConfig(dir, $$"""{ "Control": { "SocketPath": "{{socketPath}}" } }""");
+
+        Assert.Equal(socketPath, ProxyOptionsLoader.Load(path).Control.SocketPath);
+    }
+
+    [Fact]
+    public void RefusesADirectory()
+    {
+        using var dir = new TempDir();
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(dir.Path));
+
+        Assert.Equal($"can't read {dir.Path}: it's a directory", error.Message);
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("[1]")]
+    [InlineData("""{ "ShutdownTimeout": "00:00:01", "ShutdownTimeout": "00:00:02" }""")]
+    public void RefusesAFileThatIsntAJsonObject(string json)
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, json);
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.StartsWith($"{path} isn't valid JSON", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NamesTheLineOfASyntaxError()
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, "{\n  \"Features\": [],\n  oops\n}");
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.Equal($"{path} isn't valid JSON at line 3", error.Message);
+    }
+
+    [Fact]
+    public void RefusesAMissingFile()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "proxy.json");
+
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+
+        Assert.Equal($"can't read {path}: no such file", error.Message);
+    }
+
+    [Theory]
+    [InlineData(null, ProxyOptionsLoader.DefaultPath)]
+    [InlineData("", ProxyOptionsLoader.DefaultPath)]
+    [InlineData("/session/proxy.json", "/session/proxy.json")]
+    public void ResolvesThePathFromTheEnvironment(string? fromEnvironment, string expected) =>
+        Assert.Equal(expected, ProxyOptionsLoader.ResolvePath(fromEnvironment));
+}

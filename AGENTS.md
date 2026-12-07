@@ -35,6 +35,20 @@ Pen's host CLI lives in `cli/Pen/` and ships as a .NET Native AOT binary. See [C
 - Write every message and listing through `Out`, following the [message conventions](CONTRIBUTING.md#messages-and-output).
 - Keep CLI code synchronous, except the file server in `cli/Pen/GitFs/`, which is async. Handle cancellation through POSIX signals in `SessionSignals`. Use `Proc` for process calls and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the `TimeProvider` supplied by `Program` for the clock. `Program` loads and passes the embedded recipe catalog. See `cli/Pen/BannedSymbols.txt` and `.editorconfig` for the enforced API boundaries.
 
+### pen-proxy
+
+`pen-proxy` (`cli/Pen.Proxy/`) is the long-running service in Pen's proxy container, a Linux Native AOT executable. The CLI's synchronous rule and its banned symbols apply to `cli/Pen/` only. In `pen-proxy`:
+
+- Code is async. Await rather than block: `cli/Pen.Proxy/BannedSymbols.txt` bans task waits, `Thread.Sleep`, starting processes, and the clock, console and environment outside `Program`. Delays go through the injected `TimeProvider`.
+- P/Invoke lives in one `Native` class.
+- It's built on the Generic Host with dependency injection. Each feature has one registration extension (`AddEgressProxy`, `AddGitFilter`, `AddTreeWatcher`, `AddControlChannel`), listed in `ProxyFeatures` with the readiness components it reports, and `proxy.json` chooses which run. Long-running parts derive from `ProxyService`, report readiness to `Readiness` and drain within the shutdown deadline. A `ProxyService` that ends before the host stops it fails the process.
+- Services are singletons by default. Per-connection and per-request objects are plain objects their owners create, not resolved from the container.
+- Statics are only for pure functions (parsers, rules, matching). Anything with state or touching I/O, time or the network is an injected service. No static mutable state and no service locator.
+- Interfaces only at I/O seams tests have to replace. Time is `TimeProvider`.
+- Settings are options with defaults, bound from `proxy.json` by the configuration-binding source generator and checked at start by a source-generated validator. Unknown keys are errors, so each feature's settings are a property of `ProxyOptions`.
+- Diagnostics go through `ILogger` with source-generated `LoggerMessage` methods, as JSON on the console. Domain events are data, published through `EventPublisher`, not log lines.
+- Hot paths (the publisher and, later, protocol parsing and relaying) don't allocate per operation: no LINQ, closures, boxing or string formatting there. Measure them with `Pen.Proxy.Benchmarks`.
+
 ## Prose
 
 Use “Pen” in prose and `pen` for the command. Leave Markdown prose soft-wrapped.

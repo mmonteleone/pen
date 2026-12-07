@@ -13,7 +13,7 @@ On Linux, the installer can build without a host SDK, but the `dotnet` commands 
 ```sh
 cd cli
 dotnet build      # warnings are errors
-dotnet test       # unit tests (not the integration tests)
+dotnet test       # unit tests for the CLI and pen-proxy (not the integration tests)
 cd ..
 cli/install.sh    # install the dev build to ~/.local/bin/pen
 ```
@@ -51,8 +51,18 @@ To narrow unit tests or run the CLI without installing (from `cli/`):
 ```sh
 dotnet test --filter-class Pen.Tests.CliTests
 dotnet test --filter-method "*Name*"
+dotnet test --project Pen.Proxy.Tests        # pen-proxy's tests only
 dotnet run --project Pen/Pen.csproj -- <args>
 ```
+
+`pen-proxy`'s benchmarks are run by hand, never by `dotnet test` or CI. Run them in Release from `cli/`, and compare allocations and timings before and after a change to a hot path:
+
+```sh
+dotnet run -c Release --project Pen.Proxy.Benchmarks -- --filter '*'                         # every benchmark
+dotnet run -c Release --project Pen.Proxy.Benchmarks -- --filter '*EventPublisherBenchmarks*'  # one class
+```
+
+Results go to `cli/BenchmarkDotNet.Artifacts/`, which Git ignores.
 
 Optional integration checks:
 
@@ -91,7 +101,10 @@ A run in a session doesn't replace the host run. Changes to the proxy, `pen allo
 | `cli/Pen/` | Host CLI (.NET 11, Native AOT) |
 | `cli/Pen.Tests/` | Unit tests (xunit v3 on Microsoft.Testing.Platform) |
 | `cli/Pen.IntegrationTests/` | Integration tests against the installed pen (xunit v3, run with `dotnet run`) |
-| `cli/Pen.TestSupport/` | Helpers both test projects share (`TempDir`, `Git`) |
+| `cli/Pen.TestSupport/` | Helpers the test projects share (`TempDir`, `Git`) |
+| `cli/Pen.Proxy/` | `pen-proxy`, the service in Pen's proxy container (.NET 11, Linux Native AOT) |
+| `cli/Pen.Proxy.Tests/` | `pen-proxy`'s unit and service tests (xunit v3 on Microsoft.Testing.Platform) |
+| `cli/Pen.Proxy.Benchmarks/` | `pen-proxy`'s benchmarks (BenchmarkDotNet, run by hand) |
 | `compose.yaml` | Agent, proxy and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
 | `proxy/` | Squid proxy config and default domain allowlist |
@@ -129,11 +142,11 @@ Don't name doc files in code, messages or templates. The docs aren't installed w
 
 ## Code style
 
-Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/` and `cli/Pen.TestSupport/`. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
+Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](AGENTS.md#pen-proxy). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/` and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
 
 The build enforces formatting and style through [`.editorconfig`](.editorconfig) and treats warnings as errors. `SourceStyleTests` also checks line length, restricts native imports to `Platform/Native.cs`, and keeps `RepoGuard` from calling `HostGit` or `Proc`.
 
-In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`. It doesn't cover test projects.
+In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`. It doesn't cover test projects. `pen-proxy` has its own [`BannedSymbols.txt`](cli/Pen.Proxy/BannedSymbols.txt): its `Program` owns the console, the environment and `TimeProvider.System`, and nothing in it starts processes, blocks on tasks or sleeps.
 
 - **Files:** one main top-level type per file, named after the type (small records and enums used with it may live alongside it), in a folder matching its namespace. A small type used only by one class may be nested in it.
 - **Static or instance:** use static for stateless helpers (`Allowlist.IsValidDomain`, `Out.Field`, `Native`, `Proc`) and instances for context or accumulated state.
