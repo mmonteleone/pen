@@ -2,6 +2,7 @@ using System.Globalization;
 using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Projects;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Sessions;
@@ -70,17 +71,20 @@ internal sealed class SessionDir(string projectKey, string path)
 
     /// <summary>Reads what the session's proxy enforces now, from its ACL files.</summary>
     /// <returns>
-    /// The allowed domains, with <see cref="Allowlist.AnyDomain"/> in open egress, and the denied ones; a missing
-    /// file adds none.
+    /// The policy of the domains allowed by name, open egress and the denied domains; a missing file adds none. It
+    /// records no tool domains.
     /// </returns>
-    public (IReadOnlySet<string> Allow, IReadOnlySet<string> Deny) ReadEgress()
+    /// <remarks>
+    /// Pen writes the files from a policy, so every line is a domain; one that isn't is left out rather than failing
+    /// the session's end, which only reports from it.
+    /// </remarks>
+    public EgressPolicy ReadEgress()
     {
-        static IEnumerable<string> ReadList(string file) =>
-            File.Exists(file) ? Allowlist.ParseList(File.ReadAllText(file)) : [];
-        var allow = ReadList(AllowlistFile).ToHashSet(StringComparer.Ordinal);
-        if (HasOpenEgress())
-            allow.Add(Allowlist.AnyDomain);
-        return (allow, ReadList(DenylistFile).ToHashSet(StringComparer.Ordinal));
+        static IReadOnlyList<string> ReadList(string file) =>
+            File.Exists(file)
+                ? [.. Allowlist.ParseList(File.ReadAllText(file)).Where(EgressDomains.IsValidDomain)]
+                : [];
+        return new(ReadList(AllowlistFile), HasOpenEgress(), ReadList(DenylistFile), []);
     }
 
     public string ProxyLog => GetPath("proxy.log");

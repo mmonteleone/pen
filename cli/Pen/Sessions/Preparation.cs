@@ -1,6 +1,6 @@
-using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Masking;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Sessions;

@@ -1,5 +1,6 @@
 using Pen.Configuration;
 using Pen.Projects;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Egress;
@@ -27,7 +28,7 @@ internal static class EgressWarnings
     /// <param name="deny">The merged deny list.</param>
     /// <param name="toolDomains">Each of the session's tools, by name, with the domains its recipe brings.</param>
     /// <returns>
-    /// One line when allow has <see cref="Allowlist.AnyDomain"/>, naming the files; then one per domain a tool
+    /// One line when allow has <see cref="EgressDomains.AnyDomain"/>, naming the files; then one per domain a tool
     /// needs that deny covers, in part or whole, naming the narrower of the two and the tools.
     /// </returns>
     internal static IReadOnlyList<string> Format(
@@ -45,15 +46,15 @@ internal static class EgressWarnings
         return warnings;
     }
 
-    /// <summary>Formats the warning that allow has <see cref="Allowlist.AnyDomain"/>, naming the files.</summary>
+    /// <summary>Formats the warning that allow has <see cref="EgressDomains.AnyDomain"/>, naming the files.</summary>
     /// <returns>The warning, or null when neither file's allow has it.</returns>
     private static string? FormatOpenEgress(
         UserConfiguration user, string userConfigPath, ProjectConfiguration projectConfig)
     {
         var openIn = new List<string>();
-        if (user.Allow.Contains(Allowlist.AnyDomain))
+        if (user.Allow.Contains(EgressDomains.AnyDomain))
             openIn.Add(userConfigPath);
-        if (projectConfig.Allow.Contains(Allowlist.AnyDomain))
+        if (projectConfig.Allow.Contains(EgressDomains.AnyDomain))
             openIn.Add(".pen/" + ConfigLoader.FileName);
         if (openIn.Count == 0)
             return null;
@@ -77,7 +78,7 @@ internal static class EgressWarnings
             {
                 foreach (var entry in deny)
                 {
-                    var taken = Allowlist.FindDenyCoverage(entry, domain) switch
+                    var taken = EgressDomains.FindDenyCoverage(entry, domain) switch
                     {
                         DenyCoverage.All => domain,
                         DenyCoverage.Part => entry,

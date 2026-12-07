@@ -1,8 +1,8 @@
 using System.Text.RegularExpressions;
 using Pen.Configuration;
-using Pen.Egress;
 using Pen.Images;
 using Pen.Platform;
+using Pen.Shared.Egress;
 using Tomlyn.Model;
 
 namespace Pen.Tools;
@@ -158,7 +158,7 @@ internal sealed class Recipe
             throw error("allow must be a list of domains");
         foreach (var entry in domains)
         {
-            if (entry is not string domain || !Allowlist.IsValidDomain(domain))
+            if (entry is not string domain || !EgressDomains.IsValidDomain(domain))
                 throw error($"allow: {entry ?? "null"} isn't a lowercase domain");
             allowed.Add(domain);
         }

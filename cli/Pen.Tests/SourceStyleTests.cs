@@ -115,6 +115,17 @@ public class SourceStyleTests
             "native calls outside pen-proxy's Native.cs:\n" + string.Join("\n", offenders));
     }
 
+    [Fact]
+    public void PenSharedMakesNoNativeCalls()
+    {
+        // Pure code both pen and pen-proxy use: neither one's Native belongs in it.
+        var offenders = FindCodeLines(NativeImport, "Pen.Shared")
+            .Select(found => $"{found.File}:{found.Line}")
+            .ToList();
+
+        Assert.True(offenders.Count == 0, "native calls in cli/Pen.Shared:\n" + string.Join("\n", offenders));
+    }
+
     // GitProtection and Masking run at session start and end, when the agent may have planted git config and hooks,
     // so they read files directly and never run git or any other process. None of their files needs to: Pen's own
     // host git calls are in Signing (HostGit), and the session end runs them only after GitCheck returns.

@@ -1,6 +1,7 @@
 using Pen.Configuration;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Egress;
 using Pen.Sessions;
 using Pen.Tools;
 using Pen.Trust;
@@ -72,7 +73,9 @@ internal static class EgressPolicyResolver
             Out.Field(Path.Combine(projectDir, ".pen")), catalog);
         var approved = TrustGate.SelectAllowedDomains(user, projectConfig,
             TrustStore.Load(host.GetRuntimeDir(session.ProjectKey), projectDir));
-        return Merge(user, projectConfig, approved, session.ReadToolDomains());
+        // The file is plain text a bad line can sit in; one that isn't a domain is left out, not fatal.
+        string[] toolDomains = [.. session.ReadToolDomains().Where(EgressDomains.IsValidDomain)];
+        return Merge(user, projectConfig, approved, toolDomains);
     }
 
     /// <summary>Merges the allow sources and the deny lists.</summary>
@@ -88,21 +91,17 @@ internal static class EgressPolicyResolver
     {
         IEnumerable<string>[] sources = [Allowlist.ParseList(Embedded.ReadText("proxy/allowlist.txt")), user.Allow,
             projectAllow, toolDomains];
-        return new([.. Allowlist.Merge(sources)], [.. Allowlist.MergeNamed(sources)],
-            [.. Allowlist.MergeDeny(user, projectConfig)], [.. toolDomains]);
+        return FromSources(sources, Allowlist.MergeDeny(user, projectConfig), toolDomains);
     }
-}
 
-/// <summary>What a session's proxy allows and denies, merged from its sources.</summary>
-/// <param name="Allow">The merged allow list; just <see cref="Allowlist.AnyDomain"/> when a source has it.</param>
-/// <param name="NamedAllow">
-/// The merged allow list without <see cref="Allowlist.AnyDomain"/>: the domains allowed by name, which reach a private
-/// address even in open egress.
-/// </param>
-/// <param name="Deny">The merged deny list, which beats every allow.</param>
-/// <param name="ToolDomains">The tools' domains that were merged into the allow lists.</param>
-internal sealed record EgressPolicy(
-    IReadOnlyList<string> Allow,
-    IReadOnlyList<string> NamedAllow,
-    IReadOnlyList<string> Deny,
-    IReadOnlyList<string> ToolDomains);
+    /// <summary>Merges <paramref name="allowSources"/> into a policy with the merged <paramref name="deny"/>.</summary>
+    /// <param name="allowSources">The allow entries, in order, <paramref name="toolDomains"/> among them.</param>
+    /// <param name="deny">The merged deny list.</param>
+    /// <param name="toolDomains">The tools' domains, as the policy records them.</param>
+    internal static EgressPolicy FromSources(
+        IEnumerable<string>[] allowSources,
+        IReadOnlyList<string> deny,
+        IReadOnlyList<string> toolDomains) =>
+        new(EgressDomains.MergeNamed(allowSources), EgressDomains.Merge(allowSources).Contains(EgressDomains.AnyDomain),
+            deny, toolDomains);
+}

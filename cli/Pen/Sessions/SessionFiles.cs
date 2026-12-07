@@ -246,8 +246,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         IReadOnlyList<int> forwarded)
     {
         File.WriteAllText(session.GetPath("squid.conf"), Embedded.ReadText("proxy/squid.conf"));
-        var acls = Allowlist.RenderFiles(prepared.Egress.NamedAllow,
-            prepared.Egress.Allow.Contains(Allowlist.AnyDomain), prepared.Egress.Deny);
+        var acls = Allowlist.RenderFiles(prepared.Egress.NamedAllow, prepared.Egress.IsOpen, prepared.Egress.Deny);
         File.WriteAllText(session.AllowlistFile, acls.AllowlistText);
         File.WriteAllText(session.DenylistFile, acls.DenylistText);
         File.WriteAllText(session.OpenEgressFile, acls.OpenEgressText);

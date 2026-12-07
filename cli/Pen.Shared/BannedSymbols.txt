@@ -1,0 +1,107 @@
+// Pen.Shared is pure and synchronous: what it does depends only on its arguments, so both pen and pen-proxy can call
+// it from anywhere. Neither project's owners of I/O, processes, the console, the environment, the clock or
+// randomness reach in here. A type entry bans all its members; otherwise each overload is listed, since an entry
+// names one.
+
+T:System.IO.File;Pen.Shared takes contents, not paths; the caller reads the file
+T:System.IO.Directory;Pen.Shared takes contents, not paths; the caller lists the directory
+T:System.IO.FileInfo;Pen.Shared takes contents, not paths
+T:System.IO.DirectoryInfo;Pen.Shared takes contents, not paths
+T:System.IO.FileSystemInfo;Pen.Shared takes contents, not paths
+T:System.IO.FileStream;Pen.Shared takes contents, not paths
+T:System.IO.RandomAccess;Pen.Shared takes contents, not paths
+T:System.IO.FileSystemWatcher;Pen.Shared does no I/O
+T:System.IO.DriveInfo;Pen.Shared does no I/O
+M:System.IO.Path.GetFullPath(System.String);It depends on the working directory
+M:System.IO.Path.GetTempPath;Pen.Shared does no I/O
+M:System.IO.Path.GetTempFileName;Pen.Shared does no I/O
+T:System.Net.Dns;Pen.Shared does no I/O
+T:System.Net.Sockets.Socket;Pen.Shared does no I/O
+T:System.Net.Sockets.TcpClient;Pen.Shared does no I/O
+T:System.Net.Sockets.UdpClient;Pen.Shared does no I/O
+T:System.Net.Http.HttpClient;Pen.Shared does no I/O
+
+T:System.Console;Pen.Shared returns text; the caller writes it
+T:System.Diagnostics.Process;Pen.Shared runs no programs
+T:System.Runtime.InteropServices.NativeLibrary;Pen.Shared makes no native calls
+
+M:System.Environment.GetEnvironmentVariable(System.String);Take the value as an argument
+M:System.Environment.GetEnvironmentVariable(System.String,System.EnvironmentVariableTarget);Take the value as an argument
+M:System.Environment.GetEnvironmentVariables;Take the values as an argument
+M:System.Environment.GetEnvironmentVariables(System.EnvironmentVariableTarget);Take the values as an argument
+M:System.Environment.SetEnvironmentVariable(System.String,System.String);Pen.Shared changes no process state
+M:System.Environment.SetEnvironmentVariable(System.String,System.String,System.EnvironmentVariableTarget);Pen.Shared changes no process state
+M:System.Environment.ExpandEnvironmentVariables(System.String);Take the value as an argument
+M:System.Environment.GetFolderPath(System.Environment.SpecialFolder);Take the path as an argument
+M:System.Environment.GetFolderPath(System.Environment.SpecialFolder,System.Environment.SpecialFolderOption);Take the path as an argument
+P:System.Environment.CurrentDirectory;Take the path as an argument
+M:System.IO.Directory.GetCurrentDirectory;Take the path as an argument
+M:System.Environment.Exit(System.Int32);Pen.Shared returns; its caller decides how the process ends
+
+P:System.DateTime.Now;Take the time as an argument
+P:System.DateTime.UtcNow;Take the time as an argument
+P:System.DateTime.Today;Take the time as an argument
+P:System.DateTimeOffset.Now;Take the time as an argument
+P:System.DateTimeOffset.UtcNow;Take the time as an argument
+P:System.TimeProvider.System;Take the time as an argument
+T:System.Diagnostics.Stopwatch;Take the time as an argument
+P:System.Environment.TickCount;Take the time as an argument
+P:System.Environment.TickCount64;Take the time as an argument
+T:System.Random;Take what's random as an argument
+T:System.Security.Cryptography.RandomNumberGenerator;Take what's random as an argument
+M:System.Guid.NewGuid;Take what's random as an argument
+
+M:System.Threading.Thread.Sleep(System.Int32);Pen.Shared never waits
+M:System.Threading.Thread.Sleep(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.Tasks.Task.Delay(System.Int32);Pen.Shared never waits
+M:System.Threading.Tasks.Task.Delay(System.Int32,System.Threading.CancellationToken);Pen.Shared never waits
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan,System.Threading.CancellationToken);Pen.Shared never waits
+M:System.Threading.Tasks.Task.Wait;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.Wait(System.Int32);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.Wait(System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.Wait(System.Int32,System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan,System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[]);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Int32);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.TimeSpan);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Int32,System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.Collections.Generic.IEnumerable{System.Threading.Tasks.Task},System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAll(System.ReadOnlySpan{System.Threading.Tasks.Task});Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[]);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Int32);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.TimeSpan);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Int32,System.Threading.CancellationToken);Pen.Shared is synchronous and never waits on tasks
+P:System.Threading.Tasks.Task`1.Result;Pen.Shared is synchronous and never waits on tasks
+P:System.Threading.Tasks.ValueTask`1.Result;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task.GetAwaiter;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.Task`1.GetAwaiter;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.ValueTask.GetAwaiter;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.Tasks.ValueTask`1.GetAwaiter;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.TaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.TaskAwaiter`1.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.ValueTaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.ValueTaskAwaiter`1.GetResult;Pen.Shared is synchronous and never waits on tasks
+
+// Timers, cancellation delays and waits on tasks.
+M:System.Runtime.CompilerServices.ConfiguredTaskAwaitable.ConfiguredTaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.ConfiguredTaskAwaitable`1.ConfiguredTaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable.ConfiguredValueTaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Runtime.CompilerServices.ConfiguredValueTaskAwaitable`1.ConfiguredValueTaskAwaiter.GetResult;Pen.Shared is synchronous and never waits on tasks
+M:System.Threading.CancellationTokenSource.#ctor(System.Int32);Pen.Shared never waits
+M:System.Threading.CancellationTokenSource.#ctor(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.CancellationTokenSource.CancelAfter(System.Int32);Pen.Shared never waits
+M:System.Threading.CancellationTokenSource.CancelAfter(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.PeriodicTimer.#ctor(System.TimeSpan);Pen.Shared has no timers
+M:System.Threading.Tasks.Task.WaitAsync(System.TimeSpan,System.Threading.CancellationToken);Pen.Shared never waits
+M:System.Threading.Tasks.Task.WaitAsync(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.Tasks.Task`1.WaitAsync(System.TimeSpan,System.Threading.CancellationToken);Pen.Shared never waits
+M:System.Threading.Tasks.Task`1.WaitAsync(System.TimeSpan);Pen.Shared never waits
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int32,System.Int32);Pen.Shared has no timers
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int64,System.Int64);Pen.Shared has no timers
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.TimeSpan,System.TimeSpan);Pen.Shared has no timers
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.UInt32,System.UInt32);Pen.Shared has no timers
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback);Pen.Shared has no timers

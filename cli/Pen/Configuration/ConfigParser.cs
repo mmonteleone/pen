@@ -1,7 +1,7 @@
-using Pen.Egress;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 using Pen.Tools;
 using Tomlyn.Model;
 
@@ -121,7 +121,7 @@ internal static class ConfigParser
         foreach (var item in domains)
         {
             var domain = item is string text ? text.ToLowerInvariant() : null;
-            if (!allowStar && domain == Allowlist.AnyDomain)
+            if (!allowStar && domain == EgressDomains.AnyDomain)
                 throw error($"{key} = [\"*\"] would block everything; remove the allow entries instead");
             if (domain is null || !IsValidEntry(domain, allowStar))
             {
@@ -135,7 +135,7 @@ internal static class ConfigParser
 
     /// <summary>Whether <paramref name="domain"/> is valid in allow (<paramref name="allowStar"/>) or deny.</summary>
     private static bool IsValidEntry(string domain, bool allowStar) =>
-        allowStar ? Allowlist.IsValidAllowEntry(domain) : Allowlist.IsValidDomain(domain);
+        allowStar ? EgressDomains.IsValidAllowEntry(domain) : EgressDomains.IsValidDomain(domain);
 
     private static void ReadGitHubTokens(Settings config, object value, Func<string, PenException> error)
     {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 
 namespace Pen.Egress;
 
@@ -18,18 +19,15 @@ internal static class BlockedDomainQuery
     {
         var logs = Directory.EnumerateDirectories(Path.Combine(runtimeDir, "sessions"))
             .Select(dir => new SessionDir(projectKey, dir).ReadProxyLogLines());
-        var named = policy.NamedAllow.ToHashSet(StringComparer.Ordinal);
-        var open = policy.Allow.Contains(Allowlist.AnyDomain);
-        var denied = policy.Deny.ToHashSet(StringComparer.Ordinal);
         // Grouped as the session-end lines are: deny beats every allow, "*" included, and in open egress a name it
         // blocked anyway (one resolving privately, say) is grouped apart, to be listed with no pen allow line.
         var groups = FindBlockedAcross(logs)
-            .ToLookup(entry => Allowlist.ClassifyBlocked(entry.Host, named, open, denied));
+            .ToLookup(entry => Allowlist.ClassifyBlocked(entry.Host, policy));
         return new(
             NotAllowed: [.. groups[BlockedAs.NotAllowed]],
             Unreachable: [.. groups[BlockedAs.Unreachable]],
             Denied: [.. groups[BlockedAs.Denied]],
-            Open: open);
+            Open: policy.IsOpen);
     }
 
     /// <summary>Finds the denied hosts across <paramref name="logs"/>.</summary>
@@ -72,7 +70,7 @@ internal sealed record BlockedHost(string Host, DateTimeOffset Last);
 /// The raw IPs, and in open egress every other name not allowed by name: pen allow wouldn't let them through.
 /// </param>
 /// <param name="Denied">What deny covers now.</param>
-/// <param name="Open">Whether the policy has <see cref="Allowlist.AnyDomain"/>.</param>
+/// <param name="Open">Whether the policy has <see cref="EgressDomains.AnyDomain"/>.</param>
 internal sealed record BlockedHosts(
     IReadOnlyList<BlockedHost> NotAllowed,
     IReadOnlyList<BlockedHost> Unreachable,

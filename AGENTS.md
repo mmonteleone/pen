@@ -37,7 +37,7 @@ Pen's host CLI lives in `cli/Pen/` and ships as a .NET Native AOT binary. See [C
 
 ### pen-proxy
 
-`pen-proxy` (`cli/Pen.Proxy/`) is the long-running service in Pen's proxy container, a Linux Native AOT executable. The CLI's synchronous rule and its banned symbols apply to `cli/Pen/` only. Pure code both need (no I/O) lives in `cli/Pen.Shared/`, which both reference. In `pen-proxy`:
+`pen-proxy` (`cli/Pen.Proxy/`) is the long-running service in Pen's proxy container, a Linux Native AOT executable. The CLI's synchronous rule and its banned symbols apply to `cli/Pen/` only. Pure code both need (no I/O) lives in `cli/Pen.Shared/`, which both reference. It stays pure and synchronous and uses none of either project's banned APIs (`cli/Pen.Shared/BannedSymbols.txt`). In `pen-proxy`:
 
 - Code is async. Await rather than block: `cli/Pen.Proxy/BannedSymbols.txt` bans task waits, `Thread.Sleep`, starting processes, and the clock, console and environment outside `Program`. Delays go through the injected `TimeProvider`.
 - P/Invoke lives in one `Native` class.

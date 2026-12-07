@@ -7,6 +7,7 @@ global using Pen.Images;
 global using Pen.Platform;
 global using Pen.Projects;
 global using Pen.Sessions;
+global using Pen.Shared.Egress;
 global using Pen.Shared.Git;
 global using Pen.Signing;
 global using Pen.TestSupport;

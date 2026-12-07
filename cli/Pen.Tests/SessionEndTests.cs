@@ -786,12 +786,30 @@ public class SessionEndTests
         File.WriteAllText(session.AllowlistFile, "github.com\n127.0.0.1.nip.io\n");
         File.WriteAllText(session.DenylistFile, "");
         File.WriteAllText(session.OpenEgressFile, ".\n");
-        var (allow, deny) = session.ReadEgress();
-        Assert.Equal(new[] { "*", "127.0.0.1.nip.io", "github.com" }, allow.Order(StringComparer.Ordinal));
-        Assert.Empty(deny);
+        var egress = session.ReadEgress();
+        Assert.True(egress.IsOpen);
+        Assert.Equal(["github.com", "127.0.0.1.nip.io"], egress.NamedAllow);
+        Assert.Empty(egress.Deny);
 
         File.WriteAllText(session.OpenEgressFile, "");
-        Assert.Equal(new[] { "127.0.0.1.nip.io", "github.com" }, session.ReadEgress().Allow.Order(StringComparer.Ordinal));
+        File.WriteAllText(session.DenylistFile, "gist.github.com\n");
+        egress = session.ReadEgress();
+        Assert.False(egress.IsOpen);
+        Assert.Equal(["github.com", "127.0.0.1.nip.io"], egress.Allow);
+        Assert.Equal(["gist.github.com"], egress.Deny);
+    }
+
+    [Fact]
+    public void ReadEgress_LeavesOutALineThatIsntADomain()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.WriteAllText(session.AllowlistFile, "github.com\nlocalhost\n*\n");
+        File.WriteAllText(session.DenylistFile, "1.2.3.4\ngist.github.com\n");
+        var egress = session.ReadEgress();
+        Assert.Equal(["github.com"], egress.NamedAllow);
+        Assert.Equal(["gist.github.com"], egress.Deny);
+        Assert.False(egress.IsOpen);
     }
 
     [Fact]

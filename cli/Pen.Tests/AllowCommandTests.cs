@@ -163,7 +163,7 @@ public class AllowCommandTests
     }
 
     private static EgressPolicy Egress(string[] allow, string[] deny) =>
-        new(Allowlist.Merge(allow), Allowlist.MergeNamed(allow), Allowlist.Merge(deny), []);
+        EgressPolicyResolver.FromSources([allow], EgressDomains.Merge(deny), []);
 
     [Fact]
     public void WriteAclFiles_WritesAllThreeInPlace()
@@ -273,7 +273,7 @@ public class AllowCommandTests
         Assert.EndsWith(" sh /etc/squid/denylist.txt /etc/squid/allowlist.txt /etc/squid/open-egress.txt", calls[0]);
         Assert.EndsWith(" exec -T proxy squid -k reconfigure", calls[1]);
         // The domains allowed by name stay in the allowlist, as they'd reach a private address that "*" doesn't.
-        Assert.Equal(Allowlist.Render(Allowlist.MergeNamed(
+        Assert.Equal(Allowlist.Render(EgressDomains.MergeNamed(
                 Allowlist.ParseList(Embedded.ReadText("proxy/allowlist.txt")), ["typed.example"])),
             File.ReadAllText(s.AllowlistFile));
         Assert.Contains("typed.example\n", File.ReadAllText(s.AllowlistFile));
@@ -572,7 +572,7 @@ public class AllowCommandTests
         Assert.Equal($"pen: added to {host.Display(host.UserConfigPath)}: pastebin.com\n" +
             (old ? $"pen: the running session {s.ComposeProject} was started by an older Pen: deny applies only to sessions started from now on\n" : "") +
             "pen: applied to 1 running session\n", err);
-        Assert.Equal(Allowlist.Render(Allowlist.MergeNamed(
+        Assert.Equal(Allowlist.Render(EgressDomains.MergeNamed(
                 Allowlist.ParseList(Embedded.ReadText("proxy/allowlist.txt")), ["typed.example"])),
             File.ReadAllText(s.AllowlistFile));
         Assert.DoesNotContain("anthropic", File.ReadAllText(s.AllowlistFile));

@@ -700,7 +700,7 @@ public class TrustTests
         var store = f.Store;
         Assert.True(new TrustGate(new ProjectContext(f.Host, f.Project, UserConfiguration.Empty, toml), new Answers(TextReader.Null, IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System).FindUnapproved(store, []).IsEmpty);
         Assert.Equal(30_000, TrustGate.SelectAllowedDomains(UserConfiguration.Empty, toml, store).Count);
-        Assert.Equal(30_000 + 1, Allowlist.Merge(toml.Allow, [".wild.example"]).Count);
+        Assert.Equal(30_000 + 1, EgressDomains.Merge(toml.Allow, [".wild.example"]).Count);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
     }
 

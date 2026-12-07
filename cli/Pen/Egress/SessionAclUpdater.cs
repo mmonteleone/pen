@@ -2,6 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using Pen.Platform;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Egress;
@@ -18,7 +19,7 @@ namespace Pen.Egress;
 /// ones it started with (tool-domains), so a tools entry added to .pen/ since adds nothing. The deny lists count in
 /// full.</para>
 /// <para>A session started by a Pen without deny gets only its allowlist, never with
-/// <see cref="Allowlist.AnyDomain"/> (see <see cref="WriteAclFiles"/>).</para>
+/// <see cref="EgressDomains.AnyDomain"/> (see <see cref="WriteAclFiles"/>).</para>
 /// <para>The session's acl.lock is held from reading the config files to the reconfigure, so another pen allow or
 /// pen deny can't truncate a file between this one's write and reload, and whichever reloads last read the config
 /// last. Only these take it, one session at a time, so it can't deadlock with a session, pen sign or pen clean.</para>
@@ -151,7 +152,7 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
     /// <para>Each file is truncated and written, never renamed: the proxy's single-file bind mounts pin the inodes.
     /// A file that's gone fails the write rather than being made, since the proxy wouldn't see a new one.</para>
     /// <para>A session without a denylist.txt was started by a Pen whose squid.conf has no deny or open ACL, so only
-    /// its allowlist.txt is written, from the allow list without <see cref="Allowlist.AnyDomain"/>: a literal "*"
+    /// its allowlist.txt is written, from the allow list without <see cref="EgressDomains.AnyDomain"/>: a literal "*"
     /// there would be a domain to squid, and leaving the file as it was would keep domains taken out of the config
     /// since. The named domains are what the config grants by name now, so it never gets more than that.</para>
     /// </remarks>
@@ -160,7 +161,7 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
         if (!session.HasDenyAndOpen())
         {
             var allowlist = Overwrite(session.AllowlistFile, Allowlist.Render(egress.NamedAllow));
-            var open = egress.Allow.Contains(Allowlist.AnyDomain);
+            var open = egress.IsOpen;
             var pending = (egress.Deny.Count > 0, open) switch
             {
                 (true, true) => "deny and allow = [\"*\"] apply",
@@ -171,7 +172,7 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
             return new([allowlist], pending);
         }
 
-        var acls = Allowlist.RenderFiles(egress.NamedAllow, egress.Allow.Contains(Allowlist.AnyDomain), egress.Deny);
+        var acls = Allowlist.RenderFiles(egress.NamedAllow, egress.IsOpen, egress.Deny);
         var denylist = Overwrite(session.DenylistFile, acls.DenylistText);
         var named = Overwrite(session.AllowlistFile, acls.AllowlistText);
         var openEgress = Overwrite(session.OpenEgressFile, acls.OpenEgressText);

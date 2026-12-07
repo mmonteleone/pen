@@ -5,9 +5,9 @@ using System.CommandLine.Parsing;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
-using Pen.Egress;
 using Pen.Platform;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 using Pen.Tools;
 using SclCommand = System.CommandLine.Command;
 
@@ -579,9 +579,9 @@ internal sealed class CommandTree
     /// lowercased, or says in <paramref name="error"/> why it's refused (an unknown option, or not a domain).
     /// </summary>
     /// <remarks>
-    /// <see cref="Allowlist.AnyDomain"/> is valid only with <paramref name="allowStar"/>: pen allow's, not pen deny's.
-    /// An argument that isn't a domain but names an entry of the start directory gets the advice for a shell that
-    /// expanded an unquoted *.
+    /// <see cref="EgressDomains.AnyDomain"/> is valid only with <paramref name="allowStar"/>: pen allow's, not pen
+    /// deny's. An argument that isn't a domain but names an entry of the start directory gets the advice for a shell
+    /// that expanded an unquoted *.
     /// </remarks>
     private static bool TryReadDomain(
         string name,
@@ -598,7 +598,7 @@ internal sealed class CommandTree
             error = $"unknown option \"{arg}\"";
             return false;
         }
-        if (arg == Allowlist.AnyDomain)
+        if (arg == EgressDomains.AnyDomain)
         {
             if (!allowStar)
             {
@@ -610,7 +610,7 @@ internal sealed class CommandTree
         }
 
         var lowered = arg.ToLowerInvariant();
-        if (Allowlist.IsValidDomain(lowered))
+        if (EgressDomains.IsValidDomain(lowered))
         {
             domain = lowered;
             return true;

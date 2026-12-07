@@ -197,7 +197,16 @@ public class ObjectFormatTests
         mkfifo.WaitForExit();
         Assert.Equal(0, mkfifo.ExitCode);
 
-        Assert.Contains("isn't a regular file", Fails(gitDir));
+        Assert.Contains("isn't a regular file", Within10s(() => Fails(gitDir)));
+    }
+
+    /// <summary>Fails instead of hanging the run if the code under test blocks opening a FIFO.</summary>
+    private static T Within10s<T>(Func<T> f)
+    {
+        var task = Task.Factory.StartNew(f, CancellationToken.None, TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        Assert.True(task.Wait(TimeSpan.FromSeconds(10)), "blocked: the FIFO was opened for reading");
+        return task.Result;
     }
 
     [Fact]

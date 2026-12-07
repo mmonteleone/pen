@@ -3,47 +3,13 @@ namespace Pen.Tests;
 public class AllowlistTests
 {
     [Fact]
-    public void MergeKeepsOrderAndDropsDuplicates() =>
-        Assert.Equal(["a.com", "b.com", "c.com"], Allowlist.Merge(["a.com", "b.com"], ["B.com", "c.com"], ["a.com"]));
-
-    [Fact]
-    public void MergeDropsEntriesAWildcardCovers()
-    {
-        var merged = Allowlist.Merge(
-            ["github.com", "api.github.com", "codeload.github.com", "nuget.org"],
-            [".github.com"],
-            [".api.github.com", ".nuget.org", "notgithub.com"]);
-        Assert.Equal([".github.com", ".nuget.org", "notgithub.com"], merged);
-    }
-
-    [Fact]
-    public void ADomainEndingLikeAWildcardWithoutADotIsKept() =>
-        Assert.Equal([".hub.com", "github.com"], Allowlist.Merge([".hub.com", "github.com"]));
-
-    [Fact]
     public void TheDefaultListIsValidAndAlreadyMerged()
     {
         var list = Allowlist.ParseList(Embedded.ReadText("proxy/allowlist.txt")).ToList();
         Assert.NotEmpty(list);
-        Assert.All(list, d => Assert.True(Allowlist.IsValidDomain(d), d));
-        Assert.Equal(list, Allowlist.Merge(list));
+        Assert.All(list, d => Assert.True(EgressDomains.IsValidDomain(d), d));
+        Assert.Equal(list, EgressDomains.Merge(list));
     }
-
-    [Theory]
-    [InlineData("example.com", true)]
-    [InlineData(".example.com", true)]
-    [InlineData("a-b.c.example.co.uk", true)]
-    [InlineData("xn--bcher-kva.example", true)]
-    [InlineData("localhost", false)]
-    [InlineData(".com", false)]
-    [InlineData("-a.com", false)]
-    [InlineData("a..com", false)]
-    [InlineData("a.com.", false)]
-    [InlineData("1.2.3.4", false)]
-    [InlineData("example.com:443", false)]
-    [InlineData("*.example.com", false)]
-    [InlineData("Example.com", false)] // callers lowercase first
-    public void IsValidDomain(string d, bool valid) => Assert.Equal(valid, Allowlist.IsValidDomain(d));
 
     [Fact]
     public void BlockedHostsFromTheProxyLog()
@@ -90,48 +56,6 @@ public class AllowlistTests
         Assert.DoesNotContain("pen allow", line);
     }
 
-    [Theory]
-    [InlineData("x.com", "x.com", true)]
-    [InlineData(".x.com", "x.com", true)]
-    [InlineData(".x.com", ".x.com", true)]
-    [InlineData(".x.com", "a.b.x.com", true)]
-    [InlineData(".x.com", ".a.x.com", true)]
-    [InlineData(".x.com", "badx.com", false)]
-    [InlineData("x.com", ".x.com", false)]
-    [InlineData("x.com", "a.x.com", false)]
-    [InlineData("a.x.com", "x.com", false)]
-    public void CoverageByADomainOrWildcard(string entry, string host, bool allowed) =>
-        Assert.Equal(allowed, Allowlist.IsAllowed([entry], host));
-
-    [Theory]
-    [InlineData("*", true)]
-    [InlineData("example.com", true)]
-    [InlineData(".example.com", true)]
-    [InlineData(".", false)]
-    [InlineData(".com", false)]
-    [InlineData("*.example.com", false)]
-    [InlineData("**", false)]
-    [InlineData(" *", false)]
-    [InlineData("1.2.3.4", false)]
-    public void IsValidAllowEntry(string entry, bool valid) => Assert.Equal(valid, Allowlist.IsValidAllowEntry(entry));
-
-    [Fact]
-    public void IsValidDomain_StillRejectsTheStar()
-    {
-        Assert.False(Allowlist.IsValidDomain("*"));
-        Assert.False(Allowlist.IsValidDomain("."));
-        Assert.False(Allowlist.IsValidDomain("**"));
-    }
-
-    [Fact]
-    public void MergeCollapsesToTheStar_WhenAnySourceHasIt()
-    {
-        Assert.Equal(["*"], Allowlist.Merge(["github.com", ".nuget.org"], ["a.com", "*"], ["b.com"]));
-        Assert.Equal(["*"], Allowlist.Merge(["*"]));
-        Assert.Equal(["*"], Allowlist.Merge([], [" * "]));
-        Assert.Equal(["a.com", ".b.com"], Allowlist.Merge(["a.com", ".b.com", "x.b.com"]));
-    }
-
     [Fact]
     public void MergeDeny_AppendsTheUsersAndTheProjects()
     {
@@ -143,90 +67,10 @@ public class AllowlistTests
         Assert.Empty(Allowlist.MergeDeny(UserConfiguration.Empty, ProjectConfiguration.Empty));
     }
 
-    [Theory]
-    [InlineData("example.com")]
-    [InlineData("a.b.example.org")]
-    [InlineData("localhost")]
-    [InlineData("*")]
-    [InlineData("xn--bcher-kva.example")]
-    [InlineData("1.example.com")]
-    public void TheStarAllowsAnyName(string host) => Assert.True(Allowlist.IsAllowed(["*"], host));
-
-    [Theory]
-    [InlineData("1.2.3.4")]
-    [InlineData("1.2.3.4.")]
-    [InlineData("127.1")]
-    [InlineData("2130706433")]
-    [InlineData("0x7f.0.0.1")]
-    [InlineData("::1")]
-    [InlineData("2001:db8::1")]
-    [InlineData("::ffff:1.2.3.4")]
-    [InlineData("fe80::1%eth0")]
-    [InlineData("[2001:db8::1]")]
-    [InlineData("[::1]")]
-    [InlineData("[2001:db8::1")]
-    [InlineData("")]
-    public void TheStarNeverAllowsAnIp(string host)
-    {
-        Assert.True(Allowlist.IsIpLiteral(host), host);
-        Assert.False(Allowlist.IsAllowed(["*"], host));
-        Assert.False(Allowlist.IsAllowed(["*", "example.com", ".example.org"], host));
-    }
-
-    [Theory]
-    [InlineData("example.com")]
-    [InlineData("1.example.com")]
-    [InlineData("a1.2.3.4")]
-    [InlineData("*")]
-    public void NamesArentIpLiterals(string host) => Assert.False(Allowlist.IsIpLiteral(host));
-
-    [Fact]
-    public void WithoutTheStar_ANameIsntAllowedJustForBeingOne()
-    {
-        Assert.False(Allowlist.IsAllowed(["example.com"], "*"));
-        Assert.False(Allowlist.IsAllowed(["example.com"], "other.com"));
-        Assert.False(Allowlist.IsDenied(["example.com"], "*"));
-    }
-
-    [Fact]
-    public void AnExactDenyUnderAWildcardAllow()
-    {
-        var allow = Allowlist.Merge([".github.com"]);
-        var deny = Allowlist.Merge(["gist.github.com"]);
-        Assert.True(Allowlist.IsAllowed(allow, "gist.github.com"));
-        Assert.True(Allowlist.IsDenied(deny, "gist.github.com"));
-        Assert.False(Allowlist.IsDenied(deny, "api.github.com"));
-        Assert.False(Allowlist.IsDenied(deny, "a.gist.github.com"));
-    }
-
-    [Theory]
-    [InlineData("x.com", "x.com", true)]
-    [InlineData(".x.com", "x.com", true)]
-    [InlineData(".x.com", "a.b.x.com", true)]
-    [InlineData(".x.com", ".a.x.com", true)]
-    [InlineData(".x.com", "badx.com", false)]
-    [InlineData("x.com", "a.x.com", false)]
-    [InlineData("a.x.com", "x.com", false)]
-    [InlineData(".x.com", "1.2.3.4", false)]
-    public void DenyCoverageByADomainOrWildcard(string entry, string host, bool denied) =>
-        Assert.Equal(denied, Allowlist.IsDenied([entry], host));
-
-    [Fact]
-    public void TheDenyListMatchesUnderTheStarToo()
-    {
-        var allow = Allowlist.Merge(["*"]);
-        var deny = Allowlist.Merge([".evil.example", "gist.github.com"]);
-        Assert.True(Allowlist.IsAllowed(allow, "a.evil.example"));
-        Assert.True(Allowlist.IsDenied(deny, "a.evil.example"));
-        Assert.True(Allowlist.IsDenied(deny, "evil.example"));
-        Assert.True(Allowlist.IsDenied(deny, "gist.github.com"));
-        Assert.False(Allowlist.IsDenied(deny, "github.com"));
-    }
-
     [Fact]
     public void RenderFiles_WithoutTheStar()
     {
-        var files = Allowlist.RenderFiles(Allowlist.Merge(["github.com", ".nuget.org"]), open: false, []);
+        var files = Allowlist.RenderFiles(EgressDomains.Merge(["github.com", ".nuget.org"]), open: false, []);
         Assert.Equal("github.com\n.nuget.org\n", files.AllowlistText);
         Assert.Equal("", files.DenylistText);
         Assert.Equal("", files.OpenEgressText);
@@ -237,8 +81,8 @@ public class AllowlistTests
     [Fact]
     public void RenderFiles_WithDenyEntries()
     {
-        var files = Allowlist.RenderFiles(Allowlist.Merge([".github.com"]), open: false,
-            Allowlist.Merge(["gist.github.com"], ["Pastebin.com", "gist.github.com"]));
+        var files = Allowlist.RenderFiles(EgressDomains.Merge([".github.com"]), open: false,
+            EgressDomains.Merge(["gist.github.com"], ["Pastebin.com", "gist.github.com"]));
         Assert.Equal(".github.com\n", files.AllowlistText);
         Assert.Equal("gist.github.com\npastebin.com\n", files.DenylistText);
         Assert.Equal("", files.OpenEgressText);
@@ -252,18 +96,8 @@ public class AllowlistTests
     public void RenderFiles_RejectsTheStarInTheNamedList()
     {
         // A collapsed merge passed by mistake would otherwise drop every named domain, or write "*" as one.
-        Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(Allowlist.Merge(["github.com", "*"]), true, []));
+        Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(EgressDomains.Merge(["github.com", "*"]), true, []));
         Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(["github.com", " * "], true, []));
-    }
-
-    [Fact]
-    public void MergeNamed_LeavesOutTheStar_AndKeepsWhatItWouldHaveSwallowed()
-    {
-        IEnumerable<string>[] sources = [["github.com", ".nuget.org"], ["a.com", " * "], ["api.nuget.org", "B.com"]];
-        Assert.Equal(["*"], Allowlist.Merge(sources));
-        Assert.Equal(["github.com", ".nuget.org", "a.com", "b.com"], Allowlist.MergeNamed(sources));
-        Assert.Empty(Allowlist.MergeNamed(["*"]));
-        Assert.Equal(Allowlist.Merge(["x.com", ".y.com", "a.y.com"]), Allowlist.MergeNamed(["x.com", ".y.com", "a.y.com"]));
     }
 
     [Fact]
@@ -271,8 +105,8 @@ public class AllowlistTests
     {
         // A domain allowed by name reaches a private address that open egress doesn't, so it stays listed.
         IEnumerable<string>[] sources = [["github.com", "127.0.0.1.nip.io"], ["*"]];
-        var files = Allowlist.RenderFiles(Allowlist.MergeNamed(sources), Allowlist.Merge(sources).Contains("*"),
-            Allowlist.Merge(["gist.github.com"]));
+        var files = Allowlist.RenderFiles(EgressDomains.MergeNamed(sources), EgressDomains.Merge(sources).Contains("*"),
+            EgressDomains.Merge(["gist.github.com"]));
         Assert.Equal("github.com\n127.0.0.1.nip.io\n", files.AllowlistText);
         Assert.Equal("gist.github.com\n", files.DenylistText);
         Assert.Equal(".\n", files.OpenEgressText);
@@ -282,7 +116,7 @@ public class AllowlistTests
     [Fact]
     public void RenderFiles_WithOnlyTheStar_HasAnEmptyAllowlist()
     {
-        var files = Allowlist.RenderFiles(Allowlist.MergeNamed(["*"]), open: true, []);
+        var files = Allowlist.RenderFiles(EgressDomains.MergeNamed(["*"]), open: true, []);
         Assert.Equal("", files.AllowlistText);
         Assert.Equal(".\n", files.OpenEgressText);
     }
@@ -296,18 +130,19 @@ public class AllowlistTests
         Assert.False(Allowlist.IsOpenEgress("a^\n"));
     }
 
-    private static HashSet<string> Set(params string[] entries) => entries.ToHashSet(StringComparer.Ordinal);
+    private static EgressPolicy Policy(string[] allow, params string[] deny) =>
+        EgressPolicyResolver.FromSources([allow], EgressDomains.Merge(deny), []);
 
     [Fact]
     public void BlockedLines_WithoutDenyOrTheStar_AreTheBlockedLineForWhatsNotAllowedNow()
     {
         string[] hosts = ["foo.com", "github.com", "1.2.3.4", "bar.io"];
         Assert.Equal([Allowlist.FormatBlockedLine(["foo.com", "1.2.3.4", "bar.io"])!],
-            Allowlist.FormatBlockedLines(hosts, Set("github.com"), Set()));
+            Allowlist.FormatBlockedLines(hosts, Policy(["github.com"])));
         Assert.Equal(["blocked: foo.com, 1.2.3.4, bar.io → pen allow foo.com bar.io (add --global for all projects)"],
-            Allowlist.FormatBlockedLines(hosts, Set("github.com"), Set()));
-        Assert.Empty(Allowlist.FormatBlockedLines(["github.com"], Set("github.com"), Set()));
-        Assert.Empty(Allowlist.FormatBlockedLines([], Set(), Set()));
+            Allowlist.FormatBlockedLines(hosts, Policy(["github.com"])));
+        Assert.Empty(Allowlist.FormatBlockedLines(["github.com"], Policy(["github.com"])));
+        Assert.Empty(Allowlist.FormatBlockedLines([], Policy([])));
     }
 
     [Fact]
@@ -315,7 +150,7 @@ public class AllowlistTests
     {
         var lines = Allowlist.FormatBlockedLines(
             ["gist.github.com", "foo.com", "1.2.3.4", "api.github.com", "2001:db8::1", "x.pastebin.com"],
-            Set(".github.com"), Set("gist.github.com", ".pastebin.com"));
+            Policy([".github.com"], "gist.github.com", ".pastebin.com"));
         Assert.Equal(
         [
             "denied by config: gist.github.com, x.pastebin.com",
@@ -328,7 +163,7 @@ public class AllowlistTests
     public void BlockedLines_DenyBeatsAnAllowForTheSameHost()
     {
         Assert.Equal(["denied by config: gist.github.com"],
-            Allowlist.FormatBlockedLines(["gist.github.com"], Set("gist.github.com"), Set("gist.github.com")));
+            Allowlist.FormatBlockedLines(["gist.github.com"], Policy(["gist.github.com"], "gist.github.com")));
     }
 
     [Fact]
@@ -336,7 +171,7 @@ public class AllowlistTests
     {
         var lines = Allowlist.FormatBlockedLines(
             ["host.docker.internal", "gist.github.com", "140.82.112.4", "[::1]", "nx.invalid"],
-            Set(Allowlist.AnyDomain), Set("gist.github.com"));
+            Policy([EgressDomains.AnyDomain], "gist.github.com"));
         Assert.Equal(
         [
             "denied by config: gist.github.com",
@@ -345,7 +180,7 @@ public class AllowlistTests
         ], lines);
         Assert.DoesNotContain(lines, line => line.Contains("pen allow", StringComparison.Ordinal));
         Assert.Equal(["blocked (raw IP, private address, unresolvable name, another port or blocked earlier): localhost"],
-            Allowlist.FormatBlockedLines(["localhost"], Set(Allowlist.AnyDomain), Set()));
+            Allowlist.FormatBlockedLines(["localhost"], Policy([EgressDomains.AnyDomain])));
     }
 
     [Fact]
@@ -354,22 +189,21 @@ public class AllowlistTests
         // Allowed by name, it gets through now (a private address too); deny still beats it.
         var lines = Allowlist.FormatBlockedLines(
             ["127.0.0.1.nip.io", "a.internal.example", "localhost", "gist.github.com"],
-            Set(Allowlist.AnyDomain, "127.0.0.1.nip.io", ".internal.example", "gist.github.com"),
-            Set("gist.github.com"));
+            Policy([EgressDomains.AnyDomain, "127.0.0.1.nip.io", ".internal.example", "gist.github.com"], "gist.github.com"));
         Assert.Equal(
         [
             "denied by config: gist.github.com",
             "blocked (raw IP, private address, unresolvable name, another port or blocked earlier): localhost",
         ], lines);
         Assert.Empty(Allowlist.FormatBlockedLines(["127.0.0.1.nip.io"],
-            Set(Allowlist.AnyDomain, "127.0.0.1.nip.io"), Set()));
+            Policy([EgressDomains.AnyDomain, "127.0.0.1.nip.io"])));
     }
 
     [Fact]
     public void BlockedLines_EachGroupShowsTheLatestFew()
     {
         var hosts = Enumerable.Range(0, 30).Select(i => $"h{i}.denied.example").ToList();
-        var line = Assert.Single(Allowlist.FormatBlockedLines(hosts, Set(), Set(".denied.example")));
+        var line = Assert.Single(Allowlist.FormatBlockedLines(hosts, Policy([], ".denied.example")));
         Assert.Equal("denied by config: " + string.Join(", ", Enumerable.Range(10, 20).Select(i => $"h{i}.denied.example"))
             + " and 10 more (pen allow lists the latest)", line);
     }
@@ -377,7 +211,7 @@ public class AllowlistTests
     [Fact]
     public void BlockedLines_SanitizeHosts()
     {
-        var lines = Allowlist.FormatBlockedLines(["evil\u001b[2J.denied.example"], Set(), Set(".denied.example"));
+        var lines = Allowlist.FormatBlockedLines(["evil\u001b[2J.denied.example"], Policy([], ".denied.example"));
         Assert.DoesNotContain('\u001b', Assert.Single(lines));
     }
 

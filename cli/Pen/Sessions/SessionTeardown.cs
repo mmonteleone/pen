@@ -1,6 +1,7 @@
 using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Platform;
+using Pen.Shared.Egress;
 
 namespace Pen.Sessions;
 
@@ -47,7 +48,7 @@ internal static class SessionTeardown
         // suggest a domain that's allowed by now, and says which hosts deny blocked.
         var egress = session.ReadEgress();
         StopStack(session, env, check.KeepFiles);
-        ReportBlocked(session, egress.Allow, egress.Deny);
+        ReportBlocked(session, egress);
         return check.Result;
     }
 
@@ -186,15 +187,15 @@ internal static class SessionTeardown
     }
 
     /// <summary>
-    /// Writes the lines about what the proxy blocked and isn't in <paramref name="allowed"/>, if anything, with the
-    /// hosts <paramref name="denied"/> covers apart (<see cref="Allowlist.FormatBlockedLines"/>).
+    /// Writes the lines about what the proxy blocked and <paramref name="egress"/> doesn't allow, if anything, with the
+    /// hosts its deny covers apart (<see cref="Allowlist.FormatBlockedLines"/>).
     /// </summary>
-    private static void ReportBlocked(SessionDir session, IReadOnlySet<string> allowed, IReadOnlySet<string> denied)
+    private static void ReportBlocked(SessionDir session, EgressPolicy egress)
     {
         if (!File.Exists(session.ProxyLog) && !File.Exists(session.PreviousProxyLog))
             return;
         var blocked = Allowlist.FindBlockedHosts(session.ReadProxyLogLines());
-        foreach (var line in Allowlist.FormatBlockedLines(blocked, allowed, denied))
+        foreach (var line in Allowlist.FormatBlockedLines(blocked, egress))
             Out.WriteLine(line);
     }
 }

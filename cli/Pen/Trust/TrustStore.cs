@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using Pen.Configuration;
-using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Trust;
@@ -36,6 +36,9 @@ internal sealed class TrustStore
 
     private readonly string _path;
     private readonly HashSet<string> _domains = new(StringComparer.Ordinal);
+
+    /// <summary><see cref="_domains"/> to match against, made when first needed after the last change.</summary>
+    private DomainSet? _domainSet;
 
     /// <summary>Whether allow = ["*"] is approved.</summary>
     /// <remarks>
@@ -187,20 +190,20 @@ internal sealed class TrustStore
         }
     }
 
-    private static bool IsDomain(string value) => Allowlist.IsValidDomain(value);
+    private static bool IsDomain(string value) => EgressDomains.IsValidDomain(value);
 
     /// <summary>
-    /// Whether <paramref name="value"/> may be an allow line's: a domain, or <see cref="Allowlist.AnyDomain"/>.
+    /// Whether <paramref name="value"/> may be an allow line's: a domain, or <see cref="EgressDomains.AnyDomain"/>.
     /// </summary>
     /// <remarks>Only allow lines take "*": a tool-allow line's domain is always a domain.</remarks>
-    private static bool IsAllowEntry(string value) => Allowlist.IsValidAllowEntry(value);
+    private static bool IsAllowEntry(string value) => EgressDomains.IsValidAllowEntry(value);
 
     private void AddAllowEntry(string entry)
     {
-        if (entry == Allowlist.AnyDomain)
+        if (entry == EgressDomains.AnyDomain)
             _anyDomain = true;
-        else
-            _domains.Add(entry);
+        else if (_domains.Add(entry))
+            _domainSet = null;
     }
 
     private static bool IsOwner(string value) =>
@@ -215,11 +218,11 @@ internal sealed class TrustStore
     /// Whether the allow entry <paramref name="domain"/> is approved as written, or under an approved wildcard.
     /// </summary>
     /// <remarks>
-    /// example.com doesn't cover .example.com. An approved <see cref="Allowlist.AnyDomain"/> covers that entry and
+    /// example.com doesn't cover .example.com. An approved <see cref="EgressDomains.AnyDomain"/> covers that entry and
     /// nothing else, so it approves no domain by name.
     /// </remarks>
     public bool CoversDomain(string domain) =>
-        domain == Allowlist.AnyDomain ? _anyDomain : Allowlist.IsAllowed(_domains, domain);
+        domain == EgressDomains.AnyDomain ? _anyDomain : (_domainSet ??= new(_domains)).Covers(domain);
 
     /// <summary>Whether <paramref name="owner"/> is approved as a github_owner, ignoring case.</summary>
     public bool CoversOwner(string owner) => _owners.Contains(owner.ToLowerInvariant());
@@ -405,7 +408,7 @@ internal sealed class TrustStore
     {
         var lines = new List<string> { Header, "dir " + Dir };
         if (_anyDomain)
-            lines.Add("allow " + Allowlist.AnyDomain);
+            lines.Add("allow " + EgressDomains.AnyDomain);
         lines.AddRange(_domains.Order(StringComparer.Ordinal).Select(domain => "allow " + domain));
         lines.AddRange(_owners.Order(StringComparer.Ordinal).Select(owner => "github_owner " + owner));
         lines.AddRange(_tools.Order(StringComparer.Ordinal).Select(tool => "tool " + tool));

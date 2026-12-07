@@ -190,7 +190,7 @@ dotnet_diagnostic.CA1859.severity = warning
 dotnet_code_quality.CA1859.api_surface = private
 
 # APIs with one owner each (cli/Pen/BannedSymbols.txt, cli/Pen.Proxy/BannedSymbols.txt): only their owners may
-# use them.
+# use them. cli/Pen.Shared/BannedSymbols.txt has no owners: nothing there uses them.
 dotnet_diagnostic.RS0030.severity = warning
 
 [cli/Pen/{Program.cs,Platform/Out.cs,Platform/Proc.cs,Platform/HostEnv.cs,Platform/Retry.cs}]

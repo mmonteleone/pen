@@ -1,39 +1,15 @@
-using System.Net;
-using System.Text.RegularExpressions;
 using Pen.Configuration;
 using Pen.Platform;
+using Pen.Shared.Egress;
 
 namespace Pen.Egress;
 
 /// <summary>
-/// Parses, merges and matches the proxy's allow and deny lists, renders its ACL files, and finds the blocked hosts
-/// in a proxy log.
+/// Parses allowlist files, merges the deny lists, renders the proxy's ACL files, finds the blocked hosts in a proxy
+/// log, and words what it blocked as an <see cref="EgressPolicy"/> would decide on each now.
 /// </summary>
-internal static partial class Allowlist
+internal static class Allowlist
 {
-    /// <summary>The allow entry for any domain name. It never covers a raw IP.</summary>
-    public const string AnyDomain = "*";
-
-    /// <summary>
-    /// Tells whether <paramref name="domain"/> is a plain domain or a .domain wildcard, with at least two labels,
-    /// and not an IP address.
-    /// </summary>
-    public static bool IsValidDomain(string domain)
-    {
-        if (domain.Length > 254 || !DomainRegex().IsMatch(domain))
-            return false;
-        var bare = domain.TrimStart('.');
-        return !IPAddress.TryParse(bare, out _) && !bare.Split('.').All(label => label.All(char.IsAsciiDigit));
-    }
-
-    /// <summary>
-    /// Tells whether <paramref name="entry"/> is valid in allow: a domain or <see cref="AnyDomain"/>.
-    /// </summary>
-    public static bool IsValidAllowEntry(string entry) => entry == AnyDomain || IsValidDomain(entry);
-
-    [GeneratedRegex(@"^\.?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z")]
-    private static partial Regex DomainRegex();
-
     /// <summary>Parses the domains in an allowlist file: one per line, '#' comments, blank lines ignored.</summary>
     /// <returns>The domains, lowercased, in order.</returns>
     public static IEnumerable<string> ParseList(string text) =>
@@ -45,111 +21,11 @@ internal static partial class Allowlist
             })
             .Where(domain => domain.Length > 0);
 
-    /// <summary>Merges the sources in order, dropping duplicates and entries a wildcard already covers.</summary>
-    /// <returns>The merged list, lowercased; just <see cref="AnyDomain"/> when any source has it.</returns>
-    /// <remarks>
-    /// ".github.com" covers "github.com" and "api.github.com"; Squid complains about overlapping dstdomain entries.
-    /// <see cref="AnyDomain"/> covers every other entry.
-    /// </remarks>
-    public static IReadOnlyList<string> Merge(params IEnumerable<string>[] sources)
-    {
-        var all = sources.SelectMany(source => source)
-            .Select(domain => domain.Trim().ToLowerInvariant())
-            .Where(domain => domain.Length > 0)
-            .ToList();
-        if (all.Contains(AnyDomain))
-            return [AnyDomain];
-        var wildcards = all.Where(domain => domain.StartsWith('.')).ToHashSet(StringComparer.Ordinal);
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var result = new List<string>();
-        foreach (var domain in all)
-        {
-            if (!seen.Add(domain))
-                continue;
-            if (ListWildcardsOver(domain).Any(wildcard => wildcard != domain && wildcards.Contains(wildcard)))
-                continue;
-            result.Add(domain);
-        }
-        return result;
-    }
-
-    /// <summary>Merges the sources as <see cref="Merge"/> does, leaving out <see cref="AnyDomain"/>.</summary>
-    /// <returns>The domains the sources allow by name, which the proxy allows in open egress too.</returns>
-    public static IReadOnlyList<string> MergeNamed(params IEnumerable<string>[] sources) =>
-        Merge([.. sources.Select(source => source.Where(domain => domain.Trim() != AnyDomain))]);
-
-    /// <summary>Lists the wildcards that match <paramref name="domain"/>, a domain or a wildcard.</summary>
-    /// <remarks>
-    /// a.x.com is under .a.x.com, .x.com and .com. A few per name, so a list of any length is checked in time
-    /// proportional to it.
-    /// </remarks>
-    private static IEnumerable<string> ListWildcardsOver(string domain)
-    {
-        var bare = domain.TrimStart('.');
-        for (var at = 0; ; at = bare.IndexOf('.', at) + 1)
-        {
-            yield return "." + bare[at..];
-            if (bare.IndexOf('.', at) < 0)
-                yield break;
-        }
-    }
-
     /// <summary>Merges the deny lists of the user's and the project's config.</summary>
-    /// <returns>The merged list, lowercased, as <see cref="Merge"/> gives it.</returns>
+    /// <returns>The merged list, lowercased, as <see cref="EgressDomains.Merge"/> gives it.</returns>
     /// <remarks>The project's deny needs no approval: it can only take egress away.</remarks>
     public static IReadOnlyList<string> MergeDeny(UserConfiguration user, ProjectConfiguration project) =>
-        Merge(user.Deny, project.Deny);
-
-    /// <summary>
-    /// Tells whether <paramref name="host"/> is allowed by a merged list (exact, under a wildcard, or by
-    /// <see cref="AnyDomain"/> when it isn't an IP).
-    /// </summary>
-    public static bool IsAllowed(IEnumerable<string> list, string host) =>
-        IsAllowed(list.ToHashSet(StringComparer.Ordinal), host);
-
-    /// <inheritdoc cref="IsAllowed(IEnumerable{string}, string)"/>
-    public static bool IsAllowed(IReadOnlySet<string> list, string host) => IsCovered(list, host);
-
-    /// <summary>Tells whether <paramref name="host"/> is denied by a merged list (exact or under a wildcard).</summary>
-    public static bool IsDenied(IEnumerable<string> list, string host) =>
-        IsDenied(list.ToHashSet(StringComparer.Ordinal), host);
-
-    /// <inheritdoc cref="IsDenied(IEnumerable{string}, string)"/>
-    public static bool IsDenied(IReadOnlySet<string> list, string host) => IsCovered(list, host);
-
-    /// <summary>
-    /// Tells how much of the allowed <paramref name="domain"/> the deny entry <paramref name="denied"/> takes.
-    /// </summary>
-    /// <returns>
-    /// All when the entry covers the domain (the same, or a wildcard over it), Part when it's under the domain's
-    /// wildcard, otherwise None.
-    /// </returns>
-    public static DenyCoverage FindDenyCoverage(string denied, string domain)
-    {
-        if (IsDenied([denied], domain))
-            return DenyCoverage.All;
-        if (IsAllowed([domain], denied))
-            return DenyCoverage.Part;
-        return DenyCoverage.None;
-    }
-
-    /// <summary>Tells whether an entry in <paramref name="list"/> covers <paramref name="host"/>.</summary>
-    private static bool IsCovered(IReadOnlySet<string> list, string host) =>
-        list.Contains(host)
-            || ListWildcardsOver(host).Any(list.Contains)
-            || (list.Contains(AnyDomain) && !IsIpLiteral(host));
-
-    /// <summary>Tells whether <paramref name="host"/> is an IP address, in brackets or not, not a name.</summary>
-    /// <remarks>
-    /// Broad on purpose, since <see cref="AnyDomain"/> covers whatever isn't an IP: all-numeric labels (1.2.3.4.,
-    /// 2130706433) and anything with a colon or a bracket count too, as no domain name has one.
-    /// </remarks>
-    internal static bool IsIpLiteral(string host)
-    {
-        if (host.AsSpan().IndexOfAny(":[]") >= 0)
-            return true;
-        return IPAddress.TryParse(host, out _) || host.Split('.').All(label => label.All(char.IsAsciiDigit));
-    }
+        EgressDomains.Merge(user.Deny, project.Deny);
 
     /// <summary>Renders <paramref name="domains"/> as an allowlist file, one per line.</summary>
     public static string Render(IEnumerable<string> domains) => string.Join('\n', domains) + "\n";
@@ -163,14 +39,16 @@ internal static partial class Allowlist
     /// <summary>What open-egress.txt holds when egress isn't open.</summary>
     /// <remarks>Empty, as <see cref="NoDomains"/> is; the regex that matches nothing would be a^.</remarks>
     private const string ClosedEgress = "";
-    /// <summary>The dstdom_regex open-egress.txt holds for <see cref="AnyDomain"/>, which matches every name.</summary>
+    /// <summary>
+    /// The dstdom_regex open-egress.txt holds for <see cref="EgressDomains.AnyDomain"/>, which matches every name.
+    /// </summary>
     private const string AnyNamePattern = ".";
-    /// <summary>What open-egress.txt holds for <see cref="AnyDomain"/>.</summary>
+    /// <summary>What open-egress.txt holds for <see cref="EgressDomains.AnyDomain"/>.</summary>
     private const string OpenEgress = AnyNamePattern + "\n";
 
     /// <summary>Renders the proxy's three ACL files.</summary>
-    /// <param name="namedAllow">The domains allowed by name, merged by <see cref="MergeNamed"/>.</param>
-    /// <param name="open">Whether allow has <see cref="AnyDomain"/>.</param>
+    /// <param name="namedAllow">The domains allowed by name, merged by <see cref="EgressDomains.MergeNamed"/>.</param>
+    /// <param name="open">Whether allow has <see cref="EgressDomains.AnyDomain"/>.</param>
     /// <param name="deny">The merged deny list.</param>
     /// <returns>
     /// allowlist.txt with the domains allowed by name, open or not, since the proxy lets them reach what open egress
@@ -181,10 +59,13 @@ internal static partial class Allowlist
     {
         // A "*" in either would render as a domain to squid. ConfigParser rejects it in deny, and a merged allow list
         // that has it holds nothing else, so passing one here is a caller's mistake, not a list to cut down.
-        if (deny.Any(domain => domain.Trim() == AnyDomain))
-            throw new ArgumentException($"deny can't contain {AnyDomain}.", nameof(deny));
-        if (namedAllow.Any(domain => domain.Trim() == AnyDomain))
-            throw new ArgumentException($"the named allow list can't contain {AnyDomain}.", nameof(namedAllow));
+        if (deny.Any(domain => domain.Trim() == EgressDomains.AnyDomain))
+            throw new ArgumentException($"deny can't contain {EgressDomains.AnyDomain}.", nameof(deny));
+        if (namedAllow.Any(domain => domain.Trim() == EgressDomains.AnyDomain))
+        {
+            throw new ArgumentException($"the named allow list can't contain {EgressDomains.AnyDomain}.",
+                nameof(namedAllow));
+        }
         return new(
             AllowlistText: namedAllow.Count == 0 ? NoDomains : Render(namedAllow),
             DenylistText: deny.Count == 0 ? NoDomains : Render(deny),
@@ -192,7 +73,9 @@ internal static partial class Allowlist
     }
 
     /// <summary>Tells whether an open-egress.txt holding <paramref name="openEgressText"/> opens egress.</summary>
-    /// <remarks>Only the line <see cref="RenderFiles"/> writes for <see cref="AnyDomain"/> does.</remarks>
+    /// <remarks>
+    /// Only the line <see cref="RenderFiles"/> writes for <see cref="EgressDomains.AnyDomain"/> does.
+    /// </remarks>
     public static bool IsOpenEgress(string openEgressText) =>
         openEgressText.Split('\n').Any(line => line.Trim() == AnyNamePattern);
 
@@ -260,44 +143,39 @@ internal static partial class Allowlist
         if (hosts.Count == 0)
             return null;
         var (line, shown) = FormatHostList("blocked: ", hosts, " (pen allow lists the latest)");
-        var allowable = shown.Where(IsValidDomain).ToList();
+        var allowable = shown.Where(EgressDomains.IsValidDomain).ToList();
         if (allowable.Count > 0)
             line += $" → pen allow {string.Join(' ', allowable)} (add --global for all projects)";
         return line;
     }
 
     /// <summary>
-    /// Formats the session-end lines for <paramref name="hosts"/>, first blocked first, as a session's ACL files
-    /// say why each was blocked.
+    /// Formats the session-end lines for <paramref name="hosts"/>, first blocked first, as <paramref name="policy"/>
+    /// would decide on each now.
     /// </summary>
     /// <param name="hosts">The blocked hosts, in the order they were first blocked.</param>
-    /// <param name="allow">
-    /// What the session allows now: allowlist.txt's domains, allowed by name, plus <see cref="AnyDomain"/> when open.
-    /// </param>
-    /// <param name="deny">What the session denies now: denylist.txt.</param>
+    /// <param name="policy">What the session enforces now, as its ACL files say.</param>
     /// <returns>
-    /// With no deny and no <see cref="AnyDomain"/>, <see cref="FormatBlockedLine"/>'s line for the hosts not allowed
-    /// now. Otherwise up to three lines: the denied hosts; the raw IPs, and in open egress every other name not
-    /// allowed by name (it resolved privately or not at all, asked for another port, or was blocked before egress
-    /// opened); and the hosts not allowed, which alone get the pen allow line. Hosts allowed by name now are left
-    /// out, as they are with no deny. None when nothing is left to report.
+    /// With no deny and no open egress, <see cref="FormatBlockedLine"/>'s line for the hosts not allowed now.
+    /// Otherwise up to three lines: the denied hosts; the raw IPs, and in open egress every other name not allowed by
+    /// name (it resolved privately or not at all, asked for another port, or was blocked before egress opened); and
+    /// the hosts not allowed, which alone get the pen allow line. Hosts allowed by name now are left out, as they are
+    /// with no deny. None when nothing is left to report.
     /// </returns>
-    public static IReadOnlyList<string> FormatBlockedLines(
-        IReadOnlyList<string> hosts,
-        IReadOnlySet<string> allow,
-        IReadOnlySet<string> deny)
+    public static IReadOnlyList<string> FormatBlockedLines(IReadOnlyList<string> hosts, EgressPolicy policy)
     {
-        var open = allow.Contains(AnyDomain);
-        if (deny.Count == 0 && !open)
-            return FormatBlockedLine([.. hosts.Where(host => !IsAllowed(allow, host))]) is { } only ? [only] : [];
+        if (policy.Deny.Count == 0 && !policy.IsOpen)
+        {
+            var notAllowedNow = hosts.Where(host => ClassifyBlocked(host, policy) != BlockedAs.AllowedNow);
+            return FormatBlockedLine([.. notAllowedNow]) is { } only ? [only] : [];
+        }
 
-        var named = open ? allow.Where(entry => entry != AnyDomain).ToHashSet(StringComparer.Ordinal) : allow;
         var denied = new List<string>();
         var unreachable = new List<string>();
         var notAllowed = new List<string>();
         foreach (var host in hosts)
         {
-            switch (ClassifyBlocked(host, named, open, deny))
+            switch (ClassifyBlocked(host, policy))
             {
                 case BlockedAs.Denied:
                     denied.Add(host);
@@ -315,7 +193,7 @@ internal static partial class Allowlist
         if (denied.Count > 0)
             lines.Add(FormatHostList("denied by config: ", denied, " (pen allow lists the latest)").Line);
         if (unreachable.Count > 0)
-            lines.Add(FormatHostList($"blocked ({DescribeUnreachable(open)}): ", unreachable, "").Line);
+            lines.Add(FormatHostList($"blocked ({DescribeUnreachable(policy.IsOpen)}): ", unreachable, "").Line);
         if (FormatBlockedLine(notAllowed) is { } line)
             lines.Add(line);
         return lines;
@@ -335,27 +213,24 @@ internal static partial class Allowlist
     /// allow listing group it.
     /// </summary>
     /// <param name="host">The blocked host.</param>
-    /// <param name="named">What's allowed by name, without <see cref="AnyDomain"/>.</param>
-    /// <param name="open">Whether allow has <see cref="AnyDomain"/>.</param>
-    /// <param name="deny">What's denied.</param>
+    /// <param name="policy">What's allowed and denied now.</param>
     /// <returns>
     /// Denied when deny covers it, whatever allows it; AllowedNow when it's allowed by name; with neither deny nor
     /// open egress, NotAllowed for the rest. Otherwise Unreachable for a raw IP, and in open egress for every name
     /// left, and NotAllowed for the rest, which alone pen allow would let through.
     /// </returns>
-    internal static BlockedAs ClassifyBlocked(
-        string host,
-        IReadOnlySet<string> named,
-        bool open,
-        IReadOnlySet<string> deny)
+    internal static BlockedAs ClassifyBlocked(string host, EgressPolicy policy)
     {
-        if (IsDenied(deny, host))
+        // A log host EgressHost.Normalize refuses (a$b.gist.github.com under deny .github.com) is listed as plainly
+        // blocked, not denied, and gets no pen allow suggestion.
+        var decision = policy.Decide(host);
+        if (decision == EgressDecision.Denied)
             return BlockedAs.Denied;
-        if (IsAllowed(named, host))
+        if (decision == EgressDecision.AllowedByName)
             return BlockedAs.AllowedNow;
-        if (deny.Count == 0 && !open)
+        if (policy.Deny.Count == 0 && !policy.IsOpen)
             return BlockedAs.NotAllowed;
-        return open || IsIpLiteral(host) ? BlockedAs.Unreachable : BlockedAs.NotAllowed;
+        return policy.IsOpen || decision == EgressDecision.IpLiteral ? BlockedAs.Unreachable : BlockedAs.NotAllowed;
     }
 
     /// <summary>
@@ -390,19 +265,6 @@ internal enum BlockedAs
 
     /// <summary>Nothing allows it: pen allow would let it through.</summary>
     NotAllowed,
-}
-
-/// <summary>How much of an allowed domain a deny entry takes (<see cref="Allowlist.FindDenyCoverage"/>).</summary>
-internal enum DenyCoverage
-{
-    /// <summary>None of it.</summary>
-    None,
-
-    /// <summary>All of it: the entry is the domain, or a wildcard over it.</summary>
-    All,
-
-    /// <summary>Part of it: the entry is under the domain's wildcard.</summary>
-    Part,
 }
 
 /// <summary>The contents of the proxy's ACL files: allowlist.txt, denylist.txt and open-egress.txt.</summary>
