@@ -214,9 +214,12 @@ jobs:
             *) echo "::error::pen --version printed '$reported', expected pen $VERSION"; exit 1 ;;
           esac
           grep -qaF -- "$PROXY_IMAGE" "$pen" || { echo "::error::pen doesn't pin $PROXY_IMAGE"; exit 1; }
-      # The pushed image, run: pen-proxy must start as the given user with no
-      # capabilities and no_new_privs. Linux only: macOS legs have no Docker.
-      # The package may still be private here, so this leg logs in read-only.
+      # The pushed image, run as sessions run it (compose.yaml's proxy service):
+      # pen-proxy must start as the given user with no capabilities and
+      # no_new_privs. start.sh refuses Docker's default capabilities, which
+      # include DAC_OVERRIDE. proxy.json is mounted, as the root filesystem is
+      # read-only. Linux only: macOS legs have no Docker. The package may still
+      # be private here, so this leg logs in read-only.
       - if: runner.os == 'Linux'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -227,13 +230,16 @@ jobs:
         name: Run the proxy image
         run: |
           docker pull "$PROXY_IMAGE"
-          config=$RUNNER_TEMP/proxy.json
-          echo '{}' > "$config"
-          chmod 0644 "$config"
+          config=$RUNNER_TEMP/proxy-config
+          mkdir -p "$config"
+          echo '{}' > "$config/proxy.json"
+          chmod 0755 "$config"
+          chmod 0644 "$config/proxy.json"
           container=$(docker create -e PEN_PROXY_USER=1234:5678 -e PEN_PROXY_FEATURES= \
-            -e PEN_PROXY_CONFIG=/proxy.json "$PROXY_IMAGE")
+            --init=false --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+            --security-opt no-new-privileges:true --read-only --pids-limit 256 --ulimit core=0 \
+            --mount "type=bind,source=$config,target=/etc/pen-proxy,readonly" "$PROXY_IMAGE")
           trap 'docker rm -f "$container" > /dev/null' EXIT
-          docker cp "$config" "$container:/proxy.json"
           docker start "$container" > /dev/null
           status=
           for _ in $(seq 30); do

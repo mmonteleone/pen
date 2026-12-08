@@ -76,7 +76,7 @@ Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful 
 
 An agent can build Pen and run its tests in a Pen session on this repo. The session needs Docker and the `dotnet:11` tool. The repo's `.pen/config.toml` already asks for both, so a plain `pen` or `pen claude` gets them once you approve the request. The Pen that starts the session must include [#15](https://github.com/mmonteleone/pen/pull/15), which shares `/tmp` and `/var/tmp` with the session's Docker. In a session without Docker, the integration suite stops at the start and says so.
 
-There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`:
+There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`. `cli/install.sh` also builds Pen's proxy image, which installs packages from Alpine's mirror, so run `pen allow dl-cdn.alpinelinux.org` on the host first. (`--proxy-image REF` skips that build, but the Pen it builds then runs `REF`, which the session's Docker must be able to pull.)
 
 ```sh
 out=$(mktemp -d)

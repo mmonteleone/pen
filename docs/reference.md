@@ -60,7 +60,7 @@ Headings (table headers, listing titles and help sections) are in capitals. On a
 
 ### Update Pen itself
 
-From a source checkout, run `git pull` and `cli/install.sh`. If you installed a release binary, download the new archive from [Releases](https://github.com/mmonteleone/pen/releases) and replace `pen`. Once Homebrew packages are available, use `brew upgrade pen` for a Homebrew installation. If the bundled base image files changed, the next session rebuilds the image.
+From a source checkout, run `git pull` and `cli/install.sh`. If you installed a release binary, download the new archive from [Releases](https://github.com/mmonteleone/pen/releases) and replace `pen`. Once Homebrew packages are available, use `brew upgrade pen` for a Homebrew installation. If the bundled base image files changed, the next session rebuilds the image. If the new Pen uses a different proxy image, the next session pulls it when Docker doesn't have it. End sessions an older Pen started before updating: the new Pen can't update their egress live, and `pen allow <domain>` and `pen deny <domain>` report `its proxy.json is missing or damaged` for them.
 
 <details>
 <summary>Upgrading from builds that stored homes in Docker volumes</summary>

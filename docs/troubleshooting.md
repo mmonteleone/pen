@@ -29,6 +29,22 @@ An explicit `--port` that's taken on the host fails, while a port from config is
 
 Messages that name an open or unfinished session usually mean an earlier session ended badly. Exit the session named, or run `pen true` in the project if its Pen was killed. See [after a session](#after-a-session).
 
+### Pen can't get its proxy image
+
+Each session runs Pen's proxy image, which Pen pulls when Docker doesn't have it (`pulling Pen's proxy image …`). If the pull fails, Pen stops with `docker pull … failed: …`: check that Docker can reach `ghcr.io`, or that `PEN_PROXY_IMAGE`, if you set it, names an image Docker can pull. A Pen built from source runs the image `cli/install.sh` built for it, and says `Pen's proxy image … isn't here, and it's built locally` once Docker no longer has it, for example after `docker image prune -a`. Run `cli/install.sh` again, or set `PEN_PROXY_IMAGE` to a published image.
+
+### Pen says it couldn't start the session's proxy
+
+`couldn't start the session's proxy, so the session is ending: …` means Docker couldn't create or start the proxy's container. The rest of the message is Docker's reason. Check that Docker is running and has room, then start the session again.
+
+### The session ends because its proxy didn't start
+
+`pen-entrypoint: the session's proxy didn't start within 60 seconds, so the session can't reach the network: ending it` means the proxy's container started but the proxy didn't accept connections in time. Pen prints what the proxy logged under `the session's proxy reported:`. Lines starting `pen-proxy start:` say why it refused to start, as in the next entry.
+
+### Linux: the proxy reports `fs.suid_dumpable is 1 on the host`
+
+The proxy refuses to start when the kernel setting `fs.suid_dumpable` is 1, since its processes would then stay readable by the agent: `pen-proxy start: fs.suid_dumpable is 1 on the host; it must be 0 or 2`. Run `sudo sysctl fs.suid_dumpable=0` (or `2`), and set it in `/etc/sysctl.d/` to keep it after a reboot.
+
 ## During a session
 
 ### A download or API call fails
