@@ -1,7 +1,7 @@
 namespace Pen.Proxy.Egress;
 
-/// <summary>Cancels a tunnel once it has carried nothing for its idle timeout, when it's aborted, or when the server
-/// stops.</summary>
+/// <summary>Cancels a tunnel or a forwarded request once it has carried nothing for its idle timeout, when it's
+/// aborted, or when the server stops.</summary>
 /// <remarks>
 /// Marking activity is one timestamp write, so the relay can do it for every read and write. One timer, rearmed only
 /// when it fires early, checks how long it's been.
@@ -34,7 +34,7 @@ internal sealed class IdleWatch : IDisposable
     public void Touch() => Volatile.Write(ref _lastActivity, _time.GetTimestamp());
 
     /// <summary>Closes the tunnel now: one direction failed.</summary>
-    /// <remarks>Only the relay calls it, before it disposes this.</remarks>
+    /// <remarks>Only the connection that owns this calls it, before it disposes this.</remarks>
     public void Abort() => _cancel.Cancel();
 
     public void Dispose()

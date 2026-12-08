@@ -18,14 +18,10 @@ internal static class Tunnel
     /// <summary>Relays between <paramref name="client"/> and <paramref name="upstream"/>.</summary>
     /// <param name="client">The client's socket; the caller disposes it.</param>
     /// <param name="upstream">The destination's socket; the caller disposes it.</param>
-    /// <param name="idleTimeout">How long the tunnel may carry nothing.</param>
-    /// <param name="time">The clock the idle timeout runs on.</param>
-    /// <param name="stoppingToken">Cancelled when the server stops.</param>
+    /// <param name="watch">The tunnel's idle watch, which the caller disposes once this ends.</param>
     /// <returns>A task that ends with the tunnel and never fails.</returns>
-    public static async Task RelayAsync(
-        Socket client, Socket upstream, TimeSpan idleTimeout, TimeProvider time, CancellationToken stoppingToken)
+    public static async Task RelayAsync(Socket client, Socket upstream, IdleWatch watch)
     {
-        using var watch = new IdleWatch(idleTimeout, time, stoppingToken);
         var toUpstream = PumpAsync(client, upstream, watch);
         var toClient = PumpAsync(upstream, client, watch);
         await toUpstream;

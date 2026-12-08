@@ -20,6 +20,8 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownTimeout);
         Assert.Equal(ControlOptions.DefaultSocketPath, options.Control.SocketPath);
         Assert.Equal(4096, options.Events.SubscriberCapacity);
+        Assert.Null(options.Events.Directory);
+        Assert.Equal(16 * 1024 * 1024, options.Events.MaxFileBytes);
         Assert.Equal(16, options.Control.MaxConnections);
         Assert.Equal(TimeSpan.FromSeconds(10), options.Control.HandshakeTimeout);
         Assert.Equal(0, options.Policy.Revision);
@@ -28,6 +30,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(3128, options.Egress.Port);
         Assert.Equal(512, options.Egress.MaxConnections);
         Assert.Equal(64 * 1024, options.Egress.MaxRequestHeaderBytes);
+        Assert.Equal(64 * 1024, options.Egress.MaxResponseHeaderBytes);
         Assert.Equal(TimeSpan.FromMinutes(1), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromMinutes(15), options.Egress.IdleTimeout);
@@ -42,12 +45,13 @@ public partial class ProxyOptionsLoaderTests
               "Features": ["a", "b"],
               "ShutdownTimeout": "00:00:01.500",
               "Control": { "SocketPath": "/run/x/control.sock", "MaxConnections": 3, "HandshakeTimeout": "00:00:02" },
-              "Events": { "SubscriberCapacity": 8 },
+              "Events": { "SubscriberCapacity": 8, "Directory": "/run/pen-proxy/events", "MaxFileBytes": 4096 },
               "Egress": {
                 "ListenAddress": "172.30.0.2",
                 "Port": 8080,
                 "MaxConnections": 7,
                 "MaxRequestHeaderBytes": 2048,
+                "MaxResponseHeaderBytes": 3072,
                 "RequestTimeout": "00:00:03",
                 "ConnectTimeout": "00:00:04",
                 "IdleTimeout": "00:00:05"
@@ -68,6 +72,8 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMilliseconds(1500), options.ShutdownTimeout);
         Assert.Equal("/run/x/control.sock", options.Control.SocketPath);
         Assert.Equal(8, options.Events.SubscriberCapacity);
+        Assert.Equal("/run/pen-proxy/events", options.Events.Directory);
+        Assert.Equal(4096, options.Events.MaxFileBytes);
         Assert.Equal(3, options.Control.MaxConnections);
         Assert.Equal(TimeSpan.FromSeconds(2), options.Control.HandshakeTimeout);
         Assert.Equal(12, options.Policy.Revision);
@@ -79,6 +85,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(8080, options.Egress.Port);
         Assert.Equal(7, options.Egress.MaxConnections);
         Assert.Equal(2048, options.Egress.MaxRequestHeaderBytes);
+        Assert.Equal(3072, options.Egress.MaxResponseHeaderBytes);
         Assert.Equal(TimeSpan.FromSeconds(3), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(4), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.Egress.IdleTimeout);
@@ -95,6 +102,11 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "ShutdownTimeout": "soon" }""", "ShutdownTimeout")]
     [InlineData("""{ "Events": { "SubscriberCapacity": "many" } }""", "SubscriberCapacity")]
     [InlineData("""{ "Events": { "SubscriberCapacity": 0 } }""", "SubscriberCapacity")]
+    [InlineData("""{ "Events": { "Directory": "events" } }""", "Events:Directory")]
+    [InlineData("""{ "Events": { "Directory": "" } }""", "Events:Directory")]
+    [InlineData("""{ "Events": { "Directory": null } }""", "Events:Directory")]
+    [InlineData("""{ "Events": { "MaxFileBytes": 1023 } }""", "MaxFileBytes")]
+    [InlineData("""{ "Events": { "MaxFileBytes": 1073741825 } }""", "MaxFileBytes")]
     [InlineData("""{ "Control": { "SocketPath": "" } }""", "SocketPath")]
     [InlineData("""{ "ShutdownTimeout": "-00:00:01" }""", "ShutdownTimeout")]
     [InlineData("""{ "ShutdownTimeout": "00:05:01" }""", "ShutdownTimeout")]
@@ -113,6 +125,7 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Egress": { "Port": -1 } }""", "Port")]
     [InlineData("""{ "Egress": { "MaxConnections": 0 } }""", "MaxConnections")]
     [InlineData("""{ "Egress": { "MaxRequestHeaderBytes": 1023 } }""", "MaxRequestHeaderBytes")]
+    [InlineData("""{ "Egress": { "MaxResponseHeaderBytes": 1023 } }""", "MaxResponseHeaderBytes")]
     [InlineData("""{ "Egress": { "RequestTimeout": "00:00:00" } }""", "Egress:RequestTimeout")]
     [InlineData("""{ "Egress": { "ConnectTimeout": "-00:00:01" } }""", "Egress:ConnectTimeout")]
     [InlineData("""{ "Egress": { "IdleTimeout": "1.00:00:01" } }""", "Egress:IdleTimeout")]

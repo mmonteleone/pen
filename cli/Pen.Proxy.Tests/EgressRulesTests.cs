@@ -16,10 +16,11 @@ public class EgressRulesTests
     private static readonly EgressPolicy Open = new(
         ["intranet.corp.example.org"], open: true, ["gist.github.com", ".bad.example.com"], []);
 
-    private static (EgressRuling Ruling, string Name) Rule(EgressPolicy policy, string host, int port = 443)
+    private static (EgressRuling Ruling, string Name) Rule(
+        EgressPolicy policy, string host, int port = 443, int allowedPort = EgressRules.TunnelPort)
     {
         Span<char> name = stackalloc char[EgressHost.MaxLength];
-        var ruling = EgressRules.Rule(policy, Encoding.ASCII.GetBytes(host), port, name, out var length);
+        var ruling = EgressRules.Rule(policy, Encoding.ASCII.GetBytes(host), port, allowedPort, name, out var length);
         return (ruling, new string(name[..length]));
     }
 
@@ -32,6 +33,28 @@ public class EgressRulesTests
     {
         Assert.Equal(new(EgressRoute.Refuse, EgressReason.Port), Rule(Named, host, port).Ruling);
         Assert.Equal(new(EgressRoute.Refuse, EgressReason.Port), Rule(Open, host, port).Ruling);
+    }
+
+    [Theory]
+    [InlineData("github.com", 443)]
+    [InlineData("github.com", 8080)]
+    [InlineData("gist.github.com", 22)]
+    public void RefusesEveryPortButHttpFirst_ForPlainHttp(string host, int port)
+    {
+        Assert.Equal(
+            new(EgressRoute.Refuse, EgressReason.Port), Rule(Named, host, port, EgressRules.HttpPort).Ruling);
+        Assert.Equal(new(EgressRoute.Refuse, EgressReason.Port), Rule(Open, host, port, EgressRules.HttpPort).Ruling);
+    }
+
+    [Fact]
+    public void RulesOnPlainHttpToPort80AsOnATunnel()
+    {
+        Assert.Equal(
+            new(EgressRoute.AnyAddress, EgressReason.NamedAllow), Rule(Named, "GitHub.com.", 80, 80).Ruling);
+        Assert.Equal(new(EgressRoute.Refuse, EgressReason.Denied), Rule(Open, "gist.github.com", 80, 80).Ruling);
+        Assert.Equal(new(EgressRoute.Refuse, EgressReason.IpLiteral), Rule(Open, "127.0.0.1", 80, 80).Ruling);
+        Assert.Equal(
+            new(EgressRoute.PublicAddresses, EgressReason.OpenEgress), Rule(Open, "pypi.org", 80, 80).Ruling);
     }
 
     [Theory]

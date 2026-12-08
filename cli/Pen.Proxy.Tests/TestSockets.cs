@@ -71,6 +71,26 @@ internal static class TestSockets
     public static async Task AssertClosedAsync(this Socket socket) =>
         Assert.True(await socket.ReceiveToEndAsync() is null or [], "the peer sent more before closing");
 
+    /// <summary>Reads an HTTP head byte by byte, so nothing after it is consumed.</summary>
+    /// <returns>The head, through its blank line.</returns>
+    public static async Task<string> ReadHeadAsync(this Socket socket)
+    {
+        var head = new StringBuilder();
+        var one = new byte[1];
+        while (!head.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
+        {
+            var read = await ReceiveAsync(socket, one);
+            Assert.True(read > 0, $"the peer closed after: {head}");
+            head.Append((char)one[0]);
+        }
+        return head.ToString();
+    }
+
+    /// <summary>Receives until the peer stops sending, as text.</summary>
+    /// <returns>What it sent, or null when the connection was reset instead.</returns>
+    public static async Task<string?> ReceiveTextToEndAsync(this Socket socket) =>
+        await socket.ReceiveToEndAsync() is { } bytes ? Encoding.Latin1.GetString(bytes) : null;
+
     /// <summary>Reads an HTTP response head byte by byte, so nothing after it is consumed, then its body by
     /// Content-Length.</summary>
     public static async Task<TestResponse> ReadResponseAsync(this Socket socket)

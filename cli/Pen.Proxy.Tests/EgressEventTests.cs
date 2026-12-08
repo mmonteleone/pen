@@ -36,6 +36,8 @@ public class EgressEventTests
     [InlineData(nameof(EgressReason.Unresolved), "unresolved")]
     [InlineData(nameof(EgressReason.ConnectFailed), "connect-failed")]
     [InlineData(nameof(EgressReason.Timeout), "timeout")]
+    [InlineData(nameof(EgressReason.Malformed), "malformed")]
+    [InlineData(nameof(EgressReason.Unsupported), "unsupported")]
     public void NamesEachReason(string reason, string name)
     {
         ProxyEvent decided = new EgressDecided(

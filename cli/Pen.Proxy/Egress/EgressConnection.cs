@@ -2,18 +2,20 @@ using System.Buffers;
 using System.IO.Pipelines;
 using System.Net;
 using System.Net.Sockets;
-using System.Text;
 using Microsoft.Extensions.Logging;
 using Pen.Shared.Control;
 using Pen.Shared.Egress;
 
 namespace Pen.Proxy.Egress;
 
-/// <summary>One client's request to the egress proxy, from its request head until its tunnel closes.</summary>
+/// <summary>One client's request to the egress proxy, from its request head until its tunnel closes or its response
+/// has been relayed.</summary>
 /// <remarks>
 /// <para>One request per connection. The head must arrive whole within the request timeout and the size limit. A
 /// CONNECT the policy allows gets a 200 and a tunnel to the destination, carrying any bytes the client sent after
-/// its head first; anything else gets one answer and the connection closes.</para>
+/// its head first. A plain HTTP request for an http:// URL the policy allows is forwarded, and its response relayed
+/// (<see cref="HttpForwarder"/>). Anything else gets one answer and the connection closes. Every answer is a
+/// decision, published once.</para>
 /// <para>After an answer that closes, the client's further bytes are read and dropped until it closes too or the
 /// request timeout ends, so closing with unread bytes doesn't reset the connection before the client reads the
 /// answer.</para>
@@ -23,6 +25,10 @@ internal sealed partial class EgressConnection
 {
     private readonly Socket _client;
     private readonly EgressHandler _handler;
+
+    // A rented copy of the start of a head still arriving, for reporting it if it never arrives whole.
+    private byte[]? _partialHead;
+    private int _partialHeadLength;
 
     private EgressConnection(Socket client, EgressHandler handler)
     {
@@ -68,6 +74,8 @@ internal sealed partial class EgressConnection
         finally
         {
             await input.CompleteAsync();
+            if (_partialHead is not null)
+                ArrayPool<byte>.Shared.Return(_partialHead);
         }
     }
 
@@ -89,6 +97,7 @@ internal sealed partial class EgressConnection
             catch (OperationCanceledException) when (!stoppingToken.IsCancellationRequested)
             {
                 // The request timeout ended: no time is left to linger in.
+                RecordUnreadable(_partialHead.AsSpan(0, _partialHeadLength));
                 await AnswerAsync(ProxyResponses.RequestTimeout, stoppingToken);
                 return;
             }
@@ -97,57 +106,111 @@ internal sealed partial class EgressConnection
                 break;
             if (buffer.Length > settings.MaxRequestHeaderBytes)
             {
+                RecordUnreadable(buffer);
                 input.AdvanceTo(buffer.End);
                 await AnswerAndCloseAsync(input, ProxyResponses.HeadersTooLarge, stoppingToken, reading.Token);
                 return;
             }
             if (result.IsCompleted)
                 return;
+            KeepPartialHead(buffer);
             input.AdvanceTo(buffer.Start, buffer.End);
         }
 
         if (headLength > settings.MaxRequestHeaderBytes)
         {
+            RecordUnreadable(buffer);
             input.AdvanceTo(buffer.End);
             await AnswerAndCloseAsync(input, ProxyResponses.HeadersTooLarge, stoppingToken, reading.Token);
             return;
         }
         var request = Inspect(buffer.Slice(0, headLength));
-        // Bytes after the head stay buffered: a tunnel's first bytes, sent ahead of the 200.
+        // Bytes after the head stay buffered: a tunnel's first bytes, or a request's body.
         input.AdvanceTo(buffer.GetPosition(headLength));
-
-        switch (request.Problem)
+        try
         {
-            case RequestProblem.Malformed:
-                await AnswerAndCloseAsync(input, ProxyResponses.BadRequest, stoppingToken, reading.Token);
-                return;
-            case RequestProblem.MethodNotAllowed:
-                await AnswerAndCloseAsync(input, ProxyResponses.MethodNotAllowed, stoppingToken, reading.Token);
-                return;
+            await ServeAsync(input, request, stoppingToken, reading.Token);
+        }
+        finally
+        {
+            if (request.Forward is { } forward)
+                ArrayPool<byte>.Shared.Return(forward);
+        }
+    }
+
+    private async Task ServeAsync(
+        PipeReader input, Request request, CancellationToken stoppingToken, CancellationToken lingerToken)
+    {
+        if (request.Problem is { } problem)
+        {
+            _handler.RecordRefusal(DescribeClient(), request.Method, request.Host, request.Port, problem);
+            var answer = problem == EgressReason.Unsupported ? ProxyResponses.Unsupported : ProxyResponses.BadRequest;
+            await AnswerAndCloseAsync(input, answer, stoppingToken, lingerToken);
+            return;
         }
 
         var opened = await _handler.OpenAsync(
-            DescribeClient(), request.Host, request.Port, request.Ruling, stoppingToken);
+            DescribeClient(), request.Method, request.Host, request.Port, request.Ruling, stoppingToken);
         if (opened.Upstream is not { } upstream)
         {
             var answer = opened.Outcome == EgressOutcome.Refused
-                ? ProxyResponses.Refused(request.Host, request.Port, opened.Reason)
+                ? ProxyResponses.Refused(request.Host, request.Port, request.AllowedPort, opened.Reason)
                 : ProxyResponses.Unreachable(request.Host, request.Port, opened.Reason);
-            await AnswerAndCloseAsync(input, answer, stoppingToken, reading.Token);
+            await AnswerAndCloseAsync(input, answer, stoppingToken, lingerToken);
             return;
         }
 
         using (upstream)
         {
-            await Tunnel.SendAllAsync(_client, ProxyResponses.Established, stoppingToken);
-            if (input.TryRead(out var early))
+            if (request.Forward is { } forward)
             {
-                foreach (var segment in early.Buffer)
-                    await Tunnel.SendAllAsync(upstream, segment, stoppingToken);
-                input.AdvanceTo(early.Buffer.End);
+                var forwarder = new HttpForwarder(_client, input, upstream, _handler.Settings, _handler.Time);
+                await forwarder.RunAsync(
+                    forward.AsMemory(0, request.ForwardLength), request.Body, request.IsHead, stoppingToken);
             }
-            await Tunnel.RelayAsync(_client, upstream, settings.IdleTimeout, _handler.Time, stoppingToken);
+            else
+            {
+                await TunnelAsync(input, upstream, stoppingToken);
+            }
         }
+    }
+
+    /// <summary>Answers a CONNECT with a 200 and relays until the tunnel closes.</summary>
+    private async Task TunnelAsync(PipeReader input, Socket upstream, CancellationToken stoppingToken)
+    {
+        using var watch = new IdleWatch(_handler.Settings.IdleTimeout, _handler.Time, stoppingToken);
+        await Tunnel.SendAllAsync(_client, ProxyResponses.Established, watch.Token);
+        if (input.TryRead(out var early))
+        {
+            foreach (var segment in early.Buffer)
+                await Tunnel.SendAllAsync(upstream, segment, watch.Token);
+            input.AdvanceTo(early.Buffer.End);
+            watch.Touch();
+        }
+        await Tunnel.RelayAsync(_client, upstream, watch);
+    }
+
+    /// <summary>Copies the start of a head that hasn't arrived whole, in case it never does.</summary>
+    private void KeepPartialHead(in ReadOnlySequence<byte> buffer)
+    {
+        _partialHead ??= ArrayPool<byte>.Shared.Rent(ReportedText.MaxRequestLineBytes);
+        _partialHeadLength = (int)Math.Min(buffer.Length, ReportedText.MaxRequestLineBytes);
+        buffer.Slice(0, _partialHeadLength).CopyTo(_partialHead);
+    }
+
+    /// <summary>Publishes the refusal of a request whose head couldn't be read whole.</summary>
+    /// <param name="buffer">What the client sent of it.</param>
+    private void RecordUnreadable(in ReadOnlySequence<byte> buffer)
+    {
+        var (method, target) = ReportedText.ReadRequestLine(buffer);
+        _handler.RecordRefusal(DescribeClient(), method, target, 0, EgressReason.Malformed);
+    }
+
+    /// <inheritdoc cref="RecordUnreadable(in ReadOnlySequence{byte})"/>
+    private void RecordUnreadable(ReadOnlySpan<byte> buffer)
+    {
+        var (method, target) = ReportedText.ReadRequestLine(buffer);
+        _handler.RecordRefusal(DescribeClient(), method, target, 0, EgressReason.Malformed);
     }
 
     /// <summary>Parses the request head and rules on what it asks for.</summary>
@@ -172,21 +235,77 @@ internal sealed partial class EgressConnection
     private Request Inspect(ReadOnlySpan<byte> head)
     {
         if (!RequestHead.TryParse(head, out var parsed))
-            return new(RequestProblem.Malformed);
-        // Only CONNECT is served: plain HTTP in absolute form would be forwarded from here.
-        if (!parsed.IsConnect(head))
-            return new(RequestProblem.MethodNotAllowed);
-        var target = head[parsed.Target];
+        {
+            var (method, target) = ReportedText.ReadRequestLine(head);
+            return Request.Refused(EgressReason.Malformed, method, target);
+        }
+        if (parsed.IsConnect(head))
+            return InspectConnect(head[parsed.Target]);
+        return InspectHttp(head, parsed);
+    }
+
+    private Request InspectConnect(ReadOnlySpan<byte> target)
+    {
         if (!ConnectAuthority.TryParse(target, out var hostRange, out var port))
-            return new(RequestProblem.Malformed);
+            return Request.Refused(EgressReason.Malformed, ReportedText.Connect, ReportedText.Host(target));
 
         var host = target[hostRange];
         Span<char> name = stackalloc char[EgressHost.MaxLength];
-        var ruling = _handler.Rule(host, port, name, out var nameLength);
-        // The one string a request needs: the name to look up and report, or the host as sent.
-        var hostText = nameLength > 0 ? new string(name[..nameLength]) : Encoding.ASCII.GetString(host);
-        return new(RequestProblem.None, hostText, port, ruling);
+        var ruling = _handler.Rule(host, port, EgressRules.TunnelPort, name, out var nameLength);
+        return new Request
+        {
+            Method = ReportedText.Connect,
+            Host = DescribeHost(host, name[..nameLength]),
+            Port = port,
+            AllowedPort = EgressRules.TunnelPort,
+            Ruling = ruling,
+        };
     }
+
+    private Request InspectHttp(ReadOnlySpan<byte> head, in RequestHead parsed)
+    {
+        var method = ReportedText.Method(head[parsed.Method]);
+        var target = head[parsed.Target];
+        var form = HttpTarget.Parse(target, out var http);
+        if (form != HttpTargetForm.Http)
+        {
+            var reason = form == HttpTargetForm.Unsupported ? EgressReason.Unsupported : EgressReason.Malformed;
+            return Request.Refused(reason, method, ReportedText.Host(target));
+        }
+
+        var host = target[http.Host];
+        Span<char> name = stackalloc char[EgressHost.MaxLength];
+        var ruling = _handler.Rule(host, http.Port, EgressRules.HttpPort, name, out var nameLength);
+        var request = new Request
+        {
+            Method = method,
+            Host = DescribeHost(host, name[..nameLength]),
+            Port = http.Port,
+            AllowedPort = EgressRules.HttpPort,
+            Ruling = ruling,
+        };
+        // A refusal needs no head to forward.
+        if (ruling.Route == EgressRoute.Refuse)
+            return request;
+
+        var forward = ArrayPool<byte>.Shared.Rent(head.Length + RequestRewriter.MaxGrowth);
+        if (!RequestRewriter.TryRewrite(head, parsed, http, name[..nameLength], forward, out var rewritten))
+        {
+            ArrayPool<byte>.Shared.Return(forward);
+            return request with { Problem = EgressReason.Malformed };
+        }
+        return request with
+        {
+            Forward = forward,
+            ForwardLength = rewritten.Length,
+            Body = rewritten.Body,
+            IsHead = parsed.IsHead(head),
+        };
+    }
+
+    /// <summary>Makes the one string a request needs: the name to look up and report, or the host as sent.</summary>
+    private static string DescribeHost(ReadOnlySpan<byte> host, ReadOnlySpan<char> name) =>
+        name.IsEmpty ? ReportedText.Host(host) : new string(name);
 
     /// <summary>Sends <paramref name="answer"/>, stops sending, and drops what the client still sends until it
     /// closes or <paramref name="lingerToken"/> is cancelled.</summary>
@@ -225,19 +344,43 @@ internal sealed partial class EgressConnection
     [LoggerMessage(EventId = 41, Level = LogLevel.Warning, Message = "an egress connection failed")]
     private static partial void LogConnectionFailed(ILogger logger, Exception exception);
 
-    /// <summary>What's wrong with a request before the policy sees it.</summary>
-    private enum RequestProblem
-    {
-        None,
-        Malformed,
-        MethodNotAllowed,
-    }
-
     /// <summary>What a request head asks for, and the policy's ruling on it.</summary>
-    /// <param name="Problem">Why it can't be served, or <see cref="RequestProblem.None"/>.</param>
-    /// <param name="Host">The host to report and, when allowed, to look up.</param>
-    /// <param name="Port">The port.</param>
-    /// <param name="Ruling">The policy's ruling.</param>
-    private readonly record struct Request(
-        RequestProblem Problem, string Host = "", int Port = 0, EgressRuling Ruling = default);
+    private readonly record struct Request
+    {
+        /// <summary>Gets why it's refused before the policy rules: <see cref="EgressReason.Malformed"/> or
+        /// <see cref="EgressReason.Unsupported"/>; null when the ruling stands.</summary>
+        public EgressReason? Problem { get; init; }
+
+        /// <summary>Gets the method as reported.</summary>
+        public required string Method { get; init; }
+
+        /// <summary>Gets the host to report and, when allowed, to look up.</summary>
+        public required string Host { get; init; }
+
+        /// <summary>Gets the port, 0 when it isn't known.</summary>
+        public int Port { get; init; }
+
+        /// <summary>Gets the only port the request's kind may reach.</summary>
+        public int AllowedPort { get; init; }
+
+        /// <summary>Gets the policy's ruling.</summary>
+        public EgressRuling Ruling { get; init; }
+
+        /// <summary>Gets the rented buffer holding a plain HTTP request's rewritten head, which the connection
+        /// returns to the pool; null for a CONNECT.</summary>
+        public byte[]? Forward { get; init; }
+
+        /// <summary>Gets the rewritten head's length in <see cref="Forward"/>.</summary>
+        public int ForwardLength { get; init; }
+
+        /// <summary>Gets how a plain HTTP request's body is framed.</summary>
+        public BodyFraming Body { get; init; }
+
+        /// <summary>Gets whether a plain HTTP request is a HEAD.</summary>
+        public bool IsHead { get; init; }
+
+        /// <summary>Makes a request refused before the policy rules.</summary>
+        public static Request Refused(EgressReason problem, string method, string host) =>
+            new() { Problem = problem, Method = method, Host = host };
+    }
 }

@@ -14,12 +14,16 @@ internal abstract record ProxyEvent;
 internal sealed record PolicyApplied(long Revision) : ProxyEvent;
 
 /// <summary>The egress proxy decided on a request for a destination.</summary>
+/// <remarks>A request refused before the policy saw it (<see cref="EgressReason.Malformed"/> or
+/// <see cref="EgressReason.Unsupported"/>) reports what could be read of it, which may be nothing.</remarks>
 /// <param name="Time">When it decided.</param>
 /// <param name="Client">The client's IP address.</param>
-/// <param name="Method">The request's method, such as CONNECT.</param>
+/// <param name="Method">The request's method, such as CONNECT or GET: at most 32 characters of visible ASCII.
+/// </param>
 /// <param name="Host">The host the agent asked for: lowercased and without its trailing dot when it's a name, and
-/// otherwise as sent.</param>
-/// <param name="Port">The port it asked for.</param>
+/// otherwise as sent, or the whole request target when the request was refused before the policy saw it; at most
+/// 256 characters, each byte that isn't visible ASCII as <c>?</c>.</param>
+/// <param name="Port">The port it asked for, or 0 when that isn't known.</param>
 /// <param name="Decision">Whether the request went through.</param>
 /// <param name="Reason">Why.</param>
 internal sealed record EgressDecided(

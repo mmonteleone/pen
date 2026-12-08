@@ -72,7 +72,9 @@ internal static class ProxyHost
         {
             host.ShutdownTimeout = options.ShutdownTimeout;
             host.ServicesStartConcurrently = true;
-            host.ServicesStopConcurrently = true;
+            // One at a time in reverse order of registration, so the event log's writer, registered before every
+            // feature, drains last and writes the events the features publish while they drain.
+            host.ServicesStopConcurrently = false;
             host.BackgroundServiceExceptionBehavior = BackgroundServiceExceptionBehavior.StopHost;
         });
         services.Configure<ConsoleLifetimeOptions>(lifetime => lifetime.SuppressStatusMessages = true);
@@ -81,6 +83,11 @@ internal static class ProxyHost
         List<string> components = [ProxyLifecycle.ComponentName];
         foreach (var feature in selected)
             components.AddRange(feature.Components);
+        if (EventLog.IsEnabled(options))
+        {
+            components.Add(EventLog.ComponentName);
+            services.AddEventLog();
+        }
         services.AddSingleton(provider => new Readiness(components, provider.GetRequiredService<ILogger<Readiness>>()));
         services.AddSingleton<EventPublisher>();
         services.AddHostedService<ProxyLifecycle>();

@@ -28,6 +28,11 @@ internal sealed class EgressOptions
     [Range(1024, 1024 * 1024)]
     public int MaxRequestHeaderBytes { get; set; } = 64 * 1024;
 
+    /// <summary>Gets or sets the longest response head a destination may send for a plain HTTP request; past it the
+    /// client gets a 502. A chunked body's trailer has the same limit.</summary>
+    [Range(1024, 1024 * 1024)]
+    public int MaxResponseHeaderBytes { get; set; } = 64 * 1024;
+
     /// <summary>Gets or sets how long a client has, once connected, to send its whole request head; a slower one
     /// gets a 408.</summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromMinutes(1);

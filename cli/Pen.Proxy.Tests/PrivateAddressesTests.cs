@@ -39,6 +39,11 @@ public class PrivateAddressesTests
     [InlineData("::ffff:127.0.0.1")]
     [InlineData("::ffff:10.1.2.3")]
     [InlineData("::ffff:169.254.169.254")]
+    [InlineData("::2")]
+    [InlineData("::10.1.2.3")]
+    [InlineData("::127.0.0.1")]
+    [InlineData("::169.254.169.254")]
+    [InlineData("::192.168.0.1")]
     public void RefusesEveryPrivateRange(string address) =>
         Assert.True(PrivateAddresses.IsPrivate(IPAddress.Parse(address)));
 
@@ -63,7 +68,8 @@ public class PrivateAddressesTests
     [InlineData("239.255.255.255")]
     [InlineData("2606:4700::1111")]
     [InlineData("2001:db8::1")]
-    [InlineData("::2")]
+    [InlineData("::1.1.1.1")]
+    [InlineData("::8.8.8.8")]
     [InlineData("fb00::1")]
     [InlineData("fe7f::1")]
     [InlineData("64:ff9b:0:1::1")]

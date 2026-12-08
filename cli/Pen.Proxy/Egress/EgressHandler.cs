@@ -25,9 +25,6 @@ internal sealed class EgressHandler(
     TimeProvider time,
     ILogger<EgressHandler> logger)
 {
-    /// <summary>The method a tunnel's events name.</summary>
-    private const string ConnectMethod = "CONNECT";
-
     /// <summary>Gets the egress proxy's settings.</summary>
     public EgressOptions Settings { get; } = options.Value.Egress;
 
@@ -37,12 +34,14 @@ internal sealed class EgressHandler(
     /// <summary>Gets where connections' failures are logged.</summary>
     public ILogger Logger => logger;
 
-    /// <summary>Rules on a CONNECT under the policy in force (<see cref="EgressRules.Rule"/>).</summary>
-    public EgressRuling Rule(ReadOnlySpan<byte> host, int port, Span<char> name, out int nameLength) =>
-        EgressRules.Rule(policy.Current.Policy, host, port, name, out nameLength);
+    /// <summary>Rules on a request under the policy in force (<see cref="EgressRules.Rule"/>).</summary>
+    public EgressRuling Rule(
+        ReadOnlySpan<byte> host, int port, int allowedPort, Span<char> name, out int nameLength) =>
+        EgressRules.Rule(policy.Current.Policy, host, port, allowedPort, name, out nameLength);
 
     /// <summary>Opens the connection <paramref name="ruling"/> allows, and publishes the decision.</summary>
     /// <param name="client">The client's address, for the event.</param>
+    /// <param name="method">The request's method, for the event.</param>
     /// <param name="host">The normalized name when the ruling allows, and otherwise the host as reported.</param>
     /// <param name="port">The port.</param>
     /// <param name="ruling">The policy's ruling on <paramref name="host"/> and <paramref name="port"/>.</param>
@@ -50,25 +49,34 @@ internal sealed class EgressHandler(
     /// <returns>The connection, or no connection and why.</returns>
     /// <exception cref="OperationCanceledException"><paramref name="stoppingToken"/> was cancelled.</exception>
     public async ValueTask<DialResult> OpenAsync(
-        string client, string host, int port, EgressRuling ruling, CancellationToken stoppingToken)
+        string client, string method, string host, int port, EgressRuling ruling, CancellationToken stoppingToken)
     {
         var result = ruling.Route == EgressRoute.Refuse
             ? new DialResult(null, EgressOutcome.Refused, ruling.Reason)
             : await dialer.DialAsync(host, port, ruling.Route, stoppingToken);
-        Record(client, host, port, result);
+        Record(new EgressDecided(time.GetUtcNow(), client, method, host, port, result.Outcome, result.Reason));
         return result;
     }
 
-    private void Record(string client, string host, int port, DialResult result)
+    /// <summary>Publishes the refusal of a request the policy never saw, because it couldn't be read or isn't one
+    /// the proxy serves.</summary>
+    /// <param name="client">The client's address.</param>
+    /// <param name="method">The method as reported (<see cref="ReportedText"/>), or empty.</param>
+    /// <param name="host">The host or target as reported, or empty.</param>
+    /// <param name="port">The port, or 0 when it isn't known.</param>
+    /// <param name="reason"><see cref="EgressReason.Malformed"/> or <see cref="EgressReason.Unsupported"/>.</param>
+    public void RecordRefusal(string client, string method, string host, int port, EgressReason reason) =>
+        Record(new EgressDecided(time.GetUtcNow(), client, method, host, port, EgressOutcome.Refused, reason));
+
+    private void Record(EgressDecided decided)
     {
-        var counter = result.Outcome switch
+        var counter = decided.Decision switch
         {
             EgressOutcome.Allowed => metrics.EgressAllowed,
             EgressOutcome.Refused => metrics.EgressRefused,
             _ => metrics.EgressUnreachable,
         };
         counter.Add(1);
-        events.Publish(new EgressDecided(
-            time.GetUtcNow(), client, ConnectMethod, host, port, result.Outcome, result.Reason));
+        events.Publish(decided);
     }
 }

@@ -2,110 +2,19 @@ using System.Net;
 using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Microsoft.Extensions.Hosting;
 using Pen.Proxy.Diagnostics;
 using Pen.Proxy.Egress;
-using Pen.Proxy.Events;
 using Pen.Proxy.Health;
 using Pen.Proxy.Hosting;
 using Pen.Shared.Control;
 using Pen.Shared.Egress;
-using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
 
-/// <summary>The egress proxy over loopback sockets, with a scripted resolver and upstream.</summary>
-public sealed class EgressProxyTests : IAsyncDisposable
+/// <summary>The egress proxy's tunnels and decisions over loopback sockets, with a scripted resolver and upstream.
+/// </summary>
+public sealed class EgressProxyTests : EgressProxyHarness
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
-
-    /// <summary>Allows GitHub and an internal host by name, and denies gists.</summary>
-    private const string NamedPolicy =
-        """{ "NamedAllow": ["github.com", "internal.example.org"], "Deny": ["gist.github.com"] }""";
-
-    /// <summary>Open egress, with an internal host allowed by name, and gists denied.</summary>
-    private const string OpenPolicy =
-        """{ "NamedAllow": ["internal.example.org"], "Open": true, "Deny": ["gist.github.com"] }""";
-
-    private const string GithubAddress = "140.82.112.3";
-    private const string InternalAddress = "10.1.2.3";
-    private const string PypiAddress = "151.101.0.223";
-
-    private readonly TempDir _dir = new("pen-proxy.");
-    private readonly ScriptedResolver _resolver = new();
-    private readonly ScriptedConnector _connector = new();
-    private readonly TestUpstream _upstream = new();
-    private readonly List<Socket> _sockets = [];
-    private IHost? _host;
-    private EventSubscription? _events;
-    private IPEndPoint? _proxy;
-
-    public EgressProxyTests()
-    {
-        _resolver.Answer("github.com", GithubAddress);
-        _resolver.Answer("internal.example.org", InternalAddress);
-        _resolver.Answer("pypi.org", PypiAddress);
-        _connector.Reach(GithubAddress, _upstream.EndPoint);
-        _connector.Reach(InternalAddress, _upstream.EndPoint);
-        _connector.Reach(PypiAddress, _upstream.EndPoint);
-    }
-
-    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
-
-    private IPEndPoint Proxy => _proxy ?? throw new InvalidOperationException("the proxy isn't started");
-
-    public async ValueTask DisposeAsync()
-    {
-        foreach (var socket in _sockets)
-            socket.Dispose();
-        _events?.Dispose();
-        if (_host is not null)
-        {
-            await _host.StopAsync(CancellationToken.None);
-            _host.Dispose();
-        }
-        _upstream.Dispose();
-        _dir.Dispose();
-    }
-
-    /// <summary>Starts pen-proxy with the egress proxy on loopback, subscribes to its events, and waits until it's
-    /// ready.</summary>
-    /// <param name="policy">proxy.json's Policy.</param>
-    /// <param name="egress">More of its Egress members, each followed by a comma.</param>
-    /// <param name="time">The clock, the system's when null.</param>
-    private async Task StartAsync(string policy = NamedPolicy, string egress = "", TimeProvider? time = null)
-    {
-        var json = $$"""
-            {
-              "Features": ["egress"],
-              "Egress": { {{egress}} "ListenAddress": "127.0.0.1", "Port": 0 },
-              "Policy": {{policy}}
-            }
-            """;
-        var builder = TestProxyHost.CreateBuilder(_dir, json, time ?? TimeProvider.System, EgressProxy.Feature);
-        builder.Services.Replace(ServiceDescriptor.Singleton<IHostResolver>(_resolver));
-        builder.Services.Replace(ServiceDescriptor.Singleton<IUpstreamConnector>(_connector));
-        _host = builder.Build();
-        _events = _host.Services.GetRequiredService<EventPublisher>().Subscribe();
-        await _host.StartAsync(Cancellation);
-        var readiness = _host.Services.GetRequiredService<Readiness>();
-        var deadline = DateTime.UtcNow + Patience;
-        while (!readiness.Snapshot().IsReady)
-        {
-            Assert.True(DateTime.UtcNow < deadline, "the egress proxy didn't get ready");
-            await Task.Delay(10, Cancellation);
-        }
-        _proxy = _host.Services.GetRequiredService<EgressListener>().LocalEndPoint;
-    }
-
-    private async Task<Socket> ConnectAsync()
-    {
-        var socket = new Socket(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
-        _sockets.Add(socket);
-        await socket.ConnectAsync(Proxy, Cancellation);
-        return socket;
-    }
-
     /// <summary>Sends a CONNECT for <paramref name="authority"/> and reads the answer.</summary>
     private async Task<(Socket Client, TestResponse Response)> RequestAsync(string authority)
     {
@@ -119,28 +28,8 @@ public sealed class EgressProxyTests : IAsyncDisposable
     {
         var (client, response) = await RequestAsync(authority);
         Assert.Equal(200, response.Status);
-        var upstream = await _upstream.AcceptAsync();
-        _sockets.Add(upstream);
-        return (client, upstream);
+        return (client, await AcceptUpstreamAsync());
     }
-
-    /// <summary>Takes the next event, waiting for it.</summary>
-    private async Task<EgressDecided> NextDecisionAsync()
-    {
-        Assert.NotNull(_events);
-        var next = await _events.Reader.ReadAsync(Cancellation).AsTask().WaitAsync(Patience, Cancellation);
-        return Assert.IsType<EgressDecided>(next);
-    }
-
-    private void AssertNoDecision()
-    {
-        Assert.NotNull(_events);
-        Assert.False(_events.Reader.TryRead(out var unexpected), $"an event was published: {unexpected}");
-    }
-
-    private T Service<T>()
-        where T : notnull =>
-        (_host ?? throw new InvalidOperationException("the proxy isn't started")).Services.GetRequiredService<T>();
 
     [Fact]
     public async Task Connect_RelaysBothWays_AndPassesTheClientsHalfCloseOn()
@@ -203,8 +92,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         await client.SendAllAsync("CONNECT github.com:443 HTTP/1.1\r\n\r\nearly bytes");
 
         Assert.Equal(200, (await client.ReadResponseAsync()).Status);
-        var upstream = await _upstream.AcceptAsync();
-        _sockets.Add(upstream);
+        var upstream = await AcceptUpstreamAsync();
         Assert.Equal("early bytes", await upstream.ReceiveTextAsync(11));
     }
 
@@ -229,7 +117,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         var (_, response) = await RequestAsync(authority);
 
         Assert.Equal(200, response.Status);
-        Assert.Equal([name], _resolver.Asked);
+        Assert.Equal([name], Resolver.Asked);
         var decided = await NextDecisionAsync();
         Assert.Equal(
             (EgressOutcome.Allowed, EgressReason.NamedAllow, name), (decided.Decision, decided.Reason, decided.Host));
@@ -243,7 +131,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         var (_, response) = await RequestAsync("internal.example.org:443");
 
         Assert.Equal(200, response.Status);
-        Assert.Equal([new IPEndPoint(IPAddress.Parse(InternalAddress), 443)], _connector.Attempts);
+        Assert.Equal([new IPEndPoint(IPAddress.Parse(InternalAddress), 443)], Connector.Attempts);
     }
 
     [Fact]
@@ -254,8 +142,8 @@ public sealed class EgressProxyTests : IAsyncDisposable
         var (_, response) = await RequestAsync("PyPI.org:443");
 
         Assert.Equal(200, response.Status);
-        Assert.Equal(["pypi.org"], _resolver.Asked);
-        Assert.Equal([new IPEndPoint(IPAddress.Parse(PypiAddress), 443)], _connector.Attempts);
+        Assert.Equal(["pypi.org"], Resolver.Asked);
+        Assert.Equal([new IPEndPoint(IPAddress.Parse(PypiAddress), 443)], Connector.Attempts);
         var decided = await NextDecisionAsync();
         Assert.Equal((EgressOutcome.Allowed, EgressReason.OpenEgress), (decided.Decision, decided.Reason));
     }
@@ -263,19 +151,19 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task OpenEgress_ConnectsToAMappedAddressAsTheIPv4AddressItVetted()
     {
-        _resolver.Answer("mapped.example.net", "::ffff:" + PypiAddress);
+        Resolver.Answer("mapped.example.net", "::ffff:" + PypiAddress);
         await StartAsync(OpenPolicy);
 
         var (_, response) = await RequestAsync("mapped.example.net:443");
 
         Assert.Equal(200, response.Status);
-        Assert.Equal([new IPEndPoint(IPAddress.Parse(PypiAddress), 443)], _connector.Attempts);
+        Assert.Equal([new IPEndPoint(IPAddress.Parse(PypiAddress), 443)], Connector.Attempts);
     }
 
     [Fact]
     public async Task TriesEachAddressInTurn()
     {
-        _resolver.Answer("many.example.net", "2606:4700::1", "203.0.113.9", PypiAddress);
+        Resolver.Answer("many.example.net", "2606:4700::1", "203.0.113.9", PypiAddress);
         await StartAsync(OpenPolicy);
 
         var (_, response) = await RequestAsync("many.example.net:443");
@@ -283,7 +171,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         Assert.Equal(200, response.Status);
         Assert.Equal(
             ["[2606:4700::1]:443", "203.0.113.9:443", PypiAddress + ":443"],
-            _connector.Attempts.Select(endpoint => endpoint.ToString()));
+            Connector.Attempts.Select(endpoint => endpoint.ToString()));
     }
 
     public static TheoryData<string, string, string, string, string> Refusals => new()
@@ -316,7 +204,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         Assert.Contains($"Pen's proxy refused {host}:", response.Body, StringComparison.Ordinal);
         Assert.Contains(explanation, response.Body, StringComparison.Ordinal);
         await client.AssertEndedAsync();
-        Assert.Empty(_connector.Attempts);
+        Assert.Empty(Connector.Attempts);
         var decided = await NextDecisionAsync();
         Assert.Equal(
             (EgressOutcome.Refused, Enum.Parse<EgressReason>(reason), host),
@@ -334,7 +222,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
 
         await RequestAsync(authority);
 
-        Assert.Empty(_resolver.Asked);
+        Assert.Empty(Resolver.Asked);
     }
 
     [Theory]
@@ -345,7 +233,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [InlineData("mixed.example.net", PypiAddress, "192.168.1.1")]
     public async Task OpenEgress_RefusesAHostWithAnyPrivateAddress(string host, params string[] addresses)
     {
-        _resolver.Answer(host, addresses);
+        Resolver.Answer(host, addresses);
         await StartAsync(OpenPolicy);
 
         var (_, response) = await RequestAsync(host + ":443");
@@ -353,7 +241,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         Assert.Equal(403, response.Status);
         Assert.Contains("private address", response.Body, StringComparison.Ordinal);
         Assert.Contains($"pen allow {host}", response.Body, StringComparison.Ordinal);
-        Assert.Empty(_connector.Attempts);
+        Assert.Empty(Connector.Attempts);
         var decided = await NextDecisionAsync();
         Assert.Equal((EgressOutcome.Refused, EgressReason.PrivateAddress), (decided.Decision, decided.Reason));
     }
@@ -364,7 +252,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     public async Task OpenEgress_RefusesAHostThatDoesntResolve(bool emptyAnswer)
     {
         if (emptyAnswer)
-            _resolver.Answer("nowhere.example.net");
+            Resolver.Answer("nowhere.example.net");
         await StartAsync(OpenPolicy);
 
         var (_, response) = await RequestAsync("nowhere.example.net:443");
@@ -378,7 +266,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task OpenEgress_RefusesAHostWhoseLookupTimesOut()
     {
-        _resolver.Hang("slow.example.net");
+        Resolver.Hang("slow.example.net");
         await StartAsync(OpenPolicy, """ "ConnectTimeout": "00:00:00.300", """);
 
         var (_, response) = await RequestAsync("slow.example.net:443");
@@ -390,7 +278,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task NamedAllow_AnswersA503WhenTheHostDoesntResolve()
     {
-        _resolver.Answer("github.com");
+        Resolver.Answer("github.com");
         await StartAsync();
 
         var (client, response) = await RequestAsync("github.com:443");
@@ -405,14 +293,14 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task AnswersA503WhenEveryConnectionFails()
     {
-        _resolver.Answer("github.com", "140.82.112.4", "140.82.112.5");
+        Resolver.Answer("github.com", "140.82.112.4", "140.82.112.5");
         await StartAsync();
 
         var (_, response) = await RequestAsync("github.com:443");
 
         Assert.Equal(503, response.Status);
         Assert.Contains("the connection failed", response.Body, StringComparison.Ordinal);
-        Assert.Equal(2, _connector.Attempts.Count);
+        Assert.Equal(2, Connector.Attempts.Count);
         var decided = await NextDecisionAsync();
         Assert.Equal((EgressOutcome.Unreachable, EgressReason.ConnectFailed), (decided.Decision, decided.Reason));
         Assert.Equal(1, Service<ProxyMetrics>().ReadTotals()["pen_proxy.egress.unreachable"]);
@@ -421,7 +309,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task AnswersA503AtTheConnectTimeout()
     {
-        _connector.Hang(GithubAddress);
+        Connector.Hang(GithubAddress);
         await StartAsync(egress: """ "ConnectTimeout": "00:00:00.300", """);
 
         var (_, response) = await RequestAsync("github.com:443");
@@ -434,7 +322,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
     [Fact]
     public async Task NamedAllow_AnswersA503WhenTheLookupTimesOut()
     {
-        _resolver.Hang("github.com");
+        Resolver.Hang("github.com");
         await StartAsync(egress: """ "ConnectTimeout": "00:00:00.300", """);
 
         var (_, response) = await RequestAsync("github.com:443");
@@ -445,15 +333,17 @@ public sealed class EgressProxyTests : IAsyncDisposable
     }
 
     [Theory]
-    [InlineData("CONNECT github.com HTTP/1.1\r\n\r\n")]
-    [InlineData("CONNECT github.com: HTTP/1.1\r\n\r\n")]
-    [InlineData("CONNECT user@github.com:443 HTTP/1.1\r\n\r\n")]
-    [InlineData("CONNECT github.com:443/ HTTP/1.1\r\n\r\n")]
-    [InlineData("CONNECT github.com:443 HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n")]
-    [InlineData("CONNECT github.com:443 HTTP/2\r\n\r\n")]
-    [InlineData("CONNECT  github.com:443 HTTP/1.1\r\n\r\n")]
-    [InlineData("hello\r\n\r\n")]
-    public async Task AnswersA400ToAMalformedRequest(string request)
+    [InlineData("CONNECT github.com HTTP/1.1\r\n\r\n", "CONNECT", "github.com")]
+    [InlineData("CONNECT github.com: HTTP/1.1\r\n\r\n", "CONNECT", "github.com:")]
+    [InlineData("CONNECT user@github.com:443 HTTP/1.1\r\n\r\n", "CONNECT", "user@github.com:443")]
+    [InlineData("CONNECT github.com:443/ HTTP/1.1\r\n\r\n", "CONNECT", "github.com:443/")]
+    [InlineData("CONNECT github.com:443 HTTP/1.1\r\nHost: x\r\n folded\r\n\r\n", "CONNECT", "github.com:443")]
+    [InlineData("CONNECT github.com:443 HTTP/2\r\n\r\n", "CONNECT", "github.com:443")]
+    [InlineData("CONNECT  github.com:443 HTTP/1.1\r\n\r\n", "CONNECT", "")]
+    [InlineData("CONNECT gitéhub.com:443 HTTP/1.1\r\n\r\n", "CONNECT", "git?hub.com:443")]
+    [InlineData("hello\r\n\r\n", "hello", "")]
+    public async Task AnswersA400ToAMalformedRequest_AndPublishesTheRefusal(
+        string request, string method, string target)
     {
         await StartAsync();
         var client = await ConnectAsync();
@@ -462,15 +352,22 @@ public sealed class EgressProxyTests : IAsyncDisposable
 
         Assert.Equal(400, (await client.ReadResponseAsync()).Status);
         await client.AssertEndedAsync();
-        AssertNoDecision();
-        Assert.Empty(_resolver.Asked);
+        Assert.Empty(Resolver.Asked);
+        var decided = await NextDecisionAsync();
+        Assert.Equal(
+            (method, target, 0, EgressOutcome.Refused, EgressReason.Malformed),
+            (decided.Method, decided.Host, decided.Port, decided.Decision, decided.Reason));
+        Assert.Equal(1, ReadCounter("pen_proxy.egress.refused"));
     }
 
     [Theory]
-    [InlineData("GET http://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n")]
-    [InlineData("connect github.com:443 HTTP/1.1\r\n\r\n")]
-    [InlineData("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n")]
-    public async Task AnswersA405ToAnythingButConnect(string request)
+    [InlineData("connect github.com:443 HTTP/1.1\r\n\r\n", "connect", "github.com:443")]
+    [InlineData("POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n", "POST", "/")]
+    [InlineData("GET https://github.com/ HTTP/1.1\r\nHost: github.com\r\n\r\n", "GET", "https://github.com/")]
+    [InlineData("GET ftp://github.com/ HTTP/1.1\r\n\r\n", "GET", "ftp://github.com/")]
+    [InlineData("OPTIONS * HTTP/1.1\r\n\r\n", "OPTIONS", "*")]
+    [InlineData("GET github.com:80 HTTP/1.1\r\n\r\n", "GET", "github.com:80")]
+    public async Task AnswersA400ToARequestItDoesntServe(string request, string method, string target)
     {
         await StartAsync();
         var client = await ConnectAsync();
@@ -478,9 +375,44 @@ public sealed class EgressProxyTests : IAsyncDisposable
         await client.SendAllAsync(request);
 
         var response = await client.ReadResponseAsync();
-        Assert.Equal(405, response.Status);
-        Assert.Contains("Allow: CONNECT\r\n", response.Head, StringComparison.Ordinal);
-        Assert.Empty(_resolver.Asked);
+        Assert.Equal(400, response.Status);
+        Assert.Contains("absolute http:// URLs", response.Body, StringComparison.Ordinal);
+        await client.AssertEndedAsync();
+        Assert.Empty(Resolver.Asked);
+        Assert.Empty(Connector.Attempts);
+        var decided = await NextDecisionAsync();
+        Assert.Equal(
+            (method, target, EgressOutcome.Refused, EgressReason.Unsupported),
+            (decided.Method, decided.Host, decided.Decision, decided.Reason));
+    }
+
+    [Fact]
+    public async Task ReportsAtMost256CharactersOfAHost_InTheEventAndThe403()
+    {
+        await StartAsync();
+        var host = new string('a', 300) + ".example.com";
+
+        var (_, response) = await RequestAsync(host + ":443");
+
+        Assert.Equal(403, response.Status);
+        var decided = await NextDecisionAsync();
+        Assert.Equal(EgressReason.InvalidName, decided.Reason);
+        Assert.Equal(host[..256], decided.Host);
+        Assert.Contains($"refused {host[..256]}:443.", response.Body, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ReportsAtMost256CharactersOfAMalformedTarget()
+    {
+        await StartAsync();
+        var client = await ConnectAsync();
+        var target = new string('x', 1000);
+
+        await client.SendAllAsync($"CONNECT {target} HTTP/1.1\r\n\r\n");
+
+        Assert.Equal(400, (await client.ReadResponseAsync()).Status);
+        var decided = await NextDecisionAsync();
+        Assert.Equal((EgressReason.Malformed, target[..256]), (decided.Reason, decided.Host));
     }
 
     [Fact]
@@ -494,6 +426,9 @@ public sealed class EgressProxyTests : IAsyncDisposable
         Assert.Equal(431, (await client.ReadResponseAsync()).Status);
         client.Shutdown(SocketShutdown.Send);
         await client.AssertEndedAsync();
+        var decided = await NextDecisionAsync();
+        Assert.Equal(
+            ("CONNECT", "github.com:443", EgressReason.Malformed), (decided.Method, decided.Host, decided.Reason));
     }
 
     [Fact]
@@ -505,7 +440,9 @@ public sealed class EgressProxyTests : IAsyncDisposable
         await client.SendAllAsync("CONNECT github.com:443 HTTP/1.1\r\nX-Big: " + new string('a', 1100) + "\r\n\r\n");
 
         Assert.Equal(431, (await client.ReadResponseAsync()).Status);
-        Assert.Empty(_resolver.Asked);
+        Assert.Empty(Resolver.Asked);
+        var decided = await NextDecisionAsync();
+        Assert.Equal((EgressOutcome.Refused, EgressReason.Malformed), (decided.Decision, decided.Reason));
     }
 
     [Fact]
@@ -547,6 +484,37 @@ public sealed class EgressProxyTests : IAsyncDisposable
 
         Assert.Equal(408, (await client.ReadResponseAsync()).Status);
         await client.AssertEndedAsync();
+        var decided = await NextDecisionAsync();
+        Assert.Equal(
+            ("CONNECT", "github.com:443", EgressReason.Malformed), (decided.Method, decided.Host, decided.Reason));
+    }
+
+    [Fact]
+    public async Task AnswersA408ToAClientThatSendsNothing_AndPublishesTheRefusal()
+    {
+        await StartAsync(egress: """ "RequestTimeout": "00:00:00.300", """);
+        var client = await ConnectAsync();
+
+        Assert.Equal(408, (await client.ReadResponseAsync()).Status);
+
+        var decided = await NextDecisionAsync();
+        Assert.Equal(("", "", EgressReason.Malformed), (decided.Method, decided.Host, decided.Reason));
+    }
+
+    [Fact]
+    public async Task ClosesATunnelAtTheIdleTimeout_WhenTheDestinationNeverReadsWhatWasSentAheadOfThe200()
+    {
+        // The upstream's connection takes no more, so the bytes that arrive with the head wait to be sent.
+        Connector.FillSendBuffer = true;
+        await StartAsync(egress: """ "IdleTimeout": "00:00:00.300", """);
+        var client = await ConnectAsync();
+
+        await client.SendAllAsync([.. "CONNECT github.com:443 HTTP/1.1\r\n\r\n"u8, .. new byte[64 << 10]]);
+
+        Assert.Equal(200, (await client.ReadResponseAsync()).Status);
+        await AcceptUpstreamAsync();
+        // Well before anything else would end the connection.
+        await client.AssertClosedAsync().WaitAsync(TimeSpan.FromSeconds(2), Cancellation);
     }
 
     [Fact]
@@ -663,9 +631,7 @@ public sealed class EgressProxyTests : IAsyncDisposable
         await StartAsync();
         var (client, upstream) = await OpenTunnelAsync();
         var waiting = await ConnectAsync();
-        Assert.NotNull(_host);
-
-        await _host.StopAsync(Cancellation).WaitAsync(Patience, Cancellation);
+        await Host.StopAsync(Cancellation).WaitAsync(Patience, Cancellation);
 
         await client.AssertClosedAsync();
         await waiting.AssertClosedAsync();
@@ -688,11 +654,11 @@ public sealed class EgressProxyTests : IAsyncDisposable
         var json = $$"""
             {
               "Features": ["control", "egress"],
-              "Control": { "SocketPath": "{{Path.Combine(_dir.Path, "control.sock")}}" },
+              "Control": { "SocketPath": "{{Path.Combine(Dir.Path, "control.sock")}}" },
               "Egress": { "ListenAddress": "127.0.0.1", "Port": 0 }
             }
             """;
-        using var host = TestProxyHost.CreateBuilder(_dir, json, [.. ProxyFeatures.All]).Build();
+        using var host = TestProxyHost.CreateBuilder(Dir, json, [.. ProxyFeatures.All]).Build();
 
         Assert.Single(host.Services.GetServices<PolicyHolder>());
         Assert.NotNull(host.Services.GetService<EgressListener>());

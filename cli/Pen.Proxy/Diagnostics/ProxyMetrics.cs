@@ -45,6 +45,8 @@ internal sealed class ProxyMetrics : IDisposable
 
         EventsDropped = _meter.CreateCounter<long>(
             "pen_proxy.events.dropped", "{event}", "Events a slow subscriber lost because its buffer was full.");
+        EventLogLost = _meter.CreateCounter<long>(
+            "pen_proxy.events.log_lost", "{event}", "Events the event log couldn't write to its files.");
         EventSubscribers = _meter.CreateUpDownCounter<long>(
             "pen_proxy.events.subscribers", "{subscriber}", "Subscribers to the proxy's events.");
         ControlConnections = _meter.CreateCounter<long>(
@@ -65,6 +67,9 @@ internal sealed class ProxyMetrics : IDisposable
 
     /// <summary>Gets the count of events dropped from full subscriber buffers.</summary>
     public Counter<long> EventsDropped { get; }
+
+    /// <summary>Gets the count of events the event log couldn't write to its files.</summary>
+    public Counter<long> EventLogLost { get; }
 
     /// <summary>Gets the count of current event subscribers.</summary>
     public UpDownCounter<long> EventSubscribers { get; }

@@ -5,31 +5,36 @@ using Pen.Shared.Egress;
 
 namespace Pen.Proxy.Egress;
 
-/// <summary>The egress proxy's rules for a tunnel, in order: other ports refused, IP literals refused, deny, named
+/// <summary>The egress proxy's rules for a request, in order: other ports refused, IP literals refused, deny, named
 /// allow, open egress (which the dialer finishes once it has resolved the host), and otherwise refused.</summary>
 internal static class EgressRules
 {
     /// <summary>The only port a CONNECT may reach.</summary>
     public const int TunnelPort = 443;
 
+    /// <summary>The only port a plain HTTP request may reach.</summary>
+    public const int HttpPort = 80;
+
     /// <summary>The longest host read as text: the longest name and its trailing dot.</summary>
     public const int MaxHostLength = EgressHost.MaxLength + 1;
 
-    /// <summary>Rules on a CONNECT to <paramref name="host"/> and <paramref name="port"/>.</summary>
+    /// <summary>Rules on a request for <paramref name="host"/> and <paramref name="port"/>.</summary>
     /// <remarks>Allocates nothing.</remarks>
     /// <param name="policy">The policy in force.</param>
     /// <param name="host">The host as the agent sent it: visible ASCII.</param>
     /// <param name="port">The port it asked for.</param>
+    /// <param name="allowedPort">The only port the request's kind may reach: <see cref="TunnelPort"/> or
+    /// <see cref="HttpPort"/>.</param>
     /// <param name="name">At least <see cref="EgressHost.MaxLength"/> characters, for the normalized name.</param>
     /// <param name="nameLength">The normalized name's length in <paramref name="name"/>, whatever the ruling; 0
     /// unless <paramref name="host"/> is a name.</param>
     /// <returns>The ruling.</returns>
     public static EgressRuling Rule(
-        EgressPolicy policy, ReadOnlySpan<byte> host, int port, Span<char> name, out int nameLength)
+        EgressPolicy policy, ReadOnlySpan<byte> host, int port, int allowedPort, Span<char> name, out int nameLength)
     {
         // The name is normalized first, so a refusal for the port still reports it as the policy would see it.
         var form = Normalize(host, name, out nameLength);
-        if (port != TunnelPort)
+        if (port != allowedPort)
             return Refuse(EgressReason.Port);
         if (form == HostForm.IpLiteral)
             return Refuse(EgressReason.IpLiteral);

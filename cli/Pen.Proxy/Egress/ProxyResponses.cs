@@ -15,9 +15,16 @@ internal static class ProxyResponses
     public static ReadOnlyMemory<byte> BadRequest { get; } =
         Create(400, "Bad Request", "Pen's proxy couldn't read the request.\n");
 
-    /// <summary>Gets the answer to a request with a method the proxy doesn't serve.</summary>
-    public static ReadOnlyMemory<byte> MethodNotAllowed { get; } =
-        Create(405, "Method Not Allowed", "Pen's proxy serves only CONNECT, for HTTPS.\n", "Allow: CONNECT\r\n");
+    /// <summary>Gets the answer to a well-formed request the proxy doesn't serve: neither a CONNECT nor an http://
+    /// URL.</summary>
+    public static ReadOnlyMemory<byte> Unsupported { get; } = Create(
+        400,
+        "Bad Request",
+        "Pen's proxy serves CONNECT host:443 for HTTPS, and absolute http:// URLs for plain HTTP.\n");
+
+    /// <summary>Gets the answer when the destination sent no response the proxy could forward.</summary>
+    public static ReadOnlyMemory<byte> BadGateway { get; } =
+        Create(502, "Bad Gateway", "Pen's proxy got no usable response from the destination.\n");
 
     /// <summary>Gets the answer to a request head longer than the limit.</summary>
     public static ReadOnlyMemory<byte> HeadersTooLarge { get; } =
@@ -37,12 +44,15 @@ internal static class ProxyResponses
     /// <summary>Makes the 403 for a refused request, naming the host and what would change the answer.</summary>
     /// <param name="host">The host as <see cref="EgressDecided.Host"/> has it: visible ASCII.</param>
     /// <param name="port">The port.</param>
+    /// <param name="allowedPort">The only port the request's kind may reach.</param>
     /// <param name="reason">Why it was refused.</param>
-    public static byte[] Refused(string host, int port, EgressReason reason)
+    public static byte[] Refused(string host, int port, int allowedPort, EgressReason reason)
     {
         var why = reason switch
         {
-            EgressReason.Port => $"Pen allows only port {EgressRules.TunnelPort} through its proxy.\n",
+            EgressReason.Port when allowedPort == EgressRules.HttpPort =>
+                $"Pen allows only port {EgressRules.HttpPort} for plain HTTP through its proxy.\n",
+            EgressReason.Port => $"Pen allows only port {EgressRules.TunnelPort} for HTTPS through its proxy.\n",
             EgressReason.IpLiteral => "Pen never allows an IP address. Ask for the host by name.\n",
             EgressReason.InvalidName => "That isn't a host name.\n",
             EgressReason.Denied => "It's denied, and deny beats allow.\n",

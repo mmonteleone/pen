@@ -50,4 +50,14 @@ internal enum EgressReason
     /// <summary>Unreachable: resolving and connecting took longer than the connect timeout.</summary>
     [JsonStringEnumMemberName("timeout")]
     Timeout,
+
+    /// <summary>Refused before the policy saw it: the request isn't well formed HTTP/1.x, its head is over the size
+    /// limit or wasn't all sent within the request timeout, or its body's framing is ambiguous.</summary>
+    [JsonStringEnumMemberName("malformed")]
+    Malformed,
+
+    /// <summary>Refused before the policy saw it: a well-formed request the proxy doesn't serve, such as one for an
+    /// https:// URL or one in origin form.</summary>
+    [JsonStringEnumMemberName("unsupported")]
+    Unsupported,
 }

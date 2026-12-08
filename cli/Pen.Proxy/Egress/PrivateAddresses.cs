@@ -9,7 +9,8 @@ namespace Pen.Proxy.Egress;
 /// (169.254.0.0/16, fe80::/10), CGNAT (100.64.0.0/10), benchmarking (198.18.0.0/15), 0.0.0.0/8, unspecified (::),
 /// ULA (fc00::/7), NAT64 (64:ff9b::/96, 64:ff9b:1::/48), reserved (240.0.0.0/4), site-local (fec0::/10) and 6to4
 /// (2002::/16). An IPv4-mapped IPv6 address (::ffff:0:0/96) is judged by the IPv4 address it carries, since a
-/// dual-stack socket reaches that address.
+/// dual-stack socket reaches that address, and so is a deprecated IPv4-compatible one (::/96), in case a stack still
+/// treats it the same way.
 /// </remarks>
 internal static class PrivateAddresses
 {
@@ -52,9 +53,9 @@ internal static class PrivateAddresses
         // ::ffff:a.b.c.d
         if (address[..10].IndexOfAnyExcept((byte)0) < 0 && address[10] == 0xFF && address[11] == 0xFF)
             return IsPrivateIPv4(address[12..]);
-        // :: and ::1
-        if (address[..15].IndexOfAnyExcept((byte)0) < 0 && address[15] <= 1)
-            return true;
+        // ::a.b.c.d, including :: and ::1, which carry 0.0.0.0 and 0.0.0.1 and so count as 0.0.0.0/8.
+        if (address[..12].IndexOfAnyExcept((byte)0) < 0)
+            return IsPrivateIPv4(address[12..]);
         var first = address[0];
         var second = address[1];
         if ((first & 0xFE) == 0xFC)

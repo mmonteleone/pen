@@ -103,6 +103,8 @@ internal static class ProxyOptionsLoader
                 $"{ControlOptions.MaxHandshakeTimeout}");
         }
         CheckSocketPath(path, options.Control.SocketPath);
+        if (options.Events.Directory is { } eventDirectory && !Path.IsPathFullyQualified(eventDirectory))
+            throw new ProxyConfigurationException($"invalid {path}: Events:Directory must be an absolute path");
         CheckEgress(path, options.Egress);
         CheckPolicy(path, options.Policy);
         return options;

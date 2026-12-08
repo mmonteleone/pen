@@ -12,6 +12,10 @@ internal sealed class ScriptedConnector : IUpstreamConnector
     private readonly ConcurrentDictionary<IPAddress, IPEndPoint> _reachable = new();
     private readonly ConcurrentDictionary<IPAddress, bool> _hanging = new();
 
+    /// <summary>Gets or sets whether it fills each socket's send buffer before handing it over, so nothing more can be
+    /// sent while its peer reads nothing.</summary>
+    public bool FillSendBuffer { get; set; }
+
     /// <summary>Gets each endpoint asked for, in order.</summary>
     public ConcurrentQueue<IPEndPoint> Attempts { get; } = new();
 
@@ -32,12 +36,34 @@ internal sealed class ScriptedConnector : IUpstreamConnector
         try
         {
             await socket.ConnectAsync(upstream, cancellationToken);
+            if (FillSendBuffer)
+                Fill(socket);
             return socket;
         }
         catch
         {
             socket.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>Sends until the socket stays unwritable for a moment: its buffer and its peer's are full.</summary>
+    private static void Fill(Socket socket)
+    {
+        var chunk = new byte[8192];
+        socket.Blocking = false;
+        try
+        {
+            while (socket.Poll(TimeSpan.FromMilliseconds(100), SelectMode.SelectWrite))
+                socket.Send(chunk);
+        }
+        catch (SocketException ex) when (ex.SocketErrorCode == SocketError.WouldBlock)
+        {
+            // Full, a moment ago.
+        }
+        finally
+        {
+            socket.Blocking = true;
         }
     }
 }

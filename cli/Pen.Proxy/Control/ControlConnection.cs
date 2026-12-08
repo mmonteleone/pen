@@ -259,13 +259,7 @@ internal sealed partial class ControlConnection : IDisposable
     }
 
     /// <summary>Appends <paramref name="reply"/> and its newline to the buffer.</summary>
-    private void WriteLine(ControlReply reply)
-    {
-        _json.Reset(_buffer);
-        JsonSerializer.Serialize(_json, reply, ControlJson.Default.ControlReply);
-        _json.Flush();
-        _buffer.Write("\n"u8);
-    }
+    private void WriteLine(ControlReply reply) => EventLines.WriteReply(_json, _buffer, reply);
 
     /// <summary>Writes each event as it's published, in batches, with a count of any lost before it, until the
     /// connection closes.</summary>
@@ -314,19 +308,8 @@ internal sealed partial class ControlConnection : IDisposable
         }
     }
 
-    /// <summary>Appends <paramref name="domainEvent"/> as a <see cref="ControlReply.Event"/> line, without
-    /// allocating a reply for it.</summary>
-    private void WriteEvent(ProxyEvent domainEvent)
-    {
-        _json.Reset(_buffer);
-        _json.WriteStartObject();
-        _json.WriteString(ControlJson.TypeProperty, "event");
-        _json.WritePropertyName("event");
-        JsonSerializer.Serialize(_json, domainEvent, ControlJson.Default.ProxyEvent);
-        _json.WriteEndObject();
-        _json.Flush();
-        _buffer.Write("\n"u8);
-    }
+    /// <summary>Appends <paramref name="domainEvent"/> as a <see cref="ControlReply.Event"/> line.</summary>
+    private void WriteEvent(ProxyEvent domainEvent) => EventLines.WriteEvent(_json, _buffer, domainEvent);
 
     [LoggerMessage(EventId = 31, Level = LogLevel.Warning, Message = "a control connection failed")]
     private static partial void LogConnectionFailed(ILogger logger, Exception exception);

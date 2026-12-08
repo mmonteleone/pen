@@ -45,7 +45,8 @@ internal static class ConnectAuthority
         return true;
     }
 
-    private static bool TryParsePort(ReadOnlySpan<byte> digits, out int port)
+    /// <summary>Parses a port: 1 to 5 digits, from 1 to 65535.</summary>
+    internal static bool TryParsePort(ReadOnlySpan<byte> digits, out int port)
     {
         port = 0;
         if (digits.IsEmpty || digits.Length > MaxPortDigits)
