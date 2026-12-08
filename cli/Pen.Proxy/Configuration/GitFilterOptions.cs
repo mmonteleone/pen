@@ -35,6 +35,13 @@ internal sealed class GitFilterOptions
     /// <c>ProxyOptionsLoader</c> checks.</remarks>
     public TimeSpan KeptDescriptorIdleTimeout { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>Gets or sets the largest index, in bytes, a rename may put in place of a git dir's index: every
+    /// new index is read whole to be checked.</summary>
+    /// <remarks>Git's index takes about 100 bytes a file, so the default fits a working tree of over two million
+    /// files.</remarks>
+    [Range(1 << 20, 1 << 30)]
+    public int MaxIndexSize { get; set; } = 1 << 28;
+
     /// <summary>Gets or sets how many directories' names an export keeps listed; past it, the cache starts over.
     /// </summary>
     [Range(1, 1_000_000)]

@@ -41,10 +41,10 @@ public class ExportFileSystemChangesTests
     }
 
     private static ExportFileSystem OpenGitDir(string root, TimeProvider? time = null) =>
-        new(root, Policy.ForGitDir(root), new GitFilterOptions(), time ?? TimeProvider.System);
+        new(root, Policy.ForGitDir(root), new GitFilterOptions(), time ?? TimeProvider.System, new DiscardedVersions());
 
     private static ExportFileSystem OpenTree(string root) =>
-        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System);
+        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System, new DiscardedVersions());
 
     /// <summary>Looks a path up from the root, one name at a time.</summary>
     private static async Task<ulong> IdOfAsync(ExportFileSystem fs, string relative)

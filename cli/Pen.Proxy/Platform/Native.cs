@@ -27,7 +27,18 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "pread", SetLastError = true)]
     private static partial nint PreadNative(SafeHandle fd, Span<byte> buffer, nuint count, long offset);
 
+    [LibraryImport(Libc, EntryPoint = "fstatat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int FstatatNative(SafeHandle directory, string name, Span<byte> stat, int flags);
+
+    [LibraryImport(Libc, EntryPoint = "renameat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int RenameatNative(SafeHandle fromDirectory, string fromName, SafeHandle toDirectory,
+        string toName);
+
     private const int O_RDONLY = 0, O_RDWR = 2, EPERM = 1, ENOENT = 2, EINTR = 4, EACCES = 13, ENOTDIR = 20;
+    private const int EEXIST = 17, EXDEV = 18, EISDIR = 21, EINVAL = 22;
+    private static int ENOTEMPTY => OperatingSystem.IsMacOS() ? 66 : 39;
+    private static int ENAMETOOLONG => OperatingSystem.IsMacOS() ? 63 : 36;
+    private static int AT_SYMLINK_NOFOLLOW => OperatingSystem.IsMacOS() ? 0x20 : 0x100;
     private const int StatBufferBytes = 256;
     private static int O_CREAT => OperatingSystem.IsMacOS() ? 0x200 : 0x40;
     private static int O_EXCL => OperatingSystem.IsMacOS() ? 0x800 : 0x80;
@@ -211,7 +222,50 @@ internal static partial class Native
         return true;
     }
 
-    /// <summary>Reads st_dev and st_ino from a <c>struct stat</c> that fstat or lstat filled in.</summary>
+    /// <summary>Gets the device and inode of what is at <paramref name="name"/> in the open directory
+    /// <paramref name="directory"/>, without following a symlink there.</summary>
+    /// <returns>False if nothing is there or it can't be stat'ed.</returns>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static bool TryGetFileIdAt(SafeHandle directory, string name, out FileId id)
+    {
+        Span<byte> stat = stackalloc byte[StatBufferBytes];
+        if (FstatatNative(directory, name, stat, AT_SYMLINK_NOFOLLOW) != 0)
+        {
+            id = default;
+            return false;
+        }
+        id = FileIdIn(stat);
+        return true;
+    }
+
+    /// <summary>Renames <paramref name="fromName"/> in the open directory <paramref name="fromDirectory"/> to
+    /// <paramref name="toName"/> in <paramref name="toDirectory"/>, replacing what's there, with renameat.</summary>
+    /// <returns>How it ended.</returns>
+    /// <remarks>Neither name is followed if it's a symlink, and the directories are the ones the descriptors were
+    /// opened on, wherever they are now.</remarks>
+    public static RenameOutcome RenameAt(
+        SafeHandle fromDirectory, string fromName, SafeHandle toDirectory, string toName)
+    {
+        if (RenameatNative(fromDirectory, fromName, toDirectory, toName) == 0)
+            return RenameOutcome.Done;
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == ENOTEMPTY || errno == EEXIST)
+            return RenameOutcome.NotEmpty;
+        if (errno == ENAMETOOLONG)
+            return RenameOutcome.NameTooLong;
+        return errno switch
+        {
+            ENOENT => RenameOutcome.NotFound,
+            EACCES or EPERM => RenameOutcome.AccessDenied,
+            EISDIR => RenameOutcome.IsDirectory,
+            ENOTDIR => RenameOutcome.NotDirectory,
+            EINVAL => RenameOutcome.Invalid,
+            EXDEV => RenameOutcome.CrossDevice,
+            _ => RenameOutcome.Failed,
+        };
+    }
+
+    /// <summary>Reads st_dev and st_ino from a <c>struct stat</c> that fstat, lstat or fstatat filled in.</summary>
     private static FileId FileIdIn(ReadOnlySpan<byte> stat)
     {
         if (OperatingSystem.IsMacOS())

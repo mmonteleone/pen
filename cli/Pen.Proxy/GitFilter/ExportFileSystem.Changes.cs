@@ -23,11 +23,13 @@ namespace Pen.Proxy.GitFilter;
 /// file the host swaps in isn't changed. A write's content check reads the very descriptor it then writes.
 /// </para>
 /// <para>
-/// A loose object in a git dir's objects/ that the server didn't create in this run can't be written or truncated,
-/// and Git never changes one once written. Removing one is allowed, as gc and prune do, but its path is then retired
-/// for the rest of the run, compared ignoring case as a host that folds names would: nothing is created there again,
-/// so removing an object and creating it anew can't replace it. That is all the rule protects: it doesn't check the
-/// objects, so a pack, commit-graph, MIDX or bitmap, or a new loose object that doesn't match its name, isn't caught.
+/// A file in a git dir's objects/ that the server didn't create in this run can't be written or truncated, and Git
+/// never changes one once written. Removing one is allowed, as gc and prune do. A loose object's path (a file in one
+/// of objects/' fan-out directories) is then retired for the rest of the run, as it is when the object is moved away,
+/// compared ignoring case as a host that folds names would: nothing is created or renamed there again, so removing an
+/// object and creating it anew can't replace it. Other paths in objects/ aren't retired, as Git rewrites packs,
+/// graphs and indexes under their names. That is all the rule protects: it doesn't check the objects, so a pack,
+/// commit-graph, MIDX or bitmap, or a new loose object that doesn't match its name, isn't caught.
 /// </para>
 /// <para>
 /// A file's owner may write it whatever its mode says, as knfsd lets it: Git creates objects 0444 and writes them
@@ -54,8 +56,8 @@ internal sealed partial class ExportFileSystem
     private readonly ConcurrentDictionary<ulong, byte> _createdObjects = new();
 
     /// <summary>
-    /// The paths in a git dir's objects/, relative to the root, of the files the server removed without having created
-    /// them, compared ignoring case.
+    /// The retired paths of loose objects, relative to the root: those of the loose objects the server removed or moved
+    /// away without having created them, compared ignoring case.
     /// </summary>
     private readonly ConcurrentDictionary<string, byte> _retiredObjects = new(StringComparer.OrdinalIgnoreCase);
 
@@ -227,8 +229,11 @@ internal sealed partial class ExportFileSystem
         var check = Policy.Check(relative, isDirectory: false);
         if (check.Refusal is { } refusal)
             return Refuse(relative, refusal);
-        if (check.IsInObjects && _retiredObjects.ContainsKey(relative))
-            return Refuse(relative, "an object removed in this session, which a new file there would replace");
+        if (IsLooseObject(check) && _retiredObjects.ContainsKey(relative))
+        {
+            return Refuse(
+                relative, "an object removed or moved away in this session, which a new file there would replace");
+        }
         var status = CheckFree(resolved, name, path);
         if (status != FsStatus.Ok)
             return new(status, default);
@@ -451,7 +456,8 @@ internal sealed partial class ExportFileSystem
         Names.Invalidate(directoryId);
         if (isDirectory)
             Names.Invalidate(entry.Id);
-        if (check.IsInObjects && !isDirectory && !_createdObjects.TryRemove(entry.Id, out _))
+        var wasCreated = _createdObjects.TryRemove(entry.Id, out _);
+        if (!isDirectory && !wasCreated && IsLooseObject(check))
             _retiredObjects.TryAdd(relative, 0);
         return new(FsStatus.Ok, entry);
     }

@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Platform;
 
 namespace Pen.Proxy.GitFilter;
@@ -24,21 +25,32 @@ internal static class RegularFileReader
     public static byte[]? Read(string path)
     {
         using var handle = Native.OpenRegularNoFollow(path);
-        if (handle is null)
-            return null;
+        return handle is null ? null : Read(handle, MaxLength);
+    }
+
+    /// <summary>Reads a regular file opened to read, from its start.</summary>
+    /// <param name="handle">The open file.</param>
+    /// <param name="maxLength">The most bytes it may hold.</param>
+    /// <returns>The bytes, or null if it holds more than <paramref name="maxLength"/>, or grows past its size while
+    /// read.</returns>
+    /// <exception cref="IOException">Reading fails.</exception>
+    public static byte[]? Read(SafeFileHandle handle, int maxLength)
+    {
         var length = RandomAccess.GetLength(handle);
-        if (length > MaxLength)
+        if (length > maxLength)
             return null;
-        // One spare byte: filling it means the file grew past what was checked.
-        var bytes = new byte[length + 1];
+        var bytes = new byte[length];
         var total = 0;
         while (total < bytes.Length)
         {
-            var read = RandomAccess.Read(handle, bytes.AsSpan(total), total);
+            var read = Native.ReadAt(handle, bytes.AsSpan(total), total);
             if (read == 0)
-                break;
+                return bytes[..total];
             total += read;
         }
-        return total > length ? null : bytes[..total];
+
+        // A byte past the size read means the file grew past what was checked.
+        Span<byte> spare = stackalloc byte[1];
+        return Native.ReadAt(handle, spare, length) == 0 ? bytes : null;
     }
 }

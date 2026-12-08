@@ -46,6 +46,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.KeptDescriptorIdleTimeout);
         Assert.Equal(4096, options.GitFilter.MaxCachedDirectories);
         Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
+        Assert.Equal(256 * 1024 * 1024, options.GitFilter.MaxIndexSize);
     }
 
     [Fact]
@@ -166,6 +167,8 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "Unknown": 1 } }""", "Unknown")]
     [InlineData("""{ "GitFilter": { "MaxKeptDescriptors": 0 } }""", "MaxKeptDescriptors")]
     [InlineData("""{ "GitFilter": { "MaxCachedDirectories": 0 } }""", "MaxCachedDirectories")]
+    [InlineData("""{ "GitFilter": { "MaxIndexSize": 1048575 } }""", "MaxIndexSize")]
+    [InlineData("""{ "GitFilter": { "MaxIndexSize": 1073741825 } }""", "MaxIndexSize")]
     [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0" } }""", "GitFilter:KeptDescriptor")]
     [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0.001" } }""", "GitFilter:KeptDescriptor")]
     [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0.999" } }""", "GitFilter:KeptDescriptor")]

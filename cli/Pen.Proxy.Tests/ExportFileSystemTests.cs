@@ -12,7 +12,7 @@ public class ExportFileSystemTests
     private static readonly FsCaller Caller = new(1234, 5678);
 
     private static ExportFileSystem Open(string root) =>
-        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System);
+        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System, new DiscardedVersions());
 
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
     {

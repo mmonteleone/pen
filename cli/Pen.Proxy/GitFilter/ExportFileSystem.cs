@@ -8,7 +8,7 @@ namespace Pen.Proxy.GitFilter;
 
 /// <summary>
 /// Serves one export, a host directory, to the transports: files named by server IDs, attributes, reads and listings,
-/// and the changes its policy allows (in ExportFileSystem.Changes.cs).
+/// and the changes its policy allows (in ExportFileSystem.Changes.cs and ExportFileSystem.Rename.cs).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -86,9 +86,12 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// <param name="policy">The rules for changes to the export.</param>
     /// <param name="options">The limits for the export's caches.</param>
     /// <param name="time">The clock for the descriptor cache's sweeper and the directory listings' times.</param>
+    /// <param name="versions">What takes the versions of git dir files that checked renames put in place.</param>
     /// <exception cref="ArgumentException">The root isn't an absolute path in normal form.</exception>
     /// <exception cref="IOException">The root isn't a directory, or is a symlink.</exception>
-    public ExportFileSystem(string root, Policy policy, GitFilterOptions options, TimeProvider time)
+    /// <remarks>The baseline of each git dir's index is read here (see <see cref="IndexCheck"/>).</remarks>
+    public ExportFileSystem(
+        string root, Policy policy, GitFilterOptions options, TimeProvider time, IFileVersions versions)
     {
         if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root) != root || Path.GetFileName(root).Length == 0)
             throw new ArgumentException($"the export root {root} isn't an absolute path in normal form", nameof(root));
@@ -102,6 +105,9 @@ internal sealed partial class ExportFileSystem : IDisposable
         Locks = new PathLocks();
         Names = new DirectoryNames(time, options.MaxCachedDirectories, options.RacyListingWindow);
         Descriptors = new WriteDescriptors(time, options.MaxKeptDescriptors, options.KeptDescriptorIdleTimeout);
+        Indexes = new IndexCheck(root, policy.GitDirs, options.MaxIndexSize);
+        _maxIndexSize = options.MaxIndexSize;
+        _versions = versions;
     }
 
     /// <summary>Gets the export root.</summary>
@@ -129,6 +135,9 @@ internal sealed partial class ExportFileSystem : IDisposable
 
     /// <summary>Gets the write descriptors kept for files the server created.</summary>
     public WriteDescriptors Descriptors { get; }
+
+    /// <summary>Gets the check of new indexes for the export's git dirs.</summary>
+    public IndexCheck Indexes { get; }
 
     /// <summary>Gets a file's attributes.</summary>
     /// <param name="id">The file's ID.</param>
@@ -404,9 +413,14 @@ internal sealed partial class ExportFileSystem : IDisposable
 
     /// <summary>Finds whether a name in a resolved directory is spelled as its entry is on disk.</summary>
     /// <returns><see cref="FsStatus.NotFound"/> if no entry is spelled exactly so.</returns>
-    private FsStatus CheckSpelling(Resolved directory, string name)
+    private FsStatus CheckSpelling(Resolved directory, string name) =>
+        CheckSpelling(directory.Path, directory.Attributes, name);
+
+    /// <summary>Finds whether a name in a resolved directory is spelled as its entry is on disk.</summary>
+    /// <returns><see cref="FsStatus.NotFound"/> if no entry is spelled exactly so.</returns>
+    private FsStatus CheckSpelling(string directory, FsAttributes directoryAttributes, string name)
     {
-        var status = Names.Get(directory.Attributes.Id, directory.Path, directory.Attributes.MTime, out var snapshot);
+        var status = Names.Get(directoryAttributes.Id, directory, directoryAttributes.MTime, out var snapshot);
         return status == FsStatus.Ok && !snapshot.Contains(name) ? FsStatus.NotFound : status;
     }
 

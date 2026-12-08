@@ -92,6 +92,12 @@ internal sealed class Policy
     /// <summary>Gets the submodules' git dirs the policy found, relative to the git dir, innermost first.</summary>
     public IReadOnlyList<string> SubmoduleGitDirs => _submoduleGitDirs;
 
+    /// <summary>
+    /// Gets the git dirs the policy's rules apply to, relative to the export: "" for the export's own, then the
+    /// submodules'. None for a working tree.
+    /// </summary>
+    public IReadOnlyList<string> GitDirs => _isWorkingTree ? [] : ["", .. _submoduleGitDirs];
+
     /// <summary>Makes the policy for a git dir, recording the submodules' git dirs it holds now.</summary>
     /// <param name="gitDir">The repo's git dir.</param>
     /// <returns>The policy, which keeps the submodules' git dirs it found for its lifetime.</returns>
@@ -168,6 +174,18 @@ internal sealed class Policy
             return PathCheck.Refuse("git never moves a directory in a git dir, and its files would skip their checks");
         return to;
     }
+
+    /// <summary>Checks renaming a symlink.</summary>
+    /// <param name="source">The symlink's path, relative to the export.</param>
+    /// <param name="target">Its new path, relative to the export.</param>
+    /// <returns>The check of the target, refused if either path or the move itself is.</returns>
+    /// <remarks>
+    /// Git never makes or moves one in a git dir, and one moved into place there could stand for HEAD or a ref with
+    /// content no rule has read.
+    /// </remarks>
+    public PathCheck CheckRenameSymlink(string source, string target) => _isWorkingTree
+        ? CheckRename(source, target, isDirectory: false)
+        : PathCheck.Refuse("git never moves symlinks in a git dir");
 
     /// <summary>Checks making a symlink.</summary>
     /// <param name="path">The symlink's path, relative to the export.</param>
