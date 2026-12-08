@@ -15,4 +15,8 @@ internal static class EventLogFiles
 
     /// <summary>The file written before <see cref="Current"/>, if the log has rotated.</summary>
     public const string Previous = "events.jsonl.1";
+
+    /// <summary>How large <see cref="Current"/> grows before it's rotated, in bytes, unless proxy.json sets another
+    /// limit (pen never does).</summary>
+    public const int DefaultMaxFileBytes = 16 * 1024 * 1024;
 }

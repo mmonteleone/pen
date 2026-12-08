@@ -37,10 +37,10 @@ internal sealed class AttachSignals : IDisposable
 
     /// <summary>
     /// How long after its docker exec starts an attach can still register its command: the entrypoint's --attach
-    /// waits up to 30 s for the session to be ready, then up to 10 s for the registry's lock, plus a margin for
-    /// starting the docker exec.
+    /// waits up to ready_wait (proxy_wait + 30 = 90 s in image/entrypoint.sh) for the session to be ready, then up
+    /// to 10 s for the registry's lock, plus a 5 s margin for starting the docker exec. Keep it above those values.
     /// </summary>
-    internal static readonly TimeSpan RegistrationWindow = TimeSpan.FromSeconds(45);
+    internal static readonly TimeSpan RegistrationWindow = TimeSpan.FromSeconds(105);
 
     /// <summary>How long one docker exec of --signal may take before it's given up.</summary>
     private static readonly TimeSpan ExecTimeout = TimeSpan.FromSeconds(30);

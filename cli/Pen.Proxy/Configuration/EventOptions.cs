@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Configuration;
 
@@ -17,5 +18,5 @@ internal sealed class EventOptions
     /// <summary>Gets or sets how large the event log's current file may grow before it's replaced by a new one, in
     /// bytes; a line longer than this gets a file to itself.</summary>
     [Range(1024, 1024 * 1024 * 1024)]
-    public int MaxFileBytes { get; set; } = 16 * 1024 * 1024;
+    public int MaxFileBytes { get; set; } = EventLogFiles.DefaultMaxFileBytes;
 }

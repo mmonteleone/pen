@@ -11,6 +11,14 @@ public class DockerTests
     public void DetectsRootlessFromSecurityOptions(string json, bool rootless) =>
         Assert.Equal(rootless, Docker.IsRootless(json));
 
+    [Theory]
+    [InlineData("k-s1-agent k-s1-dind", "k-s1-agent, k-s1-dind can still write to its sandbox home")]
+    [InlineData("k-s1-proxy", "k-s1-proxy can still write to its runtime dir")]
+    [InlineData("k-s1-agent k-s1-proxy",
+        "k-s1-agent can still write to its sandbox home, and k-s1-proxy to its runtime dir")]
+    public void DescribesWhatEachLeftoverContainerCanStillWrite(string writers, string expected) =>
+        Assert.Equal(expected, Docker.DescribeWriting(writers.Split(' '), "its"));
+
     [Fact]
     public void TheOverrideMakesTheRootFilesystemReadOnlyOnlyWhenAsked()
     {

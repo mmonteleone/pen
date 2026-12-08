@@ -30,7 +30,7 @@ internal static partial class EgressDomains
     /// <summary>Merges the sources in order, dropping duplicates and entries a wildcard already covers.</summary>
     /// <returns>The merged list, lowercased; just <see cref="AnyDomain"/> when any source has it.</returns>
     /// <remarks>
-    /// ".github.com" covers "github.com" and "api.github.com"; Squid complains about overlapping dstdomain entries.
+    /// ".github.com" covers "github.com" and "api.github.com", so a list never names a domain twice.
     /// <see cref="AnyDomain"/> covers every other entry.
     /// </remarks>
     public static IReadOnlyList<string> Merge(params IEnumerable<string>[] sources)

@@ -71,7 +71,7 @@ Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_hom
 
 ### Update agents and tools
 
-Run `pen upgrade` to rebuild the base image and pull newer proxy and Docker-in-Docker images. It rebuilds the tools and agents from your config and from the current project's approved tools and Dockerfile. Other combinations rebuild on their next use. Agents set to `latest` refresh, and exact pins stay pinned. Use `pen upgrade --no-cache` to bypass the build cache. Logins, config and the Pen CLI version stay as they were.
+Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker image. It also pulls the proxy image this Pen uses if Docker doesn't have it. It rebuilds the tools and agents from your config and from the current project's approved tools and Dockerfile. Other combinations rebuild on their next use. Agents set to `latest` refresh, and exact pins stay pinned. Use `pen upgrade --no-cache` to bypass the build cache. Logins, config and the Pen CLI version stay as they were.
 
 ### Clean up
 

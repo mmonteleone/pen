@@ -1,27 +1,26 @@
-using System.Globalization;
 using Pen.Sessions;
 using Pen.Shared.Egress;
 
 namespace Pen.Egress;
 
 /// <summary>
-/// Finds the hosts a project's sessions had blocked, in the proxy logs kept in its runtime dir, and groups them by
-/// why a policy blocks them now.
+/// Finds the hosts a project's sessions had blocked, in the proxies' event logs kept in its runtime dir, and groups
+/// them by why a policy blocks them now.
 /// </summary>
 internal static class BlockedDomainQuery
 {
     /// <summary>
-    /// Finds the hosts blocked in the proxy logs of the sessions in the project's <paramref name="runtimeDir"/>, and
+    /// Finds the hosts blocked in the event logs of the sessions in the project's <paramref name="runtimeDir"/>, and
     /// groups them by what <paramref name="policy"/>, a session started now, would do with them.
     /// </summary>
     /// <returns>Each group newest last denial first; hosts the policy allows by name are left out.</returns>
     public static BlockedHosts Find(string projectKey, string runtimeDir, EgressPolicy policy)
     {
-        var logs = Directory.EnumerateDirectories(Path.Combine(runtimeDir, "sessions"))
-            .Select(dir => new SessionDir(projectKey, dir).ReadProxyLogLines());
+        var refusals = Directory.EnumerateDirectories(Path.Combine(runtimeDir, "sessions"))
+            .SelectMany(dir => ProxyEvents.FindBlocked(new SessionDir(projectKey, dir).ReadEventLines()));
         // Grouped as the session-end lines are: deny beats every allow, "*" included, and in open egress a name it
         // blocked anyway (one resolving privately, say) is grouped apart, to be listed with no pen allow line.
-        var groups = FindBlockedAcross(logs)
+        var groups = FindLatest(refusals)
             .ToLookup(entry => Allowlist.ClassifyBlocked(entry.Host, policy));
         return new(
             NotAllowed: [.. groups[BlockedAs.NotAllowed]],
@@ -30,28 +29,15 @@ internal static class BlockedDomainQuery
             Open: policy.IsOpen);
     }
 
-    /// <summary>Finds the denied hosts across <paramref name="logs"/>.</summary>
+    /// <summary>Finds when each host in <paramref name="refusals"/> was last refused.</summary>
     /// <returns>Each host once, newest last denial first.</returns>
-    /// <remarks>Lines are in squid.conf's "pen" format, whose first field is the UTC time.</remarks>
-    internal static IReadOnlyList<BlockedHost> FindBlockedAcross(IEnumerable<IEnumerable<string>> logs)
+    internal static IReadOnlyList<BlockedHost> FindLatest(IEnumerable<BlockedHost> refusals)
     {
         var last = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
-        foreach (var line in logs.SelectMany(log => log))
+        foreach (var refusal in refusals)
         {
-            var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-            if (fields.Length < 5 || !fields[2].StartsWith("TCP_DENIED", StringComparison.Ordinal))
-                continue;
-            var blockedHost = Allowlist.ParseHost(fields[4]);
-            if (blockedHost.Length == 0)
-                continue;
-            if (!DateTimeOffset.TryParse(fields[0], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal,
-                    out var time))
-            {
-                time = DateTimeOffset.MinValue;
-            }
-
-            if (!last.TryGetValue(blockedHost, out var seen) || time > seen)
-                last[blockedHost] = time;
+            if (!last.TryGetValue(refusal.Host, out var seen) || refusal.Last > seen)
+                last[refusal.Host] = refusal.Last;
         }
         return [.. last.Select(entry => new BlockedHost(entry.Key, entry.Value))
             .OrderByDescending(blocked => blocked.Last)
@@ -61,7 +47,7 @@ internal static class BlockedDomainQuery
 
 /// <summary>A blocked host and when it was last blocked.</summary>
 /// <param name="Host">The host the proxy denied.</param>
-/// <param name="Last">When it last denied it; <see cref="DateTimeOffset.MinValue"/> when that can't be read.</param>
+/// <param name="Last">When it last denied it.</param>
 internal sealed record BlockedHost(string Host, DateTimeOffset Last);
 
 /// <summary>What <see cref="BlockedDomainQuery.Find"/> found, grouped by <see cref="BlockedAs"/>.</summary>

@@ -307,7 +307,7 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
             if (!Polling.WaitForContainer($"^pen-.*-{other.Hash}-.*-agent$"))
                 throw new InvalidOperationException($"the other project's session didn't start: {session.OutputSoFar}");
             AllowGlobal = Cli.Run("allow", "--global", "example.net").RequireSuccess();
-            var proxyName = new Regex($"^pen-.*-{other.Hash}-.*-proxy-1$");
+            var proxyName = new Regex($"^pen-.*-{other.Hash}-.*-proxy$");
             var proxy = Docker.ListRunningNames().FirstOrDefault(proxyName.IsMatch);
             Thread.Sleep(TimeSpan.FromSeconds(1));
             OtherProxyLog = proxy == null ? "" : Docker.Run("logs", proxy).Output;

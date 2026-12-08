@@ -106,7 +106,7 @@ public class EgressHostTests
     public void NamesArentIpLiterals(string host) => Assert.False(EgressHost.IsIpLiteral(host));
 
     [Fact]
-    public void TheEmptyStringCountsAsAnAddress_AsSquidsPatternDid() => Assert.True(EgressHost.IsIpLiteral(""));
+    public void TheEmptyStringCountsAsAnAddress() => Assert.True(EgressHost.IsIpLiteral(""));
 
     [Fact]
     public void NormalizingAKnownHostAllocatesNothing()

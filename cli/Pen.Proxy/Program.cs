@@ -16,21 +16,17 @@ internal static partial class Program
 
     /// <summary>Runs the server, or <c>pen-proxy control</c>.</summary>
     /// <param name="args">None for the server, or <c>control</c>.</param>
-    /// <returns>The exit code: 1 when proxy.json is invalid, 2 for a usage error, and otherwise the server's
-    /// (<see cref="RunHostAsync"/>) or the bridge's (<see cref="ControlBridge.RunAsync"/>).</returns>
-    public static async Task<int> Main(string[] args)
-    {
-        var configPath = Path.GetFullPath(
-            ProxyOptionsLoader.ResolvePath(Environment.GetEnvironmentVariable(ProxyOptionsLoader.PathVariable)));
-        return args switch
+    /// <returns>The exit code: 1 when the server's proxy.json is invalid, 2 for a usage error, and otherwise the
+    /// server's (<see cref="RunHostAsync"/>) or the bridge's (<see cref="ControlBridge.RunAsync"/>).</returns>
+    public static async Task<int> Main(string[] args) =>
+        args switch
         {
-            [] => await RunServerAsync(configPath),
-            ["control"] => await RunControlAsync(configPath),
+            [] => await RunServerAsync(),
+            ["control"] => await RunControlAsync(),
             _ => await WriteUsageAsync(),
         };
-    }
 
-    private static async Task<int> RunServerAsync(string configPath)
+    private static async Task<int> RunServerAsync()
     {
         if (MakeNonDumpable() is { } failure)
         {
@@ -38,10 +34,13 @@ internal static partial class Program
             return 1;
         }
 
+        var configPath = Path.GetFullPath(
+            ProxyOptionsLoader.ResolvePath(Environment.GetEnvironmentVariable(ProxyOptionsLoader.PathVariable)));
         HostApplicationBuilder builder;
         try
         {
-            builder = ProxyHost.CreateBuilder(configPath, ProxyFeatures.All, TimeProvider.System);
+            var options = await ProxyOptionsLoader.LoadAsync(configPath, TimeProvider.System, CancellationToken.None);
+            builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
         }
         catch (ProxyConfigurationException ex)
         {
@@ -70,7 +69,7 @@ internal static partial class Program
         }
     }
 
-    private static async Task<int> RunControlAsync(string configPath)
+    private static async Task<int> RunControlAsync()
     {
         // The bridge holds a connection to the control socket and runs in the container, as the server's user.
         if (MakeNonDumpable() is { } failure)
@@ -79,24 +78,21 @@ internal static partial class Program
             return 1;
         }
 
-        ProxyOptions options;
-        try
-        {
-            options = ProxyOptionsLoader.Load(configPath);
-        }
-        catch (ProxyConfigurationException ex)
-        {
-            await Console.Error.WriteLineAsync($"pen-proxy: {ex.Message}");
-            return 1;
-        }
-
         await using var input = Console.OpenStandardInput();
         // Not the console's stream, which ignores EPIPE: the bridge ends when stdout's reader goes away.
         using var stdout = new SafeFileHandle(1, ownsHandle: false);
         await using var output = ControlBridge.OpenOutput(stdout);
-        var bridge = new ControlBridge(options.Control.SocketPath);
-        return await bridge.RunAsync(input, output, Console.Error, CancellationToken.None);
+        return await BridgeAsync(input, output, Console.Error, CancellationToken.None);
     }
+
+    /// <summary>Bridges <paramref name="input"/> and <paramref name="output"/> to the control socket at
+    /// <see cref="ControlOptions.DefaultSocketPath"/>, as <c>pen-proxy control</c>.</summary>
+    /// <remarks>The bridge reads no proxy.json: pen runs it while it may be replacing that file, and it needs only
+    /// the socket's path, which a session's proxy always has at its default.</remarks>
+    /// <returns>The bridge's exit code (<see cref="ControlBridge.RunAsync"/>).</returns>
+    internal static Task<int> BridgeAsync(
+        Stream input, Stream output, TextWriter error, CancellationToken cancellationToken) =>
+        new ControlBridge(ControlOptions.DefaultSocketPath).RunAsync(input, output, error, cancellationToken);
 
     /// <summary>Marks the process non-dumpable, first thing in either mode, as a backstop.</summary>
     /// <remarks>The agent shares the proxy container's PID namespace and may share its user ID. Non-dumpable, it

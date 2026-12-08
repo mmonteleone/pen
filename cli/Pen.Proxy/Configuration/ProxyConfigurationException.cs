@@ -17,4 +17,10 @@ internal sealed class ProxyConfigurationException : Exception
         : base(message, inner)
     {
     }
+
+    /// <summary>Gets whether a proxy.json being replaced can cause this for a moment: the file was missing, a read
+    /// failed, or it wasn't whole JSON.</summary>
+    /// <remarks>pen replaces proxy.json through a rename, and a file shared into a VM (Docker Desktop, OrbStack) can
+    /// briefly read as missing or torn there.</remarks>
+    public bool MayBeTransient { get; init; }
 }

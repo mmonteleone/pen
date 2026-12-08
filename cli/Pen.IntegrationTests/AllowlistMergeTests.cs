@@ -271,7 +271,7 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
                 sleep 5
                 curl -sS -o /dev/null -w "CONNECT %{http_connect}, HTTPS %{http_code}" -I https://api.github.com
                 """));
-            var proxyName = $"^{Key}-.*-proxy-1$";
+            var proxyName = $"^{Key}-.*-proxy$";
             if (!Polling.WaitForContainer(proxyName))
                 throw new InvalidOperationException($"proxy didn't start: {session.OutputSoFar}");
             Thread.Sleep(TimeSpan.FromSeconds(2));

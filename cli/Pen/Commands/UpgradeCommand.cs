@@ -8,7 +8,7 @@ using Pen.Trust;
 namespace Pen.Commands;
 
 /// <summary>
-/// Runs pen upgrade: rebuilds pen:latest, the tools and project layer in use here, pulls sidecar images, and makes sure
+/// Runs pen upgrade: rebuilds pen:latest, the tools and project layer in use here, pulls the dind image, and makes sure
 /// Docker has Pen's proxy image.
 /// </summary>
 /// <param name="host">The host user's environment.</param>
@@ -44,7 +44,7 @@ internal sealed class UpgradeCommand(
         if (project is not null)
             RebuildProjectLayer(project, noCache, tools);
 
-        PullSidecarImages();
+        PullDindImage(proxyImage);
         ProxyImage.EnsurePresent(proxyImage);
         Out.WriteLine("upgrade done");
         return 0;
@@ -126,14 +126,20 @@ internal sealed class UpgradeCommand(
         Image.EnsureProjectLayer(host, project, clock, baseImage: baseImage, noCache: noCache);
     }
 
-    /// <summary>Pulls newer proxy and dind images for the embedded compose.yaml.</summary>
-    private static void PullSidecarImages()
+    /// <summary>Pulls a newer dind image for the embedded compose.yaml.</summary>
+    /// <param name="proxyImage">Pen's proxy image, resolved, which compose.yaml requires a value for.</param>
+    /// <remarks>
+    /// The proxy isn't pulled here: <see cref="ProxyImage.EnsurePresent"/> pulls a published one if Docker doesn't
+    /// have it, and a local build (no registry) can't be pulled at all.
+    /// </remarks>
+    internal static void PullDindImage(string proxyImage)
     {
-        Out.WriteLine("pulling sidecar images");
+        Out.WriteLine("pulling the Docker-in-Docker image");
         // compose reads the embedded compose.yaml from stdin. Its required variables only need values for
         // interpolation; nothing is started.
         var env = new Dictionary<string, string>
         {
+            [ProxyImage.Variable] = proxyImage,
             ["PROJECT_DIR"] = "/nonexistent",
             ["PEN_PROJECT"] = "pen-upgrade",
             ["PEN_UID"] = "1",
@@ -146,7 +152,7 @@ internal sealed class UpgradeCommand(
             ["PEN_DIND_VOLUME"] = "pen-upgrade_dind",
         };
         var startInfo = Proc.CreateStartInfo("docker",
-            ["compose", "--profile", "docker", "-f", "-", "-p", "pen-upgrade", "pull", "proxy", "dind"], env);
+            ["compose", "--profile", "docker", "-f", "-", "-p", "pen-upgrade", "pull", "dind"], env);
         startInfo.RedirectStandardInput = true;
         using var process = Proc.Start(startInfo);
         using (var stdin = process.StandardInput)

@@ -1,10 +1,10 @@
 using System.Security.Cryptography;
 using Pen.Configuration;
-using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Control;
 
 namespace Pen.Sessions;
 
@@ -19,6 +19,13 @@ namespace Pen.Sessions;
 internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider clock)
 {
     private const UnixFileMode Dir700 = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
+    /// <summary>Where the proxy's container mounts the session's events dir (compose.yaml).</summary>
+    internal const string ProxyEventsDir = "/var/log/pen-proxy";
+
+    /// <summary>The revision of the policy a session starts with; each pen allow or pen deny sets a higher one.
+    /// </summary>
+    internal const long FirstPolicyRevision = 1;
 
     private string RuntimeDir => host.GetRuntimeDir(project.Key);
 
@@ -98,12 +105,12 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         }
     }
 
-    /// <summary>Deletes an ended session's files, except proxy.log and proxy.log.1.</summary>
+    /// <summary>Deletes an ended session's files, except the proxy's event log (events/).</summary>
     internal static void Delete(SessionDir session)
     {
         foreach (var entry in Directory.EnumerateFileSystemEntries(session.Path))
         {
-            if (entry == session.ProxyLog || entry == session.PreviousProxyLog || entry == session.LockFile
+            if (entry == session.EventsDir || entry == session.LockFile
                 || entry == session.ComposeFile || entry == session.RestoredManifest
                 || entry == session.StartedWithGit || entry == session.ModulesFile
                 || entry == session.AttachGateFile || entry == session.AttachableMarker)
@@ -212,6 +219,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_NUGET"] = host.NuGetCacheDir,
             ["PEN_NUGET_SCRATCH"] = host.NuGetScratchDir,
             ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
+            ["PEN_PROXY_IMAGE"] = prepared.ProxyImage,
         };
 
     /// <summary>
@@ -237,7 +245,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Writes the stack's files: squid.conf, the ACL files, the mask files, the override, proxy.log and compose.yaml.
+    /// Writes the stack's files: proxy.json, the mask files, the override, the proxy's events dir and compose.yaml.
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
@@ -245,20 +253,18 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         Preparation prepared,
         IReadOnlyList<int> forwarded)
     {
-        File.WriteAllText(session.GetPath("squid.conf"), Embedded.ReadText("proxy/squid.conf"));
-        var acls = Allowlist.RenderFiles(prepared.Egress.NamedAllow, prepared.Egress.IsOpen, prepared.Egress.Deny);
-        File.WriteAllText(session.AllowlistFile, acls.AllowlistText);
-        File.WriteAllText(session.DenylistFile, acls.DenylistText);
-        File.WriteAllText(session.OpenEgressFile, acls.OpenEgressText);
+        // The proxy runs as the host user, or under rootless Docker as container root, which is the host user: both
+        // dirs stay the host user's alone.
+        Directory.CreateDirectory(session.ProxyConfigDir, Dir700);
+        session.WriteProxyConfig(ProxyConfigFile.ForSession(ProxyEventsDir, prepared.Egress, FirstPolicyRevision));
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         File.WriteAllText(session.OverrideFile,
             SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports));
-        File.WriteAllText(session.ProxyLog, "");
-        // Squid's own user writes the log on Linux; the session dir itself is 700.
-        File.SetUnixFileMode(session.ProxyLog, (UnixFileMode)0b110_110_110);
+        // Last before compose.yaml: it outlives the session, so a start that fails before here leaves nothing.
+        Directory.CreateDirectory(session.EventsDir, Dir700);
         // compose.yaml goes last: its presence is what marks a session as open.
         File.WriteAllText(session.ComposeFile, Embedded.ReadText("compose.yaml"));
     }

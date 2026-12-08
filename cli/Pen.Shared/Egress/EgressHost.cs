@@ -4,12 +4,12 @@ namespace Pen.Shared.Egress;
 
 /// <summary>Normalizes the host the agent asked the proxy for into the name the policy matches.</summary>
 /// <remarks>
-/// <para>The rules match how Squid reads a host: ASCII case doesn't matter, a trailing dot doesn't either, and
-/// every IPv4 form inet_aton takes (decimal, octal and hex parts, fewer than four parts, as in
-/// 2130706433, 0x7f.1, 017700000001 and 127.1) is an address, as is anything with a colon or a bracket.</para>
-/// <para>It refuses some names Squid passes to a resolver that fails: it strips only one trailing dot, and refuses
-/// an empty label, a label over 63 characters, a name over <see cref="MaxLength"/>, and any character but letters,
-/// digits, '-', '_' and '.'.</para>
+/// <para>ASCII case doesn't matter, a trailing dot doesn't either, and every IPv4 form inet_aton takes (decimal,
+/// octal and hex parts, fewer than four parts, as in 2130706433, 0x7f.1, 017700000001 and 127.1) is an address, as is
+/// anything with a colon or a bracket.</para>
+/// <para>It refuses names no resolver would find: it strips only one trailing dot, and refuses an empty label, a
+/// label over 63 characters, a name over <see cref="MaxLength"/>, and any character but letters, digits, '-', '_' and
+/// '.'.</para>
 /// </remarks>
 internal static class EgressHost
 {
@@ -80,7 +80,7 @@ internal static class EgressHost
 
     /// <summary>Tells whether <paramref name="host"/> is an IP address in any form, not a name.</summary>
     /// <remarks>
-    /// Broad on purpose, as Squid's pattern was: true when it has a colon or a bracket, or when every label is
+    /// Broad on purpose, so no address passes as a name: true when it has a colon or a bracket, or when every label is
     /// decimal digits (octal too) or 0x and hex digits, however many labels there are (1.2.3.4.5, 99999999999).
     /// An empty label counts as digits.
     /// </remarks>

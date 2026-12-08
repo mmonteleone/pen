@@ -116,7 +116,7 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
         Assert.True(
             fixture.LateRegistered.ExitCode == 130
                 && fixture.LateRegistered.Stderr.Contains(
-                    "pen: passing SIGINT on once the command starts (up to 45 s)\n", StringComparison.Ordinal)
+                    "pen: passing SIGINT on once the command starts (up to 105 s)\n", StringComparison.Ordinal)
                 && fixture.LateRegistered.Stderr.Contains(
                     "pen attach got SIGINT, which was passed on; the command may still be running in session",
                     StringComparison.Ordinal)

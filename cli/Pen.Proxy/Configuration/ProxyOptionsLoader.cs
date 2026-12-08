@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Configuration;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Configuration;
 
@@ -29,6 +30,42 @@ internal static class ProxyOptionsLoader
     public static string ResolvePath(string? fromEnvironment) =>
         string.IsNullOrEmpty(fromEnvironment) ? DefaultPath : fromEnvironment;
 
+    /// <summary>How long <see cref="LoadAsync"/> keeps trying a proxy.json that may be mid-replacement.</summary>
+    internal static readonly TimeSpan TransientRetryWindow = TimeSpan.FromSeconds(3);
+
+    /// <summary>How long <see cref="LoadAsync"/> waits between tries.</summary>
+    internal static readonly TimeSpan TransientRetryDelay = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>Loads the options as <see cref="Load"/> does, trying again for up to
+    /// <see cref="TransientRetryWindow"/> while the failure is one a replacement in progress can cause.</summary>
+    /// <remarks>The server reads proxy.json at every start, a restart included, and pen may be replacing it then.
+    /// Trying again here keeps such a start from failing, or from starting with a policy it didn't read whole.
+    /// </remarks>
+    /// <param name="path">proxy.json's absolute path.</param>
+    /// <param name="timeProvider">The clock for the wait between tries.</param>
+    /// <param name="cancellationToken">Ends the wait.</param>
+    /// <returns>The options.</returns>
+    /// <exception cref="ProxyConfigurationException">The file is invalid, or still fails once the window is over.
+    /// </exception>
+    public static async Task<ProxyOptions> LoadAsync(
+        string path, TimeProvider timeProvider, CancellationToken cancellationToken)
+    {
+        var started = timeProvider.GetTimestamp();
+        while (true)
+        {
+            try
+            {
+                return Load(path);
+            }
+            catch (ProxyConfigurationException ex) when (ex.MayBeTransient
+                && timeProvider.GetElapsedTime(started) < TransientRetryWindow)
+            {
+                // Tried again below.
+            }
+            await Task.Delay(TransientRetryDelay, timeProvider, cancellationToken);
+        }
+    }
+
     /// <summary>Reads, binds and validates the options in the file at <paramref name="path"/>.</summary>
     /// <param name="path">proxy.json's absolute path.</param>
     /// <returns>The options, with defaults for the settings the file leaves out.</returns>
@@ -53,7 +90,7 @@ internal static class ProxyOptionsLoader
         // failures are worded here.
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
-            throw new ProxyConfigurationException($"can't read {path}: no such file", ex);
+            throw new ProxyConfigurationException($"can't read {path}: no such file", ex) { MayBeTransient = true };
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && Directory.Exists(path))
         {
@@ -66,11 +103,14 @@ internal static class ProxyOptionsLoader
         catch (IOException ex)
         {
             // On Unix the code is the errno.
-            throw new ProxyConfigurationException($"can't read {path}: I/O error (code {ex.HResult})", ex);
+            throw new ProxyConfigurationException($"can't read {path}: I/O error (code {ex.HResult})", ex)
+            {
+                MayBeTransient = true,
+            };
         }
         catch (Exception ex) when (ex is FormatException or JsonException or InvalidDataException)
         {
-            throw new ProxyConfigurationException(DescribeInvalidJson(path, ex), ex);
+            throw new ProxyConfigurationException(DescribeInvalidJson(path, ex), ex) { MayBeTransient = true };
         }
 
         using (document)
@@ -230,12 +270,16 @@ internal static class ProxyOptionsLoader
     }
 
     /// <summary>Checks the egress proxy's listen address and timeouts.</summary>
-    /// <exception cref="ProxyConfigurationException">The address isn't an IP address, or a timeout isn't more than
-    /// zero and at most <see cref="EgressOptions.MaxTimeout"/>.</exception>
+    /// <exception cref="ProxyConfigurationException">The address isn't an IP address or
+    /// <see cref="ProxyConfigFile.InternalNetwork"/>, or a timeout isn't more than zero and at most
+    /// <see cref="EgressOptions.MaxTimeout"/>.</exception>
     private static void CheckEgress(string path, EgressOptions egress)
     {
-        if (!IPAddress.TryParse(egress.ListenAddress, out _))
-            throw new ProxyConfigurationException($"invalid {path}: Egress:ListenAddress must be an IP address");
+        if (egress.ListenAddress != ProxyConfigFile.InternalNetwork && !IPAddress.TryParse(egress.ListenAddress, out _))
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Egress:ListenAddress must be an IP address or {ProxyConfigFile.InternalNetwork}");
+        }
         CheckTimeout(path, "Egress:RequestTimeout", egress.RequestTimeout);
         CheckTimeout(path, "Egress:ConnectTimeout", egress.ConnectTimeout);
         CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);

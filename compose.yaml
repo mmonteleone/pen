@@ -1,7 +1,6 @@
 # Pen session stack: one compose project per session ("<project key>-<session>").
-# The CLI copies this file into the session's dir next to squid.conf,
-# allowlist.txt, denylist.txt, open-egress.txt and proxy.log, so the relative
-# paths below resolve there.
+# The CLI copies this file into the session's dir next to proxy/proxy.json and
+# events/, so the relative paths below resolve there.
 #
 # Required env (set by the CLI):
 #   PROJECT_DIR     host absolute path of the project, mounted at the same path
@@ -20,6 +19,8 @@
 #                   mounted at /var/lib/pen/nuget-scratch; the CLI creates it too
 #   PEN_DIND_VOLUME the dind volume of the session's dir: <key>_dind for the main
 #                   checkout, <key>_dind-<hash of the dir> for a linked worktree
+#   PEN_PROXY_IMAGE Pen's proxy image, as the CLI's build or the host's own
+#                   PEN_PROXY_IMAGE names it (never anything from .pen/)
 #
 # The CLI sets PEN_PROJECT too, the project key (pen-<dir>-<hash>), which
 # nothing here uses.
@@ -104,58 +105,65 @@ services:
         source: ${PEN_NUGET_SCRATCH:?PEN_NUGET_SCRATCH is required}
         target: /var/lib/pen/nuget-scratch
     networks: [sandbox]
-    depends_on:
-      proxy:
-        condition: service_healthy
 
+  # Pen's proxy: pen-proxy serving the agent's HTTP and HTTPS on proxy:3128,
+  # with a control channel the CLI reaches through docker compose exec. It
+  # shares the agent's PID namespace, so it can't start before the agent's
+  # container (compose run --name <project>-agent) runs: the CLI starts it with
+  # up -d --no-deps proxy once it does, and the entrypoint waits for it to
+  # accept a connection before the agent runs. When the agent's container goes,
+  # the namespace goes with it and so does the proxy: Docker's try to restart it
+  # fails, leaving it exited until teardown removes it. While the agent runs,
+  # restart: on-failure brings back a proxy that crashed or was killed,
+  # starting from proxy.json, which the CLI keeps current; Docker's growing
+  # restart delay means an agent that kills it again and again only keeps its
+  # own network down longer. A proxy stopped cleanly (pen-proxy exits 0 on
+  # SIGTERM) isn't restarted, so the session's network stays down, and pen
+  # allow and pen deny say so.
+  #
+  # The agent can see this container's processes and may share their user, so
+  # nothing here may be dumpable (see proxy/Dockerfile): no capabilities but the
+  # three start.sh needs to drop to PEN_UID:PEN_GID, never DAC_OVERRIDE or
+  # DAC_READ_SEARCH, and no Docker init, whose process would be readable. Only
+  # the CLI's build or the host's environment chooses the image.
   proxy:
-    image: ubuntu/squid:latest
+    image: ${PEN_PROXY_IMAGE:?PEN_PROXY_IMAGE is required}
+    container_name: ${COMPOSE_PROJECT_NAME}-proxy
+    pid: "container:${COMPOSE_PROJECT_NAME}-agent"
+    restart: on-failure
+    init: false
+    environment:
+      PEN_PROXY_USER: ${PEN_UID}:${PEN_GID}
+      PEN_PROXY_FEATURES: control,egress
     cap_drop: [ALL]
-    cap_add: [SETUID, SETGID]
+    cap_add: [SETUID, SETGID, SETPCAP]
     security_opt: ["no-new-privileges:true"]
+    read_only: true
     pids_limit: 256
-    # tmpfs over the dirs the image declares as volumes, which would otherwise
-    # leave two anonymous volumes behind per session (proxy.log is bound into
-    # the log dir, and squid keeps no disk cache).
+    ulimits:
+      core: 0
+    # pen-proxy drains for up to its ShutdownTimeout (5 s), then writes the last
+    # of its event log (up to 2 s more).
+    stop_grace_period: 10s
+    # The control socket's dir, the proxy user's alone.
+    tmpfs:
+      - /run/pen-proxy:size=64k,mode=0700,uid=${PEN_UID},gid=${PEN_GID}
     volumes:
-      - type: tmpfs
-        target: /var/log/squid
-        # Squid opens the bind-mounted access.log with O_CREAT. Linux can
-        # reject that in a writable sticky directory when the file belongs
-        # to the host user. Squid only needs the file itself to be writable.
-        tmpfs: {size: 16m, mode: 0755}
-      - type: tmpfs
-        target: /var/spool/squid
-        tmpfs: {size: 16m, mode: 01777}
+      # proxy.json, which the CLI replaces through a rename in this dir when the
+      # policy changes, so a single-file mount would keep the old one.
       - type: bind
-        source: ./squid.conf
-        target: /etc/squid/squid.conf
+        source: ./proxy
+        target: /etc/pen-proxy
         read_only: true
+      # The event log (events.jsonl and events.jsonl.1), which outlives the
+      # session.
       - type: bind
-        source: ./allowlist.txt
-        target: /etc/squid/allowlist.txt
-        read_only: true
-      - type: bind
-        source: ./denylist.txt
-        target: /etc/squid/denylist.txt
-        read_only: true
-      - type: bind
-        source: ./open-egress.txt
-        target: /etc/squid/open-egress.txt
-        read_only: true
-      - type: bind
-        source: ./proxy.log
-        target: /var/log/squid/access.log
-    networks: [sandbox, egress]
-    # Healthy once something listens on 3128 (0x0C38, state 0A). Reads
-    # /proc/net instead of connecting, so probes never show up in proxy.log.
-    healthcheck:
-      test: ["CMD", "grep", "-qE", "^ *[0-9]+: [0-9A-F]+:0C38 [0-9A-F]+:[0-9A-F]+ 0A ", "/proc/net/tcp", "/proc/net/tcp6"]
-      interval: 30s
-      timeout: 2s
-      retries: 3
-      start_period: 30s
-      start_interval: 100ms
+        source: ./events
+        target: /var/log/pen-proxy
+    networks:
+      sandbox:
+        aliases: [proxy]
+      egress: {}
 
   # Docker-in-Docker, for docker sessions only (pen --docker). Privileged, on
   # the internal network only, TLS off: port 2375 is reachable from this

@@ -19,9 +19,19 @@ internal static class ProxyHost
     /// <returns>The builder, ready to build, or for tests to adjust first.</returns>
     /// <exception cref="ProxyConfigurationException">proxy.json is invalid or names an unknown feature.</exception>
     public static HostApplicationBuilder CreateBuilder(
-        string configPath, IReadOnlyList<ProxyFeature> available, TimeProvider timeProvider)
+        string configPath, IReadOnlyList<ProxyFeature> available, TimeProvider timeProvider) =>
+        CreateBuilder(configPath, ProxyOptionsLoader.Load(configPath), available, timeProvider);
+
+    /// <summary>Creates the host builder for <paramref name="options"/>, already loaded from proxy.json.</summary>
+    /// <param name="configPath">proxy.json's absolute path, for messages.</param>
+    /// <param name="options">The options loaded from it.</param>
+    /// <param name="available">The features this build can run; the options choose among them.</param>
+    /// <param name="timeProvider">The clock every service uses.</param>
+    /// <returns>The builder, ready to build.</returns>
+    /// <exception cref="ProxyConfigurationException">The options name an unknown feature.</exception>
+    public static HostApplicationBuilder CreateBuilder(
+        string configPath, ProxyOptions options, IReadOnlyList<ProxyFeature> available, TimeProvider timeProvider)
     {
-        var options = ProxyOptionsLoader.Load(configPath);
         var selected = SelectFeatures(configPath, options.Features, available);
 
         // No default sources: settings come only from proxy.json, never from the environment, arguments or files

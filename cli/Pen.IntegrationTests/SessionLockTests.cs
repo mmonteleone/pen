@@ -70,8 +70,8 @@ public sealed class SessionLockTests(SessionLockTests.Fixture fixture) : IClassF
     [Fact(DisplayName = "...taking its stack down")]
     public void DeadSessionsStackIsTakenDown() => Assert.Equal(0, fixture.ContainersAfterNext);
 
-    [Fact(DisplayName = "...and leaving only its proxy.log")]
-    public void DeadSessionKeepsOnlyItsProxyLog() => Assert.Equal(["proxy.log"], fixture.DeadSessionEntries);
+    [Fact(DisplayName = "...and leaving only its proxy's event log (events/)")]
+    public void DeadSessionKeepsOnlyItsEventLog() => Assert.Equal(["events"], fixture.DeadSessionEntries);
 
     private LsofResult RequireLsof()
     {
@@ -129,7 +129,8 @@ public sealed class SessionLockTests(SessionLockTests.Fixture fixture) : IClassF
             var pen = PenCli.CreateForRealHome(Project.Dir);
             var runtime = Path.Combine(IntegrationEnvironment.RealHome, ".local", "state", "pen", Key);
             var session = Track(pen.Start("run", "sleep", "120"));
-            if (!Polling.WaitForContainer($"^{Key}-.*-agent$"))
+            // pen starts the proxy once the agent's container runs: the stack is up once both are.
+            if (!Polling.WaitForContainer($"^{Key}-.*-agent$") || !Polling.WaitForContainer($"^{Key}-.*-proxy$"))
                 throw new InvalidOperationException($"session didn't start: {session.OutputSoFar}");
 
             Ps = pen.Run("ps");

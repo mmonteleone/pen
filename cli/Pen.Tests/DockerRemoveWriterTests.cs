@@ -50,6 +50,8 @@ public class DockerRemoveWriterTests
 
     [Theory]
     [InlineData("Error response from daemon: removal of container x is already in progress", true)]
+    [InlineData("Error response from daemon: cannot remove container \"x\": could not kill container: tried to kill "
+        + "container, but did not receive an exit event", true)]
     [InlineData("Error response from daemon: cannot remove container x", false)]
     [InlineData("", false)]
     public void RecognizesARemovalInProgress(string stderr, bool expected) =>

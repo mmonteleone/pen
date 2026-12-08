@@ -3,6 +3,7 @@ using System.IO.Pipes;
 using System.Net.Sockets;
 using Microsoft.Win32.SafeHandles;
 using System.Text;
+using Pen.Proxy.Configuration;
 using Pen.Proxy.Control;
 using Pen.TestSupport;
 
@@ -202,5 +203,19 @@ public sealed class ControlBridgeTests : IDisposable
 
         Assert.Equal(1, exitCode);
         Assert.Equal($"pen-proxy: pen-proxy isn't listening on {SocketPath}{Environment.NewLine}", _error.ToString());
+    }
+
+    [Fact]
+    public async Task PenProxyControlConnectsToTheDefaultSocketWithoutReadingProxyJson()
+    {
+        // Neither /etc/pen-proxy/proxy.json nor the default socket exists here: the bridge gets as far as connecting.
+        Assert.SkipWhen(File.Exists(ControlOptions.DefaultSocketPath), "a control socket is listening on this host");
+
+        var exitCode = await Program.BridgeAsync(_input.Reader.AsStream(), _output.Writer.AsStream(), _error,
+            Cancellation).WaitAsync(Patience, Cancellation);
+
+        Assert.Equal(ControlBridge.ConnectFailedExitCode, exitCode);
+        Assert.Equal($"pen-proxy: pen-proxy isn't listening on {ControlOptions.DefaultSocketPath}{Environment.NewLine}",
+            _error.ToString());
     }
 }

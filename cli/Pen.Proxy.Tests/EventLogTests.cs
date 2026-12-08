@@ -312,6 +312,42 @@ public sealed class EventLogTests : IAsyncDisposable
         Assert.Equal([1, 2], Numbers(ReadLines(Current)));
     }
 
+    [Fact]
+    public async Task WritesTheEventsPublishedWhenAnotherServiceDrainsForTheWholeDeadline()
+    {
+        const int count = DeadlineDrain.Count;
+        var json = $$"""
+            { "ShutdownTimeout": "00:00:00.2",
+              "Events": { "Directory": "{{_events}}", "SubscriberCapacity": {{count}} } }
+            """;
+        var builder = TestProxyHost.CreateBuilder(_dir, json);
+        builder.Services.AddHostedService(provider => new DeadlineDrain(provider.GetRequiredService<EventPublisher>()));
+        _host = builder.Build();
+        await StartAsync();
+
+        await Host.StopAsync(Cancellation);
+
+        Assert.Equal(Enumerable.Range(1, count), Numbers(ReadLines(Current)));
+    }
+
+    /// <summary>A service that publishes an event as it begins to stop, drains until the host's deadline has passed,
+    /// and then publishes many more, enough that writing them takes a while.</summary>
+    private sealed class DeadlineDrain(EventPublisher publisher) : IHostedService
+    {
+        public const int Count = 20_000;
+
+        public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public async Task StopAsync(CancellationToken cancellationToken)
+        {
+            publisher.Publish(Decision(1));
+            await Task.Delay(Timeout.Infinite, cancellationToken)
+                .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+            for (var number = 2; number <= Count; number++)
+                publisher.Publish(Decision(number));
+        }
+    }
+
     /// <summary>A service that publishes an event as it begins to stop and another once it has drained.</summary>
     private sealed class SlowDrain(EventPublisher publisher) : IHostedService
     {

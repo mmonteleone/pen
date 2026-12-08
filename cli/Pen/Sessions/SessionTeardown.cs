@@ -29,7 +29,7 @@ internal static class SessionTeardown
     /// <para>The agent container goes first (after a hangup compose may have left it running), and in a docker
     /// session dind with it, since containers inside dind can write to the project until it's gone. If that fails,
     /// the session's files are kept for a retry and this throws, before Git is checked. Then the .git check, then
-    /// the sandbox home's repo tripwire, then the stack, then the session's files except the proxy logs.</para>
+    /// the sandbox home's repo tripwire, then the stack, then the session's files except the proxy's event log.</para>
     /// <para>The caller holds the session's lock and releases it after. A check that can't finish doesn't stop
     /// any of this: it warns, and the session ends. A check still waiting for worktree-admin.lock after
     /// <see cref="SessionPause.LockWait"/> isn't run: it warns, and the session's files stay for the next pen command
@@ -52,15 +52,19 @@ internal static class SessionTeardown
         return check.Result;
     }
 
-    /// <summary>Removes the agent's container and, in a docker session, dind's.</summary>
+    /// <summary>Removes the agent's container, in a docker session dind's, and then the proxy's.</summary>
     /// <remarks>
-    /// Any failure throws once both were tried: the session is kept for a retry, and Git isn't checked.
+    /// <para>The proxy shares the agent's PID namespace, so it dies with the agent's container, but Docker may restart
+    /// it meanwhile, and compose down has been seen to leave it after a restart, so it's removed by name and its
+    /// absence confirmed like the others'.</para>
+    /// <para>Any failure throws once all were tried: the session is kept for a retry, and Git isn't checked.</para>
     /// </remarks>
     private static void RemoveWriters(SessionDir session)
     {
         var containers = new List<string> { session.Container };
         if (File.Exists(session.DockerMarker))
             containers.Add(session.DindContainer);
+        containers.Add(session.ProxyContainer);
         var failures = new List<string>();
         foreach (var container in containers)
         {
@@ -187,14 +191,12 @@ internal static class SessionTeardown
     }
 
     /// <summary>
-    /// Writes the lines about what the proxy blocked and <paramref name="egress"/> doesn't allow, if anything, with the
-    /// hosts its deny covers apart (<see cref="Allowlist.FormatBlockedLines"/>).
+    /// Writes the lines about what the proxy blocked, as its event log records it, and <paramref name="egress"/>
+    /// doesn't allow, if anything, with the hosts its deny covers apart (<see cref="Allowlist.FormatBlockedLines"/>).
     /// </summary>
     private static void ReportBlocked(SessionDir session, EgressPolicy egress)
     {
-        if (!File.Exists(session.ProxyLog) && !File.Exists(session.PreviousProxyLog))
-            return;
-        var blocked = Allowlist.FindBlockedHosts(session.ReadProxyLogLines());
+        var blocked = ProxyEvents.FindBlockedHosts(session.ReadEventLines());
         foreach (var line in Allowlist.FormatBlockedLines(blocked, egress))
             Out.WriteLine(line);
     }

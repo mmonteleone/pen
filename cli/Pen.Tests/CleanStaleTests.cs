@@ -456,7 +456,7 @@ public class CleanStaleTests
 
     /// <summary>The advice's line that removes an abandoned session's containers, before its files go.</summary>
     private static string StackLine(string key, string id) =>
-        $"\n    docker rm -f {key}-{id}-agent && docker compose -p {key}-{id} down -t 1 --remove-orphans -v &&";
+        $"\n    docker rm -f {key}-{id}-agent {key}-{id}-proxy && docker compose -p {key}-{id} down -t 1 --remove-orphans -v &&";
 
     [Fact]
     public void AMissingKeyWithAnOpenSessionIsKept_AndListedWithItsProtectedCopies()
@@ -758,10 +758,10 @@ public class CleanStaleTests
         using var t = new TempDir();
         var host = t.Host();
         var (_, key) = RecordMissing(t, host, "gone");
-        // What SessionFiles.Delete leaves: the session's dir, with its proxy logs and without compose.yaml.
+        // What SessionFiles.Delete leaves: the session's dir, with its event log and without compose.yaml.
         var ended = Path.Combine(host.GetRuntimeDir(key), "sessions", "s1");
-        Directory.CreateDirectory(ended);
-        File.WriteAllText(Path.Combine(ended, "proxy.log"), "");
+        Directory.CreateDirectory(Path.Combine(ended, "events"));
+        File.WriteAllText(Path.Combine(ended, "events", "events.jsonl"), "");
 
         var e = Only(CleanStaleCommand.Find(host, [], []), key);
         Assert.Empty(e.OpenSessions);
@@ -806,8 +806,8 @@ public class CleanStaleTests
         OpenSession(host, key, "s2");
 
         var text = Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
-        var first = text.IndexOf($"docker rm -f {key}-s1-agent && docker compose -p {key}-s1 down", StringComparison.Ordinal);
-        var second = text.IndexOf($"docker rm -f {key}-s2-agent && docker compose -p {key}-s2 down", StringComparison.Ordinal);
+        var first = text.IndexOf($"docker rm -f {key}-s1-agent {key}-s1-proxy && docker compose -p {key}-s1 down", StringComparison.Ordinal);
+        var second = text.IndexOf($"docker rm -f {key}-s2-agent {key}-s2-proxy && docker compose -p {key}-s2 down", StringComparison.Ordinal);
         var files = text.IndexOf("\n    rm -rf ", StringComparison.Ordinal);
         Assert.True(first > 0 && second > first && files > second, text);
         // Every line before the last goes on with &&, so pasted they run as one command.
@@ -916,7 +916,7 @@ public class CleanStaleTests
 
         var text = Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
         Assert.Contains($"\n    rm -rf ~/'.local/state/pen/{key}/sessions/a b' && pen clean --stale", text);
-        Assert.Contains($"docker rm -f '{key}-a b-agent' && docker compose -p '{key}-a b' down", text);
+        Assert.Contains($"docker rm -f '{key}-a b-agent' '{key}-a b-proxy' && docker compose -p '{key}-a b' down", text);
     }
 
     [Theory]

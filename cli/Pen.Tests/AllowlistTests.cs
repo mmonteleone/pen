@@ -1,3 +1,5 @@
+using Pen.Shared.Control;
+
 namespace Pen.Tests;
 
 public class AllowlistTests
@@ -12,20 +14,35 @@ public class AllowlistTests
     }
 
     [Fact]
-    public void BlockedHostsFromTheProxyLog()
+    public void BlockedHostsFromTheEventLog_AreTheRefusalsThePolicyMade()
     {
         string[] log =
         [
-            "2026-11-06T10:00:00Z 172.20.0.3 TCP_TUNNEL/200 CONNECT github.com:443 140.82.112.3",
-            "2026-11-06T10:00:01Z 172.20.0.3 TCP_DENIED/403 CONNECT example.com:443 -",
-            "2026-11-06T10:00:02Z 172.20.0.3 TCP_DENIED/403 GET http://foo.io/path?x=1 -",
-            "2026-11-06T10:00:03Z 172.20.0.3 TCP_DENIED/403 CONNECT Example.com:443 -",
-            "2026-11-06T10:00:04Z 172.20.0.3 TCP_DENIED/403 CONNECT 140.82.112.3:443 -",
-            "2026-11-06T10:00:05Z 172.20.0.3 TCP_DENIED/403 CONNECT [2001:db8::1]:443 -",
+            ProxyTestFiles.Event("2026-11-06T10:00:00Z", "github.com", EgressReason.NamedAllow, EgressOutcome.Allowed),
+            ProxyTestFiles.Event("2026-11-06T10:00:01Z", "example.com", EgressReason.NotAllowed),
+            ProxyTestFiles.Event("2026-11-06T10:00:02Z", "foo.io", EgressReason.NotAllowed, port: 80),
+            ProxyTestFiles.Event("2026-11-06T10:00:03Z", "140.82.112.3", EgressReason.IpLiteral),
+            ProxyTestFiles.Event("2026-11-06T10:00:04Z", "[2001:db8::1]", EgressReason.IpLiteral),
+            ProxyTestFiles.Event("2026-11-06T10:00:05Z", "gist.github.com", EgressReason.Denied),
+            ProxyTestFiles.Event("2026-11-06T10:00:06Z", "internal.example", EgressReason.PrivateAddress),
+            ProxyTestFiles.Event("2026-11-06T10:00:07Z", "nowhere.example", EgressReason.Unresolved),
+            ProxyTestFiles.Event("2026-11-06T10:00:08Z", "example.org", EgressReason.Port, port: 22),
+            // Allowed but unreachable isn't a block, and a request the policy never saw names no host.
+            ProxyTestFiles.Event("2026-11-06T10:00:09Z", "down.example", EgressReason.ConnectFailed, EgressOutcome.Unreachable),
+            ProxyTestFiles.Event("2026-11-06T10:00:10Z", "GET / HTTP/1.1", EgressReason.Malformed),
+            ProxyTestFiles.Event("2026-11-06T10:00:11Z", "https://x.example/", EgressReason.Unsupported),
+            """{"type":"dropped","count":3}""",
+            """{"type":"event","event":{"kind":"policy-applied","revision":2}}""",
             "garbage",
             "",
         ];
-        Assert.Equal(["example.com", "foo.io", "140.82.112.3", "2001:db8::1"], Allowlist.FindBlockedHosts(log));
+        Assert.Equal(
+            [
+                "example.com", "foo.io", "140.82.112.3", "[2001:db8::1]", "gist.github.com", "internal.example",
+                "nowhere.example", "example.org",
+            ],
+            ProxyEvents.FindBlocked(log).Select(blocked => blocked.Host));
+        Assert.Equal(new DateTimeOffset(2026, 11, 6, 10, 0, 1, TimeSpan.Zero), ProxyEvents.FindBlocked(log).First().Last);
     }
 
     [Fact]
@@ -65,69 +82,6 @@ public class AllowlistTests
             ".pen/config.toml", RecipeCatalog.Embedded);
         Assert.Equal(["gist.github.com", ".evil.example", "pastebin.com"], Allowlist.MergeDeny(user, project));
         Assert.Empty(Allowlist.MergeDeny(UserConfiguration.Empty, ProjectConfiguration.Empty));
-    }
-
-    [Fact]
-    public void RenderFiles_WithoutTheStar()
-    {
-        var files = Allowlist.RenderFiles(EgressDomains.Merge(["github.com", ".nuget.org"]), open: false, []);
-        Assert.Equal("github.com\n.nuget.org\n", files.AllowlistText);
-        Assert.Equal("", files.DenylistText);
-        Assert.Equal("", files.OpenEgressText);
-        // The allowlist is rendered as it always was.
-        Assert.Equal(Allowlist.Render(["github.com", ".nuget.org"]), files.AllowlistText);
-    }
-
-    [Fact]
-    public void RenderFiles_WithDenyEntries()
-    {
-        var files = Allowlist.RenderFiles(EgressDomains.Merge([".github.com"]), open: false,
-            EgressDomains.Merge(["gist.github.com"], ["Pastebin.com", "gist.github.com"]));
-        Assert.Equal(".github.com\n", files.AllowlistText);
-        Assert.Equal("gist.github.com\npastebin.com\n", files.DenylistText);
-        Assert.Equal("", files.OpenEgressText);
-    }
-
-    [Fact]
-    public void RenderFiles_RejectsTheStarInDeny() =>
-        Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(["github.com"], open: false, ["*"]));
-
-    [Fact]
-    public void RenderFiles_RejectsTheStarInTheNamedList()
-    {
-        // A collapsed merge passed by mistake would otherwise drop every named domain, or write "*" as one.
-        Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(EgressDomains.Merge(["github.com", "*"]), true, []));
-        Assert.Throws<ArgumentException>(() => Allowlist.RenderFiles(["github.com", " * "], true, []));
-    }
-
-    [Fact]
-    public void RenderFiles_WithTheStar_OpensEgressAndKeepsTheNamedDomains()
-    {
-        // A domain allowed by name reaches a private address that open egress doesn't, so it stays listed.
-        IEnumerable<string>[] sources = [["github.com", "127.0.0.1.nip.io"], ["*"]];
-        var files = Allowlist.RenderFiles(EgressDomains.MergeNamed(sources), EgressDomains.Merge(sources).Contains("*"),
-            EgressDomains.Merge(["gist.github.com"]));
-        Assert.Equal("github.com\n127.0.0.1.nip.io\n", files.AllowlistText);
-        Assert.Equal("gist.github.com\n", files.DenylistText);
-        Assert.Equal(".\n", files.OpenEgressText);
-        Assert.DoesNotContain("*", files.AllowlistText + files.DenylistText + files.OpenEgressText);
-    }
-
-    [Fact]
-    public void RenderFiles_WithOnlyTheStar_HasAnEmptyAllowlist()
-    {
-        var files = Allowlist.RenderFiles(EgressDomains.MergeNamed(["*"]), open: true, []);
-        Assert.Equal("", files.AllowlistText);
-        Assert.Equal(".\n", files.OpenEgressText);
-    }
-
-    [Fact]
-    public void OpenEgress_IsReadBackFromWhatRenderFilesWrites()
-    {
-        Assert.True(Allowlist.IsOpenEgress(Allowlist.RenderFiles([], open: true, []).OpenEgressText));
-        Assert.False(Allowlist.IsOpenEgress(Allowlist.RenderFiles(["github.com"], open: false, []).OpenEgressText));
-        Assert.False(Allowlist.IsOpenEgress(""));
-        Assert.False(Allowlist.IsOpenEgress("a^\n"));
     }
 
     private static EgressPolicy Policy(string[] allow, params string[] deny) =>

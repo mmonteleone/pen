@@ -46,7 +46,7 @@ public sealed class ChangedHiddenFileTests(ChangedHiddenFileTests.Fixture fixtur
         /// <summary>Gets whether apps/ exists on the host after the session.</summary>
         internal bool AppsExists { get; private set; }
 
-        /// <summary>Gets what's left in the sessions dir, besides proxy logs, after the session.</summary>
+        /// <summary>Gets what's left in the sessions dir, besides the proxy's event logs, after the session.</summary>
         internal IReadOnlyList<string> SessionEntries { get; private set; } = [];
 
         internal int ContainersAtEnd { get; private set; }
@@ -83,7 +83,7 @@ public sealed class ChangedHiddenFileTests(ChangedHiddenFileTests.Fixture fixtur
                 [
                     .. Directory.EnumerateFileSystemEntries(sessions, "*", SearchOption.AllDirectories)
                         .Where(path => File.Exists(path)
-                            && Path.GetFileName(path) is not ("proxy.log" or "proxy.log.1"))
+                            && Path.GetFileName(Path.GetDirectoryName(path)) != "events")
                         .Select(path => Path.GetRelativePath(sessions, path))
                         .Order(StringComparer.Ordinal),
                 ]

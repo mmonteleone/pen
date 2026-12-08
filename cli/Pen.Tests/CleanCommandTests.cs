@@ -330,6 +330,26 @@ public class CleanCommandTests
     }
 
     [Fact]
+    public void AProxyContainerLeftOver_StopsItBeforeItAsksOrRemovesAnything()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        var home = host.GetSandboxHomeDir(project.Key);
+        File.WriteAllText(Path.Combine(MakeDir(home), ".bash_history"), "ls\n");
+        // It writes the event log into the runtime dir pen clean removes.
+        var proxy = $"{project.Key}-s1-proxy";
+        using var fake = new FakeDocker(t, DockerWith([$"{project.Key}_nuget"], [proxy, $"{project.Key}-s1-ports"]));
+
+        PenException? error = null;
+        var stderr = CapturingStderr(() => error = Assert.Throws<PenException>(() => Clean(host, project, "y\n")));
+
+        Assert.StartsWith($"pen: error: refusing to clean: {proxy} can still write to the runtime dir\n", error!.Text());
+        Assert.Contains($"docker rm -f {proxy}, then try again", error!.Text());
+        Assert.DoesNotContain("[y/N]", stderr);
+        Assert.Empty(Calls(t, "volume rm"));
+    }
+
+    [Fact]
     public void ARuntimeDirThatsALinkOutOfTheStateRoot_IsRefused_AndItsTargetLeftAlone()
     {
         using var t = new TempDir();

@@ -54,7 +54,7 @@ Without `--session`, `pen attach` picks the running session whose project direct
 
 - **None running here.** Run `pen ps` for the IDs, then `pen attach --session <id>` from anywhere.
 - **Several running here.** Pen lists each one's ID, age and command. Pick one with `--session`.
-- **The session is starting or ending.** Try again in a moment. An attach made just as the agent starts waits up to 30 seconds for it.
+- **The session is starting or ending.** Try again in a moment. An attach made just as the session starts waits up to 90 seconds for its agent to start.
 - **Its agent has exited.** The session is ending, so nothing new can attach, even while other attached shells keep it up.
 - **Its Pen has exited** (it was killed). Run `pen true` in the project once no shells are attached, to end it.
 - **It was started by an older Pen.** Restart the session to attach to it.

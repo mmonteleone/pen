@@ -25,6 +25,12 @@ namespace Pen.Proxy.Events;
 /// </remarks>
 internal sealed partial class EventLogWriter : ProxyService
 {
+    /// <summary>How long the writer's final write may take once it's asked to stop.</summary>
+    /// <remarks>The writer stops last, after every feature, and a feature that drains for the whole of the host's
+    /// <see cref="ProxyOptions.ShutdownTimeout"/> leaves it none of that. So its stop has a deadline of its own, and
+    /// the container's stop grace period covers both.</remarks>
+    internal static readonly TimeSpan FinalWriteTimeout = TimeSpan.FromSeconds(2);
+
     /// <summary>The most lines held before they're written.</summary>
     private const int MaxBatchLines = 256;
 
@@ -33,6 +39,7 @@ internal sealed partial class EventLogWriter : ProxyService
     private readonly long _maxFileBytes;
     private readonly ProxyMetrics _metrics;
     private readonly ILogger<EventLogWriter> _logger;
+    private readonly TimeProvider _time;
     private readonly ArrayBufferWriter<byte> _line = new();
     private readonly ArrayBufferWriter<byte> _pending = new();
     private readonly Utf8JsonWriter _json;
@@ -58,6 +65,7 @@ internal sealed partial class EventLogWriter : ProxyService
         EventPublisher publisher,
         ProxyMetrics metrics,
         Readiness readiness,
+        TimeProvider time,
         ILogger<EventLogWriter> logger)
         : base(EventLog.ComponentName, readiness)
     {
@@ -68,6 +76,7 @@ internal sealed partial class EventLogWriter : ProxyService
         _maxFileBytes = settings.MaxFileBytes;
         _metrics = metrics;
         _logger = logger;
+        _time = time;
         _json = new Utf8JsonWriter(_line);
         _subscription = publisher.Subscribe();
     }
@@ -78,6 +87,14 @@ internal sealed partial class EventLogWriter : ProxyService
         _file.Dispose();
         _json.Dispose();
         base.Dispose();
+    }
+
+    /// <summary>Stops the writer once it has written what was published by now, or after
+    /// <see cref="FinalWriteTimeout"/>, whatever is left of the host's deadline.</summary>
+    public override async Task StopAsync(CancellationToken cancellationToken)
+    {
+        using var deadline = new CancellationTokenSource(FinalWriteTimeout, _time);
+        await base.StopAsync(deadline.Token);
     }
 
     protected override async Task ServeAsync(CancellationToken stoppingToken)

@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Pen.Proxy.Configuration;
 
-/// <summary>Where the control channel listens, and where <c>pen-proxy control</c> connects.</summary>
+/// <summary>Where and how the control channel listens.</summary>
 internal sealed class ControlOptions
 {
     /// <summary>The control socket's default path, in a tmpfs only the proxy container sees.</summary>
@@ -18,6 +18,8 @@ internal sealed class ControlOptions
     /// <summary>Gets or sets the control socket's path: absolute, and at most <see cref="MaxSocketPathBytes"/>
     /// bytes, which <c>ProxyOptionsLoader</c> checks. Its directory must be the server's user's own, or one it can
     /// create.</summary>
+    /// <remarks><c>pen-proxy control</c> reads no proxy.json and connects to <see cref="DefaultSocketPath"/>, so
+    /// another path suits only a server its tests reach directly.</remarks>
     [Required]
     public string SocketPath { get; set; } = DefaultSocketPath;
 

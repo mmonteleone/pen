@@ -5,7 +5,7 @@ namespace Pen.Masking;
 /// <summary>Writes the files a session mounts over what it hides and replaces, and plans those mounts.</summary>
 /// <remarks>
 /// The files live in the session's own directory (700, deleted with the session's files), so file sharing reaches
-/// them as it does squid.conf. None is writable, and every mount is read-only, so the agent can't change what it
+/// them as it does proxy.json. None is writable, and every mount is read-only, so the agent can't change what it
 /// sees there, and host files are never touched.
 /// </remarks>
 internal static class MaskFiles

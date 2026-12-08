@@ -7,7 +7,7 @@ namespace Pen.Tests;
 /// <see cref="ProxyControl"/> against a fake docker whose <c>compose exec … pen-proxy control</c> runs a scripted
 /// bridge: bridge1.sh for the first exec, bridge2.sh for the second, and so on, each logging the lines it reads to
 /// received1, received2 and so on. Its <c>compose ps</c> prints the next line of states (running once they run
-/// out).
+/// out), and its <c>docker ps</c> of the agent's container prints agent-state (running without one).
 /// </summary>
 [Collection(nameof(LockAndProcessTests))] // FakeDocker changes PATH
 public class ProxyControlTests
@@ -17,6 +17,10 @@ public class ProxyControlTests
           *" ps --all --format {{.State}} proxy")
             n=$(cat ps-count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ps-count
             if [ -e states ] && [ "$(wc -l < states)" -ge $n ]; then sed -n "${n}p" states; else echo running; fi
+            exit 0 ;;
+          "ps --all --filter name=^/?pen-repo-0123abcd-s1-agent\$ --format {{.State}}")
+            n=$(cat agent-count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > agent-count
+            if [ -e agent-state ]; then cat agent-state; else echo running; fi
             exit 0 ;;
           *" exec -T -u 501:20 proxy pen-proxy control")
             n=$(cat exec-count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > exec-count
@@ -62,12 +66,15 @@ public class ProxyControlTests
 
     private static readonly EgressPolicy Policy = new([".github.com"], open: false, deny: ["evil.github.com"], []);
 
+    private static SessionDir Session(TempDir t) =>
+        new("pen-repo-0123abcd", t.Sub("runtime", "sessions", "s1"));
+
     private static ProxyControl Connect(TempDir t, ProxyControlTiming? timing = null)
     {
-        var session = new SessionDir("pen-repo-0123abcd", t.Sub("runtime", "sessions", "s1"));
+        var session = Session(t);
         return new ProxyControl(
-            new ComposeClient(session, new Dictionary<string, string>()), "501:20", "s1", timing ?? Quick,
-            TimeProvider.System);
+            new ComposeClient(session, new Dictionary<string, string>()), "501:20", "s1", session.Container,
+            session.ProxyStartedMarker, timing ?? Quick, TimeProvider.System);
     }
 
     private static void WriteBridge(TempDir t, string name, string script) =>
@@ -228,16 +235,34 @@ public class ProxyControlTests
     }
 
     [Fact]
-    public void RefusesAReplyThatIsntOne()
+    public void ARunningProxyThatSendsALineThatIsntAReply_FailsTheCallOnceTheBoundIsUp_NeverCountingAsApplied()
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
         WriteBridge(t, "last", AfterHello("""echo 'applied 5'"""));
-        using var control = Connect(t);
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(500) });
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.Equal(
+            "couldn't reach the proxy of the session s1: it sent something that isn't a control reply: applied 5",
+            error.Message);
+        Assert.True(Count(t, "exec-count") > 1, "it didn't retry");
+    }
+
+    [Fact]
+    public void QuotesTheStartOfALineThatIsntAReply_Escaped()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""printf '\033[31m%0300d\n' 0"""));
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(200) });
 
         var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
 
-        Assert.Equal("the proxy of the session s1 sent something that isn't a control reply", error.Message);
+        Assert.DoesNotContain('\u001b', error.Message);
+        Assert.EndsWith(new string('0', 195) + "…", error.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('0', 196), error.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -400,10 +425,25 @@ public class ProxyControlTests
         Assert.True(Count(t, "ps-count") >= 3);
     }
 
+    [Fact]
+    public void GivesUpAtOnceWhenThereIsNoProxy()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'service "proxy" is not running' >&2; exit 1""");
+        File.WriteAllLines(Path.Combine(t.Path, "states"), [""]);
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("couldn't reach the proxy of the session s1: it isn't running", error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
     [Theory]
-    [InlineData("")]
     [InlineData("exited")]
-    public void GivesUpAtOnceWhenTheProxyHasStopped(string state)
+    [InlineData("dead")]
+    public void AProxyThatStoppedWhileTheAgentRuns_LeavesTheSessionWithoutANetwork(string state)
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
@@ -411,10 +451,180 @@ public class ProxyControlTests
         File.WriteAllLines(Path.Combine(t.Path, "states"), [state]);
         using var control = Connect(t);
 
-        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
 
-        Assert.Equal("couldn't reach the proxy of the session s1: it isn't running", error.Message);
+        Assert.Equal("the proxy of the session s1 has stopped, so the session has no network", error.Message);
+        Assert.Equal("end the session and start it again", error.Hint);
         Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_LeavesAProxyNotCreatedYetToProxyJson()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'service "proxy" is not running' >&2; exit 1""");
+        File.WriteAllLines(Path.Combine(t.Path, "states"), [""]);
+        using var control = Connect(t);
+
+        Assert.Null(control.SetPolicyIfRunning(Policy, 5));
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_TakesAMissingProxyOncePenStartedOne_AsRemoved_LeavingNoNetwork()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'service "proxy" is not running' >&2; exit 1""");
+        File.WriteAllLines(Path.Combine(t.Path, "states"), [""]);
+        File.WriteAllBytes(Session(t).ProxyStartedMarker, []);
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 has stopped, so the session has no network", error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+        Assert.Equal(1, Count(t, "agent-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_TakesAMissingProxyOncePenStartedOne_AsTheSessionEnding_OnceTheAgentHasStopped()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        // Teardown removes the agent's container, then the proxy's.
+        WriteBridge(t, "last", """echo 'service "proxy" is not running' >&2; exit 1""");
+        File.WriteAllLines(Path.Combine(t.Path, "states"), [""]);
+        File.WriteAllText(Path.Combine(t.Path, "agent-state"), "\n");
+        File.WriteAllBytes(Session(t).ProxyStartedMarker, []);
+        using var control = Connect(t);
+
+        Assert.Null(control.SetPolicyIfRunning(Policy, 5));
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Theory]
+    [InlineData("restarting", "exited")]
+    [InlineData("restarting", "")]
+    [InlineData("exited", "")]
+    [InlineData("dead", "removing")]
+    public void SetPolicyIfRunning_GivesUpAtOnceOnAProxyWhoseAgentHasStopped(string state, string agentState)
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """
+            echo 'Error response from daemon: Container 0123 is restarting, wait until the container is running' >&2
+            exit 1
+            """);
+        // Docker tries to restart a proxy whose PID namespace has gone with the agent's container, and fails.
+        File.WriteAllLines(Path.Combine(t.Path, "states"), Enumerable.Repeat(state, 10_000));
+        File.WriteAllText(Path.Combine(t.Path, "agent-state"), agentState + "\n");
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromSeconds(30) });
+        var started = Stopwatch.GetTimestamp();
+
+        Assert.Null(control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(10), "it waited for the proxy");
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_TakesAFailureOnceTheAgentHasStopped_AsTheSessionEnding()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        // Teardown has removed compose.yaml.
+        WriteBridge(t, "last", """echo 'open compose.yaml: no such file or directory' >&2; exit 1""");
+        File.WriteAllText(Path.Combine(t.Path, "agent-state"), "\n");
+        using var control = Connect(t);
+
+        Assert.Null(control.SetPolicyIfRunning(Policy, 5));
+        Assert.Equal(1, Count(t, "agent-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_StillFailsOtherwiseWhileTheAgentRuns()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'OCI runtime exec failed: pen-proxy: not found' >&2; exit 126""");
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(500) });
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.Equal(
+            "couldn't reach the proxy of the session s1: OCI runtime exec failed: pen-proxy: not found",
+            error.Message);
+        Assert.True(Count(t, "agent-count") >= 1);
+    }
+
+    /// <summary>What Docker writes to the exec's stdout when the container's processes have gone, before it
+    /// reports the container stopped.</summary>
+    private const string ExecInAStoppedContainer = """
+        printf 'OCI runtime exec failed: exec failed: cannot exec in a stopped state: unknown\r\n'
+        exit 126
+        """;
+
+    [Fact]
+    public void SetPolicyIfRunning_TakesAnExecErrorOnStdout_OnceTheAgentHasStopped_AsTheSessionEnding()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", ExecInAStoppedContainer);
+        // Docker still says the proxy runs at first.
+        File.WriteAllLines(Path.Combine(t.Path, "states"), ["running", "exited"]);
+        File.WriteAllText(Path.Combine(t.Path, "agent-state"), "exited\n");
+        using var control = Connect(t);
+
+        Assert.Null(control.SetPolicyIfRunning(Policy, 5));
+        Assert.Equal(2, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_TakesAnExecErrorOnStdout_FromAProxyThatStoppedWhileTheAgentRuns_AsNoNetwork()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", ExecInAStoppedContainer);
+        File.WriteAllLines(Path.Combine(t.Path, "states"), ["exited"]);
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 has stopped, so the session has no network", error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_RetriesAnExecErrorOnStdout_WhileTheProxyRuns_ThenFails()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", ExecInAStoppedContainer);
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(500) });
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicyIfRunning(Policy, 5));
+
+        Assert.Equal(
+            "couldn't reach the proxy of the session s1: it sent something that isn't a control reply: " +
+            "OCI runtime exec failed: exec failed: cannot exec in a stopped state: unknown\\r",
+            error.Message);
+        Assert.True(Count(t, "exec-count") > 1, "it didn't retry");
+    }
+
+    [Fact]
+    public void SetPolicyIfRunning_WaitsForAProxyOnItsWay()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "1", """echo 'service "proxy" is not running' >&2; exit 1""");
+        WriteBridge(t, "last", Serving);
+        File.WriteAllLines(Path.Combine(t.Path, "states"), ["created", "restarting", "running"]);
+        using var control = Connect(t);
+
+        Assert.Equal(5, control.SetPolicyIfRunning(Policy, 5));
+        Assert.Equal(2, Count(t, "exec-count"));
     }
 
     [Fact]
@@ -436,19 +646,33 @@ public class ProxyControlTests
     }
 
     [Fact]
-    public void AFailureThatIsntTheProxyGoingAway_IsntRetried()
+    public void ABridgeThatKeepsFailingWhileTheProxyRuns_IsRetriedWithinTheBound()
     {
         using var t = new TempDir();
         using var fake = new FakeDocker(t, Docker);
         WriteBridge(t, "last", """echo 'OCI runtime exec failed: pen-proxy: not found' >&2; exit 126""");
-        using var control = Connect(t);
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(500) });
 
         var error = Assert.Throws<PenException>(() => control.ReadStatus());
 
         Assert.Equal(
-            "couldn't talk to the proxy of the session s1: OCI runtime exec failed: pen-proxy: not found",
+            "couldn't reach the proxy of the session s1: OCI runtime exec failed: pen-proxy: not found",
             error.Message);
-        Assert.Equal(1, Count(t, "exec-count"));
+        Assert.True(Count(t, "exec-count") > 1, "it didn't retry");
+    }
+
+    [Fact]
+    public void ReadStatus_TakesAnExecErrorOnStdout_FromAProxyThatStopped_AsStopped()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", ExecInAStoppedContainer);
+        File.WriteAllLines(Path.Combine(t.Path, "states"), ["exited"]);
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.ReadStatus());
+
+        Assert.Equal("the proxy of the session s1 has stopped, so the session has no network", error.Message);
     }
 
     [Fact]

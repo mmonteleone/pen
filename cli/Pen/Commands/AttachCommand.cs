@@ -4,7 +4,6 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Pen.CommandLine;
 using Pen.Configuration;
-using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
 using Pen.Sessions;
@@ -283,7 +282,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
 
     /// <summary>
     /// Docker execs the entrypoint's --attach in the session's container, with the user's [env] by name, and waits for
-    /// it, passing signals on and trimming the proxy log meanwhile.
+    /// it, passing signals on meanwhile.
     /// </summary>
     /// <returns>
     /// The docker exec's exit code, which is the command's; or, when that exit was the docker exec's own reaction to a
@@ -311,7 +310,6 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         var id = Out.Field(session.Id);
 
         using var signals = CreateSignals(clock);
-        using var trimmer = ProxyLogTrimmer.Start(session, session.ReadEnv());
         for (var start = 1; ; start++)
         {
             if (signals.IsHolding)

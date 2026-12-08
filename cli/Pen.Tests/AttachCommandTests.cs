@@ -134,7 +134,7 @@ public sealed class AttachCommandTests : IDisposable
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={key}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(_repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         File.WriteAllText(session.AttachGateFile, "");
         File.WriteAllText(session.AttachableMarker, "");
         session.WriteStarted(DateTime.UtcNow.AddMinutes(-12));
@@ -1030,7 +1030,7 @@ public sealed class AttachCommandTests : IDisposable
         }
 
         Assert.Equal("", Forwarded(registeredAt: 2));
-        Assert.Equal("pen: passing SIGINT on once the command starts (up to 45 s)\n", Forwarded(registeredAt: 4));
+        Assert.Equal("pen: passing SIGINT on once the command starts (up to 105 s)\n", Forwarded(registeredAt: 4));
     }
 
     [Fact]

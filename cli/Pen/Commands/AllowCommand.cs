@@ -108,8 +108,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
 
     /// <summary>Formats pen allow --defaults: the built-in allowlist from its first section on.</summary>
     /// <remarks>
-    /// The section comments stay, since they say why each domain is there; the header about Squid's file format
-    /// goes.
+    /// The section comments stay, since they say why each domain is there; the header about the file's format goes.
     /// </remarks>
     internal static string FormatDefaults()
     {
@@ -130,7 +129,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         var project = context.Project;
         var runtimeDir = host.GetRuntimeDir(project.Key);
         ProjectRuntime.EnsureRuntimeDir(host, project);
-        // The listing only reads proxy logs and runs no git, so a check that didn't finish only warns.
+        // The listing only reads the proxies' event logs and runs no git, so a check that didn't finish only warns.
         _ = SessionRecovery.FinishAbandoned(project.Key, runtimeDir, clock);
 
         var policy = EgressPolicyResolver.ForListing(context, catalog);

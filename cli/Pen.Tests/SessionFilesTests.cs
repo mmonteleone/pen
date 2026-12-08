@@ -94,7 +94,7 @@ public class SessionFilesTests
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
-    public void ASessionHasEveryFileWhenItsAgentRuns_AndOnlyItsProxyLogAfter(bool docker, bool hide)
+    public void ASessionHasEveryFileWhenItsAgentRuns_AndOnlyItsEventLogAfter(bool docker, bool hide)
     {
         using var t = new TempDir();
         var seen = t.Sub("seen");
@@ -105,6 +105,8 @@ public class SessionFilesTests
                 cat "$d/session.env" > '{{seen}}/env'
                 cat "$d/session.yaml" > '{{seen}}/override'
                 ls -A "$d/protected" > '{{seen}}/protected'
+                cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
+                stat -f %Lp "$d/proxy" "$d/events" > '{{seen}}/modes' 2>/dev/null || stat -c %a "$d/proxy" "$d/events" > '{{seen}}/modes'
               done
               ;;
             esac
@@ -118,10 +120,10 @@ public class SessionFilesTests
         Assert.Contains(" run --rm ", started.Calls, StringComparison.Ordinal);
         string[] expected =
         [
-            "allowlist.txt", "attach", "attach.lock", "attachable", "command", "compose.yaml", "denylist.txt",
+            "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
-            .. hide ? ["masks"] : Array.Empty<string>(), "modules", "open-egress.txt", "ports", "protected",
-            "proxy.log", "seed", "session.env", "session.lock", "session.yaml", "squid.conf", "started",
+            "events", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
+            "proxy", "seed", "session.env", "session.lock", "session.yaml", "started",
             "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
@@ -130,7 +132,7 @@ public class SessionFilesTests
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
             ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
-                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME"],
+                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -146,8 +148,19 @@ public class SessionFilesTests
             agent.TryGetProperty("environment", out var environment)
                 ? environment.GetProperty("DOCKER_HOST").GetString()
                 : null);
-        Assert.Equal([started.Session.ProxyLog], Directory.EnumerateFileSystemEntries(started.Session.Path));
-        Assert.Equal((UnixFileMode)0b110_110_110, File.GetUnixFileMode(started.Session.ProxyLog));
+        Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
+        // proxy.json: the features a session runs, its policy as revision 1, and where the proxy's container has the
+        // events dir. Both dirs are the host user's alone.
+        var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
+            Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
+        Assert.Equal(["control", "egress"], proxy.Features);
+        Assert.Equal("internal", proxy.Egress.ListenAddress);
+        Assert.Equal("/var/log/pen-proxy", proxy.Events.Directory);
+        Assert.Equal(1, proxy.Policy.Revision);
+        Assert.Contains("github.com", proxy.Policy.NamedAllow);
+        Assert.Equal(["700", "700"], File.ReadAllLines(Path.Combine(seen, "modes")));
+        Assert.Equal([started.Session.EventsDir], Directory.EnumerateFileSystemEntries(started.Session.Path));
+        Assert.Equal(Mode700, File.GetUnixFileMode(started.Session.EventsDir) & (UnixFileMode)0b111_111_111);
         Assert.Equal(Mode700, File.GetUnixFileMode(started.Session.Path) & (UnixFileMode)0b111_111_111);
     }
 
@@ -244,16 +257,12 @@ public class SessionFilesTests
     /// <summary>
     /// Each of the stack's files is written before compose.yaml: with compose.yaml a symlink to a file outside, and
     /// the stack's file a directory, that write fails, nothing reaches the file outside, and the session's files,
-    /// the masks among them, are deleted (proxy.log stays, as it always does).
+    /// the masks among them, are deleted.
     /// </summary>
     [Theory]
-    [InlineData("squid.conf")]
-    [InlineData("allowlist.txt")]
-    [InlineData("denylist.txt")]
-    [InlineData("open-egress.txt")]
+    [InlineData("proxy/proxy.json.tmp")]
     [InlineData("masks")]
     [InlineData("session.yaml")]
-    [InlineData("proxy.log")]
     public void ComposeYamlIsWrittenAfter(string file)
     {
         using var t = new TempDir();
@@ -269,19 +278,20 @@ public class SessionFilesTests
         Assert.True(started.Error is IOException or UnauthorizedAccessException, started.Error?.ToString());
         Assert.Equal("", File.ReadAllText(outside));
         Assert.False(started.Session.IsOpen());
-        Assert.Equal(file == "proxy.log" ? ["proxy.log"] : [], List(started.Session.Path));
+        Assert.Empty(List(started.Session.Path));
         AssertAgentNeverRan(started);
     }
 
     /// <summary>
-    /// The masks' plan is looked at again after the ACL files are written and just before the mask files are: a
-    /// hidden file gone by then stops the start before a planted masks dir would, but after a planted ACL file.
+    /// The masks' plan is looked at again after proxy.json is written and just before the mask files are: a hidden
+    /// file gone by then stops the start before a planted masks dir would, but after a dir planted where proxy.json
+    /// is written first.
     /// </summary>
     [Theory]
     [InlineData(null)]
     [InlineData("masks")]
-    [InlineData("open-egress.txt")]
-    public void TheLateMaskCheckComesAfterTheAclFiles_AndJustBeforeTheMasks(string? planted)
+    [InlineData("proxy/proxy.json.tmp")]
+    public void TheLateMaskCheckComesAfterProxyJson_AndJustBeforeTheMasks(string? planted)
     {
         using var t = new TempDir();
         var outside = Path.Combine(t.Path, "outside");
@@ -295,7 +305,7 @@ public class SessionFilesTests
                 Directory.CreateDirectory(session.GetPath(planted));
         });
 
-        if (planted == "open-egress.txt")
+        if (planted == "proxy/proxy.json.tmp")
         {
             Assert.True(started.Error is IOException or UnauthorizedAccessException, started.Error?.ToString());
         }

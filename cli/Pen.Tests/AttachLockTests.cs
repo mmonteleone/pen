@@ -33,7 +33,7 @@ public sealed class AttachLockTests : IDisposable
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={_project.Key}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(_project.Dir, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         File.WriteAllText(session.AttachGateFile, "");
         File.WriteAllText(session.AttachableMarker, "");
         File.WriteAllText(session.ComposeFile, "stack");
@@ -147,7 +147,7 @@ public sealed class AttachLockTests : IDisposable
         SessionFiles.Delete(ended);
         Assert.False(SessionRegistry.HasAttached(ended));
         Assert.Equal(0, AttachFile.CountHeld(ended));
-        Assert.Equal([ended.ProxyLog], Directory.EnumerateFileSystemEntries(ended.Path));
+        Assert.Equal([ended.EventsDir], Directory.EnumerateFileSystemEntries(ended.Path));
     }
 
     [Fact]
@@ -277,9 +277,9 @@ public sealed class AttachLockTests : IDisposable
 
         SessionFiles.Delete(session);
 
-        Assert.Equal([session.ProxyLog], Directory.EnumerateFileSystemEntries(session.Path));
+        Assert.Equal([session.EventsDir], Directory.EnumerateFileSystemEntries(session.Path));
         attacher.Dispose();
-        Assert.Equal([session.ProxyLog], Directory.EnumerateFileSystemEntries(session.Path));
+        Assert.Equal([session.EventsDir], Directory.EnumerateFileSystemEntries(session.Path));
     }
 
     /// <summary>

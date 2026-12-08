@@ -161,7 +161,8 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
             var danglingBefore = ListDanglingVolumes();
             Probes = probe.Run(Cli);
             NewDanglingVolumes = [.. ListDanglingVolumes().Except(danglingBefore)];
-            ProxyLog = File.ReadAllText(Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log"));
+            var proxyLog = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log");
+            ProxyLog = File.Exists(proxyLog) ? File.ReadAllText(proxyLog) : "";
 
             // No nested request gets past the proxy, so a nested run leaves out the first-request sessions.
             if (IntegrationEnvironment.IsNested)

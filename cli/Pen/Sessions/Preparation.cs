@@ -25,6 +25,9 @@ internal sealed class Preparation
 
     public required string Image { get; init; }
 
+    /// <summary>Gets Pen's proxy image, which Docker has (<see cref="Images.ProxyImage"/>).</summary>
+    public required string ProxyImage { get; init; }
+
     public required bool Rootless { get; init; }
 
     /// <summary>Gets the GitHub token for the project's owner, if there's one.</summary>

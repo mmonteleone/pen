@@ -15,25 +15,39 @@ internal sealed class FakeDocker : IDisposable
     }
 
     /// <summary>
-    /// A body's first lines, answering the proxy reads of pen allow and pen deny from the session dir's own ACL files
-    /// (as an up-to-date bind mount would) by running the real script with its cat redirected there. Other calls go
-    /// on to the rest of the body.
+    /// A body's first lines, answering a session proxy's control channel (<c>compose exec … pen-proxy control</c>) as
+    /// pen-proxy does: hello, and <c>applied</c> for each set-policy. Each line it reads is appended to
+    /// <c>received</c>. Other calls go on to the rest of the body.
     /// </summary>
-    public const string ServingAclFiles = """
-        case "$*" in *" exec -T proxy sh -c "*" /etc/squid/"*)
-          dir=
-          while [ "$1" != exec ]; do
-            if [ "$1" = -f ] && [ -z "$dir" ]; then dir=$(dirname -- "$2"); fi
-            shift
+    public const string ServingProxyControl = """
+        case "$*" in *" exec -T -u "*" proxy pen-proxy control")
+          while IFS= read -r line; do
+            printf '%s\n' "$line" >> received
+            case $line in
+              *'"type":"hello"'*) echo '{"type":"hello","version":1}' ;;
+              *'"type":"set-policy"'*)
+                revision=$(printf '%s' "$line" | sed 's/.*"revision":\([0-9]*\).*/\1/')
+                echo "{\"type\":\"applied\",\"revision\":$revision}" ;;
+            esac
           done
-          shift 5
-          script=$1
-          shift 2
-          PROXY_ACL_DIR=$dir exec sh -c 'cat() { command cat -- "$PROXY_ACL_DIR/${2#/etc/squid/}"; }; '"$script" sh "$@"
+          exit 0
           ;;
         esac
 
         """;
+
+    /// <summary>
+    /// Like <see cref="ServingProxyControl"/>, but refusing every set-policy as an invalid policy, with
+    /// <paramref name="message"/>.
+    /// </summary>
+    public static string RefusingPolicies(string message) => ServingProxyControl.Replace(
+        """
+        echo "{\"type\":\"applied\",\"revision\":$revision}" ;;
+        """,
+        $$"""
+        echo '{"type":"error","code":"invalid-policy","message":"{{message}}"}' ;;
+        """,
+        StringComparison.Ordinal);
 
     public void Dispose() => Environment.SetEnvironmentVariable("PATH", _path);
 }

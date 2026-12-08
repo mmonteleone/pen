@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -6,6 +7,7 @@ using Pen.Proxy.Configuration;
 using Pen.Proxy.Diagnostics;
 using Pen.Proxy.Health;
 using Pen.Proxy.Hosting;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Egress;
 
@@ -61,7 +63,9 @@ internal sealed partial class EgressListener(
 
     private Socket Listen()
     {
-        var address = IPAddress.Parse(_settings.ListenAddress);
+        var address = _settings.ListenAddress == ProxyConfigFile.InternalNetwork
+            ? InternalAddress.Select(ReadInterfaces())
+            : IPAddress.Parse(_settings.ListenAddress);
         var socket = new Socket(address.AddressFamily, SocketType.Stream, ProtocolType.Tcp);
         try
         {
@@ -76,6 +80,23 @@ internal sealed partial class EgressListener(
             socket.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Reads the container's network interfaces, for <see cref="InternalAddress"/>.</summary>
+    /// <remarks>On Linux a gateway is a route through one on the interface (/proc/net/route).</remarks>
+    private static List<NetworkInterfaceAddresses> ReadInterfaces()
+    {
+        List<NetworkInterfaceAddresses> found = [];
+        foreach (var networkInterface in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            var properties = networkInterface.GetIPProperties();
+            found.Add(new(
+                networkInterface.Name,
+                networkInterface.NetworkInterfaceType == NetworkInterfaceType.Loopback,
+                properties.GatewayAddresses.Count > 0,
+                [.. properties.UnicastAddresses.Select(unicast => unicast.Address)]));
+        }
+        return found;
     }
 
     /// <summary>Tells a connection over the limit so, and closes it.</summary>

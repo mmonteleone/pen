@@ -39,9 +39,14 @@ internal static class Docker
         throw new PenException($"couldn't establish that {container} has stopped: {string.Join(' ', said)}".Trim());
     }
 
-    /// <summary>Checks whether docker rm refused because another removal of the container hasn't finished.</summary>
+    /// <summary>
+    /// Checks whether docker rm refused because another removal of the container hasn't finished, or because the kill
+    /// it sent had no exit event yet: a proxy whose PID namespace went with its agent's container can be in the middle
+    /// of exiting, or of a restart that can't succeed.
+    /// </summary>
     internal static bool IsRemovalInProgress(string stderr) =>
-        stderr.Contains("is already in progress", StringComparison.Ordinal);
+        stderr.Contains("is already in progress", StringComparison.Ordinal)
+            || stderr.Contains("did not receive an exit event", StringComparison.Ordinal);
 
     /// <summary>Checks whether <paramref name="container"/> is running: not paused, stopped or gone.</summary>
     /// <exception cref="PenException">docker ps failed.</exception>
@@ -99,7 +104,8 @@ internal static class Docker
     }
 
     /// <summary>
-    /// Lists a project's agent and dind containers, running or not: the ones that can write to its sandbox home.
+    /// Lists a project's agent, dind and proxy containers, running or not: the ones that can write to its sandbox home
+    /// or, as the proxy writes its event log there, its runtime dir.
     /// </summary>
     /// <param name="projectKey">The project's key, which starts each of its containers' names.</param>
     /// <returns>Their names, in ordinal order.</returns>
@@ -120,10 +126,34 @@ internal static class Docker
             .Order(StringComparer.Ordinal)];
     }
 
-    /// <summary>Whether <paramref name="name"/> is one of the project's agent or dind containers' names.</summary>
+    /// <summary>
+    /// Says what <paramref name="writers"/>, from <see cref="ListHomeWriters"/>, can still write: the agent and dind
+    /// containers the sandbox home, a proxy container its session's event log in the runtime dir.
+    /// </summary>
+    /// <param name="writers">The containers' names.</param>
+    /// <param name="whose">The determiner for the home and the runtime dir: "the" or "its".</param>
+    /// <returns>A clause, starting with the names.</returns>
+    internal static string DescribeWriting(IReadOnlyList<string> writers, string whose)
+    {
+        var proxies = writers.Where(name => name.EndsWith("-proxy", StringComparison.Ordinal)).ToList();
+        var others = writers.Where(name => !name.EndsWith("-proxy", StringComparison.Ordinal)).ToList();
+        var home = $"{whose} sandbox home";
+        var runtimeDir = $"{whose} runtime dir";
+        if (proxies.Count == 0)
+            return $"{string.Join(", ", others)} can still write to {home}";
+        if (others.Count == 0)
+            return $"{string.Join(", ", proxies)} can still write to {runtimeDir}";
+        return $"{string.Join(", ", others)} can still write to {home}, and {string.Join(", ", proxies)} to " +
+            runtimeDir;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="name"/> is one of the project's agent, dind or proxy containers' names.
+    /// </summary>
     private static bool IsHomeWriter(string projectKey, string name) =>
         name.StartsWith(projectKey + "-", StringComparison.Ordinal)
-            && (name.EndsWith("-agent", StringComparison.Ordinal) || name.EndsWith("-dind", StringComparison.Ordinal));
+            && (name.EndsWith("-agent", StringComparison.Ordinal) || name.EndsWith("-dind", StringComparison.Ordinal)
+                || name.EndsWith("-proxy", StringComparison.Ordinal));
 
     /// <summary>Checks whether the daemon is rootless Docker, from <c>docker info</c>'s security options.</summary>
     /// <exception cref="PenException">docker info failed.</exception>

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Configuration;
 
@@ -9,10 +10,13 @@ internal sealed class EgressOptions
     /// <summary>The longest timeout allowed.</summary>
     public static readonly TimeSpan MaxTimeout = TimeSpan.FromHours(24);
 
-    /// <summary>Gets or sets the IP address to listen on: the session's <c>sandbox</c> network, which pen chooses.
-    /// </summary>
+    /// <summary>Gets or sets the IP address to listen on, or <see cref="ProxyConfigFile.InternalNetwork"/>, the
+    /// default: the address of the container's one network interface without a gateway, the session's internal
+    /// network.</summary>
+    /// <remarks>A session's proxy container is also on the network it reaches the internet through, which the host
+    /// can reach; it serves only the network it shares with the agent.</remarks>
     [Required]
-    public string ListenAddress { get; set; } = "0.0.0.0";
+    public string ListenAddress { get; set; } = ProxyConfigFile.InternalNetwork;
 
     /// <summary>Gets or sets the TCP port to listen on; 0 picks a free one.</summary>
     [Range(0, 65535)]

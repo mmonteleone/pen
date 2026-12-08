@@ -2,6 +2,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pen.Proxy.Configuration;
+using Pen.Proxy.Hosting;
+using Pen.Shared.Control;
 using Pen.Shared.Egress;
 using Pen.TestSupport;
 
@@ -9,6 +11,12 @@ namespace Pen.Proxy.Tests;
 
 public partial class ProxyOptionsLoaderTests
 {
+    private static readonly DateTimeOffset Start = new(2026, 12, 7, 9, 0, 0, TimeSpan.Zero);
+
+    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
+
+    private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
+
     [Fact]
     public void AnEmptyObjectKeepsEveryDefault()
     {
@@ -26,7 +34,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(10), options.Control.HandshakeTimeout);
         Assert.Equal(0, options.Policy.Revision);
         Assert.Equal(EgressDecision.NotAllowed, options.Policy.CreatePolicy().Decide("example.com"));
-        Assert.Equal("0.0.0.0", options.Egress.ListenAddress);
+        Assert.Equal(ProxyConfigFile.InternalNetwork, options.Egress.ListenAddress);
         Assert.Equal(3128, options.Egress.Port);
         Assert.Equal(512, options.Egress.MaxConnections);
         Assert.Equal(64 * 1024, options.Egress.MaxRequestHeaderBytes);
@@ -34,6 +42,28 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMinutes(1), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromMinutes(15), options.Egress.IdleTimeout);
+    }
+
+    [Fact]
+    public void LoadsTheProxyJsonPenWritesForASession()
+    {
+        using var dir = new TempDir();
+        var policy = new EgressPolicy([".github.com"], open: true, deny: ["gist.github.com"], ["api.example.com"]);
+        var file = ProxyConfigFile.ForSession("/var/log/pen-proxy", policy, revision: 7);
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(
+            dir, JsonSerializer.Serialize(file, ProxyConfigJson.Default.ProxyConfigFile)));
+
+        Assert.Equal(ProxyConfigFile.SessionFeatures, options.Features);
+        Assert.All(options.Features, name => Assert.Contains(ProxyFeatures.All, feature => feature.Name == name));
+        Assert.Equal(ProxyConfigFile.InternalNetwork, options.Egress.ListenAddress);
+        Assert.Equal("/var/log/pen-proxy", options.Events.Directory);
+        Assert.Equal(7, options.Policy.Revision);
+        Assert.Equal([".github.com"], options.Policy.NamedAllow);
+        Assert.True(options.Policy.Open);
+        Assert.Equal(["gist.github.com"], options.Policy.Deny);
+        Assert.Equal(["api.example.com"], options.Policy.ToolDomains);
+        Assert.Equal(EgressDecision.Denied, options.Policy.CreatePolicy().Decide("gist.github.com"));
     }
 
     [Fact]
@@ -322,6 +352,59 @@ public partial class ProxyOptionsLoaderTests
         var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
 
         Assert.Equal($"can't read {path}: no such file", error.Message);
+    }
+
+    [Theory]
+    [InlineData("{ \"Features\": [\"a")]
+    [InlineData(null)]
+    public async Task LoadAsyncTriesAgainWhileTheFileIsTornOrMissing(string? first)
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "proxy.json");
+        if (first is not null)
+            File.WriteAllText(path, first);
+        var time = new ManualTimeProvider(Start);
+
+        var loading = ProxyOptionsLoader.LoadAsync(path, time, Cancellation);
+        Assert.False(loading.IsCompleted);
+        TestProxyHost.WriteConfig(dir, """{ "Features": ["a"] }""");
+        time.Advance(ProxyOptionsLoader.TransientRetryDelay);
+
+        Assert.Equal(["a"], (await loading.WaitAsync(Patience, Cancellation)).Features);
+    }
+
+    [Fact]
+    public async Task LoadAsyncGivesUpOnceTheWindowIsOver()
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, "{\n  \"Features\": [");
+        var time = new ManualTimeProvider(Start);
+
+        var loading = ProxyOptionsLoader.LoadAsync(path, time, Cancellation);
+        // Each try after the first starts on the thread pool once the delay before it ends.
+        for (var step = 0; !loading.IsCompleted && step < 10_000; step++)
+        {
+            time.Advance(ProxyOptionsLoader.TransientRetryDelay);
+            await Task.Delay(1, Cancellation);
+        }
+
+        var error = await Assert.ThrowsAsync<ProxyConfigurationException>(() => loading);
+        Assert.StartsWith($"{path} isn't valid JSON", error.Message, StringComparison.Ordinal);
+        Assert.True(time.GetTimestamp() >= ProxyOptionsLoader.TransientRetryWindow.Ticks);
+    }
+
+    [Theory]
+    [InlineData("""{ "ShutdownTimeout": "-00:00:01" }""")]
+    [InlineData("""{ "Nope": 1 }""")]
+    public void LoadAsyncDoesntWaitOnAnInvalidSetting(string json)
+    {
+        using var dir = new TempDir();
+        var path = TestProxyHost.WriteConfig(dir, json);
+
+        var loading = ProxyOptionsLoader.LoadAsync(path, new ManualTimeProvider(Start), Cancellation);
+
+        Assert.True(loading.IsFaulted);
+        Assert.IsType<ProxyConfigurationException>(loading.Exception?.InnerException);
     }
 
     [Theory]

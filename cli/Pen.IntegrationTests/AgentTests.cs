@@ -83,10 +83,16 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
             $"claude's install time: {upgrade.InstalledBefore} → {upgrade.InstalledAfter}");
     }
 
-    [SlowFact(DisplayName = "pen upgrade pulls the proxy image")]
-    public void UpgradePullsTheProxyImage() =>
-        Assert.True(fixture.Upgrade.Log.Output.Contains("ubuntu/squid", StringComparison.Ordinal),
-            fixture.Upgrade.Log.Describe());
+    [SlowFact(DisplayName = "pen upgrade pulls the dind image and leaves Docker with Pen's proxy image")]
+    public void UpgradePullsTheProxyImage()
+    {
+        var upgrade = fixture.Upgrade.Log;
+        var proxy = Docker.Run("image", "inspect", "--format", "{{.Id}}", ProxyContainers.Image);
+
+        Assert.True(upgrade.Output.Contains("pulling the Docker-in-Docker image", StringComparison.Ordinal)
+            && !upgrade.Output.Contains("ubuntu/squid", StringComparison.Ordinal), upgrade.Describe());
+        Assert.True(proxy.ExitCode == 0, $"{ProxyContainers.Image}: {proxy.Describe()}");
+    }
 
     private void AssertVersion(string agent) =>
         Assert.True(
@@ -216,7 +222,8 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
                 return null;
             Home.WriteConfig("[env]", $"{credential} = \"{value}\"");
             var session = Cli.Run([.. AgentTools, "run", "timeout", "180", .. command]);
-            var log = File.ReadAllLines(Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log"));
+            var logPath = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log");
+            var log = File.Exists(logPath) ? File.ReadAllLines(logPath) : [];
             var denied = log.Where(line => line.Contains("TCP_DENIED", StringComparison.Ordinal))
                 .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(4) ?? "")
                 .Distinct().Order(StringComparer.Ordinal);
