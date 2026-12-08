@@ -114,12 +114,15 @@ services:
   # accept a connection before the agent runs. When the agent's container goes,
   # the namespace goes with it and so does the proxy: Docker's try to restart it
   # fails, leaving it exited until teardown removes it. While the agent runs,
-  # restart: on-failure brings back a proxy that crashed or was killed,
-  # starting from proxy.json, which the CLI keeps current; Docker's growing
+  # restart: on-failure brings back a proxy that exits non-zero, as after a
+  # crash or a SIGKILL from inside the sandbox, starting from proxy.json, which
+  # the CLI keeps current (Docker doesn't restart one stopped or killed with
+  # docker stop or docker kill, which mark it stopped by hand); Docker's growing
   # restart delay means an agent that kills it again and again only keeps its
   # own network down longer. A proxy stopped cleanly (pen-proxy exits 0 on
-  # SIGTERM) isn't restarted, so the session's network stays down, and pen
-  # allow and pen deny say so.
+  # SIGTERM or SIGINT, as for a plain kill from inside the sandbox) isn't
+  # restarted, so the session's network stays down, and pen allow and pen deny
+  # say so.
   #
   # The agent can see this container's processes and may share their user, so
   # nothing here may be dumpable (see proxy/Dockerfile): no capabilities but the

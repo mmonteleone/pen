@@ -108,7 +108,7 @@ A run in a session doesn't replace the host run. Changes to the proxy, `pen allo
 | `cli/Pen.Shared/` | Pure code the CLI and `pen-proxy` both use, with no I/O (its tests are in `cli/Pen.Tests/`) |
 | `compose.yaml` | Agent, proxy and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
-| `proxy/` | Squid proxy config and default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
+| `proxy/` | The default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
 | `templates/` | Initial user config and agent home seed |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |

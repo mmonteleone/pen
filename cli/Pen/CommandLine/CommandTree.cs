@@ -773,13 +773,14 @@ internal sealed class CommandTree
         """;
 
     private const string UpgradeDetails = """
-        Rebuilds the base image, always as a new image, then pulls newer proxy and
-        Docker-in-Docker images. Agents and tools are built on the base, so all of them
-        are rebuilt: the tools and agents in your config right away, and run in a
-        project, the approved tools and .pen/Dockerfile there (see pen trust); any other
-        set of tools, such as an agent a command brings, on its next use. A rebuild
-        installs an agent or tool at latest at its newest release, and a pinned one at
-        the version given. Logins and config are kept.
+        Rebuilds the base image, always as a new image, then pulls a newer
+        Docker-in-Docker image and, if Docker doesn't have it, Pen's proxy image. Agents
+        and tools are built on the base, so all of them are rebuilt: the tools and
+        agents in your config right away, and run in a project, the approved tools and
+        .pen/Dockerfile there (see pen trust); any other set of tools, such as an agent
+        a command brings, on its next use. A rebuild installs an agent or tool at latest
+        at its newest release, and a pinned one at the version given.
+        Logins and config are kept.
 
         """;
 

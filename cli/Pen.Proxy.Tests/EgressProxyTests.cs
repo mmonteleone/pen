@@ -226,12 +226,12 @@ public sealed class EgressProxyTests : EgressProxyHarness
     }
 
     [Theory]
-    [InlineData("localhost", "127.0.0.1")]
     [InlineData("metadata.example.net", "169.254.169.254")]
     [InlineData("v6.example.net", "fd00::1")]
     [InlineData("mapped.example.net", "::ffff:10.0.0.1")]
     [InlineData("mixed.example.net", PypiAddress, "192.168.1.1")]
-    public async Task OpenEgress_RefusesAHostWithAnyPrivateAddress(string host, params string[] addresses)
+    public async Task OpenEgress_RefusesAHostWithAnyPrivateAddress_WithoutSuggestingPenAllow(
+        string host, params string[] addresses)
     {
         Resolver.Answer(host, addresses);
         await StartAsync(OpenPolicy);
@@ -240,10 +240,33 @@ public sealed class EgressProxyTests : EgressProxyHarness
 
         Assert.Equal(403, response.Status);
         Assert.Contains("private address", response.Body, StringComparison.Ordinal);
-        Assert.Contains($"pen allow {host}", response.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pen allow", response.Body, StringComparison.Ordinal);
         Assert.Empty(Connector.Attempts);
         var decided = await NextDecisionAsync();
         Assert.Equal((EgressOutcome.Refused, EgressReason.PrivateAddress), (decided.Decision, decided.Reason));
+    }
+
+    [Theory]
+    [InlineData(NamedPolicy, "localhost", nameof(EgressReason.NotAllowed))]
+    [InlineData(NamedPolicy, "_x.example.com", nameof(EgressReason.NotAllowed))]
+    [InlineData(NamedPolicy, "-x.example.com", nameof(EgressReason.NotAllowed))]
+    [InlineData(OpenPolicy, "localhost", nameof(EgressReason.PrivateAddress))]
+    [InlineData(OpenPolicy, "proxy", nameof(EgressReason.PrivateAddress))]
+    public async Task Refuses_WithoutSuggestingPenAllow_ForAHostPenAllowRejectsOrAPrivateAddress(
+        string policy, string host, string reason)
+    {
+        Resolver.Answer(host, "127.0.0.1");
+        await StartAsync(policy);
+
+        var (_, response) = await RequestAsync(host + ":443");
+
+        Assert.Equal(403, response.Status);
+        Assert.Contains($"Pen's proxy refused {host}:443.", response.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pen allow", response.Body, StringComparison.Ordinal);
+        var decided = await NextDecisionAsync();
+        Assert.Equal(
+            (EgressOutcome.Refused, Enum.Parse<EgressReason>(reason)),
+            (decided.Decision, decided.Reason));
     }
 
     [Theory]

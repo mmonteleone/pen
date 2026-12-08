@@ -83,7 +83,7 @@ The allowlist limits destinations, not what the agent sends. AI providers, GitHu
 
 ### Matching by name
 
-The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can request an allowed name, then send a different TLS SNI or HTTP `Host`. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](network.md#denying-domains) blocks requests for a name, not every way of reaching the service.
+The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can open a `CONNECT` tunnel to an allowed name, then send a different TLS SNI, or a different HTTP `Host` inside the tunnel. A plain-HTTP request goes out with its `Host` set to the name the proxy matched. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](network.md#denying-domains) blocks requests for a name, not every way of reaching the service.
 
 ### Open egress
 
@@ -91,7 +91,7 @@ The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It d
 
 In open mode `deny` is weaker still: it blocks the names you list, but any other name for the same service (a CNAME, a mirror, a CDN domain) gets through, besides the [ways past a name](#matching-by-name) above.
 
-Blocking private destinations is best-effort too: it goes by the address Squid resolves for the name, which it keeps for about a minute. Testing with DNS answers that change between lookups (rebinding to a private address) found no way past it, but that isn't a guarantee. A domain allowed by name still reaches private addresses, even in open mode. Raw IPs stay blocked either way.
+Private destinations are checked on every connection. For a name only open egress allows, the proxy resolves it once, refuses it if any address it gets is private (loopback, private and link-local ranges, CGNAT and other reserved ranges) or if it gets none, and connects only to an address it checked. So a DNS answer that changes between lookups (rebinding to a private address) can't redirect the connection. A domain allowed by name still reaches private addresses, even in open mode. Raw IPs stay blocked either way.
 
 The session allowlist doesn't apply when building a [`.pen/Dockerfile`](configuration.md#project-settings). Its build steps reach the network directly, which is part of what you approve.
 

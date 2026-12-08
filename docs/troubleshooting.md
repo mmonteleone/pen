@@ -33,7 +33,11 @@ Messages that name an open or unfinished session usually mean an earlier session
 
 ### A download or API call fails
 
-The proxy probably blocked it. On the host, in the same project directory, run `pen allow` to see what was blocked in the last 7 days, then `pen allow <domain>` and retry. A domain that's allowed but still fails may be covered by a `deny` rule (`pen deny` lists them), be a raw IP address, or resolve to a private address in [open egress](network.md#open-egress). Only HTTP and HTTPS go through the proxy, so other protocols, including SSH, don't work. See [network](network.md).
+The proxy probably blocked it. On the host, in the same project directory, run `pen allow` to see what was blocked in the last 7 days, then `pen allow <domain>` and retry. A domain that's allowed but still fails may be covered by a `deny` rule (`pen deny` lists them), be a raw IP address, or resolve to a private address in [open egress](network.md#open-egress). Only HTTPS to port 443 and plain HTTP to port 80 go through the proxy, so other ports and protocols, including SSH, don't work. See [network](network.md).
+
+### `pen allow` says the session's proxy has stopped
+
+The session has no network: its proxy stopped cleanly, was stopped or killed with `docker stop` or `docker kill`, or was removed, and Docker restarts it only when it exits with an error, such as after a crash or a `kill -9` from inside the sandbox. A plain `kill` from inside the sandbox stops it cleanly, so it stays down. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
 
 ### The agent asks me to log in in every repo
 

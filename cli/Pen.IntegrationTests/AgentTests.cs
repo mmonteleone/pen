@@ -89,8 +89,9 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
         var upgrade = fixture.Upgrade.Log;
         var proxy = Docker.Run("image", "inspect", "--format", "{{.Id}}", ProxyContainers.Image);
 
-        Assert.True(upgrade.Output.Contains("pulling the Docker-in-Docker image", StringComparison.Ordinal)
-            && !upgrade.Output.Contains("ubuntu/squid", StringComparison.Ordinal), upgrade.Describe());
+        Assert.True(
+            upgrade.Output.Contains("pulling the Docker-in-Docker image", StringComparison.Ordinal),
+            upgrade.Describe());
         Assert.True(proxy.ExitCode == 0, $"{ProxyContainers.Image}: {proxy.Describe()}");
     }
 
@@ -120,7 +121,8 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
     /// <summary>A prompt session's result and the hosts its proxy denied (printed as a note).</summary>
     /// <param name="Agent">The agent, e.g. claude.</param>
     /// <param name="Session">The session.</param>
-    /// <param name="DeniedHosts">The host:port of each TCP_DENIED line in its proxy.log, sorted, once each.</param>
+    /// <param name="DeniedHosts">The host:port of each request its proxy refused, from its event log, sorted, once
+    /// each.</param>
     internal sealed record PromptResult(string Agent, CommandResult Session, IReadOnlyList<string> DeniedHosts);
 
     /// <summary>What pen upgrade changed: the base's ID and an agent's install time in a session's tools image,
@@ -222,10 +224,9 @@ public sealed class AgentTests(AgentTests.Fixture fixture) : IClassFixture<Agent
                 return null;
             Home.WriteConfig("[env]", $"{credential} = \"{value}\"");
             var session = Cli.Run([.. AgentTools, "run", "timeout", "180", .. command]);
-            var logPath = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log");
-            var log = File.Exists(logPath) ? File.ReadAllLines(logPath) : [];
-            var denied = log.Where(line => line.Contains("TCP_DENIED", StringComparison.Ordinal))
-                .Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries).ElementAtOrDefault(4) ?? "")
+            var denied = ProxyEventLog.ReadEgress(IntegrationProject.FindLastSession(RuntimeDir))
+                .Where(each => each.Decision == "refused")
+                .Select(each => $"{each.Host}:{each.Port}")
                 .Distinct().Order(StringComparer.Ordinal);
             return new PromptResult(agent, session, [.. denied]);
         }

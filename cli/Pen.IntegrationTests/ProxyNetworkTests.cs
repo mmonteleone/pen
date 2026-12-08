@@ -1,11 +1,10 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>The squid proxy's allowlist and the sandbox's network: what gets out, what doesn't, and the log.</summary>
+/// <summary>The proxy's allowlist and the sandbox's network: what gets out, what doesn't, and the event log.</summary>
 public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClassFixture<ProxyNetworkTests.Fixture>
 {
     private ProbeResult Probes => fixture.Probes;
@@ -57,7 +56,7 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
     [Fact(DisplayName = "port other than 443 refused for CONNECT")]
     public void OtherPortsAreRefused() => AssertCode("port_8443", "403", connect: true);
 
-    [Fact(DisplayName = "a session leaves no anonymous volumes behind (squid's log and spool dirs are tmpfs)")]
+    [Fact(DisplayName = "a session leaves no anonymous volumes behind")]
     public void LeavesNoAnonymousVolumes() =>
         Assert.True(fixture.NewDanglingVolumes.Count == 0, string.Join('\n', fixture.NewDanglingVolumes));
 
@@ -72,24 +71,40 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
         Assert.True(Probes.HasPassed("external_doesnt_resolve"), Probes.Describe());
     }
 
-    [Fact(DisplayName = "proxy.log records the denial (TCP_DENIED example.com:443)")]
-    public void ProxyLogRecordsTheDenial() =>
-        Assert.Matches(new Regex("TCP_DENIED[A-Z_]*/403 CONNECT example.com:443"), fixture.ProxyLog);
+    [Fact(DisplayName = "the event log records the refusal (CONNECT example.com:443, not-allowed)")]
+    public void EventLogRecordsTheRefusal() =>
+        Assert.True(
+            fixture.Events.Contains(new EgressEvent("CONNECT", "example.com", 443, "refused", "not-allowed")),
+            DescribeEvents());
 
-    [Fact(DisplayName = "proxy.log records the allowed request")]
-    public void ProxyLogRecordsTheAllowedRequest() =>
-        Assert.Matches(new Regex("CONNECT github.com:443"), fixture.ProxyLog);
+    [Fact(DisplayName = "...and the allowed request (CONNECT github.com:443, allowed by name)")]
+    public void EventLogRecordsTheAllowedRequest() =>
+        // Where nothing gets out (a nested run), the policy still lets it through, and the connection fails.
+        Assert.True(
+            fixture.Events.Any(each => each is { Method: "CONNECT", Host: "github.com", Port: 443 }
+                && each.Decision != "refused"),
+            DescribeEvents());
 
-    [Fact(DisplayName = "proxy.log has no healthcheck probes")]
-    public void ProxyLogHasNoHealthchecks() => Assert.DoesNotMatch(new Regex(" 127.0.0.1 "), fixture.ProxyLog);
+    // The entrypoint waits for the proxy by opening a connection and closing it without a request, which the proxy
+    // doesn't record. A probe held open until the request timeout would be a malformed refusal with no method, one
+    // sending a request without an http:// URL an unsupported one, and one sending CONNECT proxy:3128 a refusal of
+    // host proxy.
+    [Fact(DisplayName = "...and nothing from the entrypoint's readiness probe")]
+    public void EventLogHasNoReadinessProbe() =>
+        Assert.True(
+            fixture.Events.Count > 0 && fixture.Events.All(each => each.Reason is not ("malformed" or "unsupported")
+                && each.Method != "" && each.Host != "proxy"),
+            DescribeEvents());
 
-    [Fact(DisplayName = "first request after start succeeds 10/10 (proxy healthcheck)")]
+    [Fact(DisplayName = "first request after start succeeds 10/10 (the entrypoint waits for the proxy)")]
     public void FirstRequestAfterStartSucceeds()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
 
         Assert.True(fixture.FirstRequestFailures.Count == 0, string.Join("\n\n", fixture.FirstRequestFailures));
     }
+
+    private string DescribeEvents() => $"events:\n{string.Join('\n', fixture.Events)}";
 
     /// <summary>Gets whether github.com answered through the proxy, which shows that a request or lookup that skipped
     /// it could have got out too.</summary>
@@ -122,8 +137,8 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
         /// <summary>Gets the dangling volumes there after the session that weren't there before it.</summary>
         internal IReadOnlyList<string> NewDanglingVolumes { get; private set; } = [];
 
-        /// <summary>Gets the session's proxy.log.</summary>
-        internal string ProxyLog { get; private set; } = null!;
+        /// <summary>Gets the egress decisions in the session's event log.</summary>
+        internal IReadOnlyList<EgressEvent> Events { get; private set; } = [];
 
         /// <summary>Gets the results of the first-request sessions that didn't get a 200.</summary>
         internal IReadOnlyList<string> FirstRequestFailures { get; private set; } = [];
@@ -161,8 +176,7 @@ public sealed class ProxyNetworkTests(ProxyNetworkTests.Fixture fixture) : IClas
             var danglingBefore = ListDanglingVolumes();
             Probes = probe.Run(Cli);
             NewDanglingVolumes = [.. ListDanglingVolumes().Except(danglingBefore)];
-            var proxyLog = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy.log");
-            ProxyLog = File.Exists(proxyLog) ? File.ReadAllText(proxyLog) : "";
+            Events = ProxyEventLog.ReadEgress(IntegrationProject.FindLastSession(RuntimeDir));
 
             // No nested request gets past the proxy, so a nested run leaves out the first-request sessions.
             if (IntegrationEnvironment.IsNested)

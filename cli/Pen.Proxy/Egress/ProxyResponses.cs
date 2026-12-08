@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using Pen.Shared.Control;
+using Pen.Shared.Egress;
 
 namespace Pen.Proxy.Egress;
 
@@ -56,14 +57,19 @@ internal static class ProxyResponses
             EgressReason.IpLiteral => "Pen never allows an IP address. Ask for the host by name.\n",
             EgressReason.InvalidName => "That isn't a host name.\n",
             EgressReason.Denied => "It's denied, and deny beats allow.\n",
-            EgressReason.PrivateAddress =>
-                $"It resolves to a private address, which open egress doesn't reach.\n" +
-                $"To allow it by name, run on the host: pen allow {host}\n",
+            // No pen allow line: a rule would let through only a name that resolves privately, which open egress
+            // keeps out on purpose, so the CLI doesn't offer one either.
+            EgressReason.PrivateAddress => "It resolves to a private address, which open egress refuses.\n",
             EgressReason.Unresolved => "It doesn't resolve, and open egress reaches only names that do.\n",
-            _ => $"It isn't allowed.\nTo allow it, run on the host: pen allow {host}\n",
+            _ => "It isn't allowed.\n" + AllowLine(host),
         };
         return Create(403, "Forbidden", $"Pen's proxy refused {FormatDestination(host, port)}. {why}");
     }
+
+    /// <summary>Makes the line suggesting <c>pen allow</c>, or nothing for a host <c>pen allow</c> rejects, such as a
+    /// single-label name or one with an underscore.</summary>
+    private static string AllowLine(string host) =>
+        EgressDomains.IsValidDomain(host) ? $"To allow it, run on the host: pen allow {host}\n" : "";
 
     /// <summary>Makes the 503 for an allowed destination the proxy couldn't reach.</summary>
     /// <param name="host">The host name.</param>

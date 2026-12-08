@@ -230,7 +230,7 @@ public sealed class HttpForwardingTests : EgressProxyHarness
     [Theory]
     [InlineData("127.0.0.1")]
     [InlineData("::10.0.0.1")]
-    public async Task OpenEgress_RefusesAHostWithAPrivateAddress(string address)
+    public async Task OpenEgress_RefusesAHostWithAPrivateAddress_WithoutSuggestingPenAllow(string address)
     {
         Resolver.Answer("local.example.net", address);
         await StartAsync(OpenPolicy);
@@ -238,7 +238,8 @@ public sealed class HttpForwardingTests : EgressProxyHarness
         var (_, response) = await AskAsync("GET http://local.example.net/ HTTP/1.1\r\n\r\n");
 
         Assert.Equal(403, response.Status);
-        Assert.Contains("pen allow local.example.net", response.Body, StringComparison.Ordinal);
+        Assert.Contains("private address", response.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain("pen allow", response.Body, StringComparison.Ordinal);
         Assert.Empty(Connector.Attempts);
         Assert.Equal(EgressReason.PrivateAddress, (await NextDecisionAsync()).Reason);
     }

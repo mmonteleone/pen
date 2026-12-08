@@ -27,6 +27,14 @@ internal static class Docker
     /// <returns>The names.</returns>
     public static IReadOnlyList<string> ListRunningNames() => ReadLines("ps", "--format", "{{.Names}}");
 
+    /// <summary>Waits for pen-proxy to log that it started, so it has read its proxy.json.</summary>
+    /// <param name="proxy">The proxy container's name.</param>
+    /// <param name="timeout">How long to wait.</param>
+    /// <returns>Whether it started in time.</returns>
+    public static bool WaitForProxyStarted(string proxy, TimeSpan timeout) => Polling.WaitUntil(
+        () => Run("logs", proxy).Output.Contains("pen-proxy started with features", StringComparison.Ordinal),
+        timeout);
+
     /// <summary>Counts a project key's containers, running or not (docker ps -a).</summary>
     /// <param name="key">The project key.</param>
     /// <returns>The count.</returns>
