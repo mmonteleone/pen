@@ -27,4 +27,8 @@ internal sealed class ProxyOptions
     /// <summary>Gets or sets the event publisher's settings.</summary>
     [ValidateObjectMembers]
     public EventOptions Events { get; set; } = new();
+
+    /// <summary>Gets or sets the egress policy to start with.</summary>
+    [ValidateObjectMembers]
+    public PolicyOptions Policy { get; set; } = new();
 }

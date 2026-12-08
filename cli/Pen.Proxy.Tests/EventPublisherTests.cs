@@ -4,6 +4,7 @@ using Microsoft.Extensions.Options;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Diagnostics;
 using Pen.Proxy.Events;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Tests;
 
@@ -139,11 +140,16 @@ public sealed class EventPublisherTests : IDisposable
         for (var i = 0; i < 16; i++)
             publisher.Publish(domainEvent);
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-            publisher.Publish(domainEvent);
-        var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        // Any JIT or tier-up work on this thread can allocate once, so a steady state must show zero in some attempt.
+        var least = long.MaxValue;
+        for (var attempt = 0; attempt < 10 && least != 0; attempt++)
+        {
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 1000; i++)
+                publisher.Publish(domainEvent);
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
+        }
 
-        Assert.Equal(0, allocated);
+        Assert.Equal(0, least);
     }
 }

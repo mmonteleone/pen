@@ -1,5 +1,6 @@
 using System.Diagnostics.Metrics;
 using System.Threading.Channels;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Events;
 

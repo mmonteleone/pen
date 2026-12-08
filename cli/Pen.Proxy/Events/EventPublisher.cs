@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using Microsoft.Extensions.Options;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Diagnostics;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Events;
 
@@ -24,6 +25,7 @@ internal sealed class EventPublisher(IOptions<ProxyOptions> options, ProxyMetric
     {
         var subscription = new EventSubscription(this, _capacity, metrics.EventsDropped);
         ImmutableInterlocked.Update(ref _subscribers, static (current, added) => current.Add(added), subscription);
+        metrics.EventSubscribers.Add(1);
         return subscription;
     }
 
@@ -40,7 +42,12 @@ internal sealed class EventPublisher(IOptions<ProxyOptions> options, ProxyMetric
 
     /// <summary>Stops offering events to <paramref name="subscription"/>.</summary>
     /// <param name="subscription">A subscription this publisher made.</param>
-    internal void Remove(EventSubscription subscription) =>
-        ImmutableInterlocked.Update(
-            ref _subscribers, static (current, removed) => current.Remove(removed), subscription);
+    internal void Remove(EventSubscription subscription)
+    {
+        if (ImmutableInterlocked.Update(
+                ref _subscribers, static (current, removed) => current.Remove(removed), subscription))
+        {
+            metrics.EventSubscribers.Add(-1);
+        }
+    }
 }

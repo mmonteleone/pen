@@ -1,3 +1,5 @@
+using Pen.Proxy.Control;
+
 namespace Pen.Proxy.Hosting;
 
 /// <summary>The features this build of pen-proxy can run.</summary>
@@ -10,5 +12,5 @@ internal static class ProxyFeatures
     /// reports. The registration adds the feature's services and its <see cref="ProxyService"/>s; proxy.json chooses
     /// which run.
     /// </remarks>
-    public static IReadOnlyList<ProxyFeature> All { get; } = [];
+    public static IReadOnlyList<ProxyFeature> All { get; } = [ControlChannel.Feature];
 }

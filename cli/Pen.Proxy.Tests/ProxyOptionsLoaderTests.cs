@@ -1,6 +1,8 @@
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Pen.Proxy.Configuration;
+using Pen.Shared.Egress;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -18,6 +20,10 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(5), options.ShutdownTimeout);
         Assert.Equal(ControlOptions.DefaultSocketPath, options.Control.SocketPath);
         Assert.Equal(4096, options.Events.SubscriberCapacity);
+        Assert.Equal(16, options.Control.MaxConnections);
+        Assert.Equal(TimeSpan.FromSeconds(10), options.Control.HandshakeTimeout);
+        Assert.Equal(0, options.Policy.Revision);
+        Assert.Equal(EgressDecision.NotAllowed, options.Policy.CreatePolicy().Decide("example.com"));
     }
 
     [Fact]
@@ -28,8 +34,15 @@ public partial class ProxyOptionsLoaderTests
             {
               "Features": ["a", "b"],
               "ShutdownTimeout": "00:00:01.500",
-              "Control": { "SocketPath": "/run/x/control.sock" },
-              "Events": { "SubscriberCapacity": 8 }
+              "Control": { "SocketPath": "/run/x/control.sock", "MaxConnections": 3, "HandshakeTimeout": "00:00:02" },
+              "Events": { "SubscriberCapacity": 8 },
+              "Policy": {
+                "Revision": 12,
+                "NamedAllow": ["github.com", ".example.com"],
+                "Open": true,
+                "Deny": [".bad.example.com"],
+                "ToolDomains": ["github.com"]
+              }
             }
             """;
 
@@ -39,6 +52,16 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMilliseconds(1500), options.ShutdownTimeout);
         Assert.Equal("/run/x/control.sock", options.Control.SocketPath);
         Assert.Equal(8, options.Events.SubscriberCapacity);
+        Assert.Equal(3, options.Control.MaxConnections);
+        Assert.Equal(TimeSpan.FromSeconds(2), options.Control.HandshakeTimeout);
+        Assert.Equal(12, options.Policy.Revision);
+        Assert.Equal(["github.com", ".example.com"], options.Policy.NamedAllow);
+        Assert.True(options.Policy.Open);
+        Assert.Equal([".bad.example.com"], options.Policy.Deny);
+        Assert.Equal(["github.com"], options.Policy.ToolDomains);
+        var policy = options.Policy.CreatePolicy();
+        Assert.Equal(EgressDecision.Denied, policy.Decide("x.bad.example.com"));
+        Assert.Equal(EgressDecision.AllowedByName, policy.Decide("a.example.com"));
     }
 
     [Theory]
@@ -52,6 +75,14 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Control": { "SocketPath": "" } }""", "SocketPath")]
     [InlineData("""{ "ShutdownTimeout": "-00:00:01" }""", "ShutdownTimeout")]
     [InlineData("""{ "ShutdownTimeout": "00:05:01" }""", "ShutdownTimeout")]
+    [InlineData("""{ "Control": { "MaxConnections": 0 } }""", "MaxConnections")]
+    [InlineData("""{ "Control": { "HandshakeTimeout": "00:00:00" } }""", "HandshakeTimeout")]
+    [InlineData("""{ "Control": { "HandshakeTimeout": "00:05:01" } }""", "HandshakeTimeout")]
+    [InlineData("""{ "Policy": { "Revision": -1 } }""", "Revision")]
+    [InlineData("""{ "Policy": { "NamedAllow": ["*"] } }""", "Policy")]
+    [InlineData("""{ "Policy": { "NamedAllow": ["Example.com"] } }""", "Example.com")]
+    [InlineData("""{ "Policy": { "Deny": ["10.0.0.1"] } }""", "10.0.0.1")]
+    [InlineData("""{ "Policy": { "Open": "yes" } }""", "Open")]
     public void RefusesAnInvalidSetting_NamingIt(string json, string named)
     {
         using var dir = new TempDir();
@@ -81,6 +112,15 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Control": null }""", "Control must not be null")]
     [InlineData("""{ "ShutdownTimeout": null }""", "ShutdownTimeout must not be null")]
     [InlineData("""{ "Events": { "SubscriberCapacity": null } }""", "Events:SubscriberCapacity must not be null")]
+    [InlineData("""{ "Features": [""] }""", "Features:0 must not be empty")]
+    [InlineData("""{ "Policy": { "Deny": ["a.com", ""] } }""", "Policy:Deny:1 must not be empty")]
+    [InlineData("""{ "Control:SocketPath": { "x": 1 } }""", "'Control:SocketPath' isn't a setting name")]
+    [InlineData("""{ "Control": { "Socket:Path": "/x" } }""", "'Socket:Path' in Control isn't a setting name")]
+    [InlineData("""{ "": 1 }""", "'' isn't a setting name")]
+    [InlineData("""{ "Features": ["a", "b"], "Features": [] }""", "Features is repeated")]
+    [InlineData("""{ "Features": [], "features": ["a"] }""", "features is repeated")]
+    [InlineData("""{ "Control": {}, "Control": { "SocketPath": "/x" } }""", "Control is repeated")]
+    [InlineData("""{ "Policy": { "Deny": [], "deny": ["a.com"] } }""", "Policy:deny is repeated")]
     public void RefusesJsonOfTheWrongKind(string json, string reason)
     {
         using var dir = new TempDir();
@@ -204,6 +244,16 @@ public partial class ProxyOptionsLoaderTests
         var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
 
         Assert.StartsWith($"{path} isn't valid JSON", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SkipsAByteOrderMark()
+    {
+        using var dir = new TempDir();
+        var path = Path.Combine(dir.Path, "proxy.json");
+        File.WriteAllBytes(path, [.. Encoding.UTF8.Preamble, .. """{ "Features": ["a"] }"""u8]);
+
+        Assert.Equal(["a"], ProxyOptionsLoader.Load(path).Features);
     }
 
     [Fact]

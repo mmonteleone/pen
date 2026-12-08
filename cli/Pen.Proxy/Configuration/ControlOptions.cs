@@ -12,8 +12,21 @@ internal sealed class ControlOptions
     /// terminating NUL.</summary>
     public const int MaxSocketPathBytes = 107;
 
+    /// <summary>The longest <see cref="HandshakeTimeout"/> allowed.</summary>
+    public static readonly TimeSpan MaxHandshakeTimeout = TimeSpan.FromMinutes(5);
+
     /// <summary>Gets or sets the control socket's path: absolute, and at most <see cref="MaxSocketPathBytes"/>
-    /// bytes, which <c>ProxyOptionsLoader</c> checks.</summary>
+    /// bytes, which <c>ProxyOptionsLoader</c> checks. Its directory must be the server's user's own, or one it can
+    /// create.</summary>
     [Required]
     public string SocketPath { get; set; } = DefaultSocketPath;
+
+    /// <summary>Gets or sets how many connections the control channel serves at once; it closes any more.</summary>
+    [Range(1, 1024)]
+    public int MaxConnections { get; set; } = 16;
+
+    /// <summary>Gets or sets how long a new connection has to send its hello before it's closed.</summary>
+    /// <remarks>More than zero and at most <see cref="MaxHandshakeTimeout"/>, which <c>ProxyOptionsLoader</c>
+    /// checks.</remarks>
+    public TimeSpan HandshakeTimeout { get; set; } = TimeSpan.FromSeconds(10);
 }

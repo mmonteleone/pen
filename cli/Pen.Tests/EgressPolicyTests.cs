@@ -118,15 +118,20 @@ public class EgressPolicyTests
             [.. Enumerable.Range(0, 500).Select(i => $"d{i}.example.org"), "gist.github.com"]);
         string[] hosts = ["Codeload.GitHub.com.", "a.b.c.d.github.com", "gist.github.com", "h499.example.com",
             "d3.example.org", "unknown.example.net", "140.82.112.4", "[::1]", "bad..name"];
-        foreach (var host in hosts)
-            policy.Decide(host);
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 100; i++)
+        // Any JIT or tier-up work on this thread can allocate once, so a steady state must show zero in some attempt.
+        var least = long.MaxValue;
+        for (var attempt = 0; attempt < 10 && least != 0; attempt++)
         {
-            foreach (var host in hosts)
-                policy.Decide(host);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 100; i++)
+            {
+                foreach (var host in hosts)
+                    policy.Decide(host);
+            }
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
         }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+
+        Assert.Equal(0, least);
     }
 }

@@ -112,18 +112,19 @@ public class EgressHostTests
     public void NormalizingAKnownHostAllocatesNothing()
     {
         Span<char> name = stackalloc char[EgressHost.MaxLength];
-        for (var i = 0; i < 3; i++)
+        // Any JIT or tier-up work on this thread can allocate once, so a steady state must show zero in some attempt.
+        var least = long.MaxValue;
+        for (var attempt = 0; attempt < 10 && least != 0; attempt++)
         {
-            EgressHost.Normalize("API.GitHub.com.", name, out _);
-            EgressHost.Normalize("0x7f.0.0.1", name, out _);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            for (var i = 0; i < 1000; i++)
+            {
+                EgressHost.Normalize("API.GitHub.com.", name, out _);
+                EgressHost.Normalize("0x7f.0.0.1", name, out _);
+            }
+            least = Math.Min(least, GC.GetAllocatedBytesForCurrentThread() - before);
         }
 
-        var before = GC.GetAllocatedBytesForCurrentThread();
-        for (var i = 0; i < 1000; i++)
-        {
-            EgressHost.Normalize("API.GitHub.com.", name, out _);
-            EgressHost.Normalize("0x7f.0.0.1", name, out _);
-        }
-        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+        Assert.Equal(0, least);
     }
 }

@@ -29,6 +29,43 @@ is_id() {
 
 [ "$(/bin/busybox id -u)" = 0 ] || fail "must start as root, to drop privileges"
 
+# The agent shares this container's PID namespace and may share pen-proxy's
+# user, or under rootless Docker this script's. What keeps it out of
+# /proc/<pid>/root (and so the control socket), mem and environ is that Linux
+# makes each process here non-dumpable at execve, since its program is mode
+# 0111 and the process can't read it. With CAP_DAC_OVERRIDE (bit 1) or
+# CAP_DAC_READ_SEARCH (bit 2) in any set it could, and would stay dumpable until
+# pen-proxy's own prctl: long enough for the agent to open those files, which
+# stay open after. So the container must run with cap_drop: [ALL] and neither
+# of them added; any other setup stops here.
+#
+# The kernel sets dumpability to fs.suid_dumpable, not to non-dumpable, for such
+# a program (at execve, and again when setpriv changes uid). At 1 every process
+# would stay dumpable until pen-proxy's prctl, so only 0 or 2 will do.
+cap_sets=0
+while read -r name value; do
+  case $name in
+    CapInh: | CapPrm: | CapEff: | CapBnd: | CapAmb:)
+      case $value in
+        '' | *[!0-9a-f]*) fail "can't read its capabilities from /proc/self/status" ;;
+      esac
+      [ $((0x${value#"${value%?}"} & 6)) = 0 ] \
+        || fail "the container has CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH; drop them"
+      cap_sets=$((cap_sets + 1))
+      ;;
+  esac
+done </proc/self/status
+# Inheritable, permitted, effective and bounding at least (ambient is newer).
+[ "$cap_sets" -ge 4 ] || fail "can't read its capabilities from /proc/self/status"
+
+suid_dumpable=
+read -r suid_dumpable </proc/sys/fs/suid_dumpable || :
+case $suid_dumpable in
+  0 | 2) ;;
+  '' | *[!0-9]*) fail "can't read fs.suid_dumpable from /proc/sys/fs/suid_dumpable" ;;
+  *) fail "fs.suid_dumpable is $suid_dumpable on the host; it must be 0 or 2" ;;
+esac
+
 [ -n "${PEN_PROXY_USER+set}" ] || fail "PEN_PROXY_USER isn't set"
 case $PEN_PROXY_USER in
   *:*) uid=${PEN_PROXY_USER%%:*} gid=${PEN_PROXY_USER#*:} ;;
@@ -42,7 +79,7 @@ old_ifs=$IFS
 IFS=,
 for feature in $PEN_PROXY_FEATURES; do
   case $feature in
-    egress) ;;
+    control | egress) ;;
     git-filter) git_filter=1 ;;
     *) IFS=$old_ifs; fail "PEN_PROXY_FEATURES names an unknown feature" ;;
   esac

@@ -5,6 +5,7 @@ using Microsoft.Extensions.Options;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Diagnostics;
 using Pen.Proxy.Events;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Benchmarks;
 

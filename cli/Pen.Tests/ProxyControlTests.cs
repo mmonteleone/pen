@@ -1,0 +1,493 @@
+using System.Diagnostics;
+using Pen.Shared.Control;
+
+namespace Pen.Tests;
+
+/// <summary>
+/// <see cref="ProxyControl"/> against a fake docker whose <c>compose exec … pen-proxy control</c> runs a scripted
+/// bridge: bridge1.sh for the first exec, bridge2.sh for the second, and so on, each logging the lines it reads to
+/// received1, received2 and so on. Its <c>compose ps</c> prints the next line of states (running once they run
+/// out).
+/// </summary>
+[Collection(nameof(LockAndProcessTests))] // FakeDocker changes PATH
+public class ProxyControlTests
+{
+    private const string Docker = """
+        case "$*" in
+          *" ps --all --format {{.State}} proxy")
+            n=$(cat ps-count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > ps-count
+            if [ -e states ] && [ "$(wc -l < states)" -ge $n ]; then sed -n "${n}p" states; else echo running; fi
+            exit 0 ;;
+          *" exec -T -u 501:20 proxy pen-proxy control")
+            n=$(cat exec-count 2>/dev/null || echo 0); n=$((n + 1)); echo $n > exec-count
+            script=bridge$n.sh
+            [ -e "$script" ] || script=bridgelast.sh
+            RECEIVED=received$n exec sh "$script" ;;
+        esac
+        exit 1
+
+        """;
+
+    /// <summary>A bridge to a well-behaved pen-proxy: it logs each line and answers it.</summary>
+    private const string Serving = """
+        while IFS= read -r line; do
+          printf '%s\n' "$line" >> "$RECEIVED"
+          case $line in
+            *'"type":"hello"'*) echo '{"type":"hello","version":1}' ;;
+            *'"type":"set-policy"'*)
+              revision=$(printf '%s' "$line" | sed 's/.*"revision":\([0-9]*\).*/\1/')
+              echo "{\"type\":\"applied\",\"revision\":$revision}" ;;
+            *'"type":"status"'*)
+              echo '{"type":"status","ready":true,"components":[{"name":"control","state":"ready"}],"policyRevision":0,"counters":{"x":1}}' ;;
+            *'"type":"subscribe"'*) echo '{"type":"subscribed"}' ;;
+          esac
+        done
+
+        """;
+
+    /// <summary>Answers the hello, then logs the next line and leaves the rest to <paramref name="then"/>.</summary>
+    private static string AfterHello(string then) => $$"""
+        IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+        echo '{"type":"hello","version":1}'
+        IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+        {{then}}
+
+        """;
+
+    private static readonly ProxyControlTiming Quick = new(
+        Exchange: TimeSpan.FromSeconds(10),
+        Restart: TimeSpan.FromSeconds(10),
+        Poll: TimeSpan.FromMilliseconds(20),
+        Grace: TimeSpan.FromSeconds(2));
+
+    private static readonly EgressPolicy Policy = new([".github.com"], open: false, deny: ["evil.github.com"], []);
+
+    private static ProxyControl Connect(TempDir t, ProxyControlTiming? timing = null)
+    {
+        var session = new SessionDir("pen-repo-0123abcd", t.Sub("runtime", "sessions", "s1"));
+        return new ProxyControl(
+            new ComposeClient(session, new Dictionary<string, string>()), "501:20", "s1", timing ?? Quick,
+            TimeProvider.System);
+    }
+
+    private static void WriteBridge(TempDir t, string name, string script) =>
+        File.WriteAllText(Path.Combine(t.Path, $"bridge{name}.sh"), script);
+
+    private static string[] Received(TempDir t, int exec) =>
+        File.ReadAllLines(Path.Combine(t.Path, $"received{exec}"));
+
+    private static int Count(TempDir t, string counter) =>
+        File.Exists(Path.Combine(t.Path, counter)) ? int.Parse(File.ReadAllText(Path.Combine(t.Path, counter))) : 0;
+
+    [Fact]
+    public void SetPolicy_SendsTheWholePolicy_AsTheHostUser_AndReturnsOnceApplied()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", Serving);
+        using var control = Connect(t);
+
+        var inForce = control.SetPolicy(Policy, 5);
+
+        Assert.Equal(5, inForce);
+        Assert.Equal(
+            [
+                """{"type":"hello","version":1}""",
+                """
+                {"type":"set-policy","revision":5,"policy":{"namedAllow":[".github.com"],"open":false,"deny":["evil.github.com"],"toolDomains":[]}}
+                """,
+            ],
+            Received(t, 1));
+        var call = Assert.Single(File.ReadAllLines(Path.Combine(t.Path, "calls")));
+        Assert.EndsWith(" -p pen-repo-0123abcd-s1 exec -T -u 501:20 proxy pen-proxy control", call,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void KeepsOneBridgeForSeveralRequests()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", Serving);
+        using var control = Connect(t);
+
+        control.SetPolicy(Policy, 1);
+        var status = control.ReadStatus();
+        control.SetPolicy(Policy, 2);
+
+        Assert.True(status.Ready);
+        Assert.Equal([new("control", "ready")], status.Components);
+        Assert.Equal(1, status.Counters["x"]);
+        Assert.Equal(1, Count(t, "exec-count"));
+        Assert.Equal(4, Received(t, 1).Length);
+    }
+
+    [Fact]
+    public void SetPolicy_RefusesAnAppliedRevisionThatIsntTheOneSent()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""echo '{"type":"applied","revision":4}'"""));
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 applied revision 4 of the policy, not 5", error.Message);
+    }
+
+    [Fact]
+    public void SetPolicy_TakesAStaleRevisionError_WhenTheProxyHoldsANewerOne()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"error","code":"stale-revision","message":"old","revision":9}'
+            """));
+        using var control = Connect(t);
+
+        Assert.Equal(9, control.SetPolicy(Policy, 5));
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    public void SetPolicy_RefusesAStaleRevisionError_NamingThatRevisionOrAnOlderOne(long held)
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello($$"""
+            echo '{"type":"error","code":"stale-revision","message":"old","revision":{{held}}}'
+            """));
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 refused it: old (stale-revision)", error.Message);
+    }
+
+    [Fact]
+    public void SetPolicy_RefusesARevisionConflict_WhereAnotherPolicyHoldsThatRevision()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"error","code":"revision-conflict","message":"another","revision":5}'
+            """));
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 refused it: another (revision-conflict)", error.Message);
+    }
+
+    [Theory]
+    [InlineData("0", "0")]
+    [InlineData("501", "20")]
+    public void ForSession_RunsTheBridgeAsTheSessionsUser_RootUnderRootlessDocker(string uid, string gid)
+    {
+        var env = new Dictionary<string, string> { ["PEN_UID"] = uid, ["PEN_GID"] = gid };
+
+        Assert.Equal($"{uid}:{gid}", ProxyControl.ReadUser(env));
+    }
+
+    [Theory]
+    [InlineData(null, "20", "PEN_UID")]
+    [InlineData("501", null, "PEN_GID")]
+    [InlineData("-1", "20", "PEN_UID")]
+    [InlineData("501", "4294967295", "PEN_GID")]
+    [InlineData(" 501", "20", "PEN_UID")]
+    [InlineData("501", "2O", "PEN_GID")]
+    public void ForSession_RefusesAnEnvWithoutValidIds(string? uid, string? gid, string named)
+    {
+        var env = new Dictionary<string, string>();
+        if (uid is not null)
+            env["PEN_UID"] = uid;
+        if (gid is not null)
+            env["PEN_GID"] = gid;
+
+        var error = Assert.Throws<PenException>(() => ProxyControl.ReadUser(env));
+
+        Assert.Equal($"the session's env has no valid {named}", error.Message);
+    }
+
+    [Fact]
+    public void AnErrorFromTheProxyIsEscaped()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            printf '%s\n' '{"type":"error","code":"invalid-policy","message":"bad\u001b[31m\nentry"}'
+            """));
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.DoesNotContain('\u001b', error.Message);
+        Assert.DoesNotContain('\n', error.Message);
+        Assert.StartsWith("the proxy of the session s1 refused it: bad", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RefusesAReplyThatIsntOne()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""echo 'applied 5'"""));
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 sent something that isn't a control reply", error.Message);
+    }
+
+    [Fact]
+    public void RefusesAProxyOfAnotherVersion()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """read -r line; echo '{"type":"hello","version":2}'""");
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.ReadStatus());
+
+        Assert.Equal("the proxy of the session s1 speaks control protocol 2, and this pen 1", error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void KillsTheBridgeWhenAnAnswerIsLate()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""echo $$ > bridge.pid; exec sleep 30"""));
+        using var control = Connect(t, Quick with { Exchange = TimeSpan.FromMilliseconds(500) });
+        var started = Stopwatch.GetTimestamp();
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("the proxy of the session s1 didn't answer within 0.5 s", error.Message);
+        Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(10));
+        var pid = int.Parse(File.ReadAllText(Path.Combine(t.Path, "bridge.pid")));
+        Assert.True(SpinWait.SpinUntil(() => !IsRunning(pid), TimeSpan.FromSeconds(10)), "the bridge lives on");
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    [Theory]
+    [InlineData("exit 137")]
+    [InlineData("""echo 'pen-proxy: the connection to the control socket /run/pen-proxy/control.sock failed' >&2; exit 3""")]
+    [InlineData("exit 0")]
+    public void WhenTheProxyGoesAway_ReopensAndResendsThePolicyInForce_First(string goingAway)
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        // The first bridge serves the policy, then ends at the next request; the second serves everything.
+        WriteBridge(t, "1", $$"""
+            IFS= read -r line; echo '{"type":"hello","version":1}'
+            IFS= read -r line; echo '{"type":"applied","revision":5}'
+            IFS= read -r line
+            {{goingAway}}
+            """);
+        WriteBridge(t, "last", Serving);
+        using var control = Connect(t);
+        control.SetPolicy(Policy, 5);
+
+        var status = control.ReadStatus();
+
+        Assert.True(status.Ready);
+        Assert.Equal(2, Count(t, "exec-count"));
+        var second = Received(t, 2);
+        Assert.Equal(3, second.Length);
+        Assert.StartsWith("""{"type":"set-policy","revision":5,""", second[1], StringComparison.Ordinal);
+        Assert.Equal("""{"type":"status"}""", second[2]);
+    }
+
+    [Fact]
+    public void AProxyHoldingANewerRevisionAfterAReopen_CountsAsResent()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "1", """
+            IFS= read -r line; echo '{"type":"hello","version":1}'
+            IFS= read -r line; echo '{"type":"applied","revision":5}'
+            exit 137
+            """);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"error","code":"stale-revision","message":"old","revision":7}'
+            IFS= read -r line
+            echo '{"type":"status","ready":false,"components":[],"policyRevision":7,"counters":{}}'
+            """));
+        using var control = Connect(t);
+        control.SetPolicy(Policy, 5);
+
+        Assert.Equal(7, control.ReadStatus().PolicyRevision);
+    }
+
+    [Fact]
+    public void AStateCheckThatHangs_IsBounded()
+    {
+        using var t = new TempDir();
+        const string PsCase = "*\" ps --all --format {{.State}} proxy\")\n";
+        using var fake = new FakeDocker(t, Docker.Replace(PsCase, PsCase + "    sleep 30\n", StringComparison.Ordinal));
+        WriteBridge(t, "last", """
+            echo 'Error response from daemon: Container 0123 is restarting, wait until the container is running' >&2
+            exit 1
+            """);
+        using var control = Connect(t, Quick with
+        {
+            Exchange = TimeSpan.FromMilliseconds(300), Restart = TimeSpan.FromMilliseconds(500),
+        });
+        var started = Stopwatch.GetTimestamp();
+
+        Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.True(Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(10), "the state check wasn't bounded");
+    }
+
+    [Fact]
+    public void SetPolicy_IsntPrecededByTheOldPolicyAfterAReopen()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "1", """
+            IFS= read -r line; echo '{"type":"hello","version":1}'
+            IFS= read -r line; echo '{"type":"applied","revision":5}'
+            IFS= read -r line; exit 137
+            """);
+        WriteBridge(t, "last", Serving);
+        using var control = Connect(t);
+        control.SetPolicy(Policy, 5);
+
+        Assert.Equal(6, control.SetPolicy(Policy, 6));
+
+        var second = Received(t, 2);
+        Assert.Equal(2, second.Length);
+        Assert.StartsWith("""{"type":"set-policy","revision":6,""", second[1], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RetriesWhileDockerSaysTheContainerIsRestarting()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "1", """
+            echo 'Error response from daemon: Container 0123 is restarting, wait until the container is running' >&2
+            exit 1
+            """);
+        WriteBridge(t, "2", """
+            echo "pen-proxy: pen-proxy isn't listening on /run/pen-proxy/control.sock" >&2
+            exit 1
+            """);
+        WriteBridge(t, "last", Serving);
+        File.WriteAllLines(Path.Combine(t.Path, "states"), ["restarting", "restarting", "running"]);
+        using var control = Connect(t);
+
+        Assert.Equal(5, control.SetPolicy(Policy, 5));
+
+        Assert.Equal(3, Count(t, "exec-count"));
+        Assert.True(Count(t, "ps-count") >= 3);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("exited")]
+    public void GivesUpAtOnceWhenTheProxyHasStopped(string state)
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'service "proxy" is not running' >&2; exit 1""");
+        File.WriteAllLines(Path.Combine(t.Path, "states"), [state]);
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.Equal("couldn't reach the proxy of the session s1: it isn't running", error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void GivesUpWhenTheProxyDoesntComeBackInTime()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """
+            echo 'Error response from daemon: Container 0123 is restarting, wait until the container is running' >&2
+            exit 1
+            """);
+        File.WriteAllLines(Path.Combine(t.Path, "states"), Enumerable.Repeat("restarting", 10_000));
+        using var control = Connect(t, Quick with { Restart = TimeSpan.FromMilliseconds(500) });
+
+        var error = Assert.Throws<PenException>(() => control.SetPolicy(Policy, 5));
+
+        Assert.StartsWith("couldn't reach the proxy of the session s1: Error response from daemon: Container 0123 " +
+            "is restarting", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AFailureThatIsntTheProxyGoingAway_IsntRetried()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """echo 'OCI runtime exec failed: pen-proxy: not found' >&2; exit 126""");
+        using var control = Connect(t);
+
+        var error = Assert.Throws<PenException>(() => control.ReadStatus());
+
+        Assert.Equal(
+            "couldn't talk to the proxy of the session s1: OCI runtime exec failed: pen-proxy: not found",
+            error.Message);
+        Assert.Equal(1, Count(t, "exec-count"));
+    }
+
+    [Fact]
+    public void Subscribe_ReadsEventsAndDropCounts_WithoutWaitingPastTheTimeout()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"subscribed"}'
+            echo '{"type":"event","event":{"kind":"policy-applied","revision":3}}'
+            echo '{"type":"dropped","count":2}'
+            while IFS= read -r line; do :; done
+            : > closed
+            """));
+        using var control = Connect(t);
+
+        using (var stream = control.Subscribe())
+        {
+            Assert.Equal(
+                new ProxyStreamRead.Event(new PolicyApplied(3)), stream.Read(TimeSpan.FromSeconds(10)));
+            Assert.Equal(new ProxyStreamRead.Dropped(2), stream.Read(TimeSpan.FromSeconds(10)));
+            Assert.IsType<ProxyStreamRead.Idle>(stream.Read(TimeSpan.FromMilliseconds(100)));
+        }
+
+        Assert.Equal("""{"type":"subscribe"}""", Received(t, 1)[1]);
+        // Closing the stream closed the bridge's stdin, which ends it.
+        Assert.True(File.Exists(Path.Combine(t.Path, "closed")));
+    }
+
+    [Fact]
+    public void Subscribe_EndsWhenTheProxyCloses()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""echo '{"type":"subscribed"}'; exit 137"""));
+        using var control = Connect(t);
+        using var stream = control.Subscribe();
+
+        Assert.Equal(new ProxyStreamRead.Ended("pen-proxy closed the stream"), stream.Read(TimeSpan.FromSeconds(10)));
+        Assert.IsType<ProxyStreamRead.Ended>(stream.Read(TimeSpan.FromSeconds(10)));
+    }
+}

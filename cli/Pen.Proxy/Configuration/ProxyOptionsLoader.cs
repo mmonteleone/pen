@@ -32,7 +32,7 @@ internal static class ProxyOptionsLoader
     /// <param name="path">proxy.json's absolute path.</param>
     /// <returns>The options, with defaults for the settings the file leaves out.</returns>
     /// <exception cref="ProxyConfigurationException">The file can't be read, isn't JSON, has a key no option
-    /// declares, has a value of the wrong type or shape, or fails validation.</exception>
+    /// declares or one repeated, has a value of the wrong type or shape, or fails validation.</exception>
     public static ProxyOptions Load(string path)
     {
         IConfigurationRoot configuration;
@@ -40,11 +40,13 @@ internal static class ProxyOptionsLoader
         try
         {
             var bytes = File.ReadAllBytes(path);
-            // The configuration parser refuses repeated keys and a root that isn't an object, so the document is
-            // parsed only once the configuration is built, with the parser's own leniency.
-            using (var stream = new MemoryStream(bytes, writable: false))
+            var start = CountByteOrderMark(bytes);
+            // The configuration parser refuses a root that isn't an object and a repeated key holding a value, so the
+            // document is parsed only once the configuration is built, with the parser's own leniency. The shape walk
+            // refuses the repeated keys the parser merges.
+            using (var stream = new MemoryStream(bytes, start, bytes.Length - start, writable: false))
                 configuration = new ConfigurationBuilder().AddJsonStream(stream).Build();
-            document = JsonDocument.Parse(bytes, DocumentOptions);
+            document = JsonDocument.Parse(bytes.AsMemory(start), DocumentOptions);
         }
         // Exception messages are resource keys in the published build (UseSystemResourceKeys), so the common
         // failures are worded here.
@@ -92,14 +94,44 @@ internal static class ProxyOptionsLoader
             throw new ProxyConfigurationException(
                 $"invalid {path}: ShutdownTimeout must be from 00:00:00 to {ProxyOptions.MaxShutdownTimeout}");
         }
+        if (options.Control.HandshakeTimeout <= TimeSpan.Zero ||
+            options.Control.HandshakeTimeout > ControlOptions.MaxHandshakeTimeout)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Control:HandshakeTimeout must be more than 00:00:00 and at most " +
+                $"{ControlOptions.MaxHandshakeTimeout}");
+        }
         CheckSocketPath(path, options.Control.SocketPath);
+        CheckPolicy(path, options.Policy);
         return options;
     }
 
+    /// <summary>Measures the UTF-8 byte order mark at the start of <paramref name="bytes"/>, which is skipped.
+    /// </summary>
+    /// <returns>Its length, or 0 when there's none.</returns>
+    private static int CountByteOrderMark(byte[] bytes)
+    {
+        var preamble = Encoding.UTF8.Preamble;
+        return bytes.AsSpan().StartsWith(preamble) ? preamble.Length : 0;
+    }
+
+    /// <summary>Checks that the starting policy's entries are domains the proxy can match.</summary>
+    /// <exception cref="ProxyConfigurationException">One isn't.</exception>
+    private static void CheckPolicy(string path, PolicyOptions policy)
+    {
+        if (policy.ToData().FindInvalidEntry() is { } invalid)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Policy has '{invalid}', which isn't a lowercase domain or .domain wildcard");
+        }
+    }
+
     /// <summary>Refuses JSON whose kind doesn't match the options' shape, at any depth: a value where an object or
-    /// a list belongs, an object or a list where a value belongs, and null anywhere.</summary>
+    /// a list belongs, an object or a list where a value belongs, null anywhere, an empty list element, and a name
+    /// that's empty, holds the configuration key delimiter or repeats another in its object.</summary>
     /// <remarks>The binder silently keeps the defaults for such a setting, even with
-    /// <c>ErrorOnUnknownConfiguration</c>, and configuration can't tell <c>[]</c> from <c>""</c>, so the walk reads
+    /// <c>ErrorOnUnknownConfiguration</c>; configuration can't tell <c>[]</c> from <c>""</c>, drops an empty list
+    /// element, reads a name with the delimiter as a path, and merges repeated objects and lists. So the walk reads
     /// the JSON itself. Keys the options don't declare are left for the binder to report.</remarks>
     /// <param name="path">proxy.json's path, for the message.</param>
     /// <param name="root">proxy.json's root object.</param>
@@ -114,8 +146,18 @@ internal static class ProxyOptionsLoader
     /// </remarks>
     private static void RejectMisshapenMembers(string path, JsonElement element, JsonTypeInfo shape, string? prefix)
     {
+        // Configuration keys are case-insensitive, as the binder matches them.
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var member in element.EnumerateObject())
         {
+            if (member.Name.Length == 0
+                || member.Name.Contains(ConfigurationPath.KeyDelimiter, StringComparison.Ordinal))
+            {
+                var where = prefix is null ? "" : $" in {prefix}";
+                throw new ProxyConfigurationException($"invalid {path}: '{member.Name}'{where} isn't a setting name");
+            }
+            if (!seen.Add(member.Name))
+                throw new ProxyConfigurationException($"invalid {path}: {Join(prefix, member.Name)} is repeated");
             if (FindChildShape(shape, member.Name) is { } memberShape)
                 RejectMisshapenValue(path, member.Value, memberShape, Join(prefix, member.Name));
         }
@@ -145,6 +187,8 @@ internal static class ProxyOptionsLoader
                 {
                     var itemKey = Join(key, index.ToString(CultureInfo.InvariantCulture));
                     RejectMisshapenValue(path, item, elementShape, itemKey);
+                    if (item.ValueKind is JsonValueKind.String && item.ValueEquals(string.Empty))
+                        throw new ProxyConfigurationException($"invalid {path}: {itemKey} must not be empty");
                     index++;
                 }
                 return;
@@ -201,6 +245,6 @@ internal static class ProxyOptionsLoader
         var syntaxError = ex as JsonException ?? ex.InnerException as JsonException;
         return syntaxError?.LineNumber is { } line
             ? $"{path} isn't valid JSON at line {line + 1}"
-            : $"{path} isn't valid JSON: it must be one object, with no key repeated";
+            : $"{path} isn't valid JSON: it must be one object, with no setting repeated";
     }
 }
