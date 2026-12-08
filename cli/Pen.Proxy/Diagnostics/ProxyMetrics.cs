@@ -51,6 +51,16 @@ internal sealed class ProxyMetrics : IDisposable
             "pen_proxy.control.connections", "{connection}", "Connections the control channel accepted.");
         PolicyUpdates = _meter.CreateCounter<long>(
             "pen_proxy.policy.updates", "{update}", "Egress policies the control channel applied.");
+        EgressConnections = _meter.CreateCounter<long>(
+            "pen_proxy.egress.connections", "{connection}", "Connections the egress proxy served.");
+        EgressBusy = _meter.CreateCounter<long>(
+            "pen_proxy.egress.busy", "{connection}", "Connections the egress proxy refused for being at its limit.");
+        EgressAllowed = _meter.CreateCounter<long>(
+            "pen_proxy.egress.allowed", "{request}", "Requests the egress proxy allowed and connected.");
+        EgressRefused = _meter.CreateCounter<long>(
+            "pen_proxy.egress.refused", "{request}", "Requests the egress policy refused.");
+        EgressUnreachable = _meter.CreateCounter<long>(
+            "pen_proxy.egress.unreachable", "{request}", "Allowed requests whose destination couldn't be reached.");
     }
 
     /// <summary>Gets the count of events dropped from full subscriber buffers.</summary>
@@ -64,6 +74,22 @@ internal sealed class ProxyMetrics : IDisposable
 
     /// <summary>Gets the count of egress policies applied after the one pen-proxy started with.</summary>
     public Counter<long> PolicyUpdates { get; }
+
+    /// <summary>Gets the count of connections the egress proxy served, not counting those refused for its limit.
+    /// </summary>
+    public Counter<long> EgressConnections { get; }
+
+    /// <summary>Gets the count of connections the egress proxy refused for being at its limit.</summary>
+    public Counter<long> EgressBusy { get; }
+
+    /// <summary>Gets the count of requests the egress proxy allowed and connected.</summary>
+    public Counter<long> EgressAllowed { get; }
+
+    /// <summary>Gets the count of requests the egress policy refused.</summary>
+    public Counter<long> EgressRefused { get; }
+
+    /// <summary>Gets the count of allowed requests whose destination couldn't be reached.</summary>
+    public Counter<long> EgressUnreachable { get; }
 
     /// <summary>Reads each counter's total since the server started (for an up-down counter, its value).</summary>
     /// <returns>The totals, by counter name.</returns>

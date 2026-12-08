@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
@@ -102,6 +103,7 @@ internal static class ProxyOptionsLoader
                 $"{ControlOptions.MaxHandshakeTimeout}");
         }
         CheckSocketPath(path, options.Control.SocketPath);
+        CheckEgress(path, options.Egress);
         CheckPolicy(path, options.Policy);
         return options;
     }
@@ -222,6 +224,27 @@ internal static class ProxyOptionsLoader
                 return shape.Options.GetTypeInfo(element);
             default:
                 return null;
+        }
+    }
+
+    /// <summary>Checks the egress proxy's listen address and timeouts.</summary>
+    /// <exception cref="ProxyConfigurationException">The address isn't an IP address, or a timeout isn't more than
+    /// zero and at most <see cref="EgressOptions.MaxTimeout"/>.</exception>
+    private static void CheckEgress(string path, EgressOptions egress)
+    {
+        if (!IPAddress.TryParse(egress.ListenAddress, out _))
+            throw new ProxyConfigurationException($"invalid {path}: Egress:ListenAddress must be an IP address");
+        CheckTimeout(path, "Egress:RequestTimeout", egress.RequestTimeout);
+        CheckTimeout(path, "Egress:ConnectTimeout", egress.ConnectTimeout);
+        CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);
+    }
+
+    private static void CheckTimeout(string path, string key, TimeSpan timeout)
+    {
+        if (timeout <= TimeSpan.Zero || timeout > EgressOptions.MaxTimeout)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: {key} must be more than 00:00:00 and at most {EgressOptions.MaxTimeout}");
         }
     }
 

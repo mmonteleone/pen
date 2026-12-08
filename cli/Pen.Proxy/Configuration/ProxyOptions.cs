@@ -24,6 +24,10 @@ internal sealed class ProxyOptions
     [ValidateObjectMembers]
     public ControlOptions Control { get; set; } = new();
 
+    /// <summary>Gets or sets the egress proxy's settings.</summary>
+    [ValidateObjectMembers]
+    public EgressOptions Egress { get; set; } = new();
+
     /// <summary>Gets or sets the event publisher's settings.</summary>
     [ValidateObjectMembers]
     public EventOptions Events { get; set; } = new();

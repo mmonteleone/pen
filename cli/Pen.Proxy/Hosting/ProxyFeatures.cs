@@ -1,4 +1,5 @@
 using Pen.Proxy.Control;
+using Pen.Proxy.Egress;
 
 namespace Pen.Proxy.Hosting;
 
@@ -12,5 +13,5 @@ internal static class ProxyFeatures
     /// reports. The registration adds the feature's services and its <see cref="ProxyService"/>s; proxy.json chooses
     /// which run.
     /// </remarks>
-    public static IReadOnlyList<ProxyFeature> All { get; } = [ControlChannel.Feature];
+    public static IReadOnlyList<ProxyFeature> All { get; } = [ControlChannel.Feature, EgressProxy.Feature];
 }

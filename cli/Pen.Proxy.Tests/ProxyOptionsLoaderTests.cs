@@ -24,6 +24,13 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(10), options.Control.HandshakeTimeout);
         Assert.Equal(0, options.Policy.Revision);
         Assert.Equal(EgressDecision.NotAllowed, options.Policy.CreatePolicy().Decide("example.com"));
+        Assert.Equal("0.0.0.0", options.Egress.ListenAddress);
+        Assert.Equal(3128, options.Egress.Port);
+        Assert.Equal(512, options.Egress.MaxConnections);
+        Assert.Equal(64 * 1024, options.Egress.MaxRequestHeaderBytes);
+        Assert.Equal(TimeSpan.FromMinutes(1), options.Egress.RequestTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(30), options.Egress.ConnectTimeout);
+        Assert.Equal(TimeSpan.FromMinutes(15), options.Egress.IdleTimeout);
     }
 
     [Fact]
@@ -36,6 +43,15 @@ public partial class ProxyOptionsLoaderTests
               "ShutdownTimeout": "00:00:01.500",
               "Control": { "SocketPath": "/run/x/control.sock", "MaxConnections": 3, "HandshakeTimeout": "00:00:02" },
               "Events": { "SubscriberCapacity": 8 },
+              "Egress": {
+                "ListenAddress": "172.30.0.2",
+                "Port": 8080,
+                "MaxConnections": 7,
+                "MaxRequestHeaderBytes": 2048,
+                "RequestTimeout": "00:00:03",
+                "ConnectTimeout": "00:00:04",
+                "IdleTimeout": "00:00:05"
+              },
               "Policy": {
                 "Revision": 12,
                 "NamedAllow": ["github.com", ".example.com"],
@@ -59,6 +75,13 @@ public partial class ProxyOptionsLoaderTests
         Assert.True(options.Policy.Open);
         Assert.Equal([".bad.example.com"], options.Policy.Deny);
         Assert.Equal(["github.com"], options.Policy.ToolDomains);
+        Assert.Equal("172.30.0.2", options.Egress.ListenAddress);
+        Assert.Equal(8080, options.Egress.Port);
+        Assert.Equal(7, options.Egress.MaxConnections);
+        Assert.Equal(2048, options.Egress.MaxRequestHeaderBytes);
+        Assert.Equal(TimeSpan.FromSeconds(3), options.Egress.RequestTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(4), options.Egress.ConnectTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(5), options.Egress.IdleTimeout);
         var policy = options.Policy.CreatePolicy();
         Assert.Equal(EgressDecision.Denied, policy.Decide("x.bad.example.com"));
         Assert.Equal(EgressDecision.AllowedByName, policy.Decide("a.example.com"));
@@ -83,6 +106,16 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Policy": { "NamedAllow": ["Example.com"] } }""", "Example.com")]
     [InlineData("""{ "Policy": { "Deny": ["10.0.0.1"] } }""", "10.0.0.1")]
     [InlineData("""{ "Policy": { "Open": "yes" } }""", "Open")]
+    [InlineData("""{ "Egress": { "Unknown": 1 } }""", "Unknown")]
+    [InlineData("""{ "Egress": { "ListenAddress": "proxy" } }""", "Egress:ListenAddress")]
+    [InlineData("""{ "Egress": { "ListenAddress": "" } }""", "ListenAddress")]
+    [InlineData("""{ "Egress": { "Port": 65536 } }""", "Port")]
+    [InlineData("""{ "Egress": { "Port": -1 } }""", "Port")]
+    [InlineData("""{ "Egress": { "MaxConnections": 0 } }""", "MaxConnections")]
+    [InlineData("""{ "Egress": { "MaxRequestHeaderBytes": 1023 } }""", "MaxRequestHeaderBytes")]
+    [InlineData("""{ "Egress": { "RequestTimeout": "00:00:00" } }""", "Egress:RequestTimeout")]
+    [InlineData("""{ "Egress": { "ConnectTimeout": "-00:00:01" } }""", "Egress:ConnectTimeout")]
+    [InlineData("""{ "Egress": { "IdleTimeout": "1.00:00:01" } }""", "Egress:IdleTimeout")]
     public void RefusesAnInvalidSetting_NamingIt(string json, string named)
     {
         using var dir = new TempDir();
