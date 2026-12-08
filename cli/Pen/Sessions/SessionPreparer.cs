@@ -1,10 +1,10 @@
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Images;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Tools;
 using Pen.Trust;
 
@@ -30,8 +30,8 @@ internal sealed class SessionPreparer(
 
     /// <summary>
     /// Checks the repo, settles the tools and asks for what .pen/ needs approved, prepares the mounts, plans what's
-    /// hidden and replaced, builds the images when they aren't current and finds the token and the allow and deny
-    /// lists.
+    /// hidden and replaced, builds the images when they aren't current, pulls Pen's proxy image when Docker hasn't got
+    /// it, and finds the token and the allow and deny lists.
     /// </summary>
     /// <remarks>
     /// This creates what the mounts need in the project and its git dir, may ask for approval and save it, updates
@@ -50,6 +50,10 @@ internal sealed class SessionPreparer(
         var trust = new TrustGate(context, answers, catalog, clock).RequireForSession(flagTools);
         var (mounts, masks, modules) = Plan();
         var image = EnsureImage(tools);
+        // From pen's build or the host's environment, never from .pen/; pulled before compose run, which would
+        // otherwise pull it quietly.
+        var proxyImage = ProxyImage.Resolve(context.Host);
+        ProxyImage.EnsurePresent(proxyImage);
         // Under rootless Docker, the host user is container root: the agent runs as UID 0 (with no capabilities) on a
         // read-only root filesystem.
         var rootless = Docker.IsRootless();
@@ -63,6 +67,7 @@ internal sealed class SessionPreparer(
             Masks = masks,
             Modules = modules,
             Image = image,
+            ProxyImage = proxyImage,
             Rootless = rootless,
             Token = token,
             Egress = egress,

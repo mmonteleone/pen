@@ -114,6 +114,30 @@ jobs:
         run: |
           cli/install.sh
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # install.sh also built Pen's proxy image for this runner's architecture,
+      # tagged pen-proxy:dev as well as the tag pen runs. Its gzip-compressed size
+      # stands for what a user pulls. The limit is about four times its size on
+      # scratch (3.8 MB): room for pen-proxy to grow, while a distro base such as
+      # Debian or Ubuntu, a .NET runtime image or shipped debug symbols fails.
+      - name: Check the proxy image's size
+        env:
+          MAX_COMPRESSED_BYTES: 15000000
+        shell: bash
+        run: |
+          compressed=$(docker save pen-proxy:dev | gzip -c | wc -c)
+          uncompressed=$(docker image inspect --format '{{.Size}}' pen-proxy:dev)
+          {
+            echo "### Proxy image size"
+            echo
+            echo "| Image | Compressed (gzip) | Uncompressed | Limit (compressed) |"
+            echo "|---|---|---|---|"
+            echo "| pen-proxy (linux/$(docker image inspect --format '{{.Architecture}}' pen-proxy:dev)) |" \
+              "$compressed bytes | $uncompressed bytes | $MAX_COMPRESSED_BYTES bytes |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$compressed" -gt "$MAX_COMPRESSED_BYTES" ]; then
+            echo "::error::the proxy image is $compressed bytes compressed, over the $MAX_COMPRESSED_BYTES limit"
+            exit 1
+          fi
       - name: Check session startup
         run: |
           pen --version

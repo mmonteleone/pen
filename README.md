@@ -43,7 +43,7 @@ host
 └── Docker, per session
     ├── agent container   your project at the same path (read-write), with .git config
     │                     and hooks read-only, and the repo's sandbox home as ~
-    ├── proxy             Squid: the agent's only route out, filtered by domain name
+    ├── proxy             Pen's proxy: the agent's only route out, filtered by domain name
     └── dind              optional (--docker): a Docker daemon for the agent
 ```
 

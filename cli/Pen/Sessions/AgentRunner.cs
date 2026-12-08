@@ -1,17 +1,35 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using Pen.Platform;
-using Pen.Proxy;
 
 namespace Pen.Sessions;
 
 /// <summary>Runs a session's agent: the docker compose run of its command, with the secrets in its env.</summary>
 internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string, string> env, SessionSignals signals)
 {
+    /// <summary>How long to wait between checks that the agent's container runs, before the proxy starts.</summary>
+    private static readonly TimeSpan AgentStartPoll = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>How long compose up of the proxy may take.</summary>
+    private static readonly TimeSpan ProxyStartTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>How long reading the proxy's logs may take.</summary>
+    private static readonly TimeSpan ProxyLogsTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>The most bytes of compose's or docker's output read.</summary>
+    private const int OutputLimit = 64 * 1024;
+
+    /// <summary>How many of the proxy's last log lines are looked through for errors.</summary>
+    private const int ProxyLogTail = 50;
+
+    /// <summary>The most of the proxy's error lines reported.</summary>
+    internal const int MaxProxyErrorsShown = 10;
+
     /// <summary>
-    /// Runs <paramref name="command"/> in the sandbox and waits for it, trimming the proxy log. The GitHub token, if
-    /// there's one, and the user's [env] reach the agent as secrets.
+    /// Runs <paramref name="command"/> in the sandbox, starts its proxy once its container runs, and waits for it. The
+    /// GitHub token, if there's one, and the user's [env] reach the agent as secrets.
     /// </summary>
     /// <returns>The agent's exit code, or 1 when it couldn't be started (reported).</returns>
     /// <remarks>A stop asked for before the start refuses it; one asked for after stops the child.</remarks>
@@ -31,12 +49,12 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
             }
             using var child = Proc.Start(startInfo);
             signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child);
-            using var trimmer = ProxyLogTrimmer.Start(session, env);
+            StartProxy(compose, child);
             var exitCode = Proc.ToExitCode(child.WaitForExitStatus());
             if (WaitForAttachedContainer() is { } agentExitCode)
                 return agentExitCode;
             if (exitCode != 0 && !signals.Stopping)
-                ReportExitedProxy(compose);
+                ReportProxyErrors();
             return exitCode;
         }
         catch (PenException error)
@@ -128,33 +146,155 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
         }
     }
 
-    /// <summary>Reports Squid's stderr before teardown removes an exited proxy.</summary>
-    private static void ReportExitedProxy(ComposeClient compose)
+    /// <summary>
+    /// Starts the session's proxy once compose run has the agent's container running: the proxy joins its PID
+    /// namespace, so it can't start before. If it can't start, says why and removes the agent's container, ending the
+    /// session.
+    /// </summary>
+    /// <param name="compose">The session's compose calls.</param>
+    /// <param name="child">compose run; once it has exited, or a stop is asked for, there's nothing to start.</param>
+    /// <remarks>The entrypoint waits for the proxy before the agent runs, so nothing gets out meanwhile.</remarks>
+    private void StartProxy(ComposeClient compose, Process child)
+    {
+        if (!WaitForAgentContainer(child))
+            return;
+        var up = Proc.CaptureBytes(compose.CreateStartInfo(["up", "-d", "--no-deps", "proxy"]),
+            limit: OutputLimit, timeout: ProxyStartTimeout);
+        if (up is { End: CaptureEnd.Exited, ExitCode: 0 })
+        {
+            RecordProxyStarted();
+            return;
+        }
+        // The agent's container may have exited on its own meanwhile (its entrypoint failed, say), taking the PID
+        // namespace the proxy joins with it. Then the proxy isn't what failed: the agent's own output says why, and
+        // its exit status is the session's.
+        if (HasAgentContainerGone(child))
+            return;
+        var said = up.End == CaptureEnd.Exited
+            ? Docker.DescribeError(Encoding.UTF8.GetString(up.Stderr))
+            : "docker compose up didn't finish";
+        Out.Error($"couldn't start the session's proxy, so the session is ending: {said}");
+        Proc.Capture("docker", ["rm", "-f", session.Container]);
+    }
+
+    /// <summary>
+    /// Writes the session's <see cref="SessionDir.ProxyStartedMarker"/>, so a proxy container missing from now on
+    /// counts as removed, not as one still to be created. If it can't be written, says why and removes the agent's
+    /// container, ending the session: pen allow and pen deny would otherwise take a removed proxy as one yet to start.
+    /// </summary>
+    private void RecordProxyStarted()
     {
         try
         {
-            var timeout = TimeSpan.FromSeconds(2);
-            var container = Proc.CaptureBytes(
-                compose.CreateStartInfo(["ps", "--all", "--status", "exited", "--quiet", "proxy"]),
-                limit: 256, timeout: timeout);
-            if (container is not { End: CaptureEnd.Exited, ExitCode: 0 })
-                return;
-            var id = Encoding.UTF8.GetString(container.Stdout).Trim();
-            if (id.Length == 0 || !id.All(char.IsAsciiHexDigit))
-                return;
+            File.WriteAllBytes(session.ProxyStartedMarker, []);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Out.Error(
+                $"couldn't record that the session's proxy started, so the session is ending: {Out.Describe(error)}");
+            Proc.Capture("docker", ["rm", "-f", session.Container]);
+        }
+    }
 
-            // The image streams its access log to stdout. Report only Squid's own diagnostics from stderr.
-            var logs = Proc.CaptureBytes(Proc.CreateStartInfo("docker", ["logs", "--tail", "30", id]),
-                limit: 16_384, timeout: timeout);
-            if (logs is { End: CaptureEnd.Exited, ExitCode: 0 }
-                && Encoding.UTF8.GetString(logs.Stderr).Trim() is { Length: > 0 } error)
+    /// <summary>Tells whether the agent's container has stopped or gone, as compose run's exit shows too.</summary>
+    /// <returns>True once compose run has exited or Docker shows the container isn't running; false while it runs,
+    /// or when Docker can't say.</returns>
+    private bool HasAgentContainerGone(Process child)
+    {
+        if (child.HasExited)
+            return true;
+        try
+        {
+            return !Docker.IsRunningOrPaused(session.Container);
+        }
+        catch (PenException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Waits until the agent's container runs.</summary>
+    /// <returns>Whether it does: false once compose run has exited, or a stop is asked for.</returns>
+    /// <remarks>Compose may first start dind and wait for it to be healthy. A docker ps that fails is tried again:
+    /// compose run fails too if the daemon is gone.</remarks>
+    private bool WaitForAgentContainer(Process child)
+    {
+        while (!child.HasExited && !signals.Stopping)
+        {
+            try
             {
-                Out.Note("Squid proxy diagnostics:", [.. error.Split('\n').Select(line => line.TrimEnd('\r'))]);
+                if (Docker.IsRunning(session.Container))
+                    return true;
             }
+            catch (PenException)
+            {
+                // Tried again below.
+            }
+            Retry.Wait(AgentStartPoll);
+        }
+        return false;
+    }
+
+    /// <summary>Reports the errors the session's proxy logged, before teardown removes it.</summary>
+    private void ReportProxyErrors()
+    {
+        try
+        {
+            var logs = Proc.CaptureBytes(
+                Proc.CreateStartInfo("docker",
+                    ["logs", "--tail", ProxyLogTail.ToString(CultureInfo.InvariantCulture), session.ProxyContainer]),
+                limit: OutputLimit, timeout: ProxyLogsTimeout);
+            if (logs is not { End: CaptureEnd.Exited, ExitCode: 0 })
+                return;
+            var errors = SelectProxyErrors(Encoding.UTF8.GetString(logs.Stdout), Encoding.UTF8.GetString(logs.Stderr));
+            if (errors.Count > 0)
+                Out.Note("the session's proxy reported:", [.. errors.Select(Out.Field)]);
         }
         catch (Exception error) when (error is PenException or IOException)
         {
-            // The Compose error was already printed. A failed diagnostic must not change the exit code.
+            // The session's own error was already printed. A failed diagnostic must not change the exit code.
+        }
+    }
+
+    /// <summary>Picks the errors out of the proxy's logs.</summary>
+    /// <param name="stdout">pen-proxy's log: one JSON object per line.</param>
+    /// <param name="stderr">What start.sh and the runtime wrote, which is only ever a failure.</param>
+    /// <returns>
+    /// The last <see cref="MaxProxyErrorsShown"/> of the messages logged as errors or worse, and of stderr's lines,
+    /// stdout's first; unescaped, as the caller escapes them.
+    /// </returns>
+    internal static IReadOnlyList<string> SelectProxyErrors(string stdout, string stderr)
+    {
+        var errors = new List<string>();
+        foreach (var line in stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (ReadLoggedError(line) is { } message)
+                errors.Add(message);
+        }
+        errors.AddRange(stderr.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        return [.. errors.Skip(Math.Max(0, errors.Count - MaxProxyErrorsShown))];
+    }
+
+    /// <summary>Reads the message of a log line at level Error or Critical.</summary>
+    /// <returns>The message, or null for another level or a line that isn't a log entry.</returns>
+    private static string? ReadLoggedError(string line)
+    {
+        try
+        {
+            using var entry = JsonDocument.Parse(line);
+            var root = entry.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("LogLevel", out var level) || level.ValueKind != JsonValueKind.String
+                || level.GetString() is not ("Error" or "Critical")
+                || !root.TryGetProperty("Message", out var message) || message.ValueKind != JsonValueKind.String)
+            {
+                return null;
+            }
+            return message.GetString();
+        }
+        catch (JsonException)
+        {
+            return null;
         }
     }
 

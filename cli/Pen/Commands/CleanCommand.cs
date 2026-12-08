@@ -122,7 +122,7 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
     /// <remarks>
     /// Only a session that's still open, one kept for a retry, has a teardown left to run: its down -v removes its
     /// volumes (and tolerates their being gone) and its containers may still hold them, so they're left to it. An
-    /// ended session's dir outlives it with its proxy logs, but nothing removes its volumes. No session opens
+    /// ended session's dir outlives it with its proxy's event log, but nothing removes its volumes. No session opens
     /// meanwhile: project.lock is held exclusive.
     /// </remarks>
     private bool IsLeftoverTempVolume(string volume) =>
@@ -162,7 +162,10 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
     internal static bool IsDindVolumeOf(string key, string volume) =>
         volume.StartsWith(key, StringComparison.Ordinal) && DindSuffix().IsMatch(volume[key.Length..]);
 
-    /// <summary>Refuses while any of the project's agent or dind containers is left: it could write the home.</summary>
+    /// <summary>
+    /// Refuses while any of the project's agent, dind or proxy containers is left: an agent or dind container could
+    /// write the home, and a proxy container its event log in the runtime dir.
+    /// </summary>
     /// <exception cref="PenException">One is, or Docker can't say.</exception>
     /// <remarks>
     /// Every session that could have one is excluded by project.lock or was ended just before, so one left here
@@ -173,8 +176,7 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
         var writers = Docker.ListHomeWriters(project.Key);
         if (writers.Count == 0)
             return;
-        throw new PenException($"refusing to clean: {string.Join(", ", writers)} can still write to the sandbox " +
-            "home",
+        throw new PenException($"refusing to clean: {Docker.DescribeWriting(writers, "the")}",
             hint: $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}, " +
                 "then try again");
     }

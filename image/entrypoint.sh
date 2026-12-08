@@ -10,8 +10,9 @@
 #      no user is created, and the agent stays UID 0 with every capability
 #      cleared and the securebits locked so UID 0 never regains any;
 #   2. as agent: copy the home seed into $HOME, merge the seed's mcpServers
-#      into ~/.claude.json, in docker sessions point ~/.docker/config.json's
-#      proxies at this session's proxy, write /run/pen/state/ready, then run
+#      into ~/.claude.json, wait for the session's proxy to accept a
+#      connection, in docker sessions point ~/.docker/config.json's proxies at
+#      it, write /run/pen/state/ready, then run
 #      "$@" as a child. Once it exits, write /run/pen/state/ending and wait
 #      while attached processes are still running (end_wait), then exit with
 #      the agent's status, which stops the container.
@@ -43,7 +44,10 @@ die() { echo "pen-entrypoint: $*" >&2; exit 1; }
 # rootless Docker, where both are UID 0, it can, but a registration counts
 # only if it names a process whose parent is outside the container (PPid 0),
 # as a docker exec process's is and a process the agent starts normally isn't,
-# since those descend from PID 1. The check doesn't stop an agent that ptraces
+# since those descend from PID 1, and that's in this container's cgroup, as
+# docker exec processes are and the proxy's aren't: the proxy container shares
+# this PID namespace, and its processes, docker exec ones included, have PPid 0
+# here too. The check doesn't stop an agent that ptraces
 # an attach's tini (the same user after the drop): it can keep that attach
 # running after its command exits or, under rootless Docker, start a process
 # with PPid 0 through it (CLONE_PARENT). So a ptracing agent can hold the end
@@ -81,13 +85,29 @@ read_stat() {
   [ -n "$proc_start" ]
 }
 
+# Succeeds if process $1 is in this container's cgroup, the one PID 1 is in.
+# A process of the proxy container, which shares this PID namespace, is in
+# that container's cgroup instead. Fails if either can't be read. This holds
+# only where Docker gives each container a cgroup of its own, as rootful
+# Docker does, and rootless Docker with cgroup v2 delegation. Rootless Docker
+# without it (as on cgroup v1) leaves both containers in one, so the proxy's
+# processes pass too. The agent can write attach/ there, as under any rootless
+# Docker, and by registering one of them it can hold the end wait, as a
+# ptracing agent can anyway; INT or a second stop still ends it.
+in_own_cgroup() {
+  local own theirs
+  own=$(<"/proc/1/cgroup") && theirs=$(<"/proc/$1/cgroup") || return 1
+  [ -n "$own" ] && [ "$own" = "$theirs" ]
+} 2>/dev/null
+
 # Succeeds if registration file $1 names a running attach, whose PID it sets
 # in registered_pid: the PID it holds still has the start time it holds, and
-# is a docker exec process (PPid 0, and not PID 1, whose parent is outside the
-# container too). A missing or garbled file, anything but a regular file, an
-# attach that has exited (or is a zombie), its PID reused by another process,
-# or a process the agent started doesn't count. Reads only, without following
-# a link or waiting on a FIFO, so it never creates a file or blocks.
+# is a docker exec process of this container (PPid 0, in its cgroup, and not
+# PID 1, whose parent is outside the container too). A missing or garbled
+# file, anything but a regular file, an attach that has exited (or is a
+# zombie), its PID reused by another process, a process the agent started or
+# one of the proxy container's doesn't count. Reads only, without following a
+# link or waiting on a FIFO, so it never creates a file or blocks.
 is_running() {
   local text pid="" start=""
   registered_pid=""
@@ -96,6 +116,7 @@ is_running() {
   read -r pid start <<<"$text" || :
   [[ $pid =~ ^[1-9][0-9]*$ && $start =~ ^[0-9]+$ ]] && [ "$pid" != 1 ] || return 1
   read_stat "$pid" && [ "$proc_state" != Z ] && [ "$proc_start" = "$start" ] && [ "$proc_parent" = 0 ] || return 1
+  in_own_cgroup "$pid" || return 1
   registered_pid=$pid
 }
 
@@ -265,15 +286,34 @@ start_as_root() {
   drop_privileges agent "$@"
 }
 
-# Waits up to 30 seconds for the agent phase to write ready, which proves the
-# user exists and the seed was synced.
-wait_until_ready() {
-  local tries
-  for ((tries = 0; tries < 300; tries++)); do
-    [ -e "$state_dir/ready" ] && return 0
+# Waits up to proxy_wait seconds for the session's proxy (proxy:3128) to
+# accept a connection, ending the session if it doesn't. Pen starts the proxy
+# once this container runs, so it may not be there yet, and until then the
+# name doesn't resolve. A connection that sends nothing leaves nothing in the
+# proxy's event log.
+proxy_wait=60
+wait_for_proxy() {
+  local probe deadline=$((SECONDS + proxy_wait))
+  until { exec {probe}<>/dev/tcp/proxy/3128; } 2>/dev/null; do
+    [ "$SECONDS" -lt "$deadline" ] \
+      || die "the session's proxy didn't start within $proxy_wait seconds, so the session can't reach the network: ending it"
     sleep 0.1
   done
-  die "the session isn't ready: its agent didn't start within 30 seconds"
+  exec {probe}>&-
+}
+
+# Waits up to ready_wait seconds for the agent phase to write ready, which
+# proves the user exists and the seed was synced. The agent phase writes it
+# only after its wait for the proxy, so this always waits longer than that,
+# with 30 seconds more for setting up the user and syncing the seed.
+ready_wait=$((proxy_wait + 30))
+wait_until_ready() {
+  local deadline=$((SECONDS + ready_wait))
+  until [ -e "$state_dir/ready" ]; do
+    [ "$SECONDS" -lt "$deadline" ] \
+      || die "the session isn't ready: its agent didn't start within $ready_wait seconds"
+    sleep 0.1
+  done
 }
 
 # Registers attach $1: creates <ID>.pid exclusively, holding this process's
@@ -460,6 +500,8 @@ agent_phase() {
   [ "$PPID" = 1 ] || die "$usage"
   # Seed policy and Docker runtime settings have separate ownership.
   /usr/local/lib/pen/sync-seed.sh /etc/pen/seed "$HOME" "$PROJECT_DIR"
+  # Before docker-proxy.sh looks the proxy up, and before ready.
+  wait_for_proxy
   /usr/local/lib/pen/docker-proxy.sh
 
   [ "$#" -gt 0 ] || set -- bash -l

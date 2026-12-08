@@ -54,7 +54,7 @@ Without `--session`, `pen attach` picks the running session whose project direct
 
 - **None running here.** Run `pen ps` for the IDs, then `pen attach --session <id>` from anywhere.
 - **Several running here.** Pen lists each one's ID, age and command. Pick one with `--session`.
-- **The session is starting or ending.** Try again in a moment. An attach made just as the agent starts waits up to 30 seconds for it.
+- **The session is starting or ending.** Try again in a moment. An attach made just as the session starts waits up to 90 seconds for its agent to start.
 - **Its agent has exited.** The session is ending, so nothing new can attach, even while other attached shells keep it up.
 - **Its Pen has exited** (it was killed). Run `pen true` in the project once no shells are attached, to end it.
 - **It was started by an older Pen.** Restart the session to attach to it.
@@ -88,7 +88,7 @@ Either way, the Git check's warnings go to a terminal you may have closed. Befor
 
 ### Signals and exit codes
 
-`pen attach` exits with its command's status. On a terminal, Ctrl-C and Ctrl-\ go through it to the command. A hangup, SIGTERM, SIGINT or SIGQUIT sent to `pen attach` itself is passed on. After a hangup or SIGTERM, `pen attach` waits up to 5 seconds for the command to exit, then detaches from it, warning that it may still be running. A signal that arrives before the command starts cancels it. One that arrives while it's starting is held until it starts, for up to 45 seconds, with a note if it has to wait.
+`pen attach` exits with its command's status. On a terminal, Ctrl-C and Ctrl-\ go through it to the command. A hangup, SIGTERM, SIGINT or SIGQUIT sent to `pen attach` itself is passed on. After a hangup or SIGTERM, `pen attach` waits up to 5 seconds for the command to exit, then detaches from it, warning that it may still be running. A signal that arrives before the command starts cancels it. One that arrives while it's starting is held until it starts, for up to 105 seconds, with a note if it has to wait.
 
 <details>
 <summary>Without a terminal, and killed attaches</summary>
@@ -200,5 +200,5 @@ Pen sets `DOCKER_HOST` and configures the Docker client so child containers and 
 - Pasting images into the sandboxed agent is unsupported. Save images in the project and give the agent their paths.
 - The sandbox's terminal is `TERM=xterm`. Pen passes your `COLORTERM` through, so agents still use your terminal's full color range. Set `COLORTERM` under `[env]` to override it.
 - Forward ports to reach sandbox servers from your browser. See [dev servers](#dev-servers).
-- The proxy carries HTTP and HTTPS only. GitHub SSH remotes are rewritten to HTTPS.
+- The proxy carries HTTPS to port 443 and plain HTTP to port 80 only. GitHub SSH remotes are rewritten to HTTPS.
 - Use current time zone names such as `America/Los_Angeles`. To use a legacy name such as `US/Pacific`, select the [.NET tool](tools.md#net), which includes `tzdata-legacy`, or install that package in a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile).

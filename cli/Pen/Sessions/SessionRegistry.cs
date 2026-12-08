@@ -7,7 +7,7 @@ namespace Pen.Sessions;
 /// <remarks>
 /// Lock order: project.lock, the dir's worktree lock, its dind lock, a session's session.lock, the session's gate
 /// (<see cref="SessionDir.AttachGateFile"/>), an attach file (<see cref="AttachFile"/>), then worktree-admin.lock
-/// (<see cref="SessionPause"/>). A session's trim.lock is a leaf: taken alone, at any point, and briefly.
+/// (<see cref="SessionPause"/>).
 /// </remarks>
 internal static class SessionRegistry
 {
@@ -22,8 +22,9 @@ internal static class SessionRegistry
     /// Tells whether an open session is still running: its Pen holds session.lock, or a pen attach holds its gate.
     /// </summary>
     /// <remarks>
-    /// A session whose Pen died keeps running while shells are attached to it: its container is still up, so its
-    /// proxy still serves it and its agent can still write.
+    /// A session whose Pen died keeps running while shells are attached to it: its agent's container is still up, so
+    /// its proxy, which shares the agent's PID namespace and goes with it, still serves it, and its agent can still
+    /// write.
     /// </remarks>
     public static bool IsRunning(SessionDir session) => IsOwned(session) || HasAttached(session);
 

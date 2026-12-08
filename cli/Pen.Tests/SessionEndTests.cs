@@ -14,8 +14,8 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.GetPath("allowlist.txt"), "github.com\n");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteConfig(session, new(["github.com"], open: false, deny: [], toolDomains: []));
+        ProxyTestFiles.WriteEvents(session);
         if (docker) File.WriteAllText(session.DockerMarker, "");
         File.WriteAllText(Path.Combine(repo, ".git", "commondir"), "planted\n");
         return session;
@@ -44,11 +44,11 @@ public class SessionEndTests
         Assert.True(Directory.Exists(session.GetPath(record)));
         Assert.True(File.Exists(session.LockFile));
         Assert.False(File.Exists(session.EnvFile));
-        Assert.True(File.Exists(session.ProxyLog));
+        Assert.True(Directory.Exists(session.EventsDir));
     }
 
     [Fact]
-    public void Delete_LeavesOnlyTheProxyLogs()
+    public void Delete_LeavesOnlyTheEventLog()
     {
         using var t = new TempDir();
         var session = Create(t, docker: true);
@@ -57,7 +57,7 @@ public class SessionEndTests
 
         SessionFiles.Delete(session);
 
-        Assert.Equal([session.ProxyLog], Directory.EnumerateFileSystemEntries(session.Path));
+        Assert.Equal([session.EventsDir], Directory.EnumerateFileSystemEntries(session.Path));
     }
 
     [Theory]
@@ -95,7 +95,7 @@ public class SessionEndTests
         Assert.False(File.Exists(session.EnvFile));
         Assert.False(File.Exists(commondir));
         Assert.True(File.Exists(commondir + ".pen-quarantine"));
-        Assert.True(File.Exists(session.ProxyLog));
+        Assert.True(Directory.Exists(session.EventsDir));
     }
 
     [Fact]
@@ -163,7 +163,8 @@ public class SessionEndTests
         }
         var removals = File.ReadAllLines(Path.Combine(t.Path, "calls"))
             .Where(call => call.StartsWith("rm ", StringComparison.Ordinal)).ToList();
-        Assert.Equal(["rm -f " + session.Container, "rm -f " + session.DindContainer], removals);
+        Assert.Equal(["rm -f " + session.Container, "rm -f " + session.DindContainer, "rm -f " + session.ProxyContainer],
+            removals);
         Assert.Equal(fail == "none",
             File.ReadAllLines(Path.Combine(t.Path, "calls")).Any(call => call.StartsWith("compose ", StringComparison.Ordinal)));
     }
@@ -238,7 +239,7 @@ public class SessionEndTests
         var session = new SessionDir(project.Key, Assert.Single(Directory.GetDirectories(Path.Combine(runtime, "sessions"))));
         var phases = File.ReadAllLines(Path.Combine(t.Path, "probes")).Select(line => line.Split(' ')[0]).Distinct().ToList();
         Assert.Equal(["run:" + session.ComposeProject, "rm:" + session.Container, "rm:" + session.DindContainer,
-            "down:" + session.ComposeProject], phases);
+            "rm:" + session.ProxyContainer, "down:" + session.ComposeProject], phases);
         foreach (var phase in phases)
         {
             Assert.Equal([
@@ -308,7 +309,7 @@ public class SessionEndTests
         File.WriteAllText(dead.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(dead.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(dead.ModulesFile, "");
-        File.WriteAllText(dead.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(dead);
         using var docker = new FakeDocker(t,
             ProbingLocks(runtime, worktreeLock, SessionRegistry.GetDindLockFile(runtime, project.Dir)));
         var answers = new Answers(new StringReader("n\n"), IsTerminal: true);
@@ -521,7 +522,8 @@ public class SessionEndTests
         File.WriteAllText(dead.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(dead.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(dead.ModulesFile, "");
-        File.WriteAllText(dead.ProxyLog, "2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT blocked.example:443 -\n");
+        ProxyTestFiles.WriteEvents(dead,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed));
         return (host, project, dead);
     }
 
@@ -557,22 +559,22 @@ public class SessionEndTests
     }
 
     /// <summary>
-    /// A session an older Pen wrote, without the tools, tool-domains, denylist.txt, open-egress.txt or modules records,
-    /// still ends: checked, reminded, its files deleted, and what it blocked reported against its allowlist alone.
+    /// A session without the tools, tool-domains or modules records still ends: checked, reminded, its files deleted,
+    /// and what it blocked reported against the policy in its proxy.json.
     /// </summary>
     [Fact]
-    public void AnOlderSessionWithoutToolOrEgressRecords_Ends()
+    public void ASessionWithoutToolOrModuleRecords_Ends()
     {
         using var t = new TempDir();
         var session = Create(t, docker: false);
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         File.Delete(session.ModulesFile);
-        foreach (var record in new[] { session.ToolsFile, session.ToolDomainsFile, session.DenylistFile, session.OpenEgressFile })
+        foreach (var record in new[] { session.ToolsFile, session.ToolDomainsFile })
             Assert.False(File.Exists(record));
-        File.WriteAllText(session.ProxyLog,
-            "2026-11-02T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT blocked.example:443 -\n" +
-            "2026-11-02T10:00:01Z 172.18.0.3 TCP_DENIED/403 CONNECT github.com:443 -\n");
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-02T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed),
+            ProxyTestFiles.Event("2026-11-02T10:00:01Z", "github.com", Pen.Shared.Control.EgressReason.NotAllowed));
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
 
@@ -586,7 +588,7 @@ public class SessionEndTests
         Assert.Contains("pen allow", blocked);
         Assert.DoesNotContain("github.com", blocked);
         Assert.False(session.IsOpen());
-        Assert.Equal([session.ProxyLog], Directory.EnumerateFileSystemEntries(session.Path));
+        Assert.Equal([session.EventsDir], Directory.EnumerateFileSystemEntries(session.Path));
     }
 
     /// <summary>
@@ -649,10 +651,14 @@ public class SessionEndTests
             """ : """
             case "$1" in
               rm)
-                if [ ! -f broken ]; then
-                  : > broken
-                  printf 'not a program\n' > bin/unrunnable; chmod 755 bin/unrunnable; mv bin/unrunnable bin/docker
-                fi
+                # Once the last writer, the proxy, is removed.
+                case "$3" in *-proxy)
+                  if [ ! -f broken ]; then
+                    : > broken
+                    printf 'not a program\n' > bin/unrunnable; chmod 755 bin/unrunnable; mv bin/unrunnable bin/docker
+                  fi
+                  ;;
+                esac
                 ;;
               compose) exit 0 ;;
               *) exit 99 ;;
@@ -706,17 +712,17 @@ public class SessionEndTests
     }
 
     [Fact]
-    public void TheEndListsBlockedHostsFromBothLogs_AndKeepsThem()
+    public void TheEndListsBlockedHostsFromBothEventLogFiles_AndKeepsThem()
     {
         using var t = new TempDir();
         var session = Create(t, docker: false);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
-        File.WriteAllText(session.PreviousProxyLog,
-            "2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT old.example:443 -\n" +
-            "2026-11-01T10:00:01Z 172.18.0.3 TCP_DENIED/403 CONNECT both.example:443 -\n");
-        File.WriteAllText(session.ProxyLog,
-            "2026-11-02T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT both.example:443 -\n" +
-            "2026-11-02T10:00:01Z 172.18.0.3 TCP_DENIED/403 CONNECT new.example:443 -\n");
+        ProxyTestFiles.WriteEventFile(session, Pen.Shared.Control.EventLogFiles.Previous,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "old.example", Pen.Shared.Control.EgressReason.NotAllowed),
+            ProxyTestFiles.Event("2026-11-01T10:00:01Z", "both.example", Pen.Shared.Control.EgressReason.NotAllowed));
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-02T10:00:00Z", "both.example", Pen.Shared.Control.EgressReason.NotAllowed),
+            ProxyTestFiles.Event("2026-11-02T10:00:01Z", "new.example", Pen.Shared.Control.EgressReason.NotAllowed));
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
@@ -724,8 +730,8 @@ public class SessionEndTests
 
         Assert.Contains("old.example both.example new.example", output);
         Assert.False(session.IsOpen());
-        Assert.True(File.Exists(session.ProxyLog));
-        Assert.True(File.Exists(session.PreviousProxyLog));
+        Assert.True(File.Exists(Path.Combine(session.EventsDir, Pen.Shared.Control.EventLogFiles.Current)));
+        Assert.True(File.Exists(Path.Combine(session.EventsDir, Pen.Shared.Control.EventLogFiles.Previous)));
     }
 
     /// <summary>
@@ -759,13 +765,12 @@ public class SessionEndTests
         using var t = new TempDir();
         var session = Create(t, docker: false);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
-        File.WriteAllText(session.AllowlistFile, "");
-        File.WriteAllText(session.DenylistFile, "gist.github.com\n");
-        File.WriteAllText(session.OpenEgressFile, ".\n");
-        File.WriteAllText(session.ProxyLog,
-            "2026-11-02T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT gist.github.com:443 -\n" +
-            "2026-11-02T10:00:01Z 172.18.0.3 TCP_TUNNEL/200 CONNECT example.org:443 1.2.3.4\n" +
-            "2026-11-02T10:00:02Z 172.18.0.3 TCP_DENIED/403 CONNECT 1.1.1.1:443 -\n");
+        ProxyTestFiles.WriteConfig(session, new([], open: true, deny: ["gist.github.com"], toolDomains: []));
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-02T10:00:00Z", "gist.github.com", Pen.Shared.Control.EgressReason.Denied),
+            ProxyTestFiles.Event("2026-11-02T10:00:01Z", "example.org", Pen.Shared.Control.EgressReason.OpenEgress,
+                Pen.Shared.Control.EgressOutcome.Allowed),
+            ProxyTestFiles.Event("2026-11-02T10:00:02Z", "1.1.1.1", Pen.Shared.Control.EgressReason.IpLiteral));
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
@@ -779,19 +784,41 @@ public class SessionEndTests
     }
 
     [Fact]
-    public void ReadEgress_ReadsOpenEgressNextToTheNamedDomains()
+    public void ReadEgress_ReadsThePolicyInProxyJson()
     {
         using var t = new TempDir();
         var session = Create(t, docker: false);
-        File.WriteAllText(session.AllowlistFile, "github.com\n127.0.0.1.nip.io\n");
-        File.WriteAllText(session.DenylistFile, "");
-        File.WriteAllText(session.OpenEgressFile, ".\n");
-        var (allow, deny) = session.ReadEgress();
-        Assert.Equal(new[] { "*", "127.0.0.1.nip.io", "github.com" }, allow.Order(StringComparer.Ordinal));
-        Assert.Empty(deny);
+        ProxyTestFiles.WriteConfig(session, new(["github.com", "127.0.0.1.nip.io"], open: true, deny: [], ["github.com"]));
+        var egress = session.ReadEgress();
+        Assert.True(egress.IsOpen);
+        Assert.Equal(["github.com", "127.0.0.1.nip.io"], egress.NamedAllow);
+        Assert.Empty(egress.Deny);
+        Assert.Equal(["github.com"], egress.ToolDomains);
 
-        File.WriteAllText(session.OpenEgressFile, "");
-        Assert.Equal(new[] { "127.0.0.1.nip.io", "github.com" }, session.ReadEgress().Allow.Order(StringComparer.Ordinal));
+        ProxyTestFiles.WriteConfig(session, new(["github.com", "127.0.0.1.nip.io"], open: false, deny: ["gist.github.com"], []), revision: 2);
+        egress = session.ReadEgress();
+        Assert.False(egress.IsOpen);
+        Assert.Equal(["github.com", "127.0.0.1.nip.io"], egress.Allow);
+        Assert.Equal(["gist.github.com"], egress.Deny);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{}")]
+    [InlineData("not json")]
+    [InlineData("""{"Features":[],"Egress":{"ListenAddress":"internal"},"Events":{"Directory":"/e"},"Policy":{"Revision":1,"NamedAllow":["github.com","*"],"Open":false,"Deny":[],"ToolDomains":[]}}""")]
+    public void ReadEgress_WithAMissingOrDamagedProxyJson_AllowsAndDeniesNothing(string text)
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        if (text.Length == 0)
+            File.Delete(session.ProxyConfigPath);
+        else
+            File.WriteAllText(session.ProxyConfigPath, text);
+        var egress = session.ReadEgress();
+        Assert.Empty(egress.NamedAllow);
+        Assert.Empty(egress.Deny);
+        Assert.False(egress.IsOpen);
     }
 
     [Fact]
@@ -800,13 +827,11 @@ public class SessionEndTests
         using var t = new TempDir();
         var session = Create(t, docker: false);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
-        File.WriteAllText(session.AllowlistFile, "github.com\n127.0.0.1.nip.io\n");
-        File.WriteAllText(session.DenylistFile, "");
-        File.WriteAllText(session.OpenEgressFile, ".\n");
-        File.WriteAllText(session.ProxyLog,
-            "2026-11-02T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT localhost:443 -\n" +
-            "2026-11-02T10:00:01Z 172.18.0.3 TCP_DENIED/403 CONNECT 127.0.0.1.nip.io:443 -\n" +
-            "2026-11-02T10:00:02Z 172.18.0.3 TCP_DENIED/403 GET http://nx.invalid/ -\n");
+        ProxyTestFiles.WriteConfig(session, new(["github.com", "127.0.0.1.nip.io"], open: true, deny: [], toolDomains: []));
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-02T10:00:00Z", "localhost", Pen.Shared.Control.EgressReason.PrivateAddress),
+            ProxyTestFiles.Event("2026-11-02T10:00:01Z", "127.0.0.1.nip.io", Pen.Shared.Control.EgressReason.PrivateAddress),
+            ProxyTestFiles.Event("2026-11-02T10:00:02Z", "nx.invalid", Pen.Shared.Control.EgressReason.Unresolved, port: 80));
         var (docker, _) = FakeHost(t);
         using var _ = docker;
 
@@ -1004,7 +1029,7 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={wt}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         ProtectedFiles.Save(session, new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), wt, [], []);
 
         File.WriteAllText(gitFile, "gitdir: /forged\n");
@@ -1143,7 +1168,7 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         return session;
     }
 

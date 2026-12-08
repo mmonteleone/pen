@@ -1,9 +1,9 @@
 using System.Diagnostics;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Tools;
 
 namespace Pen.Sessions;

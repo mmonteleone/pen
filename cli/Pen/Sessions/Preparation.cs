@@ -1,6 +1,6 @@
 using Pen.GitProtection;
 using Pen.Masking;
-using Pen.Proxy;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Sessions;
@@ -24,6 +24,9 @@ internal sealed class Preparation
     public required ModuleChoice Modules { get; init; }
 
     public required string Image { get; init; }
+
+    /// <summary>Gets Pen's proxy image, which Docker has (<see cref="Images.ProxyImage"/>).</summary>
+    public required string ProxyImage { get; init; }
 
     public required bool Rootless { get; init; }
 

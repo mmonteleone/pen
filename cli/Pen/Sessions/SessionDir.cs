@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Text.Json;
 using Pen.GitProtection;
+using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
+using Pen.Shared.Control;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Sessions;
@@ -10,8 +13,9 @@ namespace Pen.Sessions;
 /// One session's directory, sessions/&lt;id&gt; under the project's runtime dir, and the files in it.
 /// </summary>
 /// <remarks>
-/// It holds the session's lock, its gate and attach files, the generated compose.yaml, squid.conf and ACL files, the
-/// env compose needs, the records pen ps and the session-end check read, and the proxy log, which outlives the session.
+/// It holds the session's lock, its gate and attach files, the generated compose.yaml, the proxy's proxy.json, the env
+/// compose needs, the records pen ps and the session-end check read, and the proxy's event log, which outlives the
+/// session.
 /// </remarks>
 internal sealed class SessionDir(string projectKey, string path)
 {
@@ -44,61 +48,98 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </summary>
     public string OverrideFile => GetPath("session.yaml");
 
-    /// <summary>
-    /// Gets the path of the proxy's allowlist ACL file: the domains allowed by name, in open egress too.
-    /// </summary>
-    public string AllowlistFile => GetPath("allowlist.txt");
+    /// <summary>Gets the name of the proxy's container.</summary>
+    public string ProxyContainer => $"{ComposeProject}-proxy";
 
-    /// <summary>Gets the path of the proxy's deny ACL file: the denied domains, which beat every allow.</summary>
+    /// <summary>
+    /// Gets the path of the dir holding proxy.json, which the proxy's container mounts read-only at /etc/pen-proxy.
+    /// </summary>
+    /// <remarks>The dir, not the file, is mounted, so a proxy.json replaced through a rename is what it sees.</remarks>
+    public string ProxyConfigDir => GetPath("proxy");
+
+    /// <summary>Gets the path of proxy.json, the proxy's settings and the policy it starts with
+    /// (<see cref="ProxyConfigFile"/>).</summary>
+    public string ProxyConfigPath => System.IO.Path.Combine(ProxyConfigDir, "proxy.json");
+
+    /// <summary>
+    /// Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started the session's proxy.
+    /// </summary>
     /// <remarks>
-    /// A session started by a Pen without deny has none, and no deny or open ACL in its squid.conf either.
+    /// Before it's there, a missing proxy container is one not created yet, which reads proxy.json when it starts;
+    /// after, one that was removed, leaving the session without a network. Only Pen writes it: the session dir isn't
+    /// mounted into any container.
     /// </remarks>
-    public string DenylistFile => GetPath("denylist.txt");
+    public string ProxyStartedMarker => GetPath("proxy-started");
 
-    /// <summary>Gets the path of the proxy's open-egress ACL file, which matches any name in open egress.</summary>
-    public string OpenEgressFile => GetPath("open-egress.txt");
+    /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
+    public string EventsDir => GetPath("events");
 
-    /// <summary>
-    /// Checks whether the session's proxy has the deny and open ACLs, as one started by this Pen does.
-    /// </summary>
-    public bool HasDenyAndOpen() => File.Exists(DenylistFile);
-
-    /// <summary>Reads whether the session's open-egress.txt opens egress.</summary>
-    /// <remarks>False without one, as in a session started by a Pen without open egress.</remarks>
-    public bool HasOpenEgress() =>
-        File.Exists(OpenEgressFile) && Allowlist.IsOpenEgress(File.ReadAllText(OpenEgressFile));
-
-    /// <summary>Reads what the session's proxy enforces now, from its ACL files.</summary>
-    /// <returns>
-    /// The allowed domains, with <see cref="Allowlist.AnyDomain"/> in open egress, and the denied ones; a missing
-    /// file adds none.
-    /// </returns>
-    public (IReadOnlySet<string> Allow, IReadOnlySet<string> Deny) ReadEgress()
+    /// <summary>Reads the session's proxy.json.</summary>
+    /// <returns>Its settings, or null when it's missing, unreadable, or not what Pen writes.</returns>
+    public ProxyConfigFile? ReadProxyConfig()
     {
-        static IEnumerable<string> ReadList(string file) =>
-            File.Exists(file) ? Allowlist.ParseList(File.ReadAllText(file)) : [];
-        var allow = ReadList(AllowlistFile).ToHashSet(StringComparer.Ordinal);
-        if (HasOpenEgress())
-            allow.Add(Allowlist.AnyDomain);
-        return (allow, ReadList(DenylistFile).ToHashSet(StringComparer.Ordinal));
+        try
+        {
+            return JsonSerializer.Deserialize(File.ReadAllBytes(ProxyConfigPath),
+                ProxyConfigJson.Default.ProxyConfigFile);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+            or NotSupportedException)
+        {
+            return null;
+        }
     }
 
-    public string ProxyLog => GetPath("proxy.log");
-
-    /// <summary>
-    /// Gets the path of the tail of proxy.log when it was last trimmed (<see cref="ProxyLogTrimmer"/>).
-    /// </summary>
-    public string PreviousProxyLog => GetPath("proxy.log.1");
-
-    /// <summary>Reads the proxy's log lines, oldest first: proxy.log.1, then proxy.log.</summary>
-    /// <returns>The lines, read as they're enumerated; a missing file adds none.</returns>
-    public IEnumerable<string> ReadProxyLogLines()
+    /// <summary>Writes the session's proxy.json, replacing it whole through a rename.</summary>
+    /// <remarks>
+    /// The proxy reads it only when it starts, so one restarting meanwhile reads the old file or the new one, never
+    /// a mix. The dir is the host user's alone; the proxy, which runs as that user, reads it.
+    /// </remarks>
+    public void WriteProxyConfig(ProxyConfigFile config)
     {
-        foreach (var log in new[] { PreviousProxyLog, ProxyLog })
+        var temporary = System.IO.Path.Combine(ProxyConfigDir, "proxy.json.tmp");
+        File.Delete(temporary);
+        File.WriteAllBytes(temporary,
+            JsonSerializer.SerializeToUtf8Bytes(config, ProxyConfigJson.Default.ProxyConfigFile));
+        File.Move(temporary, ProxyConfigPath, overwrite: true);
+    }
+
+    /// <summary>Reads what the session's proxy enforces now, from its proxy.json.</summary>
+    /// <returns>
+    /// The policy pen last set; with no proxy.json, or one that can't be read, nothing allowed or denied. It records
+    /// the tool domains the session started with.
+    /// </returns>
+    /// <remarks>
+    /// The session's end only reports from it, so a damaged file doesn't fail the end.
+    /// </remarks>
+    public EgressPolicy ReadEgress()
+    {
+        try
         {
-            if (!File.Exists(log))
+            if (ReadProxyConfig() is { } config)
+                return config.Policy.ToPolicy();
+        }
+        catch (ArgumentException)
+        {
+            // An entry pen wouldn't write: reported as nothing allowed.
+        }
+        return new([], open: false, deny: [], toolDomains: []);
+    }
+
+    /// <summary>Reads the proxy's event log, oldest first: events.jsonl.1, then events.jsonl.</summary>
+    /// <returns>Its lines, read as they're enumerated, within <see cref="EventLogReader"/>'s limits; a missing file
+    /// adds none.</returns>
+    /// <remarks>Each file is opened only if it's a regular file, never through a link.</remarks>
+    public IEnumerable<string> ReadEventLines()
+    {
+        foreach (var name in new[] { EventLogFiles.Previous, EventLogFiles.Current })
+        {
+            using var handle = Native.OpenRegularNoFollow(System.IO.Path.Combine(EventsDir, name));
+            if (handle is null)
                 continue;
-            foreach (var line in File.ReadLines(log))
+            // Unbuffered: the reader reads in large blocks of its own.
+            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
+            foreach (var line in EventLogReader.ReadLines(stream))
                 yield return line;
         }
     }
@@ -107,8 +148,8 @@ internal sealed class SessionDir(string projectKey, string path)
     public string LockFile => GetPath("session.lock");
 
     /// <summary>
-    /// Gets the path of the lock pen allow and pen deny hold exclusive while they rewrite the session's ACL files and
-    /// have its proxy reload them.
+    /// Gets the path of the lock pen allow and pen deny hold exclusive while they choose the next policy revision,
+    /// rewrite proxy.json and have the proxy apply the policy.
     /// </summary>
     /// <remarks>
     /// Nothing else takes it, and a session's presence goes by compose.yaml, not by it. Deleting the session's files
@@ -138,13 +179,6 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </summary>
     /// <remarks>Written and deleted along with the gate.</remarks>
     public string AttachableMarker => GetPath("attachable");
-
-    /// <summary>
-    /// Gets the path of the lock each trim of proxy.log holds exclusive (<see cref="ProxyLogTrimmer"/>), so the
-    /// session's Pen and its pen attaches trim one at a time.
-    /// </summary>
-    /// <remarks>A leaf lock: no other lock is taken while it's held.</remarks>
-    public string TrimLockFile => GetPath("trim.lock");
 
     /// <summary>Gets the path of the env compose runs with, one NAME=value per line.</summary>
     public string EnvFile => GetPath("session.env");

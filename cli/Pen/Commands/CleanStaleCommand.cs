@@ -488,7 +488,8 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
     /// <para>An abandoned session's agent may still be running (after a hangup compose may have left it), and a
     /// session is also kept open when its end couldn't remove its containers, so the command removes them before the
     /// files only Pen could end them from. compose down finds the stack by its labels, without the session's
-    /// compose.yaml, but leaves the agent, which compose run started, so that goes first by name. Each line but the
+    /// compose.yaml, but leaves the agent, which compose run started, so that goes first by name, and the proxy with
+    /// it, which compose down has been seen to leave after Docker restarted it. Each line but the
     /// last ends in &amp;&amp;, so pasted it runs as one command that stops at the first failure.</para>
     /// </remarks>
     private static ListingItem DescribeUnended(HostEnv host, Entry entry, Fate fate)
@@ -523,7 +524,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
                     : $"{Out.Field(open.Session.Container)} is still running: exit it first");
                 continue;
             }
-            stacks.Add($"docker rm -f {Quote(open.Session.Container)} && "
+            stacks.Add($"docker rm -f {Quote(open.Session.Container)} {Quote(open.Session.ProxyContainer)} && "
                 + $"docker compose -p {Quote(open.Session.ComposeProject)} down -t 1 --remove-orphans -v &&");
             abandoned.Add(Quote(host.Display(open.Session.Path)));
             if (open.HasProtectedCopies)
@@ -618,7 +619,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         return true;
     }
 
-    /// <summary>Checks that none of <paramref name="key"/>'s agent or dind containers is left.</summary>
+    /// <summary>Checks that none of <paramref name="key"/>'s agent, dind or proxy containers is left.</summary>
     /// <returns>Whether none is; one that is, or a docker ps that fails, is reported.</returns>
     private static bool HasNoHomeWriters(string key)
     {
@@ -627,7 +628,7 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             var writers = Docker.ListHomeWriters(key);
             if (writers.Count == 0)
                 return true;
-            Out.Warning($"skipping {key}: {string.Join(", ", writers)} can still write to its sandbox home",
+            Out.Warning($"skipping {key}: {Docker.DescribeWriting(writers, "its")}",
                 hint: $"remove {(writers.Count == 1 ? "it" : "them")} with docker rm -f {string.Join(' ', writers)}");
         }
         catch (PenException error)

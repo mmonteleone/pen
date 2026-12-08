@@ -1,13 +1,15 @@
 global using Pen.CommandLine;
 global using Pen.Commands;
 global using Pen.Configuration;
+global using Pen.Egress;
 global using Pen.GitProtection;
 global using Pen.Images;
 global using Pen.Platform;
 global using Pen.Projects;
-global using Pen.Proxy;
-global using Pen.Signing;
 global using Pen.Sessions;
+global using Pen.Shared.Egress;
+global using Pen.Shared.Git;
+global using Pen.Signing;
 global using Pen.TestSupport;
 global using Pen.Tools;
 global using Pen.Trust;

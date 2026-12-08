@@ -1,4 +1,4 @@
-using Pen.Proxy;
+using Pen.Shared.Egress;
 
 namespace Pen.CommandLine;
 
@@ -27,7 +27,7 @@ internal static class ShellGlob
 
     /// <summary>Formats the advice for an argument of pen <paramref name="command"/> named like a file.</summary>
     /// <remarks>
-    /// pen deny never takes <see cref="Allowlist.AnyDomain"/>, so its advice doesn't suggest quoting it.
+    /// pen deny never takes <see cref="EgressDomains.AnyDomain"/>, so its advice doesn't suggest quoting it.
     /// </remarks>
     public static string FormatAdvice(string command) =>
         "did your shell expand *? " + (command == "deny"

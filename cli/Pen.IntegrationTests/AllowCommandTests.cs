@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
@@ -96,19 +97,20 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
             () => AssertHas(fixture.OtherSession, "got-200"));
     }
 
-    [Fact(DisplayName = "...whose reconfigure with .github.com plus api.github.com is clean")]
-    public void GlobalReconfigureIsClean()
+    [Fact(DisplayName = "...whose proxy put the new policy in force with .github.com allowed, logging no error")]
+    public void GlobalUpdateIsClean()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
 
         var log = fixture.OtherProxyLog;
+        var named = fixture.OtherPolicy.GetProperty("NamedAllow").EnumerateArray()
+            .Select(entry => entry.GetString()).ToList();
 
-        // A reconfigured Squid, no longer root, logs "ERROR: Cannot open cache_log (/dev/stderr)" and keeps
-        // writing to stderr anyway: harmless.
         Assert.True(
-            log.Contains("Reconfiguring Squid Cache", StringComparison.Ordinal)
-                && !Regex.IsMatch(log, "is a subdomain of|You should remove|FATAL"),
-            log);
+            fixture.OtherPoliciesApplied >= 1
+                && named.Contains(".github.com") && named.Contains("example.net") && !named.Contains("api.github.com")
+                && !Regex.IsMatch(log, "\"LogLevel\":\\s*\"(Error|Critical)\""),
+            $"{fixture.OtherPoliciesApplied} policy-applied events; policy {fixture.OtherPolicy}; docker logs:\n{log}");
     }
 
     [Fact(DisplayName = "pen deny applies to a running session")]
@@ -182,7 +184,7 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
     public sealed class Fixture : IntegrationFixture
     {
         private const string Loop = """
-            for i in $(seq 60); do [ "$(curl -s -o /dev/null -w %{http_code} -I https://example.com)" = 200 ] && { echo got-200; exit 0; }; sleep 0.5; done; echo never-200
+            ok=; for i in $(seq 60); do [ "$(curl -s -o /dev/null -w %{http_code} -I https://example.com)" = 200 ] && { echo got-200; ok=1; exit 0; }; sleep 0.5; done; [ -n "$ok" ] || echo never-200
             """;
 
         internal CommandResult FirstSession { get; private set; } = null!;
@@ -205,7 +207,15 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
 
         internal CommandResult OtherSession { get; private set; } = null!;
 
+        /// <summary>Gets the docker logs of the other project's proxy, read while its session ran.</summary>
         internal string OtherProxyLog { get; private set; } = null!;
+
+        /// <summary>Gets how many live policy updates the other project's proxy put in force, from its event
+        /// log.</summary>
+        internal int OtherPoliciesApplied { get; private set; }
+
+        /// <summary>Gets the policy in the other project's session's proxy.json after pen allow --global.</summary>
+        internal JsonElement OtherPolicy { get; private set; }
 
         internal IReadOnlyList<string> UserConfigLines { get; private set; } = [];
 
@@ -295,23 +305,36 @@ public sealed class AllowCommandTests(AllowCommandTests.Fixture fixture) : IClas
             ToolSession = session.WaitForExit();
         }
 
-        /// <summary>Runs pen allow --global while another project's session waits for example.net, kept up after
-        /// that so its proxy's logs can be read.</summary>
+        /// <summary>Runs pen allow --global while another project's session waits for example.net, once its proxy
+        /// runs, kept up after that so its proxy's docker logs can be read.</summary>
         private void RunAllowGlobal()
         {
             var other = CreateEmptyProject(".pen-integration-other.");
             other.RunGit("init", "-q");
             Home.WriteConfig("# none", "allow = [\".github.com\"]");
-            var loop = Loop.Replace("example.com", "example.net", StringComparison.Ordinal);
+            // break, not exit, so the session stays up through the sleep while its proxy.json and logs are read.
+            var loop = Loop.Replace("example.com", "example.net", StringComparison.Ordinal)
+                .Replace("exit 0;", "break;", StringComparison.Ordinal);
             var session = Track(Cli.WithWorkingDirectory(other.Dir).Start("run", "bash", "-c", $"{loop}; sleep 4"));
-            if (!Polling.WaitForContainer($"^pen-.*-{other.Hash}-.*-agent$"))
+            // Pen starts the proxy once the agent's container runs. Waiting for it makes pen allow update a running
+            // proxy, rather than leave the new policy in proxy.json for one not started yet.
+            var proxyName = new Regex($"^pen-.*-{other.Hash}-.*-proxy$");
+            if (!Polling.WaitForContainer(proxyName.ToString()))
                 throw new InvalidOperationException($"the other project's session didn't start: {session.OutputSoFar}");
+            // pen-proxy reads proxy.json as it starts, so it must have started before pen allow rewrites the file, or
+            // it starts at the new revision and has no update to apply.
+            var proxy = Docker.ListRunningNames().First(proxyName.IsMatch);
+            if (!Docker.WaitForProxyStarted(proxy, TimeSpan.FromSeconds(30)))
+                throw new InvalidOperationException($"the other project's proxy didn't start: {session.OutputSoFar}");
             AllowGlobal = Cli.Run("allow", "--global", "example.net").RequireSuccess();
-            var proxyName = new Regex($"^pen-.*-{other.Hash}-.*-proxy-1$");
-            var proxy = Docker.ListRunningNames().FirstOrDefault(proxyName.IsMatch);
+            var sessionDir =
+                IntegrationProject.FindLastSession(Path.Combine(Home.StateRoot, other.ResolveKey(Home.Path)));
+            using (var config = JsonDocument.Parse(File.ReadAllText(Path.Combine(sessionDir, "proxy", "proxy.json"))))
+                OtherPolicy = config.RootElement.GetProperty("Policy").Clone();
             Thread.Sleep(TimeSpan.FromSeconds(1));
-            OtherProxyLog = proxy == null ? "" : Docker.Run("logs", proxy).Output;
+            OtherProxyLog = Docker.Run("logs", proxy).Output;
             OtherSession = session.WaitForExit();
+            OtherPoliciesApplied = ProxyEventLog.CountPoliciesApplied(sessionDir);
             UserConfigLines = File.ReadAllLines(Home.ConfigPath);
             UserConfigMode = Files.GetMode(Home.ConfigPath);
         }

@@ -13,7 +13,7 @@ On Linux, the installer can build without a host SDK, but the `dotnet` commands 
 ```sh
 cd cli
 dotnet build      # warnings are errors
-dotnet test       # unit tests (not the integration tests)
+dotnet test       # unit tests for the CLI and pen-proxy (not the integration tests)
 cd ..
 cli/install.sh    # install the dev build to ~/.local/bin/pen
 ```
@@ -51,8 +51,18 @@ To narrow unit tests or run the CLI without installing (from `cli/`):
 ```sh
 dotnet test --filter-class Pen.Tests.CliTests
 dotnet test --filter-method "*Name*"
+dotnet test --project Pen.Proxy.Tests        # pen-proxy's tests only
 dotnet run --project Pen/Pen.csproj -- <args>
 ```
+
+`pen-proxy`'s benchmarks are run by hand, never by `dotnet test` or CI. Run them in Release from `cli/`, and compare allocations and timings before and after a change to a hot path:
+
+```sh
+dotnet run -c Release --project Pen.Proxy.Benchmarks -- --filter '*'                         # every benchmark
+dotnet run -c Release --project Pen.Proxy.Benchmarks -- --filter '*EventPublisherBenchmarks*'  # one class
+```
+
+Results go to `cli/BenchmarkDotNet.Artifacts/`, which Git ignores.
 
 Optional integration checks:
 
@@ -66,7 +76,7 @@ Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful 
 
 An agent can build Pen and run its tests in a Pen session on this repo. The session needs Docker and the `dotnet:11` tool. The repo's `.pen/config.toml` already asks for both, so a plain `pen` or `pen claude` gets them once you approve the request. The Pen that starts the session must include [#15](https://github.com/mmonteleone/pen/pull/15), which shares `/tmp` and `/var/tmp` with the session's Docker. In a session without Docker, the integration suite stops at the start and says so.
 
-There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`:
+There's no `pen` on the sandbox's `PATH`, so build the Pen under test in a container and name it with `PEN`. `cli/install.sh` also builds Pen's proxy image, which installs packages from Alpine's mirror, so run `pen allow dl-cdn.alpinelinux.org` on the host first. (`--proxy-image REF` skips that build, but the Pen it builds then runs `REF`, which the session's Docker must be able to pull.)
 
 ```sh
 out=$(mktemp -d)
@@ -91,16 +101,20 @@ A run in a session doesn't replace the host run. Changes to the proxy, `pen allo
 | `cli/Pen/` | Host CLI (.NET 11, Native AOT) |
 | `cli/Pen.Tests/` | Unit tests (xunit v3 on Microsoft.Testing.Platform) |
 | `cli/Pen.IntegrationTests/` | Integration tests against the installed pen (xunit v3, run with `dotnet run`) |
-| `cli/Pen.TestSupport/` | Helpers both test projects share (`TempDir`, `Git`) |
+| `cli/Pen.TestSupport/` | Helpers the test projects share (`TempDir`, `Git`) |
+| `cli/Pen.Proxy/` | `pen-proxy`, the service in Pen's proxy container (.NET 11, Linux Native AOT) |
+| `cli/Pen.Proxy.Tests/` | `pen-proxy`'s unit and service tests (xunit v3 on Microsoft.Testing.Platform) |
+| `cli/Pen.Proxy.Benchmarks/` | `pen-proxy`'s benchmarks (BenchmarkDotNet, run by hand) |
+| `cli/Pen.Shared/` | Pure code the CLI and `pen-proxy` both use, with no I/O (its tests are in `cli/Pen.Tests/`) |
 | `compose.yaml` | Agent, proxy and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
-| `proxy/` | Squid proxy config and default domain allowlist |
+| `proxy/` | The default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
 | `templates/` | Initial user config and agent home seed |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
 | `docs/` | User guides and references, linked from the README |
 
-**Container files and templates are embedded in the CLI.** The installed pen never reads this checkout. Reinstall after changing `compose.yaml`, `image/`, `proxy/`, `templates/` or `tools/`, just as you would after a CLI change. Changes under `image/` trigger an image rebuild on the next session.
+**Container files and templates are embedded in the CLI.** The installed pen never reads this checkout. Reinstall after changing `compose.yaml`, `image/`, `proxy/`, `templates/` or `tools/`, just as you would after a CLI change. Changes under `image/` trigger an image rebuild on the next session. The rest of `proxy/`, `cli/Pen.Proxy/` and `cli/Pen.Shared/` go into Pen's proxy image, which `cli/install.sh` builds (see [Build and update options](#build-and-update-options)).
 
 See [Entry points in AGENTS.md](AGENTS.md#entry-points) for command dispatch, configuration approval, session locking and host Git safeguards.
 
@@ -129,14 +143,14 @@ Don't name doc files in code, messages or templates. The docs aren't installed w
 
 ## Code style
 
-Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/` and `cli/Pen.TestSupport/`. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
+Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](AGENTS.md#pen-proxy). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/`, `cli/Pen.Shared/` and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
 
 The build enforces formatting and style through [`.editorconfig`](.editorconfig) and treats warnings as errors. `SourceStyleTests` also checks line length, restricts native imports to `Platform/Native.cs`, and keeps `RepoGuard` from calling `HostGit` or `Proc`.
 
-In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`. It doesn't cover test projects.
+In the host CLI, [`BannedSymbols.txt`](cli/Pen/BannedSymbols.txt) restricts APIs to their owners. Use `Proc` for processes and task waits, `HostEnv` for the environment and working directory, `Out` for console output, `Retry` for delays, and the supplied `TimeProvider` for the clock. Pass the recipe catalog from `Program`. The analyzer's owner exemptions live in `.editorconfig`. It doesn't cover test projects. `pen-proxy` has its own [`BannedSymbols.txt`](cli/Pen.Proxy/BannedSymbols.txt): its `Program` owns the console, the environment and `TimeProvider.System`, and nothing in it starts processes, blocks on tasks or sleeps.
 
 - **Files:** one main top-level type per file, named after the type (small records and enums used with it may live alongside it), in a folder matching its namespace. A small type used only by one class may be nested in it.
-- **Static or instance:** use static for stateless helpers (`Allowlist.IsValidDomain`, `Out.Field`, `Native`, `Proc`) and instances for context or accumulated state.
+- **Static or instance:** use static for stateless helpers (`EgressDomains.IsValidDomain`, `Out.Field`, `Native`, `Proc`) and instances for context or accumulated state.
 - **Commands:** each subcommand is a sealed `…Command` class in `Pen.Commands`, as is run, pen's default command (`RunCommand`, which hands the session to `SessionRunner` in `Pen.Sessions`). Each gets its context and dependencies through its constructor and has one `Run(...)` returning the exit code. Code that needs the host, project, user config and project config takes one `ProjectContext`.
 - **Collected results:** a check or planner that collects results keeps them in its own fields and returns a result object, instead of taking lists to fill in. A step that runs inside a check may record into a collector its owner passes in, so what it did is kept if it stops part way (`ProtectedFileRestore` records into `CheckChanges` this way).
 - **Dependencies:** whatever production code would otherwise get by default (`Answers`, `RecipeCatalog`, stdin) is passed explicitly, through constructors. No optional parameters as test seams.
@@ -166,7 +180,16 @@ Everything Pen prints goes through `Out`, which sanitizes each part and then add
 cli/install.sh                   # build and install for this machine
 cli/install.sh --out DIR         # build only; leave the binary in DIR
 cli/install.sh --container --out DIR  # build a Linux binary in a container, even on macOS
+cli/install.sh --proxy-out DIR   # build only pen-proxy for this machine's architecture
 ```
+
+Every build also builds Pen's proxy image locally. `cli/install.sh` builds `pen-proxy` as a linux-musl Native AOT binary for the host's architecture in an Alpine .NET SDK container, on macOS too, since Linux AOT can't cross-compile. It then builds the image from `proxy/Dockerfile` and `proxy/start.sh`, tags it `pen-proxy:<version>-<commit>-<image ID>` and `pen-proxy:dev`, and bakes the first tag into the CLI, `--out` builds included. The image ID keeps a test build from retagging the image the installed pen runs, even from the same commit. Set `PEN_PROXY_BUILD_IMAGE` to use a different build image; keep the Alpine in `proxy/Dockerfile` at least as new as the build image's. `--proxy-image REF` skips the image and bakes `REF` instead.
+
+Each rebuild leaves the previous build's `pen-proxy:<version>-<commit>-<image ID>` tag in Docker. `cli/install.sh` doesn't remove them, because it can't tell which one the installed pen or an `--out` binary still runs, and removing that tag would stop its sessions starting. List them with `docker image ls pen-proxy` and remove the ones no binary you keep runs with `docker image rm pen-proxy:<tag>`.
+
+A plain `dotnet build` or `dotnet run` bakes in `pen-proxy:dev`, the image the latest `cli/install.sh` built. To bake another reference, pass `-p:PenProxyImage=REF`. Pen never pulls a reference without a `/`, such as `pen-proxy:dev`, because only a local build has one. It says to run `cli/install.sh` when that image is missing.
+
+To run a different proxy image without rebuilding the CLI, set `PEN_PROXY_IMAGE` in the environment you start `pen` in. Pen reads it only from the host environment, never from `.pen/` or the user config. An empty value counts as unset, and a value that isn't an image reference is refused. `pen upgrade` makes sure the image is present and pulls it if needed.
 
 Container builds target the host machine's architecture. To install on another machine, build there or copy a binary built for the same OS and architecture to its `~/.local/bin/pen`.
 
@@ -181,7 +204,7 @@ cli/install.sh
 
 ## Continuous integration
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dotnet build` and `dotnet test` on macOS and Linux, then `cli/install.sh` and the integration suite on Linux with rootful Docker and fish. The CI integration run uses no agent credentials and leaves the slow checks disabled. Run macOS and rootless Docker integration tests locally as described above.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs `dotnet build` and `dotnet test` on macOS and Linux, then `cli/install.sh` and the integration suite on Linux with rootful Docker and fish. The integration job records the proxy image's size in its summary and fails when it's over 15 MB compressed, about four times its size today, so a distro or .NET runtime base, or debug symbols, can't slip in. The CI integration run uses no agent credentials and leaves the slow checks disabled. Run macOS and rootless Docker integration tests locally as described above.
 
 Pull requests skip the build, unit tests and integration tests when every path in the PR diff, counting both paths of a rename, is under `docs/`, is `LICENSE`, or is Markdown outside `cli/`, `image/`, `proxy/`, `templates/` and `tools/`. Those folders are excluded because the CLI embeds some of their Markdown. All other PRs, manual runs and release runs use the full CI workflow. The `CI result` check reports the docs-only skip or the test outcomes.
 
@@ -194,7 +217,11 @@ Push a `vX.Y.Z` tag to make a release. Other pushes don't trigger releases.
 1. Bump `<Version>` in `cli/Pen/Pen.csproj` and commit.
 2. Tag and push: `git tag vX.Y.Z && git push origin main vX.Y.Z`.
 
-[`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `<Version>` and runs CI. It then builds Native AOT binaries for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out`, building natively for each target. Linux builds use the Azure Linux container to support glibc 2.34+. After checking each binary's architecture and `pen --version`, the workflow publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release with generated notes.
+[`.github/workflows/release.yml`](.github/workflows/release.yml) checks that the tag matches `<Version>` and runs CI. Meanwhile it builds `pen-proxy` with `cli/install.sh --proxy-out` natively on Linux x64 and arm64 runners, since the x64 AOT compiler crashes under emulation. Once CI passes, the `Publish the proxy image` job assembles the `linux/amd64` and `linux/arm64` image from those binaries with Buildx, pushes it to `ghcr.io/<owner>/pen-proxy:X.Y.Z` and attests its build provenance in the registry. Only the Dockerfile's package install and library checks run emulated for arm64. There's no `latest` tag, so prereleases push too and move nothing.
+
+The image is public as soon as it's pushed, so if `build`, `release` or `homebrew` then fails, an attested `X.Y.Z` image is left with no release. Re-running `proxy-image` pushes the tag again at a new digest and leaves the old digest untagged.
+
+The workflow then builds Native AOT binaries for `osx-arm64`, `osx-x64`, `linux-x64` and `linux-arm64` with `cli/install.sh --out DIR --proxy-image ghcr.io/<owner>/pen-proxy@sha256:<digest>`, building natively for each target. Every binary pins the pushed image by digest, so no leg builds the image, and the macOS legs need no Docker. Linux builds use the Azure Linux container to support glibc 2.34+. After checking each binary's architecture, `pen --version` and the pinned reference, the Linux legs pull the image, start it with an empty `proxy.json` as an arbitrary user and check that it runs with no capabilities and `no_new_privs`, and that stopping it exits 0. Before publishing, the `release` job checks that the image can be pulled without logging in, and fails if the package is still private: make it public as below, then re-run the failed jobs. The workflow then publishes `pen-X.Y.Z-<rid>.tar.gz` archives, `SHA256SUMS` and build provenance attestations to a GitHub release. Its notes name the image's digest, followed by the generated notes.
 
 For a stable release, it also renders the Homebrew formula with [`packaging/homebrew/render-formula.sh`](packaging/homebrew/render-formula.sh) and commits it to `Formula/pen.rb` in [`mmonteleone/homebrew-tap`](https://github.com/mmonteleone/homebrew-tap). Versions with a `-` suffix, such as `0.2.0-rc.1`, are published as prereleases without updating the tap.
 
@@ -204,7 +231,16 @@ Before the first release:
 2. Create a fine-grained token with Contents read and write on that repo only.
 3. In this repo's settings, add an environment named `release` and limit its deployments to `v*` tags. Store the token there as `HOMEBREW_TAP_TOKEN`.
 
-Releases distribute the CLI only. The binary embeds the Dockerfile and supporting files so Docker can build the base image on the user's machine.
+On the first release, make the proxy image's package public, once, after `proxy-image` pushes it and before `release` runs, or re-run the failed `release` job after: a new GHCR package is private, and Pen pulls the image without logging in. Under the owner's **Packages**, open `pen-proxy`, then **Package settings**, **Change visibility**, **Public**. `release` fails until you do, so no pen is published that can't pull its proxy image. Check that `docker pull ghcr.io/<owner>/pen-proxy:X.Y.Z` works on a machine that isn't logged in to `ghcr.io`.
+
+To verify a release's proxy image, take the reference from its notes:
+
+```sh
+docker buildx imagetools inspect ghcr.io/<owner>/pen-proxy@sha256:<digest>   # linux/amd64 and linux/arm64
+gh attestation verify oci://ghcr.io/<owner>/pen-proxy@sha256:<digest> --repo <owner>/pen
+```
+
+Releases distribute the CLI and Pen's proxy image. The binary embeds the base image's Dockerfile and supporting files so Docker can build it on the user's machine, and pulls the proxy image it pins.
 
 Binaries aren't signed with a Developer ID or notarized. Homebrew doesn't quarantine what it installs, but a binary downloaded in a browser needs `xattr -d com.apple.quarantine pen`.
 

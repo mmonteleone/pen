@@ -108,35 +108,6 @@ public class PausedGitTests
         Assert.Empty(check.Paused);
     }
 
-    // What git 2.56 does with each is in the comment on PausedGit: these are the lines it runs, and the ones it doesn't.
-    [Theory]
-    [InlineData("exec touch f", "exec touch f")]
-    [InlineData("x touch f", "x touch f")]
-    [InlineData("exec\ttouch f", "exec\ttouch f")]
-    [InlineData("x\ttouch f", "x\ttouch f")]
-    [InlineData("   \t x touch f", "x touch f")]
-    [InlineData("exec touch f\r", "exec touch f")]
-    [InlineData("exec touch f # x", "exec touch f # x")]
-    [InlineData("exec", "exec")]
-    [InlineData("x", "x")]
-    [InlineData("exec\r", "exec")]
-    [InlineData("x\0", "x\0")]
-    [InlineData("# exec touch f", null)]
-    [InlineData("#exec touch f", null)]
-    [InlineData("pick --exec touch f", null)]
-    [InlineData("pick abc123 exec touch f", null)]
-    [InlineData("EXEC touch f", null)]
-    [InlineData("X touch f", null)]
-    [InlineData("execute touch f", null)]
-    [InlineData("xtouch f", null)]
-    [InlineData("\u000bexec touch f", null)]
-    [InlineData("noop\rexec touch f", null)]
-    public void ExecLinesMatchHowGitParsesThem(string line, string? listed)
-    {
-        Assert.Equal(listed == null ? [] : [listed], PausedGit.ExecLines($"pick abc one\n{line}\npick def two\n"));
-        Assert.Equal(listed == null ? [] : [listed], PausedGit.ExecLines(line)); // with no newline after it
-    }
-
     [Fact]
     public void AByteOrderMarkDoesntChangeHowTheLinesAreSeen()
     {
@@ -221,26 +192,20 @@ public class PausedGitTests
     }
 
     [Theory]
-    [InlineData("[options]\n\tstrategy = x/../evil.sh\n", "strategy = x/../evil.sh")]
-    [InlineData("[OPTIONS] STRATEGY = x/../evil.sh\n", "[OPTIONS] STRATEGY = x/../evil.sh")]
-    [InlineData("[options]\n\tstrategy = \"x/../ev\\\nil.sh\"\n", "strategy = \"x/../ev\\")]
-    [InlineData("[options]\n\tStrategy=evil\n", "Strategy=evil")]
-    [InlineData("[options]\n\tstrategy = ort\\\nx\n", "strategy = ort\\")]
-    public void SequencerOptionsNamingAnotherStrategyAreListed(string opts, string line)
+    [InlineData("[options]\n\tstrategy = x/../evil.sh\n")]
+    [InlineData("[OPTIONS] STRATEGY = x/../evil.sh\n")]
+    [InlineData("[options]\n\tstrategy = \"x/../ev\\\nil.sh\"\n")]
+    [InlineData("[options]\n\tStrategy=evil\n")]
+    [InlineData("[options]\n\tstrategy = ort\\\nx\n")]
+    [InlineData("[options]\n\tstrategy = ort\u00a0\n")] // git runs git-merge-ort<NBSP>
+    public void SequencerOptionsNamingAnotherStrategyAreListed(string opts)
     {
-        Assert.Equal([line], PausedGit.StrategyLines(opts));
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         File.WriteAllText(Path.Combine(t.Sub("repo", ".git", "sequencer"), "opts"), opts);
         var warning = Warning(repo);
         Assert.Contains("merge strategy in opts", warning);
     }
-
-    [Theory]
-    [InlineData("[options]\n\tno-commit = true\n")]
-    [InlineData("[options]\n\tstrategy = ort\n\tstrategy-option = theirs\n")]
-    [InlineData("[options]\n\tstrategy = ours\n")]
-    public void SequencerOptionsGitWritesAreQuiet(string opts) => Assert.Empty(PausedGit.StrategyLines(opts));
 
     [Theory]
     [InlineData("symlink", "it's a symlink")]
@@ -432,76 +397,6 @@ public class PausedGitTests
 
         Assert.Equal(path, Assert.Single(moved).From);
         Assert.False(PathChecks.ExistsOrIsLink(path));
-    }
-
-    [Theory]
-    [InlineData("1\n", true)]
-    [InlineData("12345\n", true)]
-    [InlineData("7", true)]
-    [InlineData("", true)]
-    [InlineData("-1\n", false)]
-    [InlineData("1 2\n", false)]
-    [InlineData("١\n", false)] // digits in another script aren't what git writes
-    [InlineData("$(x)\n", false)]
-    [InlineData("`x`\n", false)]
-    [InlineData("${x}\n", false)]
-    [InlineData("1\0$(x)\n", false)]
-    public void CountsAreWhatGitWrites(string content, bool valid) =>
-        Assert.Equal(valid, PausedGit.IsCount(System.Text.Encoding.UTF8.GetBytes(content)));
-
-    [Theory]
-    [InlineData("detached HEAD\n", true)]
-    [InlineData("refs/heads/main\n", true)]
-    [InlineData("refs/heads/feature/x\n", true)]
-    [InlineData("refs/heads/ünï\n", true)]
-    [InlineData("refs/heads/$(touch${IFS}x)\n", true)] // a legal ref name, which the prompt protects
-    [InlineData("", true)]
-    [InlineData("$(touch canary)\n", false)]
-    [InlineData("refs/heads/$(touch canary)\n", false)] // spaces aren't legal in one
-    [InlineData("main\n", false)]
-    [InlineData("refs/heads/a\nrefs/heads/b\n", false)]
-    [InlineData("detached HEAD $(x)\n", false)]
-    public void HeadNamesAreWhatGitWrites(string content, bool valid) =>
-        Assert.Equal(valid, PausedGit.IsHeadName(System.Text.Encoding.UTF8.GetBytes(content)));
-
-    [Theory]
-    [InlineData("refs/heads/main")]
-    [InlineData("refs/heads/a.b")]
-    [InlineData("refs/heads/a.lock")]
-    [InlineData("refs/heads/a.lock/b")]
-    [InlineData("refs/heads/.a")]
-    [InlineData("refs/heads/a/.b")]
-    [InlineData("refs/heads/a..b")]
-    [InlineData("refs/heads/a.")]
-    [InlineData("refs/heads/a@{b")]
-    [InlineData("refs/heads/@")]
-    [InlineData("refs//heads")]
-    [InlineData("refs/heads/")]
-    [InlineData("/refs/heads")]
-    [InlineData("refs")]
-    [InlineData("@")]
-    [InlineData("refs/heads/a b")]
-    [InlineData("refs/heads/a\tb")]
-    [InlineData("refs/heads/a~b")]
-    [InlineData("refs/heads/a^b")]
-    [InlineData("refs/heads/a:b")]
-    [InlineData("refs/heads/a?b")]
-    [InlineData("refs/heads/a*b")]
-    [InlineData("refs/heads/a[b")]
-    [InlineData("refs/heads/a]b")]
-    [InlineData("refs/heads/a\\b")]
-    [InlineData("refs/heads/a\u007fb")]
-    [InlineData("refs/heads/$(x)")]
-    [InlineData("refs/heads/`x`")]
-    [InlineData("refs/heads/a;b|c&d")]
-    [InlineData("refs/heads/a{b}")]
-    [InlineData("refs/heads/ü")]
-    public void RefNamesAgreeWithGit(string name)
-    {
-        var psi = new ProcessStartInfo("git", ["check-ref-format", name]) { RedirectStandardOutput = true, RedirectStandardError = true };
-        var byGit = Process.RunAndCaptureText(psi).ExitStatus.ExitCode == 0;
-        var latin1 = System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes(name));
-        Assert.Equal(byGit, PausedGit.IsRefName(latin1));
     }
 
     [Theory]

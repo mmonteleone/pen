@@ -210,7 +210,7 @@ public class ScanFailClosedTests
         Assert.False(Within10s(() => RepoScan.IsWorktreeInside(repo, entry)));
         var config = Path.Combine(repo, ".git", "config.worktree");
         MkFifo(config);
-        var e = Within10s(() => Assert.Throws<PenException>(() => GitConfigFile.ParseFile(config)));
+        var e = Within10s(() => Assert.Throws<PenException>(() => GitConfigReader.ParseFile(config)));
         Assert.Contains("can't read", e.Message);
     }
 
@@ -279,7 +279,7 @@ public class ScanFailClosedTests
         using var t = new TempDir();
         var config = Path.Combine(t.Path, "config");
         Sparse(config, ThreeGb);
-        var e = Assert.Throws<PenException>(() => GitConfigFile.ParseFile(config));
+        var e = Assert.Throws<PenException>(() => GitConfigReader.ParseFile(config));
         Assert.Contains("isn't a regular file of a reasonable size", e.Message);
         Assert.DoesNotContain("permissions", e.Message);
     }

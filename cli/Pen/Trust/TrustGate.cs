@@ -1,8 +1,9 @@
 using System.Diagnostics;
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Trust;
@@ -76,17 +77,17 @@ internal sealed class TrustGate(ProjectContext context, Answers answers, RecipeC
     /// <summary>Tells whether a project allow entry needs no approval now.</summary>
     /// <remarks>
     /// <para>A domain counts when the defaults or the user's allow name it, as written or under a wildcard, or the
-    /// store approves it. The user's <see cref="Allowlist.AnyDomain"/> doesn't count for it: a domain allowed by
+    /// store approves it. The user's <see cref="EgressDomains.AnyDomain"/> doesn't count for it: a domain allowed by
     /// name reaches private addresses, which open egress doesn't, so it covers only the project's own "*".</para>
     /// <para>The project's "*" counts when the user's allow has it too, or it's approved; an approved one covers
     /// no other entry (<see cref="TrustStore.CoversDomain"/>).</para>
     /// </remarks>
     private static Func<string, bool> CoversProjectDomain(UserConfiguration user, TrustStore store)
     {
-        var named = Allowlist.MergeNamed(DefaultDomains, user.Allow).ToHashSet(StringComparer.Ordinal);
-        var userOpen = Allowlist.Merge(user.Allow).Contains(Allowlist.AnyDomain);
+        var named = new DomainSet(EgressDomains.MergeNamed(DefaultDomains, user.Allow));
+        var userOpen = EgressDomains.Merge(user.Allow).Contains(EgressDomains.AnyDomain);
         return domain =>
-            (domain == Allowlist.AnyDomain ? userOpen : Allowlist.IsAllowed(named, domain))
+            (domain == EgressDomains.AnyDomain ? userOpen : named.Covers(domain))
             || store.CoversDomain(domain);
     }
 

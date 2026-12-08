@@ -1,4 +1,6 @@
 using Pen.Platform;
+using Pen.Shared.Git;
+using Pen.Shared.Text;
 
 namespace Pen.GitProtection;
 
@@ -219,7 +221,7 @@ internal static class RepoScan
         if (PathChecks.IsLink(config))
             return false;
         // An unreadable config: not a checkout Pen can vouch for.
-        if (!GitConfigFile.TryParseFile(config, out var entries, out _, out _))
+        if (!GitConfigReader.TryParseFile(config, out var entries, out _, out _))
             return false;
         var worktree = GitConfigFile.FindLast(entries, "core", "worktree");
         if (string.IsNullOrEmpty(worktree))

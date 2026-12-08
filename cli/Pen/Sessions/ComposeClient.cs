@@ -3,10 +3,7 @@ using Pen.Platform;
 
 namespace Pen.Sessions;
 
-/// <summary>
-/// Runs docker compose on one session's stack, and commands in its proxy container, with the env the session started
-/// with.
-/// </summary>
+/// <summary>Runs docker compose on one session's stack, with the env the session started with.</summary>
 /// <remarks>
 /// Every call names the session's compose.yaml, its session.yaml override when there is one, and its compose
 /// project, and runs without the host env that would change what compose loads or starts.
@@ -55,18 +52,6 @@ internal sealed class ComposeClient(SessionDir session, IReadOnlyDictionary<stri
         startInfo.RedirectStandardOutput = startInfo.RedirectStandardError = true;
         return Proc.CaptureText(startInfo);
     }
-
-    /// <summary>Runs <paramref name="command"/> in the session's proxy container and captures its output.</summary>
-    public ProcessTextOutput ExecInProxy(params string[] command) => Capture(["exec", "-T", "proxy", .. command]);
-
-    /// <summary>
-    /// Runs <paramref name="command"/> in the session's proxy container, capturing its output as bytes.
-    /// </summary>
-    /// <param name="command">The command.</param>
-    /// <param name="limit">The most bytes of stdout or stderr it may write before it's killed.</param>
-    /// <param name="timeout">How long it may run before it's killed.</param>
-    public CapturedBytes ExecInProxyCapturingBytes(IReadOnlyList<string> command, int limit, TimeSpan timeout) =>
-        Proc.CaptureBytes(CreateStartInfo(["exec", "-T", "proxy", .. command]), limit: limit, timeout: timeout);
 
     /// <summary>
     /// Removes the host env that would change what compose loads or starts from <paramref name="startInfo"/>.

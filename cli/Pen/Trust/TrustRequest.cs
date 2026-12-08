@@ -1,12 +1,12 @@
 using System.Diagnostics;
 using Pen.Platform;
-using Pen.Proxy;
+using Pen.Shared.Egress;
 
 namespace Pen.Trust;
 
 /// <summary>What a project's .pen/ asks for that isn't approved.</summary>
 /// <param name="Domains">
-/// The allow domains nothing approves yet, and <see cref="Allowlist.AnyDomain"/> when it's unapproved.
+/// The allow domains nothing approves yet, and <see cref="EgressDomains.AnyDomain"/> when it's unapproved.
 /// </param>
 /// <param name="Docker">Whether docker = true needs approving.</param>
 /// <param name="GitHubOwner">The github_owner that needs approving, or null.</param>
@@ -47,11 +47,14 @@ internal sealed record TrustRequest(
     public int Count =>
         Domains.Count + Tools.Count + (Docker ? 1 : 0) + (GitHubOwner is null ? 0 : 1) + (Layer is null ? 0 : 1);
 
-    /// <summary>Whether <see cref="Allowlist.AnyDomain"/> needs approving: open egress.</summary>
-    public bool AnyDomain => Domains.Contains(Allowlist.AnyDomain);
+    /// <summary>Whether <see cref="EgressDomains.AnyDomain"/> needs approving: open egress.</summary>
+    public bool AnyDomain => Domains.Contains(EgressDomains.AnyDomain);
 
-    /// <summary>The domains listed a line each: all but <see cref="Allowlist.AnyDomain"/>, which has its own.</summary>
-    private IReadOnlyList<string> NamedDomains { get; } = [.. Domains.Where(domain => domain != Allowlist.AnyDomain)];
+    /// <summary>
+    /// The domains listed a line each: all but <see cref="EgressDomains.AnyDomain"/>, which has its own.
+    /// </summary>
+    private IReadOnlyList<string> NamedDomains { get; } =
+        [.. Domains.Where(domain => domain != EgressDomains.AnyDomain)];
 
     private int HiddenDomainCount => Math.Max(NamedDomains.Count - MaxListedDomains, 0);
     private int HiddenToolCount => Math.Max(Tools.Count - MaxListedTools, 0);
@@ -134,7 +137,7 @@ internal sealed record TrustRequest(
     }
 
     /// <summary>
-    /// Whether <see cref="Allowlist.AnyDomain"/> is asked for beside domains by name, so the prompt says what that
+    /// Whether <see cref="EgressDomains.AnyDomain"/> is asked for beside domains by name, so the prompt says what that
     /// means.
     /// </summary>
     /// <remarks>
@@ -142,15 +145,19 @@ internal sealed record TrustRequest(
     /// still says it when "*" or every named domain is among the part taken and a domain is left.
     /// </remarks>
     public bool HasNamedDomainBesideAny { get; init; } =
-        Domains.Contains(Allowlist.AnyDomain) && Domains.Any(domain => domain != Allowlist.AnyDomain);
+        Domains.Contains(EgressDomains.AnyDomain) && Domains.Any(domain => domain != EgressDomains.AnyDomain);
 
-    /// <summary>Said after the domains when <see cref="Allowlist.AnyDomain"/> is requested beside named ones.</summary>
+    /// <summary>
+    /// Said after the domains when <see cref="EgressDomains.AnyDomain"/> is requested beside named ones.
+    /// </summary>
     internal const string NamedBesideAnyLine =
         "domains allowed by name reach private addresses too, which * alone doesn't";
 
     private static string FormatDomainLine(string domain) => $"allow {Out.Field(domain)}: the sandbox can reach it";
 
-    /// <summary>The line for <see cref="Allowlist.AnyDomain"/>, which isn't a domain the sandbox can reach.</summary>
+    /// <summary>
+    /// The line for <see cref="EgressDomains.AnyDomain"/>, which isn't a domain the sandbox can reach.
+    /// </summary>
     internal const string AnyDomainLine = "allow *: open egress. * allows ANY domain for this project's sessions "
         + "(raw IPs and names that resolve to private addresses stay blocked)";
 
@@ -166,7 +173,7 @@ internal sealed record TrustRequest(
     }
 
     /// <summary>
-    /// Describes <see cref="Allowlist.AnyDomain"/> and the items other than tools and domains, one line each (the
+    /// Describes <see cref="EgressDomains.AnyDomain"/> and the items other than tools and domains, one line each (the
     /// layer's followed by its text, indented).
     /// </summary>
     /// <remarks>"*" comes first, never among the domains a long list cuts.</remarks>

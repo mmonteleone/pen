@@ -24,6 +24,15 @@
     <PublishDocumentationFile>false</PublishDocumentationFile>
   </PropertyGroup>
 
+  <!-- Pen's proxy image, which pen runs unless PEN_PROXY_IMAGE overrides it. cli/install.sh passes the tag of the
+       image it builds; a plain build names pen-proxy:dev, the tag install.sh also gives its latest build. -->
+  <PropertyGroup>
+    <PenProxyImage Condition="'$(PenProxyImage)' == ''">pen-proxy:dev</PenProxyImage>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="PenProxyImage" Value="$(PenProxyImage)" />
+  </ItemGroup>
+
   <ItemGroup>
     <InternalsVisibleTo Include="Pen.Tests" />
     <InternalsVisibleTo Include="Pen.TestSupport" />
@@ -35,6 +44,10 @@
     <PackageReference Include="Tomlyn" Version="2.10.2" />
     <!-- The command line's parsing and help; AOT- and trim-safe. -->
     <PackageReference Include="System.CommandLine" Version="3.0.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Pen.Shared/Pen.Shared.csproj" />
   </ItemGroup>
 
   <ItemGroup>
@@ -51,7 +64,8 @@
   <ItemGroup>
     <EmbeddedResource Include="$(RepoRoot)compose.yaml" LogicalName="compose.yaml" />
     <EmbeddedResource Include="$(RepoRoot)image/**/*" LogicalName="image/%(RecursiveDir)%(Filename)%(Extension)" />
-    <EmbeddedResource Include="$(RepoRoot)proxy/**/*" LogicalName="proxy/%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- Only the proxy files the CLI reads: the rest of proxy/ builds Pen's proxy image. -->
+    <EmbeddedResource Include="$(RepoRoot)proxy/allowlist.txt" LogicalName="proxy/%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(RepoRoot)templates/**/*" LogicalName="templates/%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- Dot files such as .DS_Store would be errors: a recipe is exactly its two files. -->
     <EmbeddedResource Include="$(RepoRoot)tools/**/*" Exclude="$(RepoRoot)tools/**/.*" LogicalName="tools/%(RecursiveDir)%(Filename)%(Extension)" />

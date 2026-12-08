@@ -700,17 +700,19 @@ public class TrustTests
         var store = f.Store;
         Assert.True(new TrustGate(new ProjectContext(f.Host, f.Project, UserConfiguration.Empty, toml), new Answers(TextReader.Null, IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System).FindUnapproved(store, []).IsEmpty);
         Assert.Equal(30_000, TrustGate.SelectAllowedDomains(UserConfiguration.Empty, toml, store).Count);
-        Assert.Equal(30_000 + 1, Allowlist.Merge(toml.Allow, [".wild.example"]).Count);
+        Assert.Equal(30_000 + 1, EgressDomains.Merge(toml.Allow, [".wild.example"]).Count);
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(8), $"took {watch.Elapsed}");
     }
 
     [Fact]
-    public void AHugeProxyLogTakesTimeInProportion_KeepingFirstSeenOrder()
+    public void AHugeEventLogTakesTimeInProportion_KeepingFirstSeenOrder()
     {
         const int hosts = 300_000; // a quadratic scan takes minutes on this many
-        var lines = Enumerable.Range(0, hosts).Select(i => $"2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT h{i}.example:443 -");
+        var lines = Enumerable.Range(0, hosts)
+            .Select(i => ProxyTestFiles.Event("2026-11-01T10:00:00Z", $"h{i}.example", Pen.Shared.Control.EgressReason.NotAllowed))
+            .ToList();
         var watch = System.Diagnostics.Stopwatch.StartNew();
-        var blocked = Allowlist.FindBlockedHosts(lines.Concat(lines));
+        var blocked = ProxyEvents.FindBlockedHosts(lines.Concat(lines));
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(30), $"took {watch.Elapsed}");
         Assert.Equal(hosts, blocked.Count);
         Assert.Equal("h0.example", blocked[0]);

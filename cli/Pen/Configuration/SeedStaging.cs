@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Text;
 
 namespace Pen.Configuration;
 

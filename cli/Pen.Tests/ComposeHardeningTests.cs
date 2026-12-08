@@ -1,0 +1,160 @@
+namespace Pen.Tests;
+
+/// <summary>
+/// The shipped compose.yaml's hardening of the containers that share the agent's PID namespace: the proxy, which the
+/// agent can see and may share a user with, and the agent itself.
+/// </summary>
+public class ComposeHardeningTests
+{
+    private static readonly IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> Services =
+        ReadServices(Embedded.ReadText("compose.yaml"));
+
+    private static IReadOnlyDictionary<string, string> Proxy => Services["proxy"];
+
+    private static IReadOnlyDictionary<string, string> Agent => Services["agent"];
+
+    [Fact]
+    public void TheProxyDropsEveryCapability_AddingOnlyWhatItsStartNeedsToDropToTheHostUser()
+    {
+        Assert.Equal(["ALL"], ReadList(Proxy["cap_drop"]));
+        Assert.Equal(["SETGID", "SETPCAP", "SETUID"], ReadList(Proxy["cap_add"]).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(ReadList(Proxy["cap_add"]), cap => cap.StartsWith("DAC_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheProxyRunsReadOnly_WithoutDockersInit_OrNewPrivileges()
+    {
+        Assert.Equal("true", Proxy["read_only"]);
+        Assert.Equal("false", Proxy["init"]);
+        Assert.Equal(["no-new-privileges:true"], ReadList(Proxy["security_opt"]));
+        Assert.False(Proxy.ContainsKey("privileged"));
+        Assert.False(Proxy.ContainsKey("user"));
+    }
+
+    [Fact]
+    public void TheProxyJoinsTheAgentsPidNamespace_AndComesBackOnlyFromFailures()
+    {
+        Assert.Equal("\"container:${COMPOSE_PROJECT_NAME}-agent\"", Proxy["pid"]);
+        Assert.Equal("on-failure", Proxy["restart"]);
+        Assert.Equal("${COMPOSE_PROJECT_NAME}-proxy", Proxy["container_name"]);
+    }
+
+    [Fact]
+    public void TheProxyIsOnTheSandboxAsProxy_AndOnEgress()
+    {
+        Assert.Equal("\nsandbox:\naliases: [proxy]\negress: {}", Proxy["networks"]);
+    }
+
+    [Fact]
+    public void OnlyTheProxySharesAPidNamespace_TheAgents()
+    {
+        Assert.Equal(["proxy"], Services.Where(service => service.Value.ContainsKey("pid")).Select(s => s.Key));
+    }
+
+    [Fact]
+    public void NothingInTheAgentsPidNamespaceGetsSysPtrace_OrIsPrivileged()
+    {
+        // A process there with CAP_SYS_PTRACE in the proxy's user namespace could open the proxy's files whatever
+        // their dumpability.
+        Assert.Equal(["ALL"], ReadList(Agent["cap_drop"]));
+        foreach (var service in new[] { Agent, Proxy })
+        {
+            Assert.DoesNotContain("SYS_PTRACE", ReadList(service["cap_add"]));
+            Assert.DoesNotContain("ALL", ReadList(service["cap_add"]));
+            Assert.False(service.ContainsKey("privileged"));
+        }
+    }
+
+    [Fact]
+    public void TheSessionOverrideAddsNoCapabilities()
+    {
+        var overrides = new[]
+        {
+            SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: true, dind: null, ports: null),
+            SessionCompose.GenerateOverride([], readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"),
+                ports: new([80], "x-ports", "x-agent")),
+        };
+
+        Assert.All(overrides, json => Assert.DoesNotContain("cap_add", json, StringComparison.Ordinal));
+        Assert.All(overrides, json => Assert.DoesNotContain("privileged", json, StringComparison.Ordinal));
+        Assert.All(overrides, json => Assert.DoesNotContain("\"pid\"", json, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheReaderSeesTheServicesAndTheirKeys()
+    {
+        Assert.Equal(["agent", "proxy", "dind"], Services.Keys);
+        Assert.Equal("${PEN_PROXY_IMAGE:?PEN_PROXY_IMAGE is required}", Proxy["image"]);
+        Assert.Equal("256", Proxy["pids_limit"]);
+    }
+
+    /// <summary>
+    /// Reads compose.yaml's services: for each, its keys with their values as text, an inline value as it is and a
+    /// block as its lines (each trimmed, after a newline), comments left out.
+    /// </summary>
+    /// <remarks>Only the layout compose.yaml uses: two spaces a level, services at the second level, their keys at
+    /// the third.</remarks>
+    private static IReadOnlyDictionary<string, IReadOnlyDictionary<string, string>> ReadServices(string yaml)
+    {
+        var services = new Dictionary<string, IReadOnlyDictionary<string, string>>();
+        Dictionary<string, string>? service = null;
+        string? key = null;
+        var inServices = false;
+        foreach (var raw in yaml.Split('\n'))
+        {
+            var line = StripComment(raw);
+            if (line.Trim().Length == 0)
+                continue;
+            var indent = line.Length - line.TrimStart(' ').Length;
+            var text = line.Trim();
+            if (indent == 0)
+            {
+                inServices = text == "services:";
+                service = null;
+                continue;
+            }
+            if (!inServices)
+                continue;
+            if (indent == 2)
+            {
+                service = [];
+                services.Add(text.TrimEnd(':'), service);
+                key = null;
+            }
+            else if (indent == 4 && service is not null)
+            {
+                var colon = text.IndexOf(':', StringComparison.Ordinal);
+                key = text[..colon];
+                service[key] = text[(colon + 1)..].Trim();
+            }
+            else if (service is not null && key is not null)
+            {
+                service[key] += "\n" + text;
+            }
+        }
+        return services;
+    }
+
+    /// <summary>Drops a comment: a # at the start of the text or after a space.</summary>
+    private static string StripComment(string line)
+    {
+        var trimmed = line.TrimStart(' ');
+        if (trimmed.StartsWith('#'))
+            return "";
+        var comment = line.IndexOf(" #", StringComparison.Ordinal);
+        return (comment >= 0 ? line[..comment] : line).TrimEnd();
+    }
+
+    /// <summary>Reads a flow list, [A, B] or ["a"], as its items; an empty value is an empty list.</summary>
+    private static IReadOnlyList<string> ReadList(string value)
+    {
+        if (value.Length == 0)
+            return [];
+        Assert.True(value.StartsWith('[') && value.EndsWith(']'), $"not a flow list: {value}");
+        return
+        [
+            .. value[1..^1].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(item => item.Trim('"')),
+        ];
+    }
+}

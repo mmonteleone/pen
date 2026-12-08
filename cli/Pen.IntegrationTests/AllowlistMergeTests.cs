@@ -1,8 +1,9 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>Where a session's allowlist comes from (defaults, the user, the project, tools), how squid takes a
+/// <summary>Where a session's allowlist comes from (defaults, the user, the project, tools), how the proxy takes a
 /// wildcard next to a default, deny under a wildcard and in open egress, and the blocked lines at session
 /// end.</summary>
 public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
@@ -57,12 +58,16 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
         AssertStdout(fixture.UserTool, "200");
     }
 
-    [Fact(DisplayName = ".github.com plus the default api.github.com: the proxy reports no overlap")]
-    public void WildcardGivesNoOverlap() =>
+    [Fact(DisplayName = ".github.com plus the default api.github.com: the proxy's policy names the wildcard alone")]
+    public void WildcardGivesNoOverlap()
+    {
+        var named = fixture.WildcardPolicy.GetProperty("NamedAllow").EnumerateArray()
+            .Select(entry => entry.GetString()).ToList();
+
         Assert.True(
-            fixture.WildcardProxyLog.Contains("Processing Configuration File", StringComparison.Ordinal)
-                && !Regex.IsMatch(fixture.WildcardProxyLog, "is a subdomain of|You should remove"),
-            fixture.WildcardProxyLog);
+            named.Contains(".github.com") && !named.Contains("api.github.com") && !named.Contains("github.com"),
+            fixture.WildcardPolicy.ToString());
+    }
 
     [Fact(DisplayName = "...and api.github.com is reachable")]
     public void WildcardReachesApiGitHub()
@@ -74,17 +79,18 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
             fixture.Wildcard.Describe());
     }
 
-    [Fact(DisplayName = "...and the proxy starts with empty deny and open-egress files, warning about each")]
-    public void EmptyDenyAndOpenFilesStartFine()
+    [Fact(DisplayName = "...and the proxy starts with nothing denied and egress closed, logging no warning or error")]
+    public void EmptyDenyAndClosedEgressStartFine()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
 
+        var policy = fixture.WildcardPolicy;
         Assert.True(
-            fixture.WildcardProxyLog.Contains("WARNING: empty ACL: acl denied dstdomain", StringComparison.Ordinal)
-                && fixture.WildcardProxyLog.Contains(
-                    "WARNING: empty ACL: acl open dstdom_regex", StringComparison.Ordinal)
+            policy.GetProperty("Deny").GetArrayLength() == 0 && !policy.GetProperty("Open").GetBoolean()
+                && fixture.WildcardProxyLog.Contains("pen-proxy started with features", StringComparison.Ordinal)
+                && !Regex.IsMatch(fixture.WildcardProxyLog, "\"LogLevel\":\\s*\"(Warning|Error|Critical)\"")
                 && fixture.Wildcard.ExitCode == 0,
-            fixture.WildcardProxyLog);
+            $"{policy}\n{fixture.WildcardProxyLog}");
     }
 
     [Fact(DisplayName = "a project deny under the user's wildcard blocks that host, in any spelling")]
@@ -161,21 +167,25 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
     {
         IntegrationEnvironment.SkipIfNestedUnless(HasOpenProxyResolved);
 
-        // 127.0.0.1:443 in the proxy's container refuses, so squid answers 503; 403 would mean its rules refused it.
+        // 127.0.0.1:443 in the proxy's container refuses, so the proxy answers 503; 403 would mean its rules refused
+        // it.
         var code = Codes(fixture.Open).GetValueOrDefault("127.0.0.1.nip.io");
         Assert.True(code != null && code != "403" && Regex.IsMatch(code, "^[0-9]{3}$"), fixture.Open.Describe());
     }
 
-    [Fact(DisplayName = "...and the session-end lines group them, with no pen allow")]
+    [Fact(DisplayName = "...and the session-end lines group them as the agent asked for them, with no pen allow")]
     public void OpenEgressReportsGroups()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
 
+        // A name is listed as the proxy matched it (lowercase, no trailing dot), so the gist spellings are one entry.
+        // An IP address is listed as sent: the proxy refuses it by its form, and nothing allows it in any form.
         Assert.True(
             fixture.Open.Output.Contains("pen: denied by config: gist.github.com\n", StringComparison.Ordinal)
                 && fixture.Open.Output.Contains(
                     "pen: blocked (raw IP, private address, unresolvable name, another port or blocked earlier): 140.82.112.4, "
-                        + "2606:4700:4700::1111, localhost, proxy, pen-unresolvable.invalid, 127.0.0.2.nip.io\n",
+                        + "0x8c.0x52.0x70.0x04, 2354212868, [2606:4700:4700::1111], localhost, proxy, "
+                        + "pen-unresolvable.invalid, 127.0.0.2.nip.io\n",
                     StringComparison.Ordinal)
                 && !fixture.Open.Output.Contains("pen allow", StringComparison.Ordinal),
             fixture.Open.Describe());
@@ -198,8 +208,8 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
         Assert.True(result.CapturedStdout == expected, result.Describe());
 
     /// <summary>Runs sessions that request a domain with it blocked, allowed by .pen/config.toml, by a tool's
-    /// recipe from --tool and from the user's config, and one whose proxy log is read with .github.com
-    /// allowed.</summary>
+    /// recipe from --tool and from the user's config, and one whose proxy's policy and logs are read with
+    /// .github.com allowed.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         private const string ToolProbe = "curl -s -o /dev/null -w %{http_code} -I https://example.org";
@@ -228,6 +238,9 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
 
         /// <summary>Gets the docker logs of the .github.com session's proxy, stdout and stderr together.</summary>
         internal string WildcardProxyLog { get; private set; } = null!;
+
+        /// <summary>Gets the policy the .github.com session's proxy.json starts its proxy with.</summary>
+        internal JsonElement WildcardPolicy { get; private set; }
 
         /// <summary>
         /// A script that sends a CONNECT for each of <paramref name="hosts"/> to the proxy, exactly as written, or a
@@ -271,12 +284,16 @@ public sealed class AllowlistMergeTests(AllowlistMergeTests.Fixture fixture)
                 sleep 5
                 curl -sS -o /dev/null -w "CONNECT %{http_connect}, HTTPS %{http_code}" -I https://api.github.com
                 """));
-            var proxyName = $"^{Key}-.*-proxy-1$";
+            var proxyName = $"^{Key}-.*-proxy$";
             if (!Polling.WaitForContainer(proxyName))
                 throw new InvalidOperationException($"proxy didn't start: {session.OutputSoFar}");
-            Thread.Sleep(TimeSpan.FromSeconds(2));
             var proxy = Docker.ListRunningNames().First(name => Regex.IsMatch(name, proxyName));
+            if (!Docker.WaitForProxyStarted(proxy, TimeSpan.FromSeconds(30)))
+                throw new InvalidOperationException($"proxy didn't start: {session.OutputSoFar}");
             WildcardProxyLog = Docker.Run("logs", proxy).RequireSuccess().Output;
+            var proxyJson = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "proxy", "proxy.json");
+            using (var config = JsonDocument.Parse(File.ReadAllText(proxyJson)))
+                WildcardPolicy = config.RootElement.GetProperty("Policy").Clone();
             Wildcard = session.WaitForExit();
 
             // Deny needs no approval, so no pen trust.

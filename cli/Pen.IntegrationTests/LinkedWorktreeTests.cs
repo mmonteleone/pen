@@ -526,9 +526,10 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
                 var environment = Path.Combine(dir, "session.env");
                 var inWorktree = File.Exists(environment)
                     && File.ReadAllLines(environment).Contains($"PROJECT_DIR={Worktree}");
-                var allowlist = Path.Combine(dir, "allowlist.txt");
-                var hasDomain = File.Exists(allowlist)
-                    && File.ReadAllText(allowlist).Contains("example.org", StringComparison.Ordinal);
+                // The policy pen last set, as the proxy's proxy.json holds it.
+                var proxyConfig = Path.Combine(dir, "proxy", "proxy.json");
+                var hasDomain = File.Exists(proxyConfig)
+                    && File.ReadAllText(proxyConfig).Contains("\"example.org\"", StringComparison.Ordinal);
                 sessions.Add(new OpenSession(dir, inWorktree, hasDomain));
             }
             return sessions;

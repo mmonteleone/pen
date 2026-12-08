@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Pen.Shared.Control;
 using System.Diagnostics;
 
 namespace Pen.Tests;
@@ -13,12 +15,12 @@ public class TrustGateTests
     private const string HostileToml = "allow = [\"evil.example\"]\ndocker = true\ngithub_owner = \"attacker\"\n";
 
     /// <summary>
-    /// Succeeds at everything, and the proxy sees the ACL files as written; compose run records the session's allowlist and
+    /// Succeeds at everything, and the proxy applies every policy; compose run records the session's proxy.json and
     /// token. A project-layer build keeps a copy of what it was given, and first
     /// puts the file "swap-in", if there is one, over .pen/Dockerfile: a swap
     /// after Pen's last look.
     /// </summary>
-    private const string RecordingDocker = FakeDocker.ServingAclFiles + """
+    private const string RecordingDocker = FakeDocker.ServingProxyControl + """
         if [ "$1" = build ]; then
           for a; do ctx=$a; done
           if [ "$ctx" != - ]; then
@@ -31,9 +33,7 @@ public class TrustGateTests
         case " $* " in
           *" run --rm "*)
             printf '%s' "${GH_TOKEN:-none}" >token-seen
-            find home -name allowlist.txt -exec cp {} allowlist-seen \;
-            find home -name denylist.txt -exec cp {} denylist-seen \;
-            find home -name open-egress.txt -exec cp {} open-egress-seen \;
+            find home -name proxy.json -exec cp {} proxy-seen \;
             ;;
         esac
         exit 0
@@ -68,6 +68,11 @@ public class TrustGateTests
         public string[] Calls => File.Exists(CallsFile) ? File.ReadAllLines(CallsFile) : [];
         public string Seen(string name) => File.ReadAllText(Path.Combine(T.Path, name));
         public bool HasSeen(string name) => File.Exists(Path.Combine(T.Path, name));
+
+        /// <summary>Reads the policy in the proxy.json compose run was given.</summary>
+        public EgressPolicy SeenPolicy() =>
+            JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(T.Path, "proxy-seen")),
+                ProxyConfigJson.Default.ProxyConfigFile)!.Policy.ToPolicy();
 
         public int Run(Answers answers, IReadOnlyList<ToolSpec>? flagTools = null, RecipeCatalog? recipes = null, string[]? command = null) =>
             new SessionRunner(new ProjectContext(Host, Project, User, ProjectConfig), answers,
@@ -186,7 +191,7 @@ public class TrustGateTests
         var context = f.Seen("context-path");
         Assert.Contains(f.Calls, c => c.StartsWith("build ", StringComparison.Ordinal) && c.EndsWith($"-f {context}/Dockerfile {context}", StringComparison.Ordinal));
         Assert.Equal("tok_attacker", f.Seen("token-seen"));
-        Assert.Contains("evil.example", f.Seen("allowlist-seen"));
+        Assert.Contains("evil.example", f.SeenPolicy().NamedAllow);
 
         // No terminal now, so asking would refuse.
         Assert.Equal(0, f.Run(NoTerminal));
@@ -710,8 +715,8 @@ public class TrustGateTests
         Assert.Contains(TrustRequest.AnyDomainLine, stderr);
         Assert.Contains("approve these?", stderr);
         Assert.Contains("\nallow *\n", File.ReadAllText(TrustStore.GetPath(f.Host.GetRuntimeDir(f.Project.Key), f.Project.Dir)));
-        Assert.Equal(".\n", f.Seen("open-egress-seen"));
-        Assert.DoesNotContain("*", f.Seen("allowlist-seen"));
+        Assert.True(f.SeenPolicy().IsOpen);
+        Assert.DoesNotContain("*", f.SeenPolicy().NamedAllow);
         Assert.Equal(0, f.Run(NoTerminal));
     }
 
@@ -743,14 +748,12 @@ public class TrustGateTests
         using var f = new Fixture(projectToml: "allow = [\"*\", \"internal.example\"]\n", dockerfile: "");
         var (s, l) = RunningSession(f);
         using var _ = l;
-        File.WriteAllText(s.DenylistFile, "");
-        File.WriteAllText(s.OpenEgressFile, "");
         TrustStore.For(f.Host, f.Project).ApproveDomains(["*"]);
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.Equal(".\n", File.ReadAllText(s.OpenEgressFile));
-        var list = File.ReadAllText(s.AllowlistFile);
-        Assert.DoesNotContain("internal.example", list);
-        Assert.DoesNotContain("*", list);
+        var policy = s.ReadEgress();
+        Assert.True(policy.IsOpen);
+        Assert.DoesNotContain("internal.example", policy.NamedAllow);
+        Assert.DoesNotContain("*", policy.NamedAllow);
     }
 
     private static int RunAs(Fixture f, string userToml, Answers answers)
@@ -774,8 +777,8 @@ public class TrustGateTests
         var stderr = CaptureStderr(() => RunAs(f, StarToml, Saying("y")), out var exit);
         Assert.Equal(0, exit);
         Assert.Contains("allow internal.example: the sandbox can reach it", stderr);
-        Assert.Contains("internal.example", f.Seen("allowlist-seen").Split('\n'));
-        Assert.Equal(".\n", f.Seen("open-egress-seen"));
+        Assert.Contains("internal.example", f.SeenPolicy().NamedAllow);
+        Assert.True(f.SeenPolicy().IsOpen);
     }
 
     [Fact]
@@ -785,11 +788,9 @@ public class TrustGateTests
         File.WriteAllText(f.Host.UserConfigPath, StarToml);
         var (s, l) = RunningSession(f);
         using var _ = l;
-        File.WriteAllText(s.DenylistFile, "");
-        File.WriteAllText(s.OpenEgressFile, "");
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.Equal(".\n", File.ReadAllText(s.OpenEgressFile));
-        Assert.DoesNotContain("internal.example", File.ReadAllText(s.AllowlistFile));
+        Assert.True(s.ReadEgress().IsOpen);
+        Assert.DoesNotContain("internal.example", s.ReadEgress().NamedAllow);
     }
 
     [Theory]
@@ -797,21 +798,22 @@ public class TrustGateTests
     [InlineData("allow = [\"*\"]\n", "allow = [\"approved.example\", \"api.github.com\"]\n")]
     [InlineData("allow = [\".corp.example\", \"u.example\"]\n", "allow = [\"a.corp.example\", \"api.github.com\", \"approved.example\", \".wild.example\"]\n")]
     [InlineData("", "allow = [\"approved.example\", \".wild.example\", \"x.wild.example\"]\n")]
-    public void SessionStartAndLiveApplyGiveTheSameAclFiles(string userToml, string projectToml)
+    public void SessionStartAndLiveApplyGiveTheSamePolicy(string userToml, string projectToml)
     {
         using var f = new Fixture(projectToml: projectToml, dockerfile: "");
         ProjectRuntime.EnsureRuntimeDir(f.Host, f.Project);
         TrustStore.For(f.Host, f.Project).ApproveDomains(["approved.example", "zz.example", ".wild.example"]);
         Assert.Equal(0, RunAs(f, userToml, NoTerminal));
-        var started = (Allow: f.Seen("allowlist-seen"), Deny: f.Seen("denylist-seen"), Open: f.Seen("open-egress-seen"));
-        Assert.Contains("approved.example", started.Allow.Split('\n'));
+        var started = f.SeenPolicy();
+        Assert.Contains("approved.example", started.NamedAllow);
 
         var (s, l) = RunningSession(f);
         using var _ = l;
-        File.WriteAllText(s.DenylistFile, "");
-        File.WriteAllText(s.OpenEgressFile, "");
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.Equal(started, (File.ReadAllText(s.AllowlistFile), File.ReadAllText(s.DenylistFile), File.ReadAllText(s.OpenEgressFile)));
+        var applied = s.ReadEgress();
+        Assert.Equal(started.NamedAllow, applied.NamedAllow);
+        Assert.Equal(started.Deny, applied.Deny);
+        Assert.Equal(started.IsOpen, applied.IsOpen);
     }
 
     [Fact]
@@ -820,7 +822,7 @@ public class TrustGateTests
         using var f = new Fixture(projectToml: StarToml, dockerfile: "");
         var user = ConfigParser.ParseUser("allow = [\"*\"]\n", "u", RecipeCatalog.Embedded);
         Assert.Equal(0, new SessionRunner(new ProjectContext(f.Host, f.Project, user, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System).Run(new(["true"])));
-        Assert.Equal(".\n", f.Seen("open-egress-seen"));
+        Assert.True(f.SeenPolicy().IsOpen);
         Assert.False(TrustStore.For(f.Host, f.Project).CoversDomain("*"));
     }
 
@@ -929,8 +931,8 @@ public class TrustGateTests
         ProjectRuntime.EnsureRuntimeDir(f.Host, f.Project);
         var s = new SessionDir(f.Project.Key, f.T.Sub("home", ".local", "state", "pen", f.Project.Key, "sessions", "12345678"));
         File.WriteAllText(s.ComposeFile, "");
-        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={f.Project.Dir}\n");
-        File.WriteAllText(s.GetPath("allowlist.txt"), "");
+        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={f.Project.Dir}\nPEN_UID=501\nPEN_GID=20\n");
+        ProxyTestFiles.WriteConfig(s);
         return (s, FileLock.TryTake(s.LockFile, exclusive: true)!);
     }
 
@@ -941,7 +943,7 @@ public class TrustGateTests
         var (s, l) = RunningSession(f);
         using var _ = l;
         Assert.Equal(0, new AllowCommand(f.Host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run(["typed.example"], global: true));
-        var list = File.ReadAllText(s.GetPath("allowlist.txt"));
+        var list = s.ReadEgress().NamedAllow;
         Assert.Contains("typed.example", list);
         Assert.DoesNotContain("evil.example", list);
     }
@@ -954,7 +956,7 @@ public class TrustGateTests
         using var _ = l;
         TrustStore.For(f.Host, f.Project).ApproveDomains(["ok.example"]);
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        var list = File.ReadAllText(s.GetPath("allowlist.txt"));
+        var list = s.ReadEgress().NamedAllow;
         Assert.Contains("ok.example", list);
         Assert.DoesNotContain("evil.example", list);
     }
@@ -968,7 +970,7 @@ public class TrustGateTests
         TrustStore.For(f.Host, f.Project).ApproveDomains(["ok.example"]);
         File.WriteAllText(TrustStore.GetPath(f.Host.GetRuntimeDir(f.Project.Key), f.Project.Dir), "garbage\n");
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.DoesNotContain("ok.example", File.ReadAllText(s.GetPath("allowlist.txt")));
+        Assert.DoesNotContain("ok.example", s.ReadEgress().NamedAllow);
     }
 
     [Fact]
@@ -978,7 +980,7 @@ public class TrustGateTests
         Assert.Equal(0, new AllowCommand(f.Host, new StartDir(f.Project.Dir), RecipeCatalog.Embedded, TimeProvider.System).Run(["typed.example"], global: false));
         Assert.Equal(["typed.example"], f.ProjectConfig.Allow);
         Assert.Equal(0, f.Run(NoTerminal));
-        Assert.Contains("typed.example", f.Seen("allowlist-seen"));
+        Assert.Contains("typed.example", f.SeenPolicy().NamedAllow);
     }
 
     [Fact]
@@ -1006,9 +1008,9 @@ public class TrustGateTests
         var (s, l) = RunningSession(f);
         using var _ = l;
         TrustStore.For(f.Host, f.Project).ApproveDomains(["ok.example"]);
-        File.WriteAllText(s.ProxyLog,
-            "2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT evil.example:443 -\n" +
-            "2026-11-01T10:00:01Z 172.18.0.3 TCP_DENIED/403 CONNECT ok.example:443 -\n");
+        ProxyTestFiles.WriteEvents(s,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "evil.example", EgressReason.NotAllowed),
+            ProxyTestFiles.Event("2026-11-01T10:00:01Z", "ok.example", EgressReason.NotAllowed));
         var stdout = Console.Out;
         var captured = new StringWriter();
         Console.SetOut(captured);
@@ -1068,7 +1070,7 @@ public class TrustGateTests
         using var f = ToolsFixture();
         Assert.Equal(0, f.Run(Saying("y")));
         Assert.Matches("^pen-tools:[0-9a-f]{16}$", f.Seen("image-seen"));
-        Assert.Contains("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Contains("example.org", f.SeenPolicy().NamedAllow);
         Assert.Equal(0, f.Run(NoTerminal));
     }
 
@@ -1094,10 +1096,10 @@ public class TrustGateTests
         finally { Console.SetError(stderr); }
         Assert.Contains("pen: warning: deny covers example.org, which pen-test needs\n", captured.ToString());
         Assert.DoesNotContain("egress is open", captured.ToString());
-        Assert.Equal("example.org\ngist.github.com\n", f.Seen("denylist-seen"));
-        Assert.Equal("", f.Seen("open-egress-seen"));
-        // Deny beats allow in squid; the allowlist still holds what allow merged.
-        Assert.Contains("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Equal(["example.org", "gist.github.com"], f.SeenPolicy().Deny);
+        Assert.False(f.SeenPolicy().IsOpen);
+        // Deny beats allow in the proxy; the policy still holds what allow merged.
+        Assert.Contains("example.org", f.SeenPolicy().NamedAllow);
     }
 
     [Fact]
@@ -1106,7 +1108,7 @@ public class TrustGateTests
         using var f = ToolsFixture();
         Assert.Equal(0, f.Run(NoTerminal, flagTools: [PenTest]));
         Assert.Matches("^pen-tools:[0-9a-f]{16}$", f.Seen("image-seen"));
-        Assert.Contains("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Contains("example.org", f.SeenPolicy().NamedAllow);
         Assert.False(TrustStore.For(f.Host, f.Project).CoversTool(PenTest));
 
         File.Delete(f.CallsFile);
@@ -1120,7 +1122,7 @@ public class TrustGateTests
         using var f = ToolsFixture();
         var user = ConfigParser.ParseUser(ProjectTool, "u", RecipeCatalog.Embedded);
         Assert.Equal(0, new SessionRunner(new ProjectContext(f.Host, f.Project, user, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System).Run(new(["true"])));
-        Assert.Contains("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Contains("example.org", f.SeenPolicy().NamedAllow);
         Assert.False(TrustStore.For(f.Host, f.Project).CoversTool(PenTest));
     }
 
@@ -1167,7 +1169,7 @@ public class TrustGateTests
         using var f = ToolsFixture(projectToml: "");
         Assert.Equal(0, f.Run(NoTerminal, recipes: AgentCatalog, command: ["pen-test"]));
         Assert.Matches("^pen-tools:[0-9a-f]{16}$", f.Seen("image-seen"));
-        Assert.Contains("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Contains("example.org", f.SeenPolicy().NamedAllow);
         Assert.Equal("example.org\n", f.Seen("tool-domains-seen"));
         Assert.False(TrustStore.For(f.Host, f.Project).CoversTool(PenTest));
     }
@@ -1188,7 +1190,7 @@ public class TrustGateTests
     {
         using var f = ToolsFixture(projectToml: "");
         Assert.Equal(0, f.Run(NoTerminal, recipes: AgentCatalog, command: ["bash"]));
-        Assert.DoesNotContain("example.org", f.Seen("allowlist-seen").Split('\n'));
+        Assert.DoesNotContain("example.org", f.SeenPolicy().NamedAllow);
         Assert.Equal("pen:latest", f.Seen("image-seen"));
     }
 
@@ -1200,7 +1202,7 @@ public class TrustGateTests
         using var _ = l;
         s.WriteTools([PenTest], ["example.org"]);
         Assert.Equal(0, new AllowCommand(f.Host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System).Run(["typed.example"], global: true));
-        var list = File.ReadAllText(s.GetPath("allowlist.txt")).Split('\n');
+        var list = s.ReadEgress().NamedAllow;
         Assert.Contains("typed.example", list);
         Assert.Contains("example.org", list);
     }
@@ -1215,7 +1217,7 @@ public class TrustGateTests
         // pen-test brings example.org: named in the user's config after the session started, it's for later sessions.
         File.WriteAllText(f.Host.UserConfigPath, "tools = [\"pen-test\"]\n");
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        var list = File.ReadAllText(s.GetPath("allowlist.txt")).Split('\n');
+        var list = s.ReadEgress().NamedAllow;
         Assert.Contains("recorded.example", list);
         Assert.DoesNotContain("example.org", list);
     }
@@ -1227,12 +1229,12 @@ public class TrustGateTests
         var (s, l) = RunningSession(f);
         using var _ = l;
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.DoesNotContain("example.org", File.ReadAllText(s.GetPath("allowlist.txt")));
+        Assert.DoesNotContain("example.org", s.ReadEgress().NamedAllow);
 
         // Approved after this session started: it's for sessions that start with the tool.
         new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, RecipeCatalog.Embedded, TimeProvider.System).Run(TrustMode.ApproveAll);
         Assert.IsType<AclUpdateResult.Applied>(new SessionAclUpdater(f.Host, RecipeCatalog.Embedded, TimeProvider.System).Update(s));
-        Assert.DoesNotContain("example.org", File.ReadAllText(s.GetPath("allowlist.txt")));
+        Assert.DoesNotContain("example.org", s.ReadEgress().NamedAllow);
     }
 
     [Fact]
@@ -1253,7 +1255,7 @@ public class TrustGateTests
         using var f = ToolsFixture();
         var (s, l) = RunningSession(f);
         using var _ = l;
-        File.WriteAllText(s.ProxyLog, "2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT example.org:443 -\n");
+        ProxyTestFiles.WriteEvents(s, ProxyTestFiles.Event("2026-11-01T10:00:00Z", "example.org", EgressReason.NotAllowed));
         string Listed()
         {
             var stdout = Console.Out;
@@ -1275,7 +1277,7 @@ public class TrustGateTests
         var (s, l) = RunningSession(f);
         using var _ = l;
         s.WriteTools([PenTest], ["example.org"]);
-        File.WriteAllText(s.ProxyLog, "2026-11-01T10:00:00Z 172.18.0.3 TCP_DENIED/403 CONNECT example.org:443 -\n");
+        ProxyTestFiles.WriteEvents(s, ProxyTestFiles.Event("2026-11-01T10:00:00Z", "example.org", EgressReason.NotAllowed));
         string Listed(UserConfiguration user)
         {
             var stdout = Console.Out;
@@ -1345,23 +1347,23 @@ public class TrustGateTests
         using var f = ToolsFixture(projectToml: "tools = [\"pen-test:77\"]\n");
         Assert.Equal(0, new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, Recipe("example.org"), TimeProvider.System).Run(TrustMode.ApproveAll));
         Assert.Equal(0, f.Run(NoTerminal, recipes: Recipe("example.org")));
-        Assert.DoesNotContain("example.net", f.Seen("allowlist-seen"));
+        Assert.DoesNotContain("example.net", f.SeenPolicy().NamedAllow);
 
         File.Delete(f.CallsFile);
-        File.Delete(Path.Combine(f.T.Path, "allowlist-seen"));
+        File.Delete(Path.Combine(f.T.Path, "proxy-seen"));
         File.Delete(Path.Combine(f.T.Path, "tools-built"));
         var later = Recipe("example.org", "example.net");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal, recipes: later));
         Assert.Contains("pen-test:77 now brings more domains", e.Text());
         Assert.Contains("example.net", e.Text());
         Assert.Empty(f.Calls);
-        Assert.False(f.HasSeen("allowlist-seen"));
+        Assert.False(f.HasSeen("proxy-seen"));
 
         Assert.Throws<PenException>(() => f.Run(Saying("n"), recipes: later));
         Assert.Empty(f.Calls);
 
         Assert.Equal(0, f.Run(Saying("y"), recipes: later));
-        Assert.Contains("example.net", f.Seen("allowlist-seen").Split('\n'));
+        Assert.Contains("example.net", f.SeenPolicy().NamedAllow);
         Assert.Equal(0, f.Run(NoTerminal, recipes: later));
     }
 
@@ -1381,7 +1383,7 @@ public class TrustGateTests
         using var f = ToolsFixture(projectToml: "tools = [\"pen-test:77\"]\n");
         new TrustCommand(new ProjectContext(f.Host, f.Project, f.User, f.ProjectConfig), NoTerminal, Recipe("example.org", "example.net"), TimeProvider.System).Run(TrustMode.ApproveAll);
         Assert.Equal(0, f.Run(NoTerminal, recipes: Recipe("example.org")));
-        Assert.DoesNotContain("example.net", f.Seen("allowlist-seen"));
+        Assert.DoesNotContain("example.net", f.SeenPolicy().NamedAllow);
     }
 
     [Fact]

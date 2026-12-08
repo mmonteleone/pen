@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Shared.Control;
 using Pen.Signing;
 
 namespace Pen.Sessions;
@@ -21,7 +22,8 @@ internal readonly record struct RecoveryResult(bool EveryCheckFinished);
 /// </remarks>
 internal static class SessionRecovery
 {
-    /// <summary>How long an ended session's directory (and so its proxy.log) is kept after its last activity.</summary>
+    /// <summary>How long an ended session's directory (and so its proxy's event log) is kept after its last activity.
+    /// </summary>
     internal static readonly TimeSpan KeepEndedSessions = TimeSpan.FromDays(7);
 
     /// <summary>
@@ -168,14 +170,17 @@ internal static class SessionRecovery
         catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>Reads when a session's directory, or its proxy.log, last changed.</summary>
+    /// <summary>Reads when a session's directory, or its proxy's event log, last changed.</summary>
     private static DateTime ReadLastActivity(string dir)
     {
         var latest = Directory.GetLastWriteTimeUtc(dir);
-        var log = Path.Combine(dir, "proxy.log");
-        if (File.Exists(log))
+        var events = Path.Combine(dir, "events");
+        foreach (var log in new[] { EventLogFiles.Current, EventLogFiles.Previous })
         {
-            var logTime = File.GetLastWriteTimeUtc(log);
+            var path = Path.Combine(events, log);
+            if (!File.Exists(path))
+                continue;
+            var logTime = File.GetLastWriteTimeUtc(path);
             if (logTime > latest)
                 latest = logTime;
         }

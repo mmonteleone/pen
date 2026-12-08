@@ -1,7 +1,9 @@
 name: Release
 
 # Pushing a vX.Y.Z tag that matches <Version> in cli/Pen/Pen.csproj runs CI,
-# builds Native AOT binaries for macOS and Linux, publishes them to a GitHub
+# builds pen-proxy natively on Linux x64 and arm64, publishes Pen's multi-arch
+# proxy image to GHCR with build provenance, builds Native AOT binaries for
+# macOS and Linux that pin that image by digest, publishes them to a GitHub
 # release with checksums and build provenance, and updates the Homebrew tap.
 # A version with a "-" suffix (v0.2.0-rc.1) is a prerelease and leaves the tap
 # alone. See "Releasing" in CONTRIBUTING.md.
@@ -48,9 +50,131 @@ jobs:
     needs: check
     uses: ./.github/workflows/ci.yml
 
+  proxy:
+    name: Build pen-proxy linux/${{ matrix.arch }}
+    needs: check
+    # Natively on each architecture: Linux Native AOT can't cross-compile, and
+    # the x64 compiler crashes under emulation.
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { arch: amd64, os: ubuntu-26.04, machine: x86-64 }
+          - { arch: arm64, os: ubuntu-26.04-arm, machine: aarch64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      MACHINE: ${{ matrix.machine }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: cli/install.sh --proxy-out "$RUNNER_TEMP/pen-proxy"
+      - name: Check the binary
+        run: |
+          file "$RUNNER_TEMP/pen-proxy/pen-proxy"
+          file "$RUNNER_TEMP/pen-proxy/pen-proxy" | grep -q -- "$MACHINE" ||
+            { echo "::error::expected a $MACHINE binary"; exit 1; }
+      # Not named pen-*, which the release job collects.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proxy-bin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/pen-proxy/pen-proxy
+          if-no-files-found: error
+          retention-days: 7
+
+  proxy-image:
+    name: Publish the proxy image
+    # After CI: a pushed image is public, and the binaries pin it.
+    needs: [check, test, proxy]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    outputs:
+      image: ${{ steps.pinned.outputs.image }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # proxy/Dockerfile's context: bin/<TARGETARCH>/pen-proxy for each platform.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proxy-bin-amd64
+          path: ${{ runner.temp }}/proxy-context/bin/amd64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proxy-bin-arm64
+          path: ${{ runner.temp }}/proxy-context/bin/arm64
+      - name: Assemble the build context
+        id: context
+        run: |
+          cp proxy/Dockerfile proxy/start.sh "$RUNNER_TEMP/proxy-context/"
+          find "$RUNNER_TEMP/proxy-context" -type f | sort
+          # Image names are lowercase; owners needn't be.
+          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/pen-proxy" >> "$GITHUB_OUTPUT"
+      # The Dockerfile's RUN steps (apk and the library checks) run for each
+      # target platform, so arm64's run emulated here. pen-proxy isn't compiled
+      # here, so nothing is compiled under emulation.
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      # The version tag is for people; binaries pin the digest. No latest tag,
+      # so a prerelease moves nothing. GitHub's attestation below is the
+      # provenance, so BuildKit adds none, and the index lists only the images.
+      - name: Build and push
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: ${{ runner.temp }}/proxy-context
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.context.outputs.name }}:${{ needs.check.outputs.version }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.check.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ steps.context.outputs.name }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+      - name: Pin the digest
+        id: pinned
+        env:
+          NAME: ${{ steps.context.outputs.name }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::the push gave no image digest (got '$DIGEST')"
+            exit 1
+          fi
+          echo "image=$NAME@$DIGEST" >> "$GITHUB_OUTPUT"
+          echo "Pen's proxy image: \`$NAME@$DIGEST\` (tag \`$VERSION\`)" >> "$GITHUB_STEP_SUMMARY"
+
   build:
     name: Build ${{ matrix.rid }}
-    needs: [check, test]
+    needs: [check, test, proxy-image]
+    permissions:
+      contents: read
+      packages: read
     strategy:
       fail-fast: true
       matrix:
@@ -65,18 +189,20 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       RID: ${{ matrix.rid }}
       ARCH: ${{ matrix.arch }}
+      PROXY_IMAGE: ${{ needs.proxy-image.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Linux builds in install.sh's Azure Linux container (glibc 2.34+), so
-      # only macOS needs a host SDK.
+      # only macOS needs a host SDK. With --proxy-image, no leg builds the proxy
+      # image, so macOS needs no Docker.
       - if: runner.os == 'macOS'
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: cli/global.json
       - name: Build
-        run: cli/install.sh --out "$RUNNER_TEMP/out"
+        run: cli/install.sh --out "$RUNNER_TEMP/out" --proxy-image "$PROXY_IMAGE"
       - name: Check the binary
         run: |
           pen=$RUNNER_TEMP/out/pen
@@ -87,6 +213,52 @@ jobs:
             "pen $VERSION" | "pen $VERSION+"*) ;;
             *) echo "::error::pen --version printed '$reported', expected pen $VERSION"; exit 1 ;;
           esac
+          grep -qaF -- "$PROXY_IMAGE" "$pen" || { echo "::error::pen doesn't pin $PROXY_IMAGE"; exit 1; }
+      # The pushed image, run as sessions run it (compose.yaml's proxy service):
+      # pen-proxy must start as the given user with no capabilities and
+      # no_new_privs. start.sh refuses Docker's default capabilities, which
+      # include DAC_OVERRIDE. proxy.json is mounted, as the root filesystem is
+      # read-only. Linux only: macOS legs have no Docker. The package may still
+      # be private here, so this leg logs in read-only.
+      - if: runner.os == 'Linux'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - if: runner.os == 'Linux'
+        name: Run the proxy image
+        run: |
+          docker pull "$PROXY_IMAGE"
+          config=$RUNNER_TEMP/proxy-config
+          mkdir -p "$config"
+          echo '{}' > "$config/proxy.json"
+          chmod 0755 "$config"
+          chmod 0644 "$config/proxy.json"
+          container=$(docker create -e PEN_PROXY_USER=1234:5678 -e PEN_PROXY_FEATURES= \
+            --init=false --cap-drop ALL --cap-add SETUID --cap-add SETGID --cap-add SETPCAP \
+            --security-opt no-new-privileges:true --read-only --pids-limit 256 --ulimit core=0 \
+            --mount "type=bind,source=$config,target=/etc/pen-proxy,readonly" "$PROXY_IMAGE")
+          trap 'docker rm -f "$container" > /dev/null' EXIT
+          docker start "$container" > /dev/null
+          status=
+          for _ in $(seq 30); do
+            status=$(docker exec "$container" /bin/busybox cat /proc/1/status 2> /dev/null || true)
+            grep -q $'^Name:\tpen-proxy$' <<< "$status" && break
+            sleep 1
+          done
+          for line in $'Uid:\t1234\t1234\t1234\t1234' $'Gid:\t5678\t5678\t5678\t5678' \
+            $'CapEff:\t0000000000000000' $'NoNewPrivs:\t1'; do
+            grep -qxF -- "$line" <<< "$status" || {
+              echo "::error::the proxy image's PID 1 lacks '$line'"
+              echo "$status"
+              docker logs "$container"
+              exit 1
+            }
+          done
+          docker stop "$container" > /dev/null
+          exited=$(docker inspect --format '{{.State.ExitCode}}' "$container")
+          [ "$exited" = 0 ] || { echo "::error::pen-proxy exited $exited when stopped, expected 0"; exit 1; }
       - name: Package
         run: |
           mkdir -p dist
@@ -101,7 +273,7 @@ jobs:
 
   release:
     name: Publish GitHub release
-    needs: [check, build]
+    needs: [check, proxy-image, build]
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -110,6 +282,7 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
       PRERELEASE: ${{ needs.check.outputs.prerelease }}
+      PROXY_IMAGE: ${{ needs.proxy-image.outputs.image }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -125,14 +298,37 @@ jobs:
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/pen-*.tar.gz
+      # Pen pulls the image without logging in, so the package must be public by
+      # now. A new GHCR package is private until someone changes that. Empty
+      # Docker config: no credentials.
+      - name: Check the proxy image is public
+        run: |
+          DOCKER_CONFIG=$(mktemp -d)
+          export DOCKER_CONFIG
+          docker manifest inspect "$PROXY_IMAGE" > /dev/null || {
+            echo "::error::$PROXY_IMAGE can't be pulled without logging in: make the package public, then re-run failed jobs"
+            exit 1
+          }
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           flags=()
           [ "$PRERELEASE" = true ] && flags+=(--prerelease)
+          # Goes before the generated notes.
+          notes=$RUNNER_TEMP/notes.md
+          {
+            echo "These binaries run Pen's proxy image, pinned by digest:"
+            echo
+            echo "    $PROXY_IMAGE"
+            echo
+            echo "Verify its build provenance with:"
+            echo
+            echo "    gh attestation verify oci://$PROXY_IMAGE --repo $GITHUB_REPOSITORY"
+          } > "$notes"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "Pen $VERSION" --generate-notes "${flags[@]}" dist/pen-*.tar.gz dist/SHA256SUMS
+            --title "Pen $VERSION" --notes-file "$notes" --generate-notes "${flags[@]}" \
+            dist/pen-*.tar.gz dist/SHA256SUMS
 
   homebrew:
     name: Update Homebrew tap
