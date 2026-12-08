@@ -9,8 +9,8 @@ namespace Pen.Proxy.GitFilter;
 /// <remarks>
 /// <para>
 /// Only files the server created belong here, kept by their IDs from the create until the server renames or removes
-/// them (<see cref="Close"/>) or they've been idle for <see cref="IdleTimeout"/>. The host doesn't touch the agent's
-/// new temporary and lock files, so a kept descriptor can't outlive the file at its path.
+/// them (<see cref="Close"/>) or they've been idle for the idle timeout. The host doesn't touch the agent's new
+/// temporary and lock files, so a kept descriptor can't outlive the file at its path.
 /// </para>
 /// <para>
 /// A descriptor is used through a <see cref="Lease"/>. Closing one that's leased waits for the last lease to end,
@@ -19,25 +19,24 @@ namespace Pen.Proxy.GitFilter;
 /// </remarks>
 internal sealed class WriteDescriptors : IDisposable
 {
-    /// <summary>The most descriptors kept at once; past it, a new file's descriptor isn't kept.</summary>
-    public const int Capacity = 512;
-
-    /// <summary>How long a descriptor is kept unused.</summary>
-    public static readonly TimeSpan IdleTimeout = TimeSpan.FromSeconds(1);
-
-    /// <summary>How often the sweeper looks for idle descriptors.</summary>
-    public static readonly TimeSpan SweepInterval = TimeSpan.FromMilliseconds(500);
-
     private readonly ConcurrentDictionary<ulong, Entry> _open = new();
     private readonly TimeProvider _time;
+    private readonly int _capacity;
+    private readonly TimeSpan _idleTimeout;
     private readonly ITimer _sweeper;
 
-    /// <summary>Creates an empty cache and starts its sweeper.</summary>
+    /// <summary>Creates an empty cache and starts its sweeper, which looks for idle descriptors twice per timeout.
+    /// </summary>
     /// <param name="time">The clock the sweeper runs on.</param>
-    public WriteDescriptors(TimeProvider time)
+    /// <param name="capacity">The most descriptors kept at once; past it, a new file's descriptor isn't kept.</param>
+    /// <param name="idleTimeout">How long a descriptor is kept unused, more than zero.</param>
+    public WriteDescriptors(TimeProvider time, int capacity, TimeSpan idleTimeout)
     {
         _time = time;
-        _sweeper = time.CreateTimer(_ => SweepIdle(), null, SweepInterval, SweepInterval);
+        _capacity = capacity;
+        _idleTimeout = idleTimeout;
+        var sweepInterval = idleTimeout / 2;
+        _sweeper = time.CreateTimer(_ => SweepIdle(), null, sweepInterval, sweepInterval);
     }
 
     /// <summary>Gets the number of descriptors kept.</summary>
@@ -51,7 +50,7 @@ internal sealed class WriteDescriptors : IDisposable
     /// </returns>
     public bool TryAdd(ulong id, SafeFileHandle handle)
     {
-        if (_open.Count >= Capacity)
+        if (_open.Count >= _capacity)
             return false;
         return _open.TryAdd(id, new Entry(handle, _time.GetTimestamp()));
     }
@@ -82,15 +81,15 @@ internal sealed class WriteDescriptors : IDisposable
             CloseWhenUnleased(entry);
     }
 
-    /// <summary>Closes the descriptors no one has used for <see cref="IdleTimeout"/>.</summary>
-    /// <remarks>The sweeper runs this every <see cref="SweepInterval"/>.</remarks>
+    /// <summary>Closes the descriptors no one has used for the idle timeout.</summary>
+    /// <remarks>The sweeper runs this every half timeout.</remarks>
     public void SweepIdle()
     {
         foreach (var (id, entry) in _open)
         {
             lock (entry.Gate)
             {
-                if (entry.Leases > 0 || _time.GetElapsedTime(entry.LastUsed) < IdleTimeout)
+                if (entry.Leases > 0 || _time.GetElapsedTime(entry.LastUsed) < _idleTimeout)
                     continue;
             }
 

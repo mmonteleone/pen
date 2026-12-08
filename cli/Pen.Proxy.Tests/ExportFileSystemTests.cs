@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
+using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
+using Pen.Proxy.Platform;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -9,7 +11,8 @@ public class ExportFileSystemTests
 {
     private static readonly FsCaller Caller = new(1234, 5678);
 
-    private static ExportFileSystem Open(string root) => new(root, Policy.ForWorkingTree(), TimeProvider.System);
+    private static ExportFileSystem Open(string root) =>
+        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System);
 
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
     {
@@ -487,23 +490,24 @@ public class ExportFileSystemTests
         var root = t.Sub("export");
         var directory = t.Sub("export", "a");
         var leaf = Path.Combine(directory, "secret.txt");
-        File.WriteAllText(leaf, "ours");
+        WriteLookalike(leaf, "ours");
         var outside = Path.Combine(t.Sub("outside"), "host.txt");
-        File.WriteAllText(outside, "host");
+        WriteLookalike(outside, "host");
         var link = Path.Combine(directory, "link");
         var spare = Path.Combine(directory, "spare");
         using var fs = Open(root);
         var a = (await LookAsync(fs, NodeIds.RootId, "a")).Id;
 
         // A symlink made and renamed over the file, then a file renamed back over it, as the core's symlink and
-        // rename take their locks.
+        // rename take their locks. The host file looks like the export's to a check of what was opened, so only
+        // holding the locks from resolving until the open keeps it out.
         async Task SwapAsync(CancellationToken stop)
         {
             while (!stop.IsCancellationRequested)
             {
                 using (await fs.Gate.SharedAsync())
                 using (await fs.Locks.LockAsync(spare))
-                    File.WriteAllText(spare, "ours");
+                    WriteLookalike(spare, "ours");
                 using (await fs.Gate.ExclusiveAsync())
                 using (await fs.Locks.LockAsync(link))
                     File.CreateSymbolicLink(link, outside);
@@ -533,15 +537,17 @@ public class ExportFileSystemTests
         using var t = new TempDir();
         var root = t.Sub("export");
         var directory = t.Sub("export", "d");
-        File.WriteAllText(Path.Combine(directory, "secret.txt"), "ours");
         var outside = t.Sub("outside");
-        File.WriteAllText(Path.Combine(outside, "secret.txt"), "host");
+        WriteLookalike(Path.Combine(directory, "secret.txt"), "ours");
+        WriteLookalike(Path.Combine(outside, "secret.txt"), "host");
         var aside = Path.Combine(root, "aside");
         var link = Path.Combine(root, "link");
         using var fs = Open(root);
 
         // A directory renamed away and a symlink renamed into its place, and back. Each pair runs back to back under
-        // the locks either rename takes, as two requests in a row do on an idle server.
+        // the locks either rename takes, as two requests in a row do on an idle server. The host file looks like
+        // the export's to a check of what was opened, so only holding the locks from resolving until the open keeps
+        // it out.
         async Task SwapAsync(CancellationToken stop)
         {
             while (!stop.IsCancellationRequested)
@@ -573,6 +579,192 @@ public class ExportFileSystemTests
             if (d.Status != FsStatus.Ok)
                 return null;
             var found = await fs.LookupAsync(d.Value.Id, "secret.txt", Caller);
+            return found.Status == FsStatus.Ok ? found.Value.Id : null;
+        });
+
+        Assert.Equal(0, host);
+        Assert.True(ours > 0);
+    }
+
+    [Fact]
+    public async Task AReadHoldsTheGateAndItsFilesStripe_WhileItOpensTheFile()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var file = Path.Combine(root, "file");
+        File.WriteAllText(file, "ours");
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        var cancellation = TestContext.Current.CancellationToken;
+        var opening = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fs.BeforeOpenToRead = async _ =>
+        {
+            opening.TrySetResult();
+            await release.Task;
+        };
+
+        var reading = Task.Run(async () => await ReadAsync(fs, id, 0, 4), cancellation);
+        await opening.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellation);
+        var exclusive = fs.Gate.ExclusiveAsync().AsTask();
+        var stripe = fs.Locks.LockAsync(file).AsTask();
+        try
+        {
+            // Neither can be had until the read has opened the file, however long it takes to get there.
+            await Task.Delay(200, cancellation);
+            Assert.False(exclusive.IsCompleted);
+            Assert.False(stripe.IsCompleted);
+            Assert.False(reading.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        Assert.Equal(
+            (new ReadResult(FsStatus.Ok, 4, true), "ours"),
+            await reading.WaitAsync(TimeSpan.FromSeconds(30), cancellation));
+        (await stripe.WaitAsync(TimeSpan.FromSeconds(30), cancellation)).Dispose();
+        (await exclusive.WaitAsync(TimeSpan.FromSeconds(30), cancellation)).Dispose();
+    }
+
+    [Fact]
+    public async Task AFifoTheHostMadeIsRefused_WithoutWaitingForAWriter()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        MakeFifo(Path.Combine(root, "fifo"));
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "fifo")).Id;
+
+        // On another thread, so an open that waits fails the test rather than hanging it.
+        var cancellation = TestContext.Current.CancellationToken;
+        var result = await Task.Run(async () => await fs.ReadAsync(id, 0, new byte[4]), cancellation)
+            .WaitAsync(TimeSpan.FromSeconds(10), cancellation);
+
+        Assert.Equal(new ReadResult(FsStatus.Io, 0, false), result);
+    }
+
+    [Fact]
+    public async Task ASymlinkTheHostSwapsInForAFile_AsItsOpened_IsNeverFollowed()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(t.Sub("export", "a"), "secret.txt");
+        File.WriteAllText(leaf, "ours");
+        var moved = Path.Combine(t.Sub("outside"), "secret.txt");
+        using var fs = Open(root);
+        var a = (await LookAsync(fs, NodeIds.RootId, "a")).Id;
+        var id = (await LookAsync(fs, a, "secret.txt")).Id;
+        // The file itself moves outside the export and a symlink to it takes its place, so the file a followed link
+        // opens is the very one stat'ed: only not following the link keeps it out.
+        var swapped = false;
+        fs.BeforeOpenToRead = _ =>
+        {
+            if (!swapped)
+            {
+                File.Move(leaf, moved);
+                File.CreateSymbolicLink(leaf, moved);
+                swapped = true;
+            }
+
+            return ValueTask.CompletedTask;
+        };
+
+        var (result, _) = await ReadAsync(fs, id, 0, 4);
+
+        Assert.True(swapped);
+        Assert.Equal(new ReadResult(FsStatus.Stale, 0, false), result);
+    }
+
+    [Fact]
+    public async Task AFileTheHostReplacesWithALookalike_AsItsOpened_IsRefused()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(root, "file");
+        var spare = Path.Combine(t.Sub("outside"), "spare");
+        WriteLookalike(leaf, "ours");
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        // Each time the read is about to open, another file with the same mode, size and time takes the path's place:
+        // only its inode tells it apart from the file stat'ed.
+        var swaps = 0;
+        fs.BeforeOpenToRead = _ =>
+        {
+            WriteLookalike(spare, "host");
+            File.Move(spare, leaf, overwrite: true);
+            swaps++;
+            return ValueTask.CompletedTask;
+        };
+
+        var (result, _) = await ReadAsync(fs, id, 0, 4);
+
+        Assert.True(swaps > 0);
+        Assert.Equal(new ReadResult(FsStatus.Io, 0, false), result);
+    }
+
+    [Fact]
+    public async Task AFileTheHostRewritesInPlace_AsItsOpened_IsRefused()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(root, "file");
+        WriteLookalike(leaf, "ours");
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        // Each time the read is about to open, the same file gets other contents of the same size and a later time:
+        // only the time tells it apart from what was stat'ed.
+        var rewrites = 0;
+        fs.BeforeOpenToRead = path =>
+        {
+            rewrites++;
+            using (var stream = new FileStream(path, FileMode.Open, FileAccess.Write))
+                stream.Write("host"u8);
+            File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, rewrites, DateTimeKind.Utc));
+            return ValueTask.CompletedTask;
+        };
+
+        var (result, _) = await ReadAsync(fs, id, 0, 4);
+
+        Assert.True(rewrites > 0);
+        Assert.Equal(new ReadResult(FsStatus.Io, 0, false), result);
+    }
+
+    [Fact]
+    public async Task AHostSwappingASymlinkInForAFile_IsCaughtByCheckingWhatWasOpened()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var directory = t.Sub("export", "a");
+        var leaf = Path.Combine(directory, "secret.txt");
+        File.WriteAllText(leaf, "ours");
+        var outside = Path.Combine(t.Sub("outside"), "host.txt");
+        File.WriteAllText(outside, "host file");
+        var link = Path.Combine(directory, "link");
+        var spare = Path.Combine(directory, "spare");
+        using var fs = Open(root);
+        var a = (await LookAsync(fs, NodeIds.RootId, "a")).Id;
+
+        // The host's own renames take none of the core's locks, so only checking that the file opened is the one
+        // resolved keeps the host file out.
+        Task SwapAsync(CancellationToken stop)
+        {
+            while (!stop.IsCancellationRequested)
+            {
+                File.WriteAllText(spare, "ours");
+                File.CreateSymbolicLink(link, outside);
+                File.Move(link, leaf, overwrite: true);
+                File.Move(spare, leaf, overwrite: true);
+                Linger();
+            }
+
+            return Task.CompletedTask;
+        }
+
+        var (ours, host) = await RaceReadsAsync(fs, SwapAsync, async () =>
+        {
+            var found = await fs.LookupAsync(a, "secret.txt", Caller);
             return found.Status == FsStatus.Ok ? found.Value.Id : null;
         });
 
@@ -644,6 +836,24 @@ public class ExportFileSystemTests
         await running.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// Writes a 4-character file with a fixed modification time, so files written so have the same type, mode, size
+    /// and time and only their contents tell them apart.
+    /// </summary>
+    private static void WriteLookalike(string path, string text)
+    {
+        File.WriteAllText(path, text);
+        File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+    }
+
+    /// <summary>Makes a FIFO, which .NET has no call for.</summary>
+    private static void MakeFifo(string path)
+    {
+        using var mkfifo = Process.Start(new ProcessStartInfo("mkfifo", [path])) ?? throw new IOException("no mkfifo");
+        mkfifo.WaitForExit();
+        Assert.Equal(0, mkfifo.ExitCode);
+    }
+
     /// <summary>Keeps the export as it was for a moment between swaps.</summary>
     /// <remarks>
     /// Readers take the gate once per operation, and a lookup and a read in a row must find the file in place.
@@ -659,7 +869,7 @@ public class ExportFileSystemTests
     /// <param name="fs">The export to read through.</param>
     /// <param name="swap">Swaps the file until cancelled.</param>
     /// <param name="find">Looks the file up, at the start and once its ID is forgotten.</param>
-    /// <returns>How many reads returned the export's content, and how many the host file's.</returns>
+    /// <returns>How many reads returned the export's content, and how many anything else.</returns>
     private static async Task<(int Ours, int Host)> RaceReadsAsync(
         ExportFileSystem fs, Func<CancellationToken, Task> swap, Func<Task<ulong?>> find)
     {
@@ -690,7 +900,7 @@ public class ExportFileSystemTests
                 }
 
                 var text = Encoding.UTF8.GetString(buffer, 0, result.Count);
-                Interlocked.Increment(ref text == "host" ? ref host : ref ours);
+                Interlocked.Increment(ref text == "ours" ? ref ours : ref host);
             }
         }
 
@@ -790,5 +1000,151 @@ public class ExportFileSystemTests
 
         Assert.Equal([".", "..", "b"], before.Select(e => e.Name));
         Assert.Equal([".", "..", "a"], (await ListAllAsync(fs, NodeIds.RootId)).Select(e => e.Name));
+    }
+
+    [Fact]
+    public async Task ASupersededIdIsntStale_AndThePathAnswersForItsNewId()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var head = Path.Combine(root, "HEAD");
+        File.WriteAllText(head, "ref: refs/heads/main\n");
+        using var fs = Open(root);
+        var first = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+
+        Assert.True(fs.Ids.TryNewVersion(head, out var second));
+
+        Assert.NotEqual(first, second);
+        Assert.Equal(FsStatus.Superseded, await GetAttrStatusAsync(fs, first));
+        Assert.Equal(FsStatus.Superseded, (await fs.ReadAsync(first, 0, new byte[4])).Status);
+        Assert.Equal(second, (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id);
+        Assert.Equal(FsStatus.Ok, await GetAttrStatusAsync(fs, second));
+        Assert.True(fs.Ids.ForgetVersion(first));
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(fs, first));
+    }
+
+    [Fact]
+    public async Task AnIdSupersededWhileItWaitsForItsStripeIsntStale()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var head = Path.Combine(root, "HEAD");
+        File.WriteAllText(head, "ref: refs/heads/main\n");
+        using var fs = Open(root);
+        var first = (await LookAsync(fs, NodeIds.RootId, "HEAD")).Id;
+
+        var stripe = await fs.Locks.LockAsync(head);
+        var waiting = Task.Run(async () => await GetAttrStatusAsync(fs, first), TestContext.Current.CancellationToken);
+        await Task.Delay(50, TestContext.Current.CancellationToken);
+        Assert.False(waiting.IsCompleted);
+        Assert.True(fs.Ids.TryNewVersion(head, out _));
+        stripe.Dispose();
+
+        Assert.Equal(
+            FsStatus.Superseded,
+            await waiting.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AChangeToANameWaitsForTheDirectorysStripe_AndTheNamesOwn()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var refs = t.Sub("export", "refs");
+        using var fs = Open(root);
+        var refsId = (await LookAsync(fs, NodeIds.RootId, "refs")).Id;
+
+        foreach (var path in new[] { refs, Path.Combine(refs, "new") })
+        {
+            var stripe = await fs.Locks.LockAsync(path);
+            await AssertWaitsAsync(
+                async () =>
+                {
+                    using var gate = await fs.Gate.SharedAsync();
+                    var resolved = await fs.ResolveEntryLockedAsync(refsId, "new", Caller);
+                    using var locks = resolved.Locks;
+                    Assert.Equal(FsStatus.Ok, resolved.Status);
+                    Assert.Equal(refs, resolved.Path);
+                    Assert.Equal(refsId, resolved.Attributes.Id);
+                },
+                stripe.Dispose);
+        }
+    }
+
+    [Fact]
+    public async Task ARenameWaitsForTheStripesOfItsSourceItsTargetAndTheTargetsDirectory()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var from = t.Sub("export", "from");
+        var to = t.Sub("export", "to");
+        File.WriteAllText(Path.Combine(from, "a"), "");
+        using var fs = Open(root);
+        var fromId = (await LookAsync(fs, NodeIds.RootId, "from")).Id;
+        var toId = (await LookAsync(fs, NodeIds.RootId, "to")).Id;
+
+        foreach (var path in new[] { Path.Combine(from, "a"), Path.Combine(to, "b"), to })
+        {
+            var stripe = await fs.Locks.LockAsync(path);
+            await AssertWaitsAsync(
+                async () =>
+                {
+                    using var gate = await fs.Gate.SharedAsync();
+                    var resolved = await fs.ResolveRenameLockedAsync(fromId, "a", toId, "b", Caller);
+                    using var locks = resolved.Locks;
+                    Assert.Equal(FsStatus.Ok, resolved.Status);
+                    Assert.Equal((from, to), (resolved.FromDirectory, resolved.ToDirectory));
+                    Assert.Equal((fromId, toId), (resolved.FromAttributes.Id, resolved.ToAttributes.Id));
+                },
+                stripe.Dispose);
+        }
+    }
+
+    [Fact]
+    public async Task ARenameNeedsTwoDirectoriesAndTwoNames()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var file = Path.Combine(root, "file");
+        File.WriteAllText(file, "");
+        using var fs = Open(root);
+        var fileId = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+
+        async Task<FsStatus> RenameStatusAsync(ulong fromId, string fromName, ulong toId, string toName)
+        {
+            using var gate = await fs.Gate.SharedAsync();
+            var resolved = await fs.ResolveRenameLockedAsync(fromId, fromName, toId, toName, Caller);
+            resolved.Locks.Dispose();
+            return resolved.Status;
+        }
+
+        Assert.Equal(FsStatus.NotDirectory, await RenameStatusAsync(fileId, "a", NodeIds.RootId, "b"));
+        Assert.Equal(FsStatus.NotDirectory, await RenameStatusAsync(NodeIds.RootId, "file", fileId, "b"));
+        Assert.Equal(FsStatus.Invalid, await RenameStatusAsync(NodeIds.RootId, "..", NodeIds.RootId, "b"));
+        Assert.Equal(FsStatus.Invalid, await RenameStatusAsync(NodeIds.RootId, "file", NodeIds.RootId, "a/b"));
+        Assert.Equal(FsStatus.Stale, await RenameStatusAsync(NodeIds.RootId, "file", 2, "b"));
+        Assert.Equal(FsStatus.Ok, await RenameStatusAsync(NodeIds.RootId, "file", NodeIds.RootId, "b"));
+
+        // Every stripe was released.
+        using var all = await fs.Locks.LockAsync(file, Path.Combine(root, "b"), root).AsTask()
+            .WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+    }
+
+    [Fact]
+    public async Task OnALinuxFileSystemThatIsntAVmShare_OpeningAnExportWritesNothing()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "pen-proxy tells a file system's kind only on Linux");
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        Assert.SkipWhen(
+            FileSystemTypes.Classify(Native.FileSystemType(root)) == FileSystemKind.VmShared,
+            "the temp dir is on a VM's file sharing, where the name-folding probe makes a scratch file");
+        var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(root, time);
+
+        using var fs = Open(root);
+
+        Assert.Equal(time, Directory.GetLastWriteTimeUtc(root));
+        Assert.Equal(FsStatus.Ok, await GetAttrStatusAsync(fs, NodeIds.RootId));
     }
 }

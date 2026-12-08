@@ -42,6 +42,10 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMinutes(1), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromMinutes(15), options.Egress.IdleTimeout);
+        Assert.Equal(512, options.GitFilter.MaxKeptDescriptors);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.KeptDescriptorIdleTimeout);
+        Assert.Equal(4096, options.GitFilter.MaxCachedDirectories);
+        Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
     }
 
     [Fact]
@@ -159,6 +163,17 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Egress": { "RequestTimeout": "00:00:00" } }""", "Egress:RequestTimeout")]
     [InlineData("""{ "Egress": { "ConnectTimeout": "-00:00:01" } }""", "Egress:ConnectTimeout")]
     [InlineData("""{ "Egress": { "IdleTimeout": "1.00:00:01" } }""", "Egress:IdleTimeout")]
+    [InlineData("""{ "GitFilter": { "Unknown": 1 } }""", "Unknown")]
+    [InlineData("""{ "GitFilter": { "MaxKeptDescriptors": 0 } }""", "MaxKeptDescriptors")]
+    [InlineData("""{ "GitFilter": { "MaxCachedDirectories": 0 } }""", "MaxCachedDirectories")]
+    [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0" } }""", "GitFilter:KeptDescriptor")]
+    [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0.001" } }""", "GitFilter:KeptDescriptor")]
+    [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:0:0.999" } }""", "GitFilter:KeptDescriptor")]
+    [InlineData("""{ "GitFilter": { "KeptDescriptorIdleTimeout": "0:1:1" } }""", "GitFilter:KeptDescriptor")]
+    [InlineData("""{ "GitFilter": { "RacyListingWindow": "-00:00:01" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00.999" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:01:01" } }""", "GitFilter:RacyListingWindow")]
     public void RefusesAnInvalidSetting_NamingIt(string json, string named)
     {
         using var dir = new TempDir();
@@ -168,6 +183,23 @@ public partial class ProxyOptionsLoaderTests
 
         Assert.StartsWith($"invalid {path}: ", error.Message, StringComparison.Ordinal);
         Assert.Contains(named, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(60)]
+    public void AcceptsTheGitFiltersTimeSpansAtTheirBounds(int seconds)
+    {
+        using var dir = new TempDir();
+        var span = TimeSpan.FromSeconds(seconds);
+        var json = $$"""
+            { "GitFilter": { "KeptDescriptorIdleTimeout": "{{span}}", "RacyListingWindow": "{{span}}" } }
+            """;
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal(span, options.GitFilter.KeptDescriptorIdleTimeout);
+        Assert.Equal(span, options.GitFilter.RacyListingWindow);
     }
 
     [Theory]

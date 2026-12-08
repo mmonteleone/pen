@@ -146,6 +146,7 @@ internal static class ProxyOptionsLoader
         if (options.Events.Directory is { } eventDirectory && !Path.IsPathFullyQualified(eventDirectory))
             throw new ProxyConfigurationException($"invalid {path}: Events:Directory must be an absolute path");
         CheckEgress(path, options.Egress);
+        CheckGitFilter(path, options.GitFilter);
         CheckPolicy(path, options.Policy);
         return options;
     }
@@ -283,6 +284,28 @@ internal static class ProxyOptionsLoader
         CheckTimeout(path, "Egress:RequestTimeout", egress.RequestTimeout);
         CheckTimeout(path, "Egress:ConnectTimeout", egress.ConnectTimeout);
         CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);
+    }
+
+    /// <summary>Checks the git filter's time spans.</summary>
+    /// <exception cref="ProxyConfigurationException">One is outside its range.</exception>
+    private static void CheckGitFilter(string path, GitFilterOptions gitFilter)
+    {
+        CheckTimeSpan(
+            path,
+            "GitFilter:KeptDescriptorIdleTimeout",
+            gitFilter.KeptDescriptorIdleTimeout,
+            GitFilterOptions.MinKeptDescriptorIdleTimeout);
+        CheckTimeSpan(
+            path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
+    }
+
+    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min)
+    {
+        if (value < min || value > GitFilterOptions.MaxTimeSpan)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: {key} must be from {min} to {GitFilterOptions.MaxTimeSpan}");
+        }
     }
 
     private static void CheckTimeout(string path, string key, TimeSpan timeout)

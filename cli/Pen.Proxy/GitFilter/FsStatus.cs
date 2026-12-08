@@ -14,6 +14,12 @@ internal enum FsStatus
     /// </summary>
     Stale,
 
+    /// <summary>
+    /// The ID names an earlier version of a file whose path now has a newer version's ID (see
+    /// <see cref="NodeIds.TryNewVersion"/>). It isn't stale, but what's at the path doesn't answer for it.
+    /// </summary>
+    Superseded,
+
     /// <summary>A directory was needed and the ID names something else.</summary>
     NotDirectory,
 

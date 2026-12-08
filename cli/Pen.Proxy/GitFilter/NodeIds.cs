@@ -16,6 +16,12 @@ namespace Pen.Proxy.GitFilter;
 /// there. A rename through the server moves the ID, and its descendants' paths, with the file; a removal through the
 /// server forgets it. Changes are serialized so the two maps always agree; lookups don't lock.
 /// </para>
+/// <para>
+/// A file's path can also be given a new ID for a new version of the file (<see cref="TryNewVersion"/>). The ID it
+/// had stays known, superseded: it names the earlier version, not what's at the path, until
+/// <see cref="ForgetVersion"/>. A superseded ID never moves, is never given to a path again and isn't forgotten
+/// with its path.
+/// </para>
 /// </remarks>
 internal sealed class NodeIds
 {
@@ -42,22 +48,40 @@ internal sealed class NodeIds
     /// <summary>Gets the export root.</summary>
     public string Root { get; }
 
+    /// <summary>
+    /// Gets or sets what <see cref="TryIdOf"/> runs between finding a path's ID and that ID's file without the lock.
+    /// Null but in tests, which use it to change the IDs there.
+    /// </summary>
+    internal Action<string>? BetweenFastLookups { get; set; }
+
     /// <summary>Gets the number of IDs known, the root's included.</summary>
     public int Count => _nodes.Count;
 
     /// <summary>Finds the path an ID was given for, without checking what's there now.</summary>
     /// <returns>False if the ID is unknown: never given in this run, or forgotten.</returns>
-    public bool TryGetPath(ulong id, [NotNullWhen(true)] out string? path, out FsNodeType type)
+    public bool TryGetPath(ulong id, [NotNullWhen(true)] out string? path, out FsNodeType type) =>
+        TryGetPath(id, out path, out type, out _);
+
+    /// <summary>Finds the path an ID was given for, without checking what's there now.</summary>
+    /// <param name="id">The ID.</param>
+    /// <param name="path">The path it was given for; for a superseded ID, the path its version had.</param>
+    /// <param name="type">The type of file it was given for.</param>
+    /// <param name="isSuperseded">Whether the path has since been given a newer version's ID.</param>
+    /// <returns>False if the ID is unknown: never given in this run, or forgotten.</returns>
+    public bool TryGetPath(
+        ulong id, [NotNullWhen(true)] out string? path, out FsNodeType type, out bool isSuperseded)
     {
         if (_nodes.TryGetValue(id, out var node))
         {
             path = node.Path;
             type = node.Type;
+            isSuperseded = node.IsSuperseded;
             return true;
         }
 
         path = null;
         type = default;
+        isSuperseded = false;
         return false;
     }
 
@@ -78,8 +102,14 @@ internal sealed class NodeIds
             return true;
         }
 
-        if (_ids.TryGetValue(path, out id) && _nodes.TryGetValue(id, out var node) && node.Type == type)
-            return true;
+        // Unlocked, the path's ID may be superseded between the two reads.
+        if (_ids.TryGetValue(path, out id))
+        {
+            BetweenFastLookups?.Invoke(path);
+            if (_nodes.TryGetValue(id, out var node) && node.Type == type && !node.IsSuperseded)
+                return true;
+        }
+
         lock (_changes)
         {
             if (_ids.TryGetValue(path, out id))
@@ -89,17 +119,53 @@ internal sealed class NodeIds
                 ForgetLocked(path, id);
             }
 
+            return TryGiveLocked(path, type, out id);
+        }
+    }
+
+    /// <summary>Gives a file's path a new ID for a new version of the file there.</summary>
+    /// <param name="path">A path in the export, absolute, not the root's.</param>
+    /// <param name="id">The new ID, when the result is true.</param>
+    /// <returns>False if this run has given every ID it can; the path keeps the ID it had.</returns>
+    /// <remarks>
+    /// The path's ID, if it was given for a file, stays known as superseded; one given for another type is forgotten,
+    /// with those under it.
+    /// </remarks>
+    public bool TryNewVersion(string path, out ulong id)
+    {
+        if (path == Root)
+            throw new ArgumentException("the export root has no versions");
+        lock (_changes)
+        {
             if (_next == uint.MaxValue)
             {
                 id = 0;
                 return false;
             }
 
-            id = _run | ++_next;
-            _ids[path] = id;
-            _nodes[id] = new Node(path, type);
-            return true;
+            if (_ids.TryGetValue(path, out var current) && _nodes.TryGetValue(current, out var node))
+            {
+                if (node.Type == FsNodeType.File)
+                {
+                    _ids.TryRemove(path, out _);
+                    _nodes[current] = node with { IsSuperseded = true };
+                }
+                else
+                {
+                    ForgetLocked(path, current);
+                }
+            }
+
+            return TryGiveLocked(path, FsNodeType.File, out id);
         }
+    }
+
+    /// <summary>Forgets a superseded ID, once nothing serves the version it names.</summary>
+    /// <returns>False if the ID isn't a superseded one: unknown, or still its path's.</returns>
+    public bool ForgetVersion(ulong id)
+    {
+        lock (_changes)
+            return _nodes.TryGetValue(id, out var node) && node.IsSuperseded && _nodes.TryRemove(id, out _);
     }
 
     /// <summary>Records a rename through the server: the ID, and everything under it, moves with the file.</summary>
@@ -150,6 +216,22 @@ internal sealed class NodeIds
         }
     }
 
+    /// <summary>Gives a path that has no ID one, under the changes lock.</summary>
+    /// <returns>False if this run has given every ID it can.</returns>
+    private bool TryGiveLocked(string path, FsNodeType type, out ulong id)
+    {
+        if (_next == uint.MaxValue)
+        {
+            id = 0;
+            return false;
+        }
+
+        id = _run | ++_next;
+        _ids[path] = id;
+        _nodes[id] = new Node(path, type);
+        return true;
+    }
+
     /// <summary>Forgets a path's ID and, for a directory, every ID under it, under the changes lock.</summary>
     private void ForgetLocked(string path, ulong id)
     {
@@ -164,5 +246,5 @@ internal sealed class NodeIds
         }
     }
 
-    private readonly record struct Node(string Path, FsNodeType Type);
+    private readonly record struct Node(string Path, FsNodeType Type, bool IsSuperseded = false);
 }

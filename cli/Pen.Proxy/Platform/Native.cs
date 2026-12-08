@@ -21,7 +21,13 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "fstat", SetLastError = true)]
     private static partial int FstatNative(SafeHandle fd, Span<byte> stat);
 
-    private const int O_RDONLY = 0, O_RDWR = 2, EPERM = 1, ENOENT = 2, EACCES = 13, ENOTDIR = 20;
+    [LibraryImport(Libc, EntryPoint = "lstat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int LstatNative(string path, Span<byte> stat);
+
+    [LibraryImport(Libc, EntryPoint = "pread", SetLastError = true)]
+    private static partial nint PreadNative(SafeHandle fd, Span<byte> buffer, nuint count, long offset);
+
+    private const int O_RDONLY = 0, O_RDWR = 2, EPERM = 1, ENOENT = 2, EINTR = 4, EACCES = 13, ENOTDIR = 20;
     private const int StatBufferBytes = 256;
     private static int O_CREAT => OperatingSystem.IsMacOS() ? 0x200 : 0x40;
     private static int O_EXCL => OperatingSystem.IsMacOS() ? 0x800 : 0x80;
@@ -54,6 +60,18 @@ internal static partial class Native
     private static partial int FchmodNative(SafeHandle fd, uint mode);
 
     private const int PR_GET_DUMPABLE = 3, PR_SET_DUMPABLE = 4;
+
+    [LibraryImport(Libc, EntryPoint = "statfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int StatfsNative(string path, Span<byte> buffer);
+
+    // ioctl(2) is variadic; the one argument it reads is a pointer, which Linux's calling conventions pass the same
+    // way for a variadic call.
+    [LibraryImport(Libc, EntryPoint = "ioctl", SetLastError = true)]
+    private static partial int IoctlNative(SafeHandle fd, nuint request, out int value);
+
+    // FS_IOC_GETFLAGS is _IOR('f', 1, long) on 64-bit Linux, though the kernel reads and writes an int.
+    private const nuint FS_IOC_GETFLAGS = 0x80086601;
+    private const int FS_CASEFOLD_FL = 0x40000000;
 
     /// <summary>Marks the process dumpable or not. Non-dumpable, only a process with CAP_SYS_PTRACE in its user
     /// namespace can trace it or open its <c>/proc/&lt;pid&gt;</c> <c>root</c>, <c>cwd</c>, <c>fd</c>, <c>mem</c>
@@ -145,6 +163,106 @@ internal static partial class Native
             Architecture.Arm64 => BitConverter.ToUInt32(stat[20..]),
             _ => throw new PlatformNotSupportedException("struct stat isn't known on this architecture"),
         };
+    }
+
+    /// <summary>Reads from the open file <paramref name="handle"/> at <paramref name="offset"/>, with pread.</summary>
+    /// <returns>How many bytes were read: 0 at or past the end.</returns>
+    /// <exception cref="IOException">pread failed; the message names the errno.</exception>
+    /// <remarks>
+    /// For a descriptor opened non-blocking, which .NET reads at its current position whatever offset it's given.
+    /// </remarks>
+    public static int ReadAt(SafeHandle handle, Span<byte> buffer, long offset)
+    {
+        while (true)
+        {
+            var read = PreadNative(handle, buffer, (nuint)buffer.Length, offset);
+            if (read >= 0)
+                return (int)read;
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno != EINTR)
+                throw new IOException($"pread failed: errno {errno}");
+        }
+    }
+
+    /// <summary>Gets the device and inode of the open file <paramref name="handle"/>.</summary>
+    /// <exception cref="IOException">fstat failed; the message names the errno.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static FileId FileIdOf(SafeHandle handle)
+    {
+        Span<byte> stat = stackalloc byte[StatBufferBytes];
+        if (FstatNative(handle, stat) != 0)
+            throw new IOException($"fstat failed: errno {Marshal.GetLastPInvokeError()}");
+        return FileIdIn(stat);
+    }
+
+    /// <summary>Gets the device and inode of what is at <paramref name="path"/>, without following a symlink there.
+    /// </summary>
+    /// <returns>False if nothing is there or it can't be stat'ed.</returns>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static bool TryGetFileId(string path, out FileId id)
+    {
+        Span<byte> stat = stackalloc byte[StatBufferBytes];
+        if (LstatNative(path, stat) != 0)
+        {
+            id = default;
+            return false;
+        }
+        id = FileIdIn(stat);
+        return true;
+    }
+
+    /// <summary>Reads st_dev and st_ino from a <c>struct stat</c> that fstat or lstat filled in.</summary>
+    private static FileId FileIdIn(ReadOnlySpan<byte> stat)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            // A 32-bit st_dev; then on arm64 st_mode and st_nlink before a 64-bit st_ino, and on x64, whose plain
+            // fstat and lstat are the 32-bit inode ones, a 32-bit st_ino.
+            return RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.Arm64 => new(BitConverter.ToUInt32(stat), BitConverter.ToUInt64(stat[8..])),
+                Architecture.X64 => new(BitConverter.ToUInt32(stat), BitConverter.ToUInt32(stat[4..])),
+                _ => throw new PlatformNotSupportedException("struct stat isn't known on this architecture"),
+            };
+        }
+        // 64-bit Linux, glibc and musl: st_dev then st_ino, both 64 bits.
+        return RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64
+            ? new(BitConverter.ToUInt64(stat), BitConverter.ToUInt64(stat[8..]))
+            : throw new PlatformNotSupportedException("struct stat isn't known on this architecture");
+    }
+
+    /// <summary>Gets the type of the file system holding <paramref name="path"/>, the magic number <c>statfs</c>
+    /// reports (Linux only).</summary>
+    /// <exception cref="IOException">statfs failed; the message names the errno.</exception>
+    /// <exception cref="PlatformNotSupportedException">This isn't Linux, where the layout of <c>struct statfs</c> is
+    /// known.</exception>
+    public static uint FileSystemType(string path)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("struct statfs is known only on Linux");
+        Span<byte> buffer = stackalloc byte[StatBufferBytes];
+        if (StatfsNative(path, buffer) != 0)
+            throw new IOException($"statfs failed: errno {Marshal.GetLastPInvokeError()}");
+        // f_type is the first field, a long on 64-bit Linux with glibc and musl; the magic numbers are 32 bits.
+        return (uint)(BitConverter.ToUInt64(buffer) & uint.MaxValue);
+    }
+
+    /// <summary>Tells whether the directory at <paramref name="path"/> has Linux's casefold flag, under which the
+    /// names in it ignore case (Linux only).</summary>
+    /// <returns>Null if it can't be told: nothing but a directory is opened, never through a symlink at the name,
+    /// and a file system that keeps no such flags has none to report.</returns>
+    /// <exception cref="PlatformNotSupportedException">This isn't Linux.</exception>
+    public static bool? IsCaseFolded(string path)
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("the casefold flag exists only on Linux");
+        var fd = OpenNative(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0)
+            return null;
+        using var handle = new SafeFileHandle(fd, ownsHandle: true);
+        if (handle.Type != FileHandleType.Directory || IoctlNative(handle, FS_IOC_GETFLAGS, out var flags) != 0)
+            return null;
+        return (flags & FS_CASEFOLD_FL) != 0;
     }
 
     /// <summary>

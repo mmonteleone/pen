@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
+using Pen.Proxy.Configuration;
+using Pen.Proxy.Platform;
 
 namespace Pen.Proxy.GitFilter;
 
@@ -29,8 +31,15 @@ namespace Pen.Proxy.GitFilter;
 /// either, so the gate costs them little. The gate shared for everything else.
 /// </item>
 /// <item>
-/// The stripe of the path an ID or name names: getattr, lookup, read, readlink, setattr, write, create, mkdir, symlink
-/// and remove. A listing's directory. A rename's source and target, and the directory whose index it checks.
+/// The stripe of the path an ID names: getattr, read, readlink, setattr and write. A listing's directory.
+/// </item>
+/// <item>
+/// For a name in a directory, the stripes of the directory and of the name's path
+/// (<see cref="ResolveEntryLockedAsync"/>): lookup, create, mkdir, symlink and remove. For a rename
+/// (<see cref="ResolveRenameLockedAsync"/>), the stripes of its source, its target and the target's directory, which
+/// is the directory whose index it checks. So a change holds the directory it makes or replaces a name in from
+/// checking the name against the entries there (<see cref="CheckNewName"/>) until it has made the change, and two
+/// changes can't both find a name free and make it in two spellings.
 /// </item>
 /// </list>
 /// <para>
@@ -41,11 +50,15 @@ namespace Pen.Proxy.GitFilter;
 /// reports what it finds.
 /// </para>
 /// <para>
+/// An ID that a newer version of its file superseded (<see cref="NodeIds.TryNewVersion"/>) resolves to
+/// <see cref="FsStatus.Superseded"/>, never <see cref="FsStatus.Stale"/>: the path answers only for its current ID.
+/// </para>
+/// <para>
 /// On a file system that treats names differing in case or Unicode normalization as one (<see cref="FoldsNames"/>), a
 /// name counts only when spelled as its entry is on disk, compared ordinally: a lookup of another spelling finds
 /// nothing, and changes check each name they create or replace with <see cref="CheckNewName"/>. So each file has one
-/// path, one ID and one stripe. The check is made once, at the root; a directory below it that folds names on its own
-/// (Linux casefold) isn't detected.
+/// path, one ID and one stripe. Whether names fold is told once, for the root (see <see cref="DetectFoldsNames"/>); a
+/// directory below it that folds names on its own (Linux casefold) isn't detected.
 /// </para>
 /// </remarks>
 internal sealed class ExportFileSystem : IDisposable
@@ -70,10 +83,11 @@ internal sealed class ExportFileSystem : IDisposable
     /// <summary>Opens an export.</summary>
     /// <param name="root">The export root: an absolute path in normal form, without a trailing separator.</param>
     /// <param name="policy">The rules for changes to the export.</param>
-    /// <param name="time">The clock for the descriptor cache's sweeper.</param>
+    /// <param name="options">The limits for the export's caches.</param>
+    /// <param name="time">The clock for the descriptor cache's sweeper and the directory listings' times.</param>
     /// <exception cref="ArgumentException">The root isn't an absolute path in normal form.</exception>
     /// <exception cref="IOException">The root isn't a directory, or is a symlink.</exception>
-    public ExportFileSystem(string root, Policy policy, TimeProvider time)
+    public ExportFileSystem(string root, Policy policy, GitFilterOptions options, TimeProvider time)
     {
         if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root) != root || Path.GetFileName(root).Length == 0)
             throw new ArgumentException($"the export root {root} isn't an absolute path in normal form", nameof(root));
@@ -81,12 +95,12 @@ internal sealed class ExportFileSystem : IDisposable
             throw new IOException($"the export root {root} isn't a directory (a symlink isn't served)");
         Root = root;
         Policy = policy;
-        FoldsNames = ProbeFoldsNames(root);
+        FoldsNames = DetectFoldsNames(root);
         Ids = new NodeIds(root);
         Gate = new ExportGate();
         Locks = new PathLocks();
-        Names = new DirectoryNames();
-        Descriptors = new WriteDescriptors(time);
+        Names = new DirectoryNames(time, options.MaxCachedDirectories, options.RacyListingWindow);
+        Descriptors = new WriteDescriptors(time, options.MaxKeptDescriptors, options.KeptDescriptorIdleTimeout);
     }
 
     /// <summary>Gets the export root.</summary>
@@ -136,14 +150,10 @@ internal sealed class ExportFileSystem : IDisposable
     /// </returns>
     public async ValueTask<FsResult<FsAttributes>> LookupAsync(ulong directoryId, string name, FsCaller caller)
     {
-        var status = CheckName(name);
-        if (status != FsStatus.Ok)
-            return new(status, default);
-
         using var gate = await Gate.SharedAsync();
-        var resolved = await ResolveLockedAsync(directoryId, name, caller);
+        var resolved = await ResolveEntryLockedAsync(directoryId, name, caller);
         using var locks = resolved.Locks;
-        status = AsDirectory(resolved);
+        var status = resolved.Status;
         if (status == FsStatus.Ok && FoldsNames)
             status = CheckSpelling(resolved, name);
         if (status != FsStatus.Ok)
@@ -169,7 +179,7 @@ internal sealed class ExportFileSystem : IDisposable
             var count = Math.Min(buffer.Length, MaxReadCount);
             try
             {
-                var read = await RandomAccess.ReadAsync(file, buffer[..count], offset);
+                var read = Native.ReadAt(file, buffer.Span[..count], offset);
                 return new ReadResult(FsStatus.Ok, read, offset + read >= RandomAccess.GetLength(file));
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -279,6 +289,93 @@ internal sealed class ExportFileSystem : IDisposable
         }
     }
 
+    /// <summary>
+    /// Resolves the directory a name is looked up, made, replaced or removed in, and takes the stripes of the
+    /// directory and of the name's path. The caller holds <see cref="Gate"/>.
+    /// </summary>
+    /// <param name="directoryId">The directory's ID.</param>
+    /// <param name="name">One name: not empty, ".", ".." or holding "/" or NUL.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <returns>
+    /// The directory's path and attributes, with the stripes held, when the status is <see cref="FsStatus.Ok"/>.
+    /// </returns>
+    public async ValueTask<Resolved> ResolveEntryLockedAsync(ulong directoryId, string name, FsCaller caller)
+    {
+        var status = CheckName(name);
+        if (status != FsStatus.Ok)
+            return Resolved.Failed(status);
+        var resolved = await ResolveLockedAsync(directoryId, name, caller);
+        status = AsDirectory(resolved);
+        if (status == FsStatus.Ok)
+            return resolved;
+        resolved.Locks.Dispose();
+        return Resolved.Failed(status);
+    }
+
+    /// <summary>
+    /// Resolves a rename's two directories, and takes the stripes of its source, its target and the target's
+    /// directory. The caller holds <see cref="Gate"/>.
+    /// </summary>
+    /// <param name="fromDirectoryId">The source's directory's ID.</param>
+    /// <param name="fromName">The source's name in it, one name.</param>
+    /// <param name="toDirectoryId">The target's directory's ID.</param>
+    /// <param name="toName">The target's name in it, one name.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <returns>
+    /// Both directories' paths and attributes, with the stripes held, when the status is <see cref="FsStatus.Ok"/>.
+    /// </returns>
+    public async ValueTask<ResolvedRename> ResolveRenameLockedAsync(
+        ulong fromDirectoryId, string fromName, ulong toDirectoryId, string toName, FsCaller caller)
+    {
+        var status = CheckName(fromName);
+        if (status == FsStatus.Ok)
+            status = CheckName(toName);
+        if (status != FsStatus.Ok)
+            return ResolvedRename.Failed(status);
+
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            if (!Ids.TryGetPath(fromDirectoryId, out var fromPath, out var fromType)
+                || !Ids.TryGetPath(toDirectoryId, out var toPath, out var toType))
+            {
+                return ResolvedRename.Failed(FsStatus.Stale);
+            }
+
+            var locks = await Locks.LockAsync(Path.Join(fromPath, fromName), Path.Join(toPath, toName), toPath);
+            var from = CheckResolved(fromDirectoryId, fromPath, fromType, caller, out var fromAttributes);
+            var toAttributes = default(FsAttributes);
+            var to = from == FsStatus.Ok
+                ? CheckResolved(toDirectoryId, toPath, toType, caller, out toAttributes)
+                : from;
+            if (to is not { } checkedStatus)
+            {
+                locks.Dispose();
+                continue;
+            }
+
+            // The target's status, checked only once the source's was OK.
+            status = checkedStatus;
+            if (status == FsStatus.Ok
+                && (fromAttributes.Type != FsNodeType.Directory || toAttributes.Type != FsNodeType.Directory))
+            {
+                status = FsStatus.NotDirectory;
+            }
+
+            if (status == FsStatus.Ok)
+                return new ResolvedRename(FsStatus.Ok, fromPath, fromAttributes, toPath, toAttributes, locks);
+            locks.Dispose();
+            return ResolvedRename.Failed(status);
+        }
+
+        return ResolvedRename.Failed(FsStatus.Stale);
+    }
+
+    /// <summary>
+    /// Gets or sets what a read runs, with the gate and its file's stripe held, after it has resolved the file and
+    /// before it opens it. Null but in tests, which use it to hold a read there or change the file under it.
+    /// </summary>
+    internal Func<string, ValueTask>? BeforeOpenToRead { get; set; }
+
     /// <summary>Stops the descriptor cache's sweeper and closes what it kept.</summary>
     public void Dispose() => Descriptors.Dispose();
 
@@ -326,29 +423,18 @@ internal sealed class ExportFileSystem : IDisposable
     {
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            if (!Ids.TryGetPath(id, out var path, out var type))
+            if (!Ids.TryGetPath(id, out var path, out var type, out var isSuperseded))
                 return Resolved.Failed(FsStatus.Stale);
+            if (isSuperseded)
+                return Resolved.Failed(FsStatus.Superseded);
             var locks = name is null
                 ? await Locks.LockAsync(path)
                 : await Locks.LockAsync(path, Path.Join(path, name));
 
-            // A rename through the server moved the file while this waited: take the stripes of where it went.
-            if (!Ids.TryGetPath(id, out var now, out _) || now != path)
+            if (CheckResolved(id, path, type, caller, out var attributes) is not { } status)
             {
                 locks.Dispose();
                 continue;
-            }
-
-            var status = CheckDirectoriesOnTheWay(path);
-            var attributes = default(FsAttributes);
-            if (status == FsStatus.Ok)
-            {
-                status = TryStat(path, caller, out attributes) switch
-                {
-                    FsStatus.Ok when attributes.Id == id && attributes.Type == type => FsStatus.Ok,
-                    FsStatus.Ok or FsStatus.NotFound => FsStatus.Stale,
-                    var failed => failed,
-                };
             }
 
             if (status == FsStatus.Ok)
@@ -360,8 +446,55 @@ internal sealed class ExportFileSystem : IDisposable
         return Resolved.Failed(FsStatus.Stale);
     }
 
+    /// <summary>
+    /// Checks, under the stripes taken for the path an ID had, that the ID still names that path and the path still
+    /// holds a file of the type the ID was given for.
+    /// </summary>
+    /// <param name="id">The ID.</param>
+    /// <param name="path">The path it had when the stripes were taken.</param>
+    /// <param name="type">The type it was given for.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <param name="attributes">The path's attributes, when the status is <see cref="FsStatus.Ok"/>.</param>
+    /// <returns>
+    /// Null if a rename through the server moved the file while the stripes were taken: the caller takes the stripes
+    /// of where it went.
+    /// </returns>
+    private FsStatus? CheckResolved(
+        ulong id, string path, FsNodeType type, FsCaller caller, out FsAttributes attributes)
+    {
+        attributes = default;
+        if (!Ids.TryGetPath(id, out var now, out _, out var isSuperseded))
+            return FsStatus.Stale;
+        if (isSuperseded)
+            return FsStatus.Superseded;
+        if (now != path)
+            return null;
+
+        var status = CheckDirectoriesOnTheWay(path);
+        if (status != FsStatus.Ok)
+            return status;
+        status = TryStat(path, caller, out attributes);
+        if (status == FsStatus.Ok && attributes.Id == id && attributes.Type == type)
+            return FsStatus.Ok;
+        attributes = default;
+        if (status is not (FsStatus.Ok or FsStatus.NotFound))
+            return status;
+
+        // The path has another ID now; it may be a newer version's.
+        return Ids.TryGetPath(id, out _, out _, out isSuperseded) && isSuperseded
+            ? FsStatus.Superseded
+            : FsStatus.Stale;
+    }
+
     /// <summary>Opens a file to read, under the locks, and checks it's the regular file the ID resolved to.</summary>
     /// <returns>The open file, which the caller owns, when the status is <see cref="FsStatus.Ok"/>.</returns>
+    /// <remarks>
+    /// The open never follows a symlink at the name and never waits, as for a FIFO's writer: anything but a regular
+    /// file is refused. What was opened must be the file lstat found at the path, by device and inode, with the mode,
+    /// size and modification time the resolution stat'ed, so a directory on the way that the host swapped for a
+    /// symlink, or a file it changed, is caught. Each refusal resolves the ID again, up to <see cref="MaxAttempts"/>
+    /// times.
+    /// </remarks>
     private async ValueTask<(FsStatus Status, SafeFileHandle? File)> OpenToReadAsync(ulong id)
     {
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
@@ -376,12 +509,16 @@ internal sealed class ExportFileSystem : IDisposable
                 var type = resolved.Attributes.Type;
                 return (type == FsNodeType.Directory ? FsStatus.IsDirectory : FsStatus.Invalid, null);
             }
+            if (!Native.TryGetFileId(resolved.Path, out var fileId))
+                continue;
+            if (BeforeOpenToRead is { } beforeOpen)
+                await beforeOpen(resolved.Path);
 
             SafeFileHandle? file = null;
             try
             {
-                file = File.OpenHandle(resolved.Path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-                if (IsFileStated(file, resolved.Attributes))
+                file = Native.OpenRegularNoFollow(resolved.Path);
+                if (file is not null && IsFileStated(file, fileId, resolved.Attributes))
                 {
                     var opened = file;
                     file = null;
@@ -402,14 +539,14 @@ internal sealed class ExportFileSystem : IDisposable
     }
 
     /// <summary>
-    /// Checks that an open file is a regular file with the mode, size and modification time stat'ed at its path: not
-    /// a file a symlink there led to. A mismatch can also be the host changing the file, so the caller tries again.
+    /// Checks that an open regular file is the one lstat found at its path, with the mode, size and modification time
+    /// stat'ed there. A mismatch can also be the host changing the file, so the caller tries again.
     /// </summary>
-    private static bool IsFileStated(SafeFileHandle file, FsAttributes stated)
+    private static bool IsFileStated(SafeFileHandle file, FileId fileId, FsAttributes stated)
     {
         try
         {
-            return (File.GetAttributes(file) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0
+            return Native.FileIdOf(file) == fileId
                 && (uint)File.GetUnixFileMode(file) == stated.Mode
                 && RandomAccess.GetLength(file) == stated.Size
                 && File.GetLastWriteTimeUtc(file) == stated.MTime;
@@ -481,6 +618,38 @@ internal sealed class ExportFileSystem : IDisposable
         directory == Root ? Root : directory[..directory.LastIndexOf('/')];
 
     /// <summary>
+    /// Finds whether the root's file system treats names that differ in case or Unicode normalization as one.
+    /// </summary>
+    /// <returns>True if it does, or if that can't be told: checking spellings everywhere is only slower.</returns>
+    /// <remarks>
+    /// The root is the user's own directory, so a scratch file is made there only on a VM's file sharing from the
+    /// user's machine, whose host decides and nothing else tells. A local Linux file system folds names only in a
+    /// directory with the casefold flag, and any other type, a network share included, is taken to fold them.
+    /// pen-proxy runs only on Linux; elsewhere, as when its tests run on macOS, the scratch file decides.
+    /// </remarks>
+    private static bool DetectFoldsNames(string root)
+    {
+        if (!OperatingSystem.IsLinux())
+            return ProbeFoldsNames(root);
+        uint type;
+        try
+        {
+            type = Native.FileSystemType(root);
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+
+        return FileSystemTypes.Classify(type) switch
+        {
+            FileSystemKind.VmShared => ProbeFoldsNames(root),
+            FileSystemKind.Local => Native.IsCaseFolded(root) ?? true,
+            _ => true,
+        };
+    }
+
+    /// <summary>
     /// Finds whether the root's file system treats names that differ in case or Unicode normalization as one, with a
     /// scratch file it removes.
     /// </summary>
@@ -548,10 +717,28 @@ internal sealed class ExportFileSystem : IDisposable
     /// <param name="Path">The path, when the status is <see cref="FsStatus.Ok"/>.</param>
     /// <param name="Attributes">Its attributes, when the status is <see cref="FsStatus.Ok"/>.</param>
     /// <param name="Locks">The stripes, held only when the status is OK; dispose it once.</param>
-    private readonly record struct Resolved(
+    internal readonly record struct Resolved(
         FsStatus Status, string Path, FsAttributes Attributes, PathLocks.Held Locks)
     {
         public static Resolved Failed(FsStatus status) => new(status, "", default, default);
+    }
+
+    /// <summary>A rename's two directories, with the stripes taken for it.</summary>
+    /// <param name="Status">How resolving ended.</param>
+    /// <param name="FromDirectory">The source's directory's path, when the status is <see cref="FsStatus.Ok"/>.</param>
+    /// <param name="FromAttributes">Its attributes, when the status is <see cref="FsStatus.Ok"/>.</param>
+    /// <param name="ToDirectory">The target's directory's path, when the status is <see cref="FsStatus.Ok"/>.</param>
+    /// <param name="ToAttributes">Its attributes, when the status is <see cref="FsStatus.Ok"/>.</param>
+    /// <param name="Locks">The stripes, held only when the status is OK; dispose it once.</param>
+    internal readonly record struct ResolvedRename(
+        FsStatus Status,
+        string FromDirectory,
+        FsAttributes FromAttributes,
+        string ToDirectory,
+        FsAttributes ToAttributes,
+        PathLocks.Held Locks)
+    {
+        public static ResolvedRename Failed(FsStatus status) => new(status, "", default, "", default, default);
     }
 }
 

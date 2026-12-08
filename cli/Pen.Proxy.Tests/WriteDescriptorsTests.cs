@@ -9,6 +9,10 @@ public class WriteDescriptorsTests
     private static SafeFileHandle OpenNew(TempDir t, string name) =>
         File.OpenHandle(Path.Combine(t.Path, name), FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite);
 
+    private const int Capacity = 8;
+
+    private static WriteDescriptors NewCache(TimeProvider time) => new(time, Capacity, TimeSpan.FromSeconds(1));
+
     /// <summary>A descriptor that closes nothing real, for filling the cache.</summary>
     private static SafeFileHandle Dummy(int i) => new(new IntPtr(100_000 + i), ownsHandle: false);
 
@@ -17,7 +21,7 @@ public class WriteDescriptorsTests
     {
         using var t = new TempDir();
         var time = new ManualTime();
-        using var cache = new WriteDescriptors(time);
+        using var cache = NewCache(time);
         var handle = OpenNew(t, "tmp_obj_1");
         Assert.True(cache.TryAdd(7, handle));
 
@@ -36,7 +40,7 @@ public class WriteDescriptorsTests
     {
         using var t = new TempDir();
         var time = new ManualTime();
-        using var cache = new WriteDescriptors(time);
+        using var cache = NewCache(time);
         var handle = OpenNew(t, "tmp_obj_1");
         cache.TryAdd(7, handle);
 
@@ -56,7 +60,7 @@ public class WriteDescriptorsTests
     {
         using var t = new TempDir();
         var time = new ManualTime();
-        using var cache = new WriteDescriptors(time);
+        using var cache = NewCache(time);
         var handle = OpenNew(t, "tmp_obj_1");
         cache.TryAdd(7, handle);
         Assert.True(cache.TryLease(7, out var lease));
@@ -77,7 +81,7 @@ public class WriteDescriptorsTests
     {
         using var t = new TempDir();
         var time = new ManualTime();
-        using var cache = new WriteDescriptors(time);
+        using var cache = NewCache(time);
         var handle = OpenNew(t, "tmp_obj_1");
         cache.TryAdd(7, handle);
 
@@ -92,14 +96,14 @@ public class WriteDescriptorsTests
     public void AFullCacheKeepsNoMore()
     {
         var time = new ManualTime();
-        using var cache = new WriteDescriptors(time);
-        for (var i = 0; i < WriteDescriptors.Capacity; i++)
+        using var cache = NewCache(time);
+        for (var i = 0; i < Capacity; i++)
             Assert.True(cache.TryAdd((ulong)i, Dummy(i)));
 
         using var extra = Dummy(-1);
         Assert.False(cache.TryAdd(99_999, extra));
         Assert.False(cache.TryAdd(0, extra));
-        Assert.Equal(WriteDescriptors.Capacity, cache.Count);
+        Assert.Equal(Capacity, cache.Count);
     }
 
     [Fact]
@@ -107,7 +111,7 @@ public class WriteDescriptorsTests
     {
         using var t = new TempDir();
         var time = new ManualTime();
-        var cache = new WriteDescriptors(time);
+        var cache = NewCache(time);
         var handle = OpenNew(t, "tmp_obj_1");
         cache.TryAdd(7, handle);
 
