@@ -36,10 +36,19 @@ internal enum FsStatus
     Invalid,
 
     /// <summary>
-    /// The name is taken: on a file system that folds names, by an entry spelled another way (see
+    /// The name is taken: by an entry, or on a file system that folds names, by one spelled another way (see
     /// <see cref="ExportFileSystem.CheckNewName"/>).
     /// </summary>
     Exists,
+
+    /// <summary>A directory to remove still has entries.</summary>
+    NotEmpty,
+
+    /// <summary>
+    /// The export's rules refuse the change. <see cref="FsChange.Refusal"/> says why, unless Git meets the refusal
+    /// routinely.
+    /// </summary>
+    Refused,
 
     /// <summary>A name is longer than <see cref="ExportFileSystem.MaxNameBytes"/> bytes of UTF-8.</summary>
     NameTooLong,

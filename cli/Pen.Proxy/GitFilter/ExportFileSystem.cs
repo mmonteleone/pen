@@ -7,7 +7,8 @@ using Pen.Proxy.Platform;
 namespace Pen.Proxy.GitFilter;
 
 /// <summary>
-/// Serves one export, a host directory, to the transports: files named by server IDs, attributes, reads and listings.
+/// Serves one export, a host directory, to the transports: files named by server IDs, attributes, reads and listings,
+/// and the changes its policy allows (in ExportFileSystem.Changes.cs).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -61,7 +62,7 @@ namespace Pen.Proxy.GitFilter;
 /// directory below it that folds names on its own (Linux casefold) isn't detected.
 /// </para>
 /// </remarks>
-internal sealed class ExportFileSystem : IDisposable
+internal sealed partial class ExportFileSystem : IDisposable
 {
     /// <summary>The most bytes one read returns.</summary>
     public const int MaxReadCount = 1 << 20;

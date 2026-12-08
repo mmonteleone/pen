@@ -69,6 +69,12 @@ internal sealed class Policy
     /// </summary>
     private static readonly string[] RepoMakingNames = ["objects", "commondir"];
 
+    /// <summary>The owner's read and write bits.</summary>
+    private const uint OwnerReadWrite = 0x180;
+
+    /// <summary>The owner's read, write and search bits.</summary>
+    private const uint OwnerReadWriteSearch = 0x1C0;
+
     /// <summary>Where the files-backend moves a reflog while renaming its ref.</summary>
     private const string RenamedLog = "logs/refs/.tmp-renamed-log";
 
@@ -118,6 +124,24 @@ internal sealed class Policy
         var check = Check(path, isDirectory);
         return IsGitDirMarker(check)
             ? PathCheck.Refuse("a git dir's own HEAD, objects or refs, without which git would look for another repo")
+            : check;
+    }
+
+    /// <summary>Checks changing one path's permission bits.</summary>
+    /// <param name="path">The path relative to the export.</param>
+    /// <param name="isDirectory">Whether it is a directory.</param>
+    /// <param name="mode">The new permission bits.</param>
+    /// <remarks>
+    /// Git's discovery reads HEAD and searches objects and refs as their owner, the host user, and passes over a git
+    /// dir it can't use that way, so a git dir's own HEAD must keep the owner's read and write bits, and its objects
+    /// and refs the owner's read, write and search bits. Git keeps those bits whenever it changes their modes.
+    /// </remarks>
+    public PathCheck CheckMode(string path, bool isDirectory, uint mode)
+    {
+        var check = Check(path, isDirectory);
+        var ownerNeeds = isDirectory ? OwnerReadWriteSearch : OwnerReadWrite;
+        return IsGitDirMarker(check) && (mode & ownerNeeds) != ownerNeeds
+            ? PathCheck.Refuse("a git dir's own HEAD, objects or refs its owner can't use, which git would pass over")
             : check;
     }
 
@@ -461,7 +485,10 @@ internal readonly record struct PathCheck
     /// </summary>
     public bool HasContentRule { get; private init; }
 
-    /// <summary>Gets whether the path is under a git dir's objects/, where existing objects are immutable.</summary>
+    /// <summary>
+    /// Gets whether the path is under a git dir's objects/, where a loose object the server didn't create can't be
+    /// rewritten in place.
+    /// </summary>
     public bool IsInObjects { get; private init; }
 
     internal static PathCheck Refuse(string refusal) => new() { Refusal = refusal, InGitDir = "" };

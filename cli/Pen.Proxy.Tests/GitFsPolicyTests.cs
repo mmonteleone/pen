@@ -480,6 +480,35 @@ public class GitFsPolicyTests
     }
 
     [Fact]
+    public void Refuses_modes_that_leave_a_git_dirs_head_objects_or_refs_unusable_to_their_owner()
+    {
+        using var t = new TempDir();
+        var gitDir = t.Sub(".git");
+        MakeGitDir(Path.Combine(gitDir, "modules", "a"));
+        var policy = Policy.ForGitDir(gitDir);
+        uint Octal(string mode) => Convert.ToUInt32(mode, 8);
+
+        foreach (var root in new[] { "", "modules/a/" })
+        {
+            foreach (var mode in new[] { "000", "400", "200", "444", "077" })
+                Assert.False(policy.CheckMode(root + "HEAD", isDirectory: false, Octal(mode)).IsAllowed, mode);
+            foreach (var mode in new[] { "000", "600", "500", "300", "644" })
+            {
+                Assert.False(policy.CheckMode(root + "objects", isDirectory: true, Octal(mode)).IsAllowed, mode);
+                Assert.False(policy.CheckMode(root + "refs", isDirectory: true, Octal(mode)).IsAllowed, mode);
+            }
+
+            Assert.True(policy.CheckMode(root + "HEAD", isDirectory: false, Octal("600")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "objects", isDirectory: true, Octal("2770")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "refs", isDirectory: true, Octal("700")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "refs/heads", isDirectory: true, Octal("000")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "ORIG_HEAD", isDirectory: false, Octal("000")).IsAllowed);
+        }
+        Assert.False(policy.CheckMode("config", isDirectory: false, Octal("644")).IsAllowed);
+        Assert.True(Policy.ForWorkingTree().CheckMode("HEAD", isDirectory: false, Octal("000")).IsAllowed);
+    }
+
+    [Fact]
     public void Gives_submodule_git_dirs_the_same_rules_and_the_innermost_wins()
     {
         using var t = new TempDir();

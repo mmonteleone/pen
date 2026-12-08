@@ -295,7 +295,22 @@ internal static partial class Native
     /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
     public static SafeFileHandle? OpenRegularNoFollowForWriting(string path) => OpenRegularNoFollow(path, O_RDWR);
 
-    private static SafeFileHandle? OpenRegularNoFollow(string path, int flags)
+    /// <summary>
+    /// Opens the directory at <paramref name="path"/> for reading, never through a symlink at that name, to change its
+    /// mode and times through the descriptor.
+    /// </summary>
+    /// <returns>
+    /// The handle, or null if a symlink or anything but a directory is there, or it can't be opened.
+    /// </returns>
+    /// <exception cref="FileNotFoundException">Nothing is at the path.</exception>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    public static SafeFileHandle? OpenDirectoryNoFollow(string path) =>
+        OpenNoFollow(path, O_RDONLY | O_NONBLOCK, FileHandleType.Directory);
+
+    private static SafeFileHandle? OpenRegularNoFollow(string path, int flags) =>
+        OpenNoFollow(path, flags, FileHandleType.RegularFile);
+
+    private static SafeFileHandle? OpenNoFollow(string path, int flags, FileHandleType type)
     {
         var fd = OpenNative(path, flags | O_CLOEXEC | O_NOFOLLOW);
         if (fd < 0)
@@ -308,7 +323,7 @@ internal static partial class Native
             return null;
         }
         var handle = new SafeFileHandle(fd, ownsHandle: true);
-        if (handle.Type == FileHandleType.RegularFile)
+        if (handle.Type == type)
             return handle;
         handle.Dispose();
         return null;
