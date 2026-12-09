@@ -12,6 +12,9 @@ internal enum RenameOutcome
     /// <summary>A directory is in the way that isn't empty.</summary>
     NotEmpty,
 
+    /// <summary>Something has the new name, for a rename that mustn't replace it.</summary>
+    Exists,
+
     /// <summary>A file would replace a directory.</summary>
     IsDirectory,
 

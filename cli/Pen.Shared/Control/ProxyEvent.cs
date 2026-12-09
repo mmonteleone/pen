@@ -9,6 +9,8 @@ namespace Pen.Shared.Control;
 [JsonDerivedType(typeof(EgressDecided), "egress")]
 [JsonDerivedType(typeof(SnapshotIncomplete), "snapshot-incomplete")]
 [JsonDerivedType(typeof(GitChangeRefused), "git-change-refused")]
+[JsonDerivedType(typeof(GitMovedAside), "git-moved-aside")]
+[JsonDerivedType(typeof(GitNotMovedAside), "git-not-moved-aside")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -57,3 +59,26 @@ internal sealed record SnapshotIncomplete(DateTimeOffset Time, string Export, st
 /// <param name="Reason">Why, worded to follow the path.</param>
 internal sealed record GitChangeRefused(
     DateTimeOffset Time, string Export, GitChange Operation, string Path, string Reason) : ProxyEvent;
+
+/// <summary>
+/// The working-tree watcher found a .git, in any spelling, that the session didn't start with and that isn't the
+/// repository's own, and moved it aside under a name Git doesn't look for, so Git on the host never finds it.
+/// </summary>
+/// <param name="Time">When it moved it.</param>
+/// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
+/// <param name="Path">Where the .git was, relative to <paramref name="Tree"/>, with '/' between names. A path that
+/// isn't UTF-8, or starts with a double quote, is between double quotes as Git quotes one: each byte that isn't UTF-8
+/// and each control character as a backslash and three octal digits, and a backslash or double quote after a
+/// backslash.</param>
+/// <param name="MovedTo">Where it is now, in the same form: in the same directory, so renaming it back restores it.
+/// </param>
+internal sealed record GitMovedAside(DateTimeOffset Time, string Tree, string Path, string MovedTo) : ProxyEvent;
+
+/// <summary>The working-tree watcher found a .git it would move aside, but couldn't: it's still there, and the watcher
+/// keeps trying. Published once each time a .git first can't be moved.</summary>
+/// <param name="Time">When moving it failed.</param>
+/// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
+/// <param name="Path">Where the .git is, relative to <paramref name="Tree"/>, in <see cref="GitMovedAside"/>'s form.
+/// </param>
+/// <param name="Reason">Why, worded to follow the path.</param>
+internal sealed record GitNotMovedAside(DateTimeOffset Time, string Tree, string Path, string Reason) : ProxyEvent;

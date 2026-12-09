@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Configuration;
+using Pen.Proxy.GitFilter;
+using Pen.Proxy.Watching;
 using Pen.Shared.Control;
 
 namespace Pen.Proxy.Configuration;
@@ -147,6 +149,7 @@ internal static class ProxyOptionsLoader
             throw new ProxyConfigurationException($"invalid {path}: Events:Directory must be an absolute path");
         CheckEgress(path, options.Egress);
         CheckGitFilter(path, options.GitFilter);
+        CheckWatcher(path, options);
         CheckPolicy(path, options.Policy);
         return options;
     }
@@ -303,6 +306,76 @@ internal static class ProxyOptionsLoader
             gitFilter.SnapshotPatience,
             TimeSpan.Zero,
             GitFilterOptions.MaxSnapshotPatience);
+    }
+
+    /// <summary>Checks the watcher's paths and time spans, and that it has a tree when it runs.</summary>
+    /// <exception cref="ProxyConfigurationException">A path isn't of its form, a time span is outside its range, or
+    /// the watcher runs without a tree.</exception>
+    private static void CheckWatcher(string path, ProxyOptions options)
+    {
+        var watcher = options.Watcher;
+        if (watcher.Tree is { } tree && !Path.IsPathFullyQualified(tree))
+            throw new ProxyConfigurationException($"invalid {path}: Watcher:Tree must be an absolute path");
+        if (watcher.Tree is null && options.Features.Contains(TreeWatcher.FeatureName))
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Watcher:Tree must be set for the {TreeWatcher.FeatureName} feature");
+        }
+        if (watcher.GitDir is { } gitDir)
+        {
+            if (!Path.IsPathFullyQualified(gitDir))
+                throw new ProxyConfigurationException($"invalid {path}: Watcher:GitDir must be an absolute path");
+            if (watcher.Tree is { } watched
+                && Path.TrimEndingDirectorySeparator(gitDir) == Path.TrimEndingDirectorySeparator(watched))
+            {
+                throw new ProxyConfigurationException($"invalid {path}: Watcher:GitDir must not be Watcher:Tree");
+            }
+        }
+        for (var i = 0; i < watcher.Kept.Count; i++)
+        {
+            if (!IsKeptPath(watcher.Kept[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:Kept:{i} must be a relative path with '/' between names, ending in .git");
+            }
+        }
+        CheckTimeSpan(
+            path,
+            "Watcher:RewatchInterval",
+            watcher.RewatchInterval,
+            WatcherOptions.MinRewatchInterval,
+            WatcherOptions.MaxRewatchInterval);
+        CheckTimeSpan(
+            path, "Watcher:GitFilePatience", watcher.GitFilePatience, TimeSpan.Zero, WatcherOptions.MaxGitFilePatience);
+        CheckTimeSpan(path, "Watcher:MaxLag", watcher.MaxLag, WatcherOptions.MinMaxLag, WatcherOptions.MaxMaxLag);
+        CheckCanaryDirectory(path, watcher);
+    }
+
+    /// <summary>Checks that the canary's directory is an absolute path outside the tree, where the agent can't make a
+    /// canary come back.</summary>
+    private static void CheckCanaryDirectory(string path, WatcherOptions watcher)
+    {
+        if (!Path.IsPathFullyQualified(watcher.CanaryDirectory))
+            throw new ProxyConfigurationException($"invalid {path}: Watcher:CanaryDirectory must be an absolute path");
+        if (watcher.Tree is not { } tree)
+            return;
+        var canary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(watcher.CanaryDirectory));
+        var watched = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree));
+        if (canary == watched || canary.StartsWith(watched + "/", StringComparison.Ordinal) || watched == "/")
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Watcher:CanaryDirectory must be outside Watcher:Tree");
+        }
+    }
+
+    /// <summary>Tells whether <paramref name="kept"/> names a .git entry under the tree: names separated by single
+    /// '/', none of them empty, "." or "..", the last a spelling of .git.</summary>
+    private static bool IsKeptPath(string kept)
+    {
+        var names = kept.Split('/');
+        return !kept.Contains('\0', StringComparison.Ordinal)
+            && names.All(name => name is not ("" or "." or ".."))
+            && DotGit.IsDotGit(names[^1]);
     }
 
     private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min) =>

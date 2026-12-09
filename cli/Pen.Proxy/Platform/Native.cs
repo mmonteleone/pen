@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 
@@ -45,6 +46,66 @@ internal static partial class Native
     private static partial int RenameatNative(SafeHandle fromDirectory, string fromName, SafeHandle toDirectory,
         string toName);
 
+    // The calls below that take a name as bytes are for names that may not be UTF-8, as a Linux file system allows;
+    // each name is passed with a NUL after it (TryTerminate).
+
+    [LibraryImport(Libc, EntryPoint = "openat", SetLastError = true)]
+    private static partial int OpenatNative(SafeHandle directory, ReadOnlySpan<byte> name, int flags);
+
+    [LibraryImport(Libc, EntryPoint = "fstatat", SetLastError = true)]
+    private static partial int FstatatBytesNative(
+        SafeHandle directory, ReadOnlySpan<byte> name, Span<byte> stat, int flags);
+
+    [LibraryImport(Libc, EntryPoint = "statx", SetLastError = true)]
+    private static partial int StatxBytesNative(
+        SafeHandle directory, ReadOnlySpan<byte> name, int flags, uint mask, Span<byte> statx);
+
+    [LibraryImport(Libc, EntryPoint = "renameat", SetLastError = true)]
+    private static partial int RenameatBytesNative(
+        SafeHandle fromDirectory, ReadOnlySpan<byte> fromName, SafeHandle toDirectory, ReadOnlySpan<byte> toName);
+
+    // Linux's renameat2 (glibc 2.28 and later, musl 1.2.5 and later) and macOS's renameatx_np: renameat with flags.
+    [LibraryImport(Libc, EntryPoint = "renameat2", SetLastError = true)]
+    private static partial int Renameat2Native(SafeHandle fromDirectory, ReadOnlySpan<byte> fromName,
+        SafeHandle toDirectory, ReadOnlySpan<byte> toName, uint flags);
+
+    [LibraryImport(Libc, EntryPoint = "renameatx_np", SetLastError = true)]
+    private static partial int RenameatxNpNative(SafeHandle fromDirectory, ReadOnlySpan<byte> fromName,
+        SafeHandle toDirectory, ReadOnlySpan<byte> toName, uint flags);
+
+    // Linux's RENAME_NOREPLACE and macOS's RENAME_EXCL: fail with EEXIST rather than replace the target.
+    private static uint RenameNoReplaceFlag => OperatingSystem.IsMacOS() ? 0x4u : 0x1u;
+
+    [LibraryImport(Libc, EntryPoint = "fchmodat", SetLastError = true)]
+    private static partial int FchmodatNative(SafeHandle directory, ReadOnlySpan<byte> name, uint mode, int flags);
+
+    [LibraryImport(Libc, EntryPoint = "chmod", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int ChmodNative(string path, uint mode);
+
+    [LibraryImport(Libc, EntryPoint = "dup", SetLastError = true)]
+    private static partial int DupNative(SafeHandle fd);
+
+    [LibraryImport(Libc, EntryPoint = "lseek", SetLastError = true)]
+    private static partial long LseekNative(SafeHandle fd, long offset, int whence);
+
+    // x86-64 macOS's plain fdopendir and readdir are the ones with 32-bit inodes and another struct dirent.
+    [LibraryImport(Libc, EntryPoint = "fdopendir", SetLastError = true)]
+    private static partial nint FdopendirNative(SafeHandle fd);
+
+    [LibraryImport(Libc, EntryPoint = "fdopendir$INODE64", SetLastError = true)]
+    private static partial nint FdopendirInode64Native(SafeHandle fd);
+
+    [LibraryImport(Libc, EntryPoint = "readdir", SetLastError = true)]
+    private static partial nint ReaddirNative(nint directory);
+
+    [LibraryImport(Libc, EntryPoint = "readdir$INODE64", SetLastError = true)]
+    private static partial nint ReaddirInode64Native(nint directory);
+
+    [LibraryImport(Libc, EntryPoint = "closedir", SetLastError = true)]
+    private static partial int ClosedirNative(nint directory);
+
+    private const byte DT_FIFO = 1, DT_CHR = 2, DT_DIR = 4, DT_BLK = 6, DT_REG = 8, DT_LNK = 10, DT_SOCK = 12;
+
     private const int O_RDONLY = 0, O_RDWR = 2, EPERM = 1, ENOENT = 2, EINTR = 4, EACCES = 13, ENOTDIR = 20;
     private const int EEXIST = 17, EXDEV = 18, EISDIR = 21, EINVAL = 22, ENFILE = 23, EMFILE = 24;
     private static int ENOTEMPTY => OperatingSystem.IsMacOS() ? 66 : 39;
@@ -70,6 +131,23 @@ internal static partial class Native
                 Architecture.X64 => 0x20000,
                 Architecture.Arm64 => 0x8000,
                 _ => throw new PlatformNotSupportedException("O_NOFOLLOW isn't known on this architecture"),
+            };
+        }
+    }
+
+    /// <summary>Gets O_DIRECTORY, which differs by architecture on Linux.</summary>
+    /// <exception cref="PlatformNotSupportedException">The architecture's value isn't known.</exception>
+    private static int O_DIRECTORY
+    {
+        get
+        {
+            if (OperatingSystem.IsMacOS())
+                return 0x100000;
+            return RuntimeInformation.ProcessArchitecture switch
+            {
+                Architecture.X64 => 0x10000,
+                Architecture.Arm64 => 0x4000,
+                _ => throw new PlatformNotSupportedException("O_DIRECTORY isn't known on this architecture"),
             };
         }
     }
@@ -354,11 +432,49 @@ internal static partial class Native
     /// <remarks>Neither name is followed if it's a symlink, and the directories are the ones the descriptors were
     /// opened on, wherever they are now.</remarks>
     public static RenameOutcome RenameAt(
-        SafeHandle fromDirectory, string fromName, SafeHandle toDirectory, string toName)
+        SafeHandle fromDirectory, string fromName, SafeHandle toDirectory, string toName) =>
+        RenameatNative(fromDirectory, fromName, toDirectory, toName) == 0
+            ? RenameOutcome.Done
+            : RenameFailure(Marshal.GetLastPInvokeError());
+
+    /// <summary>Renames the name <paramref name="fromName"/>, as bytes, to <paramref name="toName"/>, both in the
+    /// open directory <paramref name="directory"/>, replacing what's there, with renameat.</summary>
+    /// <returns>How it ended.</returns>
+    /// <remarks>Neither name is followed if it's a symlink, and the directory is the one the descriptor was opened on,
+    /// wherever it is now.</remarks>
+    public static RenameOutcome RenameAt(SafeHandle directory, ReadOnlySpan<byte> fromName, ReadOnlySpan<byte> toName)
     {
-        if (RenameatNative(fromDirectory, fromName, toDirectory, toName) == 0)
+        if (!TryTerminate(fromName, out var from) || !TryTerminate(toName, out var to))
+            return RenameOutcome.NotFound;
+        return RenameatBytesNative(directory, from, directory, to) == 0
+            ? RenameOutcome.Done
+            : RenameFailure(Marshal.GetLastPInvokeError());
+    }
+
+    /// <summary>Renames the name <paramref name="fromName"/>, as bytes, to <paramref name="toName"/>, both in the
+    /// open directory <paramref name="directory"/>, only if nothing has the new name: renameat2 with RENAME_NOREPLACE
+    /// on Linux, renameatx_np with RENAME_EXCL on macOS.</summary>
+    /// <returns>How it ended: <see cref="RenameOutcome.Exists"/> when something has the new name, and
+    /// <see cref="RenameOutcome.Invalid"/> where the file system doesn't take the flag.</returns>
+    /// <remarks>Neither name is followed if it's a symlink, and the directory is the one the descriptor was opened on,
+    /// wherever it is now.</remarks>
+    public static RenameOutcome RenameNoReplaceAt(
+        SafeHandle directory, ReadOnlySpan<byte> fromName, ReadOnlySpan<byte> toName)
+    {
+        if (!TryTerminate(fromName, out var from) || !TryTerminate(toName, out var to))
+            return RenameOutcome.NotFound;
+        var result = OperatingSystem.IsMacOS()
+            ? RenameatxNpNative(directory, from, directory, to, RenameNoReplaceFlag)
+            : Renameat2Native(directory, from, directory, to, RenameNoReplaceFlag);
+        if (result == 0)
             return RenameOutcome.Done;
         var errno = Marshal.GetLastPInvokeError();
+        return errno == EEXIST || errno == ENOTEMPTY ? RenameOutcome.Exists : RenameFailure(errno);
+    }
+
+    /// <summary>Gets how a rename that failed with <paramref name="errno"/> ended.</summary>
+    private static RenameOutcome RenameFailure(int errno)
+    {
         if (errno == ENOTEMPTY || errno == EEXIST)
             return RenameOutcome.NotEmpty;
         if (errno == ENAMETOOLONG)
@@ -373,6 +489,198 @@ internal static partial class Native
             EXDEV => RenameOutcome.CrossDevice,
             _ => RenameOutcome.Failed,
         };
+    }
+
+    /// <summary>Stats what is at the name <paramref name="name"/>, as bytes, in the open directory
+    /// <paramref name="directory"/>, without following a symlink there.</summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="name">A name in it.</param>
+    /// <param name="entry">What stat reports.</param>
+    /// <returns>False if nothing is there or it can't be stat'ed.</returns>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static bool TryStatAt(SafeHandle directory, ReadOnlySpan<byte> name, out EntryStat entry)
+    {
+        entry = default;
+        if (!TryTerminate(name, out var terminated))
+            return false;
+        Span<byte> buffer = stackalloc byte[StatBufferBytes];
+        FileStat stat;
+        int mode;
+        long links;
+        if (OperatingSystem.IsLinux())
+        {
+            if (StatxBytesNative(
+                    directory, terminated, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, buffer) != 0)
+            {
+                return false;
+            }
+            stat = FileStatInStatx(buffer);
+            // stx_nlink and stx_mode's places in struct statx.
+            links = BitConverter.ToUInt32(buffer[16..]);
+            mode = BitConverter.ToUInt16(buffer[28..]);
+        }
+        else
+        {
+            if (FstatatBytesNative(directory, terminated, buffer, AT_SYMLINK_NOFOLLOW) != 0)
+                return false;
+            stat = FileStatIn(buffer);
+            // st_mode and st_nlink's places in a macOS struct stat (FileStatIn, LinkCount).
+            var modeAt = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 ? 4 : 8;
+            mode = BitConverter.ToUInt16(buffer[modeAt..]);
+            links = BitConverter.ToUInt16(buffer[(modeAt + 2)..]);
+        }
+        entry = new EntryStat(stat, TypeOf(mode), links);
+        return true;
+    }
+
+    /// <summary>Gets the kind of file a <c>st_mode</c> names.</summary>
+    private static FileHandleType TypeOf(int mode) => (mode & 0xF000) switch
+    {
+        0x4000 => FileHandleType.Directory,
+        0x8000 => FileHandleType.RegularFile,
+        0xA000 => FileHandleType.SymbolicLink,
+        0x1000 => FileHandleType.Pipe,
+        0x2000 => FileHandleType.CharacterDevice,
+        0x6000 => FileHandleType.BlockDevice,
+        0xC000 => FileHandleType.Socket,
+        _ => FileHandleType.Unknown,
+    };
+
+    /// <summary>Gives the directory at the name <paramref name="name"/>, as bytes, in the open directory
+    /// <paramref name="directory"/> the mode bits <paramref name="wanted"/> it lacks, never through a symlink at the
+    /// name.</summary>
+    /// <returns>Its new mode, or null when it had them all or no directory is there: nothing, a symlink, or another
+    /// kind of file.</returns>
+    /// <remarks>
+    /// <para>On Linux the directory is opened O_PATH with O_NOFOLLOW and O_DIRECTORY, which needs no permission on it
+    /// and opens nothing but a directory, and its mode is read from that descriptor and set through
+    /// <c>/proc/self/fd</c>, so the mode changed is that directory's, whatever has the name by then.</para>
+    /// <para>macOS has no O_PATH: there it's set by name with fchmodat and AT_SYMLINK_NOFOLLOW once a stat finds a
+    /// directory, so what's put at the name in between has its own mode changed, a symlink's included, never what a
+    /// symlink points at.</para>
+    /// </remarks>
+    /// <exception cref="IOException">Setting the mode failed; the message names the errno.</exception>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    public static UnixFileMode? AddDirectoryModeAt(SafeHandle directory, ReadOnlySpan<byte> name, UnixFileMode wanted)
+    {
+        if (!TryTerminate(name, out var terminated))
+            return null;
+        if (!OperatingSystem.IsLinux())
+        {
+            if (!TryStatAt(directory, name, out var entry) || entry.Type is not FileHandleType.Directory)
+                return null;
+            var had = (UnixFileMode)entry.Stat.Mode;
+            if ((had & wanted) == wanted)
+                return null;
+            if (FchmodatNative(directory, terminated, (uint)(had | wanted), AT_SYMLINK_NOFOLLOW) != 0)
+                throw new IOException($"fchmodat failed: errno {Marshal.GetLastPInvokeError()}");
+            return had | wanted;
+        }
+        var fd = OpenatNative(directory, terminated, O_PATH | O_NOFOLLOW | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno is EMFILE or ENFILE)
+                throw new TooManyOpenFilesException($"openat failed: errno {errno}");
+            return null;
+        }
+        using var handle = new SafeFileHandle(fd, ownsHandle: true);
+        if (handle.Type is not FileHandleType.Directory)
+            return null;
+        var mode = (UnixFileMode)StatOf(handle).Mode;
+        if ((mode & wanted) == wanted)
+            return null;
+        if (ChmodNative($"/proc/self/fd/{fd}", (uint)(mode | wanted)) != 0)
+            throw new IOException($"chmod through /proc/self/fd failed: errno {Marshal.GetLastPInvokeError()}");
+        return mode | wanted;
+    }
+
+    /// <summary>Lists the open directory <paramref name="directory"/> through its descriptor, with each name as the
+    /// bytes the file system holds, whether they're UTF-8 or not.</summary>
+    /// <returns>Each name but "." and "..", with the kind of file the directory says it is:
+    /// <see cref="FileHandleType.Unknown"/> where the file system doesn't say.</returns>
+    /// <remarks>The listing reads a duplicate of the descriptor from its start, so it needs no permission beyond the
+    /// read the descriptor was opened with.</remarks>
+    /// <exception cref="IOException">The directory can't be read; the message names the errno.</exception>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>struct dirent</c> isn't known.</exception>
+    public static IReadOnlyList<(byte[] Name, FileHandleType Type)> ListDirectory(SafeHandle directory)
+    {
+        var inode64 = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture is Architecture.X64;
+        // d_reclen, d_type and d_name's places in struct dirent; macOS also has d_namlen, before d_type.
+        var (typeAt, nameAt) = OperatingSystem.IsMacOS() ? (20, 21) : (18, 19);
+        if (RuntimeInformation.ProcessArchitecture is not (Architecture.X64 or Architecture.Arm64))
+            throw new PlatformNotSupportedException("struct dirent isn't known on this architecture");
+
+        var fd = DupNative(directory);
+        if (fd < 0)
+            throw DirectoryFailure("dup", Marshal.GetLastPInvokeError());
+        nint stream = 0;
+        using (var duplicate = new SafeFileHandle(fd, ownsHandle: true))
+        {
+            // A duplicate shares the original's offset, which an earlier listing may have moved.
+            if (LseekNative(duplicate, 0, 0) < 0)
+                throw DirectoryFailure("lseek", Marshal.GetLastPInvokeError());
+            stream = inode64 ? FdopendirInode64Native(duplicate) : FdopendirNative(duplicate);
+            if (stream == 0)
+                throw DirectoryFailure("fdopendir", Marshal.GetLastPInvokeError());
+            // The stream owns the descriptor now, and closedir closes it.
+            duplicate.SetHandleAsInvalid();
+        }
+        try
+        {
+            List<(byte[] Name, FileHandleType Type)> entries = [];
+            while (true)
+            {
+                var entry = inode64 ? ReaddirInode64Native(stream) : ReaddirNative(stream);
+                if (entry == 0)
+                {
+                    var errno = Marshal.GetLastPInvokeError();
+                    return errno == 0 ? entries : throw DirectoryFailure("readdir", errno);
+                }
+                var length = OperatingSystem.IsMacOS()
+                    ? (ushort)Marshal.ReadInt16(entry, 18)
+                    : (ushort)Marshal.ReadInt16(entry, 16) - nameAt;
+                var name = new byte[length];
+                Marshal.Copy(entry + nameAt, name, 0, length);
+                var end = Array.IndexOf(name, (byte)0);
+                if (end >= 0)
+                    name = name[..end];
+                if (name is [(byte)'.'] or [(byte)'.', (byte)'.'])
+                    continue;
+                entries.Add((name, Marshal.ReadByte(entry, typeAt) switch
+                {
+                    DT_DIR => FileHandleType.Directory,
+                    DT_REG => FileHandleType.RegularFile,
+                    DT_LNK => FileHandleType.SymbolicLink,
+                    DT_FIFO => FileHandleType.Pipe,
+                    DT_CHR => FileHandleType.CharacterDevice,
+                    DT_BLK => FileHandleType.BlockDevice,
+                    DT_SOCK => FileHandleType.Socket,
+                    _ => FileHandleType.Unknown,
+                }));
+            }
+        }
+        finally
+        {
+            ClosedirNative(stream);
+        }
+    }
+
+    private static IOException DirectoryFailure(string call, int errno) => errno is EMFILE or ENFILE
+        ? new TooManyOpenFilesException($"{call} failed: errno {errno}")
+        : new IOException($"{call} failed: errno {errno}");
+
+    /// <summary>Copies a name given as bytes with a NUL after it, for a call that takes a C string.</summary>
+    /// <returns>False for a name no file has: empty, or with a NUL in it.</returns>
+    private static bool TryTerminate(ReadOnlySpan<byte> name, out byte[] terminated)
+    {
+        terminated = [];
+        if (name.IsEmpty || name.Contains((byte)0))
+            return false;
+        terminated = new byte[name.Length + 1];
+        name.CopyTo(terminated);
+        return true;
     }
 
     /// <summary>Reads st_dev and st_ino from a <c>struct stat</c> that fstat, lstat or fstatat filled in.</summary>
@@ -546,6 +854,35 @@ internal static partial class Native
     public static SafeFileHandle? OpenDirectoryNoFollow(string path) =>
         OpenNoFollow(path, O_RDONLY | O_NONBLOCK, FileHandleType.Directory);
 
+    /// <summary>
+    /// Opens the directory at the name <paramref name="name"/>, as bytes, in the open directory
+    /// <paramref name="directory"/> for reading, never through a symlink at that name.
+    /// </summary>
+    /// <returns>
+    /// The handle, or null if a symlink or anything but a directory is there, or it can't be opened.
+    /// </returns>
+    /// <exception cref="FileNotFoundException">Nothing is at the name.</exception>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    public static SafeFileHandle? OpenDirectoryAt(SafeHandle directory, ReadOnlySpan<byte> name) =>
+        OpenAtNoFollow(directory, name, O_DIRECTORY, FileHandleType.Directory);
+
+    /// <summary>
+    /// Opens the regular file at the name <paramref name="name"/>, as bytes, in the open directory
+    /// <paramref name="directory"/> for reading, never through a symlink at that name, and without blocking on a FIFO.
+    /// </summary>
+    /// <returns>
+    /// The handle, or null if a symlink or anything but a regular file is there, or it can't be opened.
+    /// </returns>
+    /// <exception cref="FileNotFoundException">Nothing is at the name.</exception>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    /// <remarks>
+    /// The type is checked on the descriptor that's read, so swapping the file after the check changes nothing.
+    /// </remarks>
+    public static SafeFileHandle? OpenRegularAt(SafeHandle directory, ReadOnlySpan<byte> name) =>
+        OpenAtNoFollow(directory, name, 0, FileHandleType.RegularFile);
+
     /// <summary>Gets what an open that never follows a symlink throws for an errno.</summary>
     /// <returns>
     /// Null for one that means a symlink or the wrong type of file is there (ELOOP, ENXIO and the like), or anything
@@ -562,6 +899,31 @@ internal static partial class Native
         EMFILE or ENFILE => new TooManyOpenFilesException($"open({path}) failed: errno {errno}"),
         _ => null,
     };
+
+    private static SafeFileHandle? OpenAtNoFollow(
+        SafeHandle directory, ReadOnlySpan<byte> name, int flags, FileHandleType type)
+    {
+        if (!TryTerminate(name, out var terminated))
+            throw new FileNotFoundException("no file has an empty name or one with a NUL in it");
+        var fd = OpenatNative(directory, terminated, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | flags);
+        if (fd < 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            // A single name: ENOTDIR is another kind of file there, which O_DIRECTORY refuses.
+            return errno switch
+            {
+                EACCES or EPERM => throw new UnauthorizedAccessException("openat failed: permission denied"),
+                ENOENT => throw new FileNotFoundException("openat failed: nothing has the name"),
+                EMFILE or ENFILE => throw new TooManyOpenFilesException($"openat failed: errno {errno}"),
+                _ => null,
+            };
+        }
+        var handle = new SafeFileHandle(fd, ownsHandle: true);
+        if (handle.Type == type)
+            return handle;
+        handle.Dispose();
+        return null;
+    }
 
     private static SafeFileHandle? OpenRegularNoFollow(string path, int flags) =>
         OpenNoFollow(path, flags, FileHandleType.RegularFile);
@@ -580,4 +942,202 @@ internal static partial class Native
         handle.Dispose();
         return null;
     }
+
+    // inotify(7), with eventfd(2) and poll(2) to wake its reader: Linux's own, for the working-tree watcher. Each libc
+    // Pen runs on (glibc and musl) has them.
+
+    [LibraryImport(Libc, EntryPoint = "inotify_init1", SetLastError = true)]
+    private static partial int InotifyInit1Native(int flags);
+
+    [LibraryImport(Libc, EntryPoint = "inotify_add_watch", SetLastError = true)]
+    private static partial int InotifyAddWatchNative(SafeHandle inotify, ReadOnlySpan<byte> path, uint mask);
+
+    [LibraryImport(Libc, EntryPoint = "inotify_rm_watch", SetLastError = true)]
+    private static partial int InotifyRmWatchNative(SafeHandle inotify, int watch);
+
+    [LibraryImport(Libc, EntryPoint = "eventfd", SetLastError = true)]
+    private static partial int EventfdNative(uint initial, int flags);
+
+    [LibraryImport(Libc, EntryPoint = "read", SetLastError = true)]
+    private static partial nint ReadNative(SafeHandle fd, Span<byte> buffer, nuint count);
+
+    [LibraryImport(Libc, EntryPoint = "write", SetLastError = true)]
+    private static partial nint WriteNative(SafeHandle fd, ReadOnlySpan<byte> buffer, nuint count);
+
+    [LibraryImport(Libc, EntryPoint = "poll", SetLastError = true)]
+    private static partial int PollNative(Span<PollDescriptor> descriptors, nuint count, int timeout);
+
+    // inotify_init1's and eventfd's flags are O_NONBLOCK's and O_CLOEXEC's, on every Linux architecture.
+    private const int LinuxNonBlocking = 0x800, LinuxCloseOnExec = 0x80000;
+    private const int EAGAIN = 11, ENOMEM = 12, ENOSPC = 28;
+    private const short POLLIN = 0x1;
+
+    /// <summary>struct pollfd.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PollDescriptor
+    {
+        public int Descriptor;
+        public short Events;
+        public short ReturnedEvents;
+    }
+
+    /// <summary>Opens a new inotify instance, non-blocking (Linux only).</summary>
+    /// <exception cref="IOException">It couldn't be opened: past the user's limit on instances or the process's or
+    /// system's on descriptors, among others; the message says which.</exception>
+    public static SafeFileHandle OpenInotify()
+    {
+        var fd = InotifyInit1Native(LinuxNonBlocking | LinuxCloseOnExec);
+        if (fd >= 0)
+            return new SafeFileHandle(fd, ownsHandle: true);
+        var errno = Marshal.GetLastPInvokeError();
+        throw new IOException(errno switch
+        {
+            EMFILE => "inotify_init1 failed: the user's limit on inotify instances, or the process's on descriptors, "
+                + "is reached",
+            ENFILE => "inotify_init1 failed: the system's limit on open files is reached",
+            _ => $"inotify_init1 failed: errno {errno}",
+        });
+    }
+
+    /// <summary>Watches the directory at <paramref name="path"/>, never through a symlink there, in the inotify
+    /// instance <paramref name="inotify"/>.</summary>
+    /// <param name="inotify">The instance.</param>
+    /// <param name="path">The directory.</param>
+    /// <param name="mask">What to report; <see cref="InotifyMask.OnlyDirectory"/> and
+    /// <see cref="InotifyMask.DontFollow"/> are added.</param>
+    /// <param name="watch">The watch descriptor, once watched: the one it already had, if it had one.</param>
+    public static AddWatchOutcome AddWatch(SafeHandle inotify, string path, InotifyMask mask, out int watch)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(path + "\0");
+        watch = InotifyAddWatchNative(
+            inotify, bytes, (uint)(mask | InotifyMask.OnlyDirectory | InotifyMask.DontFollow));
+        return watch >= 0 ? AddWatchOutcome.Added : WatchFailure(Marshal.GetLastPInvokeError());
+    }
+
+    /// <summary>Watches the open directory <paramref name="directory"/>, or the directory it's in now, in the inotify
+    /// instance <paramref name="inotify"/>.</summary>
+    /// <param name="inotify">The instance.</param>
+    /// <param name="directory">The directory, open.</param>
+    /// <param name="parent">Whether to watch the directory it's in now (its "..") rather than it.</param>
+    /// <param name="mask">What to report; <see cref="InotifyMask.OnlyDirectory"/> is added.</param>
+    /// <param name="watch">The watch descriptor, once watched: the one it already had, if it had one.</param>
+    /// <remarks>inotify takes only a path, so this names the descriptor through <c>/proc/self/fd</c>, whose link the
+    /// kernel follows to the very directory open there, whatever has its path now: the watch lands on the directory
+    /// opened, never on one swapped in under its name. That link is a symlink by its own lights, so it's followed
+    /// (<see cref="InotifyMask.DontFollow"/> would watch the link itself, which isn't a directory).</remarks>
+    public static AddWatchOutcome AddWatchThrough(
+        SafeHandle inotify, SafeHandle directory, bool parent, InotifyMask mask, out int watch)
+    {
+        Span<byte> path = stackalloc byte[48];
+        var added = false;
+        try
+        {
+            directory.DangerousAddRef(ref added);
+            var length = DescriptorPath((int)directory.DangerousGetHandle(), parent, path);
+            watch = InotifyAddWatchNative(inotify, path[..length], (uint)(mask | InotifyMask.OnlyDirectory));
+        }
+        finally
+        {
+            if (added)
+                directory.DangerousRelease();
+        }
+        return watch >= 0 ? AddWatchOutcome.Added : WatchFailure(Marshal.GetLastPInvokeError());
+    }
+
+    /// <summary>Stops watch <paramref name="watch"/> of the inotify instance <paramref name="inotify"/>, if it's
+    /// still there; its <see cref="InotifyMask.Ignored"/> event follows.</summary>
+    public static void RemoveWatch(SafeHandle inotify, int watch) => _ = InotifyRmWatchNative(inotify, watch);
+
+    /// <summary>Opens a new eventfd, non-blocking, to wake a thread waiting in <see cref="WaitReadable"/> (Linux only).
+    /// </summary>
+    /// <exception cref="IOException">It couldn't be opened; the message names the errno.</exception>
+    public static SafeFileHandle OpenEventFd()
+    {
+        var fd = EventfdNative(0, LinuxNonBlocking | LinuxCloseOnExec);
+        if (fd < 0)
+            throw new IOException($"eventfd failed: errno {Marshal.GetLastPInvokeError()}");
+        return new SafeFileHandle(fd, ownsHandle: true);
+    }
+
+    /// <summary>Adds one to the eventfd <paramref name="eventFd"/>, making it readable.</summary>
+    public static void Signal(SafeHandle eventFd)
+    {
+        Span<byte> one = stackalloc byte[sizeof(ulong)];
+        BitConverter.TryWriteBytes(one, 1UL);
+        while (WriteNative(eventFd, one, (nuint)one.Length) < 0 && Marshal.GetLastPInvokeError() == EINTR)
+        {
+        }
+    }
+
+    /// <summary>Waits until <paramref name="first"/> or <paramref name="second"/> can be read, or has failed.
+    /// </summary>
+    /// <returns>Whether each can be read, or has failed, which the read that follows tells.</returns>
+    /// <exception cref="IOException">poll failed; the message names the errno.</exception>
+    public static (bool First, bool Second) WaitReadable(SafeHandle first, SafeHandle second)
+    {
+        var addedFirst = false;
+        var addedSecond = false;
+        try
+        {
+            first.DangerousAddRef(ref addedFirst);
+            second.DangerousAddRef(ref addedSecond);
+            Span<PollDescriptor> descriptors =
+            [
+                new() { Descriptor = (int)first.DangerousGetHandle(), Events = POLLIN },
+                new() { Descriptor = (int)second.DangerousGetHandle(), Events = POLLIN },
+            ];
+            while (PollNative(descriptors, (nuint)descriptors.Length, -1) < 0)
+            {
+                var errno = Marshal.GetLastPInvokeError();
+                if (errno != EINTR)
+                    throw new IOException($"poll failed: errno {errno}");
+            }
+            return (descriptors[0].ReturnedEvents != 0, descriptors[1].ReturnedEvents != 0);
+        }
+        finally
+        {
+            if (addedFirst)
+                first.DangerousRelease();
+            if (addedSecond)
+                second.DangerousRelease();
+        }
+    }
+
+    /// <summary>Reads what the non-blocking descriptor <paramref name="fd"/> has to read now.</summary>
+    /// <returns>How many bytes were read: 0 when there was nothing to read, or the read was interrupted.</returns>
+    /// <exception cref="IOException">read failed; the message names the errno.</exception>
+    public static int ReadAvailable(SafeHandle fd, Span<byte> buffer)
+    {
+        var read = ReadNative(fd, buffer, (nuint)buffer.Length);
+        if (read >= 0)
+            return (int)read;
+        var errno = Marshal.GetLastPInvokeError();
+        return errno is EAGAIN or EINTR ? 0 : throw new IOException($"read failed: errno {errno}");
+    }
+
+    /// <summary>Writes <c>/proc/self/fd/</c> and <paramref name="fd"/>, then <c>/..</c> when
+    /// <paramref name="parent"/>, then a NUL, to <paramref name="path"/>.</summary>
+    /// <returns>Its length, the NUL included.</returns>
+    private static int DescriptorPath(int fd, bool parent, Span<byte> path)
+    {
+        var prefix = "/proc/self/fd/"u8;
+        prefix.CopyTo(path);
+        fd.TryFormat(path[prefix.Length..], out var digits, provider: CultureInfo.InvariantCulture);
+        var length = prefix.Length + digits;
+        if (parent)
+        {
+            "/.."u8.CopyTo(path[length..]);
+            length += 3;
+        }
+        path[length] = 0;
+        return length + 1;
+    }
+
+    private static AddWatchOutcome WatchFailure(int errno) => errno switch
+    {
+        EACCES or EPERM => AddWatchOutcome.Denied,
+        ENOENT or ENOTDIR => AddWatchOutcome.Gone,
+        ENOSPC or ENOMEM => AddWatchOutcome.NoRoom,
+        _ => AddWatchOutcome.Failed,
+    };
 }

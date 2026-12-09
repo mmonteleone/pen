@@ -52,6 +52,14 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
         Assert.Equal(16, options.GitFilter.MaxConcurrentRequests);
         Assert.Equal(4096, options.GitFilter.MaxOpenFiles);
+        Assert.Null(options.Watcher.Tree);
+        Assert.Null(options.Watcher.GitDir);
+        Assert.Empty(options.Watcher.Kept);
+        Assert.Equal(65536, options.Watcher.MaxPendingNotices);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.Watcher.RewatchInterval);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.Watcher.GitFilePatience);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.Watcher.MaxLag);
+        Assert.Equal("/run/pen-proxy", options.Watcher.CanaryDirectory);
     }
 
     [Fact]
@@ -189,6 +197,31 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 0 } }""", "MaxSupersededVersions")]
     [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 65 } }""", "MaxSupersededVersions")]
     [InlineData("""{ "GitFilter": { "MaxSnapshotBytes": 1048575 } }""", "MaxSnapshotBytes")]
+    [InlineData("""{ "Watcher": { "Unknown": 1 } }""", "Unknown")]
+    [InlineData("""{ "Features": ["watcher"] }""", "Watcher:Tree must be set")]
+    [InlineData("""{ "Watcher": { "Tree": "tree" } }""", "Watcher:Tree")]
+    [InlineData("""{ "Watcher": { "Tree": "" } }""", "Watcher:Tree")]
+    [InlineData("""{ "Watcher": { "GitDir": "tree/.git" } }""", "Watcher:GitDir")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "GitDir": "/w/t/" } }""", "Watcher:GitDir must not be")]
+    [InlineData("""{ "Watcher": { "Kept": ["a/.git", "/a/.git"] } }""", "Watcher:Kept:1")]
+    [InlineData("""{ "Watcher": { "Kept": ["a/b"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Kept": ["a//.git"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Kept": ["a/../.git"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Kept": ["./.git"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Kept": ["a/.git/"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Kept": ["a/.git\u0000"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "MaxPendingNotices": 1023 } }""", "MaxPendingNotices")]
+    [InlineData("""{ "Watcher": { "RewatchInterval": "00:00:00.099" } }""", "Watcher:RewatchInterval")]
+    [InlineData("""{ "Watcher": { "RewatchInterval": "00:01:00.001" } }""", "Watcher:RewatchInterval")]
+    [InlineData("""{ "Watcher": { "GitFilePatience": "-00:00:00.001" } }""", "Watcher:GitFilePatience")]
+    [InlineData("""{ "Watcher": { "GitFilePatience": "00:00:10.001" } }""", "Watcher:GitFilePatience")]
+    [InlineData("""{ "Watcher": { "MaxLag": "00:00:00.099" } }""", "Watcher:MaxLag")]
+    [InlineData("""{ "Watcher": { "MaxLag": "00:01:00.001" } }""", "Watcher:MaxLag")]
+    [InlineData("""{ "Watcher": { "CanaryDirectory": "run/pen-proxy" } }""", "Watcher:CanaryDirectory")]
+    [InlineData("""{ "Watcher": { "CanaryDirectory": "" } }""", "Watcher:CanaryDirectory")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "CanaryDirectory": "/w/t" } }""", "Watcher:CanaryDirectory")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "CanaryDirectory": "/w/t/c/" } }""", "Watcher:CanaryDirectory")]
+    [InlineData("""{ "Watcher": { "Tree": "/", "CanaryDirectory": "/run" } }""", "Watcher:CanaryDirectory")]
     public void RefusesAnInvalidSetting_NamingIt(string json, string named)
     {
         using var dir = new TempDir();
@@ -198,6 +231,37 @@ public partial class ProxyOptionsLoaderTests
 
         Assert.StartsWith($"invalid {path}: ", error.Message, StringComparison.Ordinal);
         Assert.Contains(named, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void BindsTheWatchersSettings()
+    {
+        using var dir = new TempDir();
+        const string json = """
+            {
+              "Features": ["watcher"],
+              "Watcher": {
+                "Tree": "/work/project",
+                "GitDir": "/work/project/.git",
+                "Kept": ["vendor/lib/.git", "a/b/.GIT"],
+                "MaxPendingNotices": 2048,
+                "RewatchInterval": "00:00:00.250",
+                "GitFilePatience": "00:00:00",
+                "MaxLag": "00:00:02"
+              }
+            }
+            """;
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal("/work/project", options.Watcher.Tree);
+        Assert.Equal("/work/project/.git", options.Watcher.GitDir);
+        Assert.Equal(["vendor/lib/.git", "a/b/.GIT"], options.Watcher.Kept);
+        Assert.Equal(2048, options.Watcher.MaxPendingNotices);
+        Assert.Equal(TimeSpan.FromMilliseconds(250), options.Watcher.RewatchInterval);
+        Assert.Equal(TimeSpan.Zero, options.Watcher.GitFilePatience);
+        Assert.Equal(TimeSpan.FromSeconds(2), options.Watcher.MaxLag);
+        Assert.Contains(ProxyFeatures.All, feature => feature.Name == "watcher");
     }
 
     [Theory]

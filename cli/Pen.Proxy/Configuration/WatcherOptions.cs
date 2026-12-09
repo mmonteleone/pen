@@ -1,0 +1,76 @@
+using System.ComponentModel.DataAnnotations;
+
+namespace Pen.Proxy.Configuration;
+
+/// <summary>The working tree the watcher keeps free of planted repositories, and its limits.</summary>
+/// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the paths, and the time span.</remarks>
+internal sealed class WatcherOptions
+{
+    /// <summary>The shortest <see cref="RewatchInterval"/> allowed.</summary>
+    public static readonly TimeSpan MinRewatchInterval = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The longest <see cref="RewatchInterval"/> allowed.</summary>
+    public static readonly TimeSpan MaxRewatchInterval = TimeSpan.FromMinutes(1);
+
+    /// <summary>The shortest <see cref="MaxLag"/> allowed.</summary>
+    public static readonly TimeSpan MinMaxLag = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The longest <see cref="MaxLag"/> allowed.</summary>
+    public static readonly TimeSpan MaxMaxLag = TimeSpan.FromMinutes(1);
+
+    /// <summary>The longest <see cref="GitFilePatience"/> allowed.</summary>
+    public static readonly TimeSpan MaxGitFilePatience = TimeSpan.FromSeconds(10);
+
+    /// <summary>The default <see cref="CanaryDirectory"/>: the tmpfs only the proxy container sees.</summary>
+    public const string DefaultCanaryDirectory = "/run/pen-proxy";
+
+    /// <summary>Gets or sets the working tree to watch, an absolute path with no symlink in it as the proxy container
+    /// sees it; the watcher runs only with it set.</summary>
+    public string? Tree { get; set; }
+
+    /// <summary>Gets or sets the git dir of the repository the tree belongs to (a linked worktree's common dir), an
+    /// absolute path, or null when the tree isn't in a repository.</summary>
+    /// <remarks>Nothing in it, or it, is moved; and a <c>.git</c> file pointing at a directory under its
+    /// <c>modules/</c> or <c>worktrees/</c>, as host Git's <c>git submodule add</c> and <c>git worktree add</c> make,
+    /// is kept.</remarks>
+    public string? GitDir { get; set; }
+
+    /// <summary>Gets or sets the <c>.git</c> entries the session started with that stay where they are: paths
+    /// relative to <see cref="Tree"/>, with '/' between names, each ending in a spelling of <c>.git</c>.</summary>
+    /// <remarks>An entry is kept by its path alone: the watcher never looks at what's there, so whatever the agent
+    /// puts at that path stays. A kept path is safe only where the session's wiring stops the agent from replacing or
+    /// changing what's there: under a git filter export, or read-only to the agent.</remarks>
+    public IReadOnlyList<string> Kept { get; set; } = [];
+
+    /// <summary>Gets or sets how many changes wait to be read before more are dropped; dropping any makes the watcher
+    /// scan the whole tree.</summary>
+    /// <remarks>Each change has room for 32 bytes of names; the queue grows to that as it fills.</remarks>
+    [Range(1024, 1_000_000)]
+    public int MaxPendingNotices { get; set; } = 65536;
+
+    /// <summary>Gets or sets how long the watcher waits after starting to watch the tree before it may start again,
+    /// which it does when watching failed or couldn't start; and how often it scans the whole tree while part of it
+    /// can't be watched (past the user's limit on watches).</summary>
+    /// <remarks>From <see cref="MinRewatchInterval"/> to <see cref="MaxRewatchInterval"/>, which
+    /// <c>ProxyOptionsLoader</c> checks. Each start is followed by a scan of the whole tree.</remarks>
+    public TimeSpan RewatchInterval { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets or sets how long a <c>.git</c> file may point under <see cref="GitDir"/>'s <c>modules/</c> or
+    /// <c>worktrees/</c> at a directory that isn't there before it's moved aside: host Git's <c>git submodule add</c>
+    /// writes the file before it makes the directory. Git refuses such a file meanwhile.</summary>
+    /// <remarks>From zero to <see cref="MaxGitFilePatience"/>, which <c>ProxyOptionsLoader</c> checks.</remarks>
+    public TimeSpan GitFilePatience { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets or sets how far behind the watcher may fall before it reports itself not ready: how long the
+    /// oldest notification may wait to be handled, and how long past its time a look again on the clock may run.
+    /// </summary>
+    /// <remarks>From <see cref="MinMaxLag"/> to <see cref="MaxMaxLag"/>, which <c>ProxyOptionsLoader</c> checks. It
+    /// reports itself ready again once it has caught up. Pen pauses the agent while the watcher isn't ready.</remarks>
+    public TimeSpan MaxLag { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>Gets or sets where each watch of the tree makes the directory of its own its canary goes through, to
+    /// measure how long notifications take to come through: an absolute path outside <see cref="Tree"/>, which
+    /// <c>ProxyOptionsLoader</c> checks, made if it isn't there.</summary>
+    /// <remarks>Only pen-proxy may write there: anyone else could make a canary come back early.</remarks>
+    public string CanaryDirectory { get; set; } = DefaultCanaryDirectory;
+}
