@@ -29,7 +29,8 @@ internal static class FileSystemTypes
     /// </remarks>
     public static FileSystemKind Classify(uint type) => type switch
     {
-        Ext4 or Xfs or Btrfs or Tmpfs or F2fs or Overlay or Bcachefs => FileSystemKind.Local,
+        Ext4 or Xfs or Btrfs or Tmpfs or F2fs or Bcachefs => FileSystemKind.Local,
+        Overlay => FileSystemKind.Overlay,
         Fuse or FakeOwner or V9fs or Vboxsf => FileSystemKind.VmShared,
         _ => FileSystemKind.Unknown,
     };

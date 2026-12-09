@@ -142,6 +142,131 @@ public class ExportFileSystemSnapshotsTests
     }
 
     [Fact]
+    public async Task AWriteThroughAVersion_WhoseFileTheHostChangesTheModeOfAsItsResolved_KeepsTheHostsMode()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var main = Path.Combine(root, "refs", "heads", "main");
+        File.SetUnixFileMode(main, UnixFileMode.UserRead | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        Assert.SkipUnless(
+            Native.TryStat(main, out var stat) && stat.BirthTime is not null,
+            "the temp dir's file system reports no birth times");
+        using var fs = OpenGitDir(root, new ScriptedGitDirFiles(FileSystemKind.Local, GitFilterTesting.Files));
+        var id = await IdOfAsync(fs, "refs/heads/main");
+
+        // The host makes the same file writable once the write has stat'ed it to resolve the ID, before the write
+        // checks the host's file.
+        var writable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead;
+        var isChanged = false;
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != main || isChanged)
+                return;
+            File.SetUnixFileMode(main, writable);
+            isChanged = true;
+        };
+
+        var write = await fs.WriteAsync(id, 0, "3333\n"u8.ToArray());
+
+        Assert.Equal((true, FsStatus.Ok), (isChanged, write.Status));
+        Assert.Equal(writable, File.GetUnixFileMode(main));
+    }
+
+    [Fact]
+    public async Task AChangeThroughAVersion_WhosePathTheHostMadeADirectory_NeverGivesTheDirectoryAFileId()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var head = Path.Combine(root, "HEAD");
+        using var fs = OpenGitDir(root);
+        var id = await IdOfAsync(fs, "HEAD");
+
+        // The directory takes the path once the write has resolved the ID, before the write checks the host's file.
+        var isSwapped = false;
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != head || isSwapped)
+                return;
+            File.Delete(path);
+            Directory.CreateDirectory(path);
+            isSwapped = true;
+        };
+
+        var write = await fs.WriteAsync(id, 0, "ref: refs/heads/other\n"u8.ToArray());
+        fs.Ids.BetweenFastLookups = null;
+
+        Assert.True(isSwapped);
+        Assert.Contains(write.Status, (FsStatus[])[FsStatus.Stale, FsStatus.Superseded]);
+        for (var next = id; next < id + 16; next++)
+        {
+            var isFileAtPath = fs.Ids.TryGetPath(next, out var path, out var type, out var isSuperseded)
+                && path == head
+                && type == FsNodeType.File
+                && !isSuperseded;
+            Assert.False(isFileAtPath, $"ID {next} names the directory at HEAD as a regular file");
+        }
+    }
+
+    [Theory]
+    [InlineData("write")]
+    [InlineData("times")]
+    [InlineData("fsync")]
+    public async Task AChangeThroughAVersionsId_WhoseFileTheHostReplaced_IsEstale_LeavingTheHostsFileAlone(
+        string change)
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var main = Path.Combine(root, "refs", "heads", "main");
+        using var fs = OpenGitDir(root);
+        var id = await IdOfAsync(fs, "refs/heads/main");
+        Assert.True(fs.Snapshots.AnswersFor(id));
+        var then = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.WriteAllText(main + ".new", "2222222222\n");
+        File.SetLastWriteTimeUtc(main + ".new", then);
+        File.Move(main + ".new", main, overwrite: true);
+        var synced = 0;
+        fs.AfterSync = _ => synced++;
+
+        var status = change switch
+        {
+            "write" => (await fs.WriteAsync(id, 0, "3333"u8.ToArray())).Status,
+            "times" => (await fs.SetAttrAsync(id, new(MTime: DateTime.UtcNow), Caller)).Status,
+            _ => await fs.SyncAsync(id),
+        };
+
+        // The ID read the version's bytes, so it names only the file they were read from.
+        Assert.Equal(FsStatus.Stale, status);
+        Assert.Equal(0, synced);
+        Assert.Equal("2222222222\n", File.ReadAllText(main));
+        Assert.Equal(then, File.GetLastWriteTimeUtc(main));
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(id, Caller)).Status);
+        Assert.NotEqual(id, await IdOfAsync(fs, "refs/heads/main"));
+    }
+
+    [Fact]
+    public async Task AVersionLetGoAsItsIdIsResolved_LeavesTheHostsFileCheckedAgainstTheId()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var main = Path.Combine(root, "refs", "heads", "main");
+        using var fs = OpenGitDir(root);
+        var id = await IdOfAsync(fs, "refs/heads/main");
+        File.WriteAllText(main + ".new", "2222222222\n");
+        File.Move(main + ".new", main, overwrite: true);
+
+        // The version stops answering once resolving has found it answering, and before the path is stat'ed.
+        fs.BeforeResolvedStat = path =>
+        {
+            if (path == main)
+                fs.Snapshots.Retire(path);
+        };
+
+        Assert.Equal(FsStatus.Stale, (await fs.CheckOpenToWriteAsync(id, Caller)).Status);
+        Assert.False(fs.Snapshots.AnswersFor(id));
+        Assert.NotEqual(id, await IdOfAsync(fs, "refs/heads/main"));
+    }
+
+    [Fact]
     public async Task ANewModeRetiresTheSnapshot()
     {
         using var t = new TempDir();
@@ -155,7 +280,7 @@ public class ExportFileSystemSnapshotsTests
     }
 
     [Fact]
-    public async Task CreatingAFileTheHostRemovedRetiresTheSnapshotItsPathHad()
+    public async Task CreatingAFileTheHostRemovedRetiresTheSnapshotItsPathHad_GivingTheNewFileANewId()
     {
         using var t = new TempDir();
         var root = MakeGitDir(t);
@@ -165,9 +290,11 @@ public class ExportFileSystemSnapshotsTests
 
         var created = await fs.CreateAsync(NodeIds.RootId, "ORIG_HEAD", Convert.ToUInt32("644", 8), Caller);
 
-        Assert.Equal((FsStatus.Ok, id), (created.Status, created.Attributes.Id));
-        Assert.Equal(0, await SizeOfAsync(fs, id));
-        Assert.Equal("", await ReadTextAsync(fs, id));
+        Assert.Equal(FsStatus.Ok, created.Status);
+        Assert.NotEqual(id, created.Attributes.Id);
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(id, Caller)).Status);
+        Assert.Equal(0, await SizeOfAsync(fs, created.Attributes.Id));
+        Assert.Equal("", await ReadTextAsync(fs, created.Attributes.Id));
     }
 
     [Fact]
@@ -249,6 +376,133 @@ public class ExportFileSystemSnapshotsTests
     }
 
     [Fact]
+    public async Task AnIndexTooLargeToSnapshot_ThatTheHostReplaces_GetsANewId_SoTwoReadersNeverShareOne()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var index = Path.Combine(root, "index");
+        File.WriteAllBytes(index, [.. "DIRC"u8, .. new byte[96]]);
+        using var fs = OpenGitDir(root, options: new GitFilterOptions { MaxIndexSize = 64 });
+        var old = await IdOfAsync(fs, "index");
+        var (status, reader) = await fs.OpenToReadAsync(old);
+        Assert.Equal(FsStatus.Ok, status);
+        using var oldReader = reader;
+
+        // Host Git writes a new index, as large, beside it and renames it over.
+        File.WriteAllBytes(Path.Combine(root, "index.lock"), [.. "DIRC"u8, .. Enumerable.Repeat((byte)1, 120)]);
+        File.Move(Path.Combine(root, "index.lock"), index, overwrite: true);
+
+        var now = await IdOfAsync(fs, "index");
+        Assert.NotEqual(old, now);
+        Assert.Equal(FsStatus.Superseded, (await fs.OpenToReadAsync(old)).Status);
+        Assert.Equal(FsStatus.Superseded, (await fs.GetAttrAsync(old, Caller)).Status);
+        Assert.Equal(124, await SizeOfAsync(fs, now));
+        var buffer = new byte[200];
+        Assert.Equal(100, ExportFileSystem.ReadFile(oldReader!, 0, buffer).Count);
+        Assert.Equal((byte)0, buffer[99]);
+        Assert.Equal(0, fs.Snapshots.Count);
+    }
+
+    [Fact]
+    public async Task ARefWithNoRoomToSnapshot_ThatTheHostReplaces_GetsANewId()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var main = Path.Combine(root, "refs", "heads", "main");
+        using var fs = OpenGitDir(root, options: new GitFilterOptions { MaxSnapshotBytes = 4 });
+        var old = await IdOfAsync(fs, "refs/heads/main");
+
+        File.WriteAllText(main + ".lock", "2222\n");
+        File.Move(main + ".lock", main, overwrite: true);
+
+        var now = await IdOfAsync(fs, "refs/heads/main");
+        Assert.NotEqual(old, now);
+        Assert.Equal(FsStatus.Superseded, (await fs.GetAttrAsync(old, Caller)).Status);
+        Assert.Equal("2222\n", await ReadTextAsync(fs, now));
+        Assert.Equal(0, fs.Snapshots.Count);
+    }
+
+    [Fact]
+    public async Task AFileNeverReadWholeWithinThePatience_ThatTheHostReplaces_GetsANewId()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var head = Path.Combine(root, "HEAD");
+        var files = new ScriptedGitDirFiles(FileSystemKind.VmShared, GitFilterTesting.Files);
+        files.Script(head, ScriptedGitDirFiles.Changed);
+        using var fs = OpenGitDir(root, files, options: new GitFilterOptions { SnapshotPatience = TimeSpan.Zero });
+        var old = await IdOfAsync(fs, "HEAD");
+
+        File.WriteAllText(head + ".lock", "ref: refs/heads/other\n");
+        File.Move(head + ".lock", head, overwrite: true);
+
+        var now = await IdOfAsync(fs, "HEAD");
+        Assert.NotEqual(old, now);
+        Assert.Equal(FsStatus.Superseded, (await fs.GetAttrAsync(old, Caller)).Status);
+        Assert.Equal("ref: refs/heads/other\n", await ReadTextAsync(fs, now));
+    }
+
+    [Fact]
+    public async Task AVersionThatStopsAnsweringForItsId_LeavesItNamingOnlyTheFileItWasReadFrom()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var head = Path.Combine(root, "HEAD");
+        var files = new ScriptedGitDirFiles(FileSystemKind.VmShared, GitFilterTesting.Files);
+        using var fs = OpenGitDir(root, files, options: new GitFilterOptions { SnapshotPatience = TimeSpan.Zero });
+        var version = await IdOfAsync(fs, "HEAD");
+
+        // The host replaces HEAD, which then never reads whole: the version is retired, and the host answers.
+        File.WriteAllText(head + ".lock", "ref: refs/heads/other\n");
+        File.Move(head + ".lock", head, overwrite: true);
+        files.Script(head, ScriptedGitDirFiles.Changed);
+
+        var now = await IdOfAsync(fs, "HEAD");
+        Assert.NotEqual(version, now);
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(version, Caller)).Status);
+        Assert.Equal("ref: refs/heads/other\n", await ReadTextAsync(fs, now));
+    }
+
+    [Fact]
+    public async Task AVersionLetGoForRoom_LeavesItsIdNamingOnlyTheFileItWasReadFrom()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var head = Path.Combine(root, "HEAD");
+        var origHead = Path.Combine(root, "ORIG_HEAD");
+        var room = (int)(FileSnapshots.RoomFor(head, 21) + FileSnapshots.RoomFor(origHead, 41) - 1);
+        using var fs = OpenGitDir(root, options: new GitFilterOptions { MaxSnapshotBytes = room });
+        var version = await IdOfAsync(fs, "HEAD");
+        await IdOfAsync(fs, "ORIG_HEAD");
+        Assert.False(fs.Snapshots.AnswersFor(version));
+
+        File.WriteAllText(head + ".lock", "ref: refs/heads/other\n");
+        File.Move(head + ".lock", head, overwrite: true);
+
+        // The kernel still holds the ID, which read the version's bytes: it never reads the host's new ones.
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(version, Caller)).Status);
+        Assert.Equal(FsStatus.Stale, (await fs.ReadAsync(version, 0, new byte[64])).Status);
+        Assert.Equal("ref: refs/heads/other\n", await ReadTextAsync(fs, await IdOfAsync(fs, "HEAD")));
+    }
+
+    [Fact]
+    public async Task AVersionLetGoForRoom_KeepsItsIdWhileThePathHoldsTheFileItWasReadFrom()
+    {
+        using var t = new TempDir();
+        var root = MakeGitDir(t);
+        var head = Path.Combine(root, "HEAD");
+        var origHead = Path.Combine(root, "ORIG_HEAD");
+        var room = (int)(FileSnapshots.RoomFor(head, 21) + FileSnapshots.RoomFor(origHead, 41) - 1);
+        using var fs = OpenGitDir(root, options: new GitFilterOptions { MaxSnapshotBytes = room });
+        var version = await IdOfAsync(fs, "HEAD");
+        await IdOfAsync(fs, "ORIG_HEAD");
+        Assert.False(fs.Snapshots.AnswersFor(version));
+
+        Assert.Equal(21, await SizeOfAsync(fs, version));
+        Assert.Equal("ref: refs/heads/main\n", await ReadTextAsync(fs, version));
+    }
+
+    [Fact]
     public async Task OpeningAFileNoVersionAnswersForNeedsNoHandle()
     {
         using var t = new TempDir();
@@ -268,9 +522,12 @@ public class ExportFileSystemSnapshotsTests
         using var fs = GitFilterTesting.Open(root, Policy.ForWorkingTree());
         var id = await IdOfAsync(fs, "HEAD");
 
-        File.WriteAllText(Path.Combine(root, "HEAD"), "ref: refs/heads/main\nand more\n");
+        File.WriteAllText(Path.Combine(root, "HEAD.lock"), "ref: refs/heads/main\nand more\n");
+        File.Move(Path.Combine(root, "HEAD.lock"), Path.Combine(root, "HEAD"), overwrite: true);
 
-        Assert.Equal(30, await SizeOfAsync(fs, id));
+        // Read from the host: the file put there is a new ID's, as any regular file the host replaces is.
+        Assert.Equal(FsStatus.Superseded, (await fs.GetAttrAsync(id, Caller)).Status);
+        Assert.Equal(30, await SizeOfAsync(fs, await IdOfAsync(fs, "HEAD")));
         Assert.Equal(0, fs.Snapshots.Count);
     }
 }

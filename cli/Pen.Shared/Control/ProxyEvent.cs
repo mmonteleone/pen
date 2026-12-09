@@ -8,6 +8,7 @@ namespace Pen.Shared.Control;
 [JsonDerivedType(typeof(PolicyApplied), "policy-applied")]
 [JsonDerivedType(typeof(EgressDecided), "egress")]
 [JsonDerivedType(typeof(SnapshotIncomplete), "snapshot-incomplete")]
+[JsonDerivedType(typeof(GitChangeRefused), "git-change-refused")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -46,3 +47,13 @@ internal sealed record EgressDecided(
 /// <param name="WaitedMilliseconds">How long the lookup kept reading it.</param>
 internal sealed record SnapshotIncomplete(DateTimeOffset Time, string Export, string Path, long WaitedMilliseconds)
     : ProxyEvent;
+
+/// <summary>The git filter refused a change the agent asked for, by its export's rules.</summary>
+/// <param name="Time">When it refused.</param>
+/// <param name="Export">The export's root, as the proxy container sees it.</param>
+/// <param name="Operation">What the agent asked for.</param>
+/// <param name="Path">The path refused, relative to <paramref name="Export"/>, with '/' between names; empty for the
+/// root.</param>
+/// <param name="Reason">Why, worded to follow the path.</param>
+internal sealed record GitChangeRefused(
+    DateTimeOffset Time, string Export, GitChange Operation, string Path, string Reason) : ProxyEvent;

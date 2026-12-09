@@ -11,10 +11,13 @@ public class FileSystemTypesTests
     [InlineData(0x9123683Eu)] // Btrfs
     [InlineData(0x01021994u)] // tmpfs
     [InlineData(0xF2F52010u)] // F2FS
-    [InlineData(0x794C7630u)] // overlayfs
     [InlineData(0xCA451A4Eu)] // bcachefs
     public void LinuxDiskAndMemoryFileSystemsAreLocal(uint type) =>
         Assert.Equal(FileSystemKind.Local, FileSystemTypes.Classify(type));
+
+    [Fact]
+    public void AnOverlayIsAnOverlay() =>
+        Assert.Equal(FileSystemKind.Overlay, FileSystemTypes.Classify(0x794C7630u));
 
     [Theory]
     [InlineData(0x65735546u)] // FUSE, virtiofs included
@@ -50,7 +53,8 @@ public class FileSystemTypesTests
         Assert.Throws<IOException>(() => Native.FileSystemType(Path.Combine(t.Path, "missing")));
         // A temp dir isn't made with the casefold flag, and a local file system keeps flags to read.
         Assert.SkipUnless(
-            FileSystemTypes.Classify(type) == FileSystemKind.Local, $"the temp dir's file system {type:X} isn't local");
+            FileSystemTypes.Classify(type) is FileSystemKind.Local or FileSystemKind.Overlay,
+            $"the temp dir's file system {type:X} isn't local");
         Assert.False(Native.IsCaseFolded(t.Path));
     }
 }

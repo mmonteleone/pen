@@ -8,6 +8,7 @@ namespace Pen.Proxy.GitFilter;
 /// </param>
 /// <param name="Refusal">
 /// Why the rules refused the change, when the status is <see cref="FsStatus.Refused"/> and the refusal is worth
-/// reporting; null for one Git meets routinely, and for any other status.
+/// reporting, or <see cref="FsStatus.Exists"/> for a rename onto an object the rules keep (see
+/// <see cref="ExportFileSystem.RenameAsync"/>); null for one Git meets routinely, and for any other status.
 /// </param>
 internal readonly record struct FsChange(FsStatus Status, FsAttributes Attributes, FsRefusal? Refusal = null);

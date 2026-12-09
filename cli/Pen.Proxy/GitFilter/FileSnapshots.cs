@@ -30,7 +30,8 @@ namespace Pen.Proxy.GitFilter;
 /// </para>
 /// <para>
 /// A superseded version is held while the kernel may still use its ID (each lookup that returns the ID counts one
-/// reference, and <see cref="Forget"/> takes back those FUSE FORGET gives up) or a handle has it open (from
+/// reference, as does each other reply that hands it out (<see cref="CountReference"/>), and <see cref="Forget"/>
+/// takes back those FUSE FORGET gives up) or a handle has it open (from
 /// <see cref="Open"/> to <see cref="Release"/>). Then its bytes go and its ID is forgotten
 /// (<see cref="NodeIds.ForgetVersion"/>). At most <see cref="GitFilterOptions.MaxSupersededVersions"/> superseded
 /// versions are held per path: past it, the path's oldest go, those no handle has open first.
@@ -55,11 +56,11 @@ namespace Pen.Proxy.GitFilter;
 /// checked in place as the new version (<see cref="Placed"/>).
 /// </para>
 /// <para>
-/// On a Linux disk or memory file system (<see cref="FileSystemKind.Local"/>), a lookup doesn't read the file again
-/// when its stat shows the device and inode, size, modification time and change time of the read that made the current
-/// version, once that read began <see cref="GitFilterOptions.RacyListingWindow"/> after the change time: a file
-/// replaced within one tick of the file system's clock can get the replaced one's inode, size and times. On a VM's
-/// file sharing, or a file system that isn't known, every lookup reads and checks.
+/// On a Linux disk or memory file system (<see cref="FileSystemKind.Local"/>), or an overlay of them, a lookup doesn't
+/// read the file again when its stat shows the device and inode, size, modification, change and birth times of the
+/// read that made the current version, once that read began <see cref="GitFilterOptions.RacyListingWindow"/> after the
+/// change time: a file replaced within one tick of the file system's clock can get the replaced one's inode, size and
+/// times. On a VM's file sharing, or a file system that isn't known, every lookup reads and checks.
 /// </para>
 /// <para>
 /// Callers hold the export's gate and the path's stripe for <see cref="Look"/>, <see cref="Retire"/> and
@@ -166,7 +167,7 @@ internal sealed class FileSnapshots
         _maxIndexSize = options.MaxIndexSize;
         _maxSuperseded = options.MaxSupersededVersions;
         _maxBytes = options.MaxSnapshotBytes;
-        _trustsStats = files.KindOf(root) == FileSystemKind.Local;
+        _trustsStats = files.KindOf(root) is FileSystemKind.Local or FileSystemKind.Overlay;
     }
 
     /// <summary>Gets how many versions are held, current and superseded.</summary>
@@ -307,6 +308,50 @@ internal sealed class FileSnapshots
 
         attributes = default;
         return false;
+    }
+
+    /// <summary>Gets the attributes of the version a handle has open, or of the one an ID answers for.</summary>
+    /// <param name="id">The file's ID.</param>
+    /// <param name="handle">The handle <see cref="Open"/> gave, or 0 for the version the ID answers for.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <param name="result">The attributes, when the result is true.</param>
+    /// <returns>
+    /// False if the handle is 0 and no version answers for the ID, so the attributes come from the host. A handle
+    /// whose version went, or that isn't on the ID, answers <see cref="FsStatus.Stale"/>, as
+    /// <see cref="TryRead"/> does.
+    /// </returns>
+    public bool TryGetAttributes(ulong id, ulong handle, FsCaller caller, out FsResult<FsAttributes> result)
+    {
+        if (handle == 0)
+        {
+            var found = TryGetAttributes(id, caller, out var attributes);
+            result = new(FsStatus.Ok, attributes);
+            return found;
+        }
+
+        lock (_lock)
+        {
+            result = _handles.TryGetValue(handle, out var version) && version.IsHeld && version.Id == id
+                ? new(FsStatus.Ok, version.AttributesFor(caller))
+                : new(FsStatus.Stale, default);
+            return true;
+        }
+    }
+
+    /// <summary>Tells whether a version answers for an ID.</summary>
+    public bool AnswersFor(ulong id)
+    {
+        lock (_lock)
+            return _byId.ContainsKey(id);
+    }
+
+    /// <summary>Counts one reference the kernel holds to an ID that a reply other than a lookup's handed out.
+    /// </summary>
+    /// <param name="id">The ID; <see cref="Forget"/> gives the reference back.</param>
+    public void CountReference(ulong id)
+    {
+        lock (_lock)
+            CountLookupLocked(id);
     }
 
     /// <summary>Opens a handle on the version an ID answers for, which keeps it until <see cref="Release"/>.</summary>
@@ -727,6 +772,7 @@ internal sealed class FileSnapshots
     {
         if (version.IsCurrent)
         {
+            RecordFileLocked(version);
             version.IsCurrent = false;
             _current.Remove(version.Path);
         }
@@ -824,6 +870,8 @@ internal sealed class FileSnapshots
     {
         if (!version.IsHeld)
             return;
+        if (version.IsCurrent)
+            RecordFileLocked(version);
         version.IsHeld = false;
         version.IsCurrent = false;
         _heldBytes -= version.Room;
@@ -844,6 +892,18 @@ internal sealed class FileSnapshots
         _byId.Remove(version.Id);
         if (!_lookups.ContainsKey(version.Id))
             _ids.ForgetVersion(version.Id);
+    }
+
+    /// <summary>
+    /// As a current version stops answering for its ID, which stays its path's, records the file it was read from as
+    /// the one the ID names (<see cref="NodeIds.RecordVersionFile"/>): the host then answers for the ID only while
+    /// the path holds that file. A version a rename placed has none until a lookup reads it again, as the rename
+    /// records the file it moved there itself.
+    /// </summary>
+    private void RecordFileLocked(Version version)
+    {
+        if (version.Read.Stat is { } stat)
+            _ids.RecordVersionFile(version.Id, version.Path, stat);
     }
 
     /// <summary>What one read of a file found.</summary>

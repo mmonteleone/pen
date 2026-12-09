@@ -1,3 +1,4 @@
+using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Platform;
 using Pen.Shared.Git;
 
@@ -18,8 +19,9 @@ namespace Pen.Proxy.GitFilter;
 /// <item>
 /// A loose object, a file in one of a git dir's objects/ fan-out directories: its path mustn't be retired (compared
 /// ignoring case), and a file there the server didn't create in this run can't be replaced, since Git never
-/// replaces an object. Moving a loose object the server didn't create away retires its path, as removing it does. An
-/// object the server created stays writable once it's renamed into place. Other files in objects/ (packs, indexes,
+/// replaces an object: that rename ends with <see cref="FsStatus.Exists"/>, which Git takes as the object being
+/// there. Moving a loose object the server didn't create away retires its path, as removing it does. An object the
+/// server created stays writable once it's renamed into place. Other files in objects/ (packs, indexes,
 /// graphs) may be replaced, as Git does when it rewrites them.
 /// </item>
 /// </list>
@@ -66,21 +68,37 @@ internal sealed partial class ExportFileSystem
     /// </summary>
     internal Func<string, ValueTask>? BeforeRenameAt { get; set; }
 
-    /// <summary>Renames a file, directory or symlink, replacing what the target holds.</summary>
+    /// <summary>Renames a file, directory or symlink, replacing what the target holds unless told not to.</summary>
     /// <param name="fromDirectoryId">The ID of the source's directory.</param>
     /// <param name="fromName">The source's name, as spelled on disk.</param>
     /// <param name="toDirectoryId">The ID of the target's directory.</param>
     /// <param name="toName">The target's name.</param>
     /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <param name="noReplace">
+    /// Whether to leave a target that exists alone and end with <see cref="FsStatus.Exists"/> (RENAME_NOREPLACE).
+    /// </param>
     /// <returns>
     /// The moved entry's attributes at its new path, when the status is <see cref="FsStatus.Ok"/>.
+    /// <see cref="FsStatus.Exists"/>, with the refusal to report, for a loose object the server didn't create at the
+    /// target: Git takes that as the object being there already, which it is.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// As rename(2) does, a file can't replace a directory nor a directory anything else, a directory replaced must be
     /// empty, a directory can't move into itself, and nothing changes when both names are already the same file.
+    /// </para>
+    /// <para>
+    /// With <paramref name="noReplace"/>, the target is found free under the rename's locks, so no change through the
+    /// server comes between; a file the host user makes there in between is replaced, as the host isn't locked out.
+    /// </para>
     /// </remarks>
     public async ValueTask<FsChange> RenameAsync(
-        ulong fromDirectoryId, string fromName, ulong toDirectoryId, string toName, FsCaller caller)
+        ulong fromDirectoryId,
+        string fromName,
+        ulong toDirectoryId,
+        string toName,
+        FsCaller caller,
+        bool noReplace = false)
     {
         if (!IsWellFormed(fromName) || !IsWellFormed(toName))
             return new(FsStatus.Invalid, default);
@@ -95,7 +113,7 @@ internal sealed partial class ExportFileSystem
             using var locks = resolved.Locks;
             if (resolved.Status != FsStatus.Ok)
                 return new(resolved.Status, default);
-            if (await RenameLockedAsync(resolved, fromName, toName, caller, isExclusive) is { } change)
+            if (await RenameLockedAsync(resolved, fromName, toName, caller, isExclusive, noReplace) is { } change)
                 return change;
             isExclusive = true;
         }
@@ -104,7 +122,7 @@ internal sealed partial class ExportFileSystem
     /// <summary>Checks and makes a rename whose directories are resolved, with the gate and stripes held.</summary>
     /// <returns>Null if either end is a directory or symlink and the gate isn't held exclusive.</returns>
     private async ValueTask<FsChange?> RenameLockedAsync(
-        ResolvedRename resolved, string fromName, string toName, FsCaller caller, bool isExclusive)
+        ResolvedRename resolved, string fromName, string toName, FsCaller caller, bool isExclusive, bool noReplace)
     {
         var fromPath = Path.Join(resolved.FromDirectory, fromName);
         var toPath = Path.Join(resolved.ToDirectory, toName);
@@ -114,8 +132,9 @@ internal sealed partial class ExportFileSystem
             ? CheckSpelling(resolved.FromDirectory, resolved.FromAttributes, fromName)
             : FsStatus.Ok;
         var source = default(FsAttributes);
+        var sourceStat = default(FileStat?);
         if (status == FsStatus.Ok)
-            status = TryStat(fromPath, caller, out source);
+            status = TryStat(fromPath, caller, out source, out sourceStat);
         if (status != FsStatus.Ok)
             return new(status, default);
 
@@ -135,6 +154,8 @@ internal sealed partial class ExportFileSystem
         if (status is not (FsStatus.Ok or FsStatus.NotFound))
             return new(status, default);
         FsAttributes? replaced = status == FsStatus.Ok ? target : null;
+        if (noReplace && replaced is not null)
+            return new(FsStatus.Exists, default);
         if (!isExclusive && (source.Type != FsNodeType.File || replaced is { Type: not FsNodeType.File }))
             return null;
         if (fromPath == toPath)
@@ -157,8 +178,8 @@ internal sealed partial class ExportFileSystem
                 "moves out of objects/");
         }
         if (RefusalOfObjectTarget(check, toRelative, replaced) is { } objectRefusal)
-            return Refuse(toRelative, objectRefusal);
-        if (!Native.TryGetFileId(fromPath, out var sourceFile)
+            return objectRefusal;
+        if (!TryGetSourceFile(fromPath, sourceStat, out var sourceFile)
             || !Native.TryGetFileId(resolved.FromDirectory, out var fromDirectoryFile)
             || !Native.TryGetFileId(resolved.ToDirectory, out var toDirectoryFile))
         {
@@ -168,6 +189,12 @@ internal sealed partial class ExportFileSystem
         // Both names are one file already, so rename(2) would leave both.
         if (replaced is not null && Native.TryGetFileId(toPath, out var targetFile) && targetFile == sourceFile)
             return new(FsStatus.Ok, source);
+
+        // A regular file is held open from its check until it's recorded at its new path, so no other file can take
+        // its device and inode meanwhile. It's held without read permission, which rename(2) doesn't need either.
+        using var heldSource = TryHoldSource(fromPath, sourceStat, source.Type, out status);
+        if (status != FsStatus.Ok)
+            return new(status, default);
 
         using var indexTurn = check.IsIndex ? await TakeIndexTurnAsync() : default;
         CheckedContent? content = null;
@@ -202,8 +229,58 @@ internal sealed partial class ExportFileSystem
             Ids.Moved(source.Id, fromPath, toPath);
         }
 
+        // rename(2) moved the file's change time.
+        if (heldSource is not null)
+            RecordChanged(toPath, heldSource);
         status = TryStat(toPath, caller, out var after);
         return status == FsStatus.Ok ? new(FsStatus.Ok, after) : new(status, default);
+    }
+
+    /// <summary>Holds a rename's source, if it's a regular file, checked to be the file its ID was resolved with.
+    /// </summary>
+    /// <param name="path">The source's path.</param>
+    /// <param name="stated">The stat the source's ID was resolved with, for a regular file.</param>
+    /// <param name="type">What the source is.</param>
+    /// <param name="status">How opening ended: OK, or why it failed.</param>
+    /// <returns>The descriptor, which the caller owns, or null for anything but a regular file or on failure.</returns>
+    private SafeFileHandle? TryHoldSource(string path, FileStat? stated, FsNodeType type, out FsStatus status)
+    {
+        status = FsStatus.Ok;
+        if (type != FsNodeType.File)
+            return null;
+        if (stated is not { } resolved)
+        {
+            status = FsStatus.Io;
+            return null;
+        }
+        try
+        {
+            var held = VerifiedFile(Native.OpenRegularNoFollowToHold(path), resolved);
+            status = held is null ? FsStatus.Io : FsStatus.Ok;
+            return held;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            status = StatusOf(exception);
+            return null;
+        }
+    }
+
+    /// <summary>Gets the device and inode of a rename's source, as it's moved and then recorded as its ID's.</summary>
+    /// <param name="path">The source's path.</param>
+    /// <param name="stated">
+    /// For a regular file, the stat its ID was resolved with, which the file at the path must still match
+    /// (<see cref="NodeIds.IsSameFile"/>), so the moved ID never names a file the host swapped in since; null for
+    /// anything else.
+    /// </param>
+    /// <param name="file">The device and inode, when the result is true.</param>
+    /// <returns>False if the path holds nothing, or another file.</returns>
+    private bool TryGetSourceFile(string path, FileStat? stated, out FileId file)
+    {
+        if (stated is not { } resolvedFile)
+            return Native.TryGetFileId(path, out file);
+        file = resolvedFile.File;
+        return Native.TryStat(path, out var now) && Ids.IsSameFile(resolvedFile, now);
     }
 
     /// <summary>Checks that a rename's source can take its target's place, as rename(2) requires.</summary>
@@ -226,15 +303,27 @@ internal sealed partial class ExportFileSystem
     /// <param name="check">The target's check.</param>
     /// <param name="toRelative">The target's path relative to the root.</param>
     /// <param name="replaced">What the target holds, if anything.</param>
-    /// <returns>Null if it's allowed.</returns>
-    private string? RefusalOfObjectTarget(PathCheck check, string toRelative, FsAttributes? replaced)
+    /// <returns>
+    /// Null if it's allowed. <see cref="FsStatus.Exists"/> for an object the server didn't create: Git renames a new
+    /// object onto its name only when linking it failed and the name was free a moment before, and takes "exists" as
+    /// the object being there, which it is. <see cref="FsStatus.Refused"/> for a retired path, where nothing may
+    /// claim the object is.
+    /// </returns>
+    private FsChange? RefusalOfObjectTarget(PathCheck check, string toRelative, FsAttributes? replaced)
     {
         if (!IsLooseObject(check))
             return null;
         if (_retiredObjects.ContainsKey(toRelative))
-            return "an object removed or moved away in this session, which a file renamed there would replace";
+        {
+            const string Retired =
+                "an object removed or moved away in this session, which a file renamed there would replace";
+            return Refuse(toRelative, Retired);
+        }
         if (replaced is { } target && !_createdObjects.ContainsKey(target.Id))
-            return "an object the server didn't create in this session, and git never replaces one";
+        {
+            const string Reason = "an object the server didn't create in this session, and git never replaces one";
+            return new(FsStatus.Exists, default, new FsRefusal(toRelative, Reason));
+        }
         return null;
     }
 

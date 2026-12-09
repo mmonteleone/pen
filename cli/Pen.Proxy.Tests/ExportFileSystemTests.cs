@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
 using Pen.TestSupport;
@@ -11,6 +12,16 @@ public class ExportFileSystemTests
     private static readonly FsCaller Caller = new(1234, 5678);
 
     private static ExportFileSystem Open(string root) => GitFilterTesting.Open(root, Policy.ForWorkingTree());
+
+    /// <summary>Opens a working tree on the host as if its file system were of a kind.</summary>
+    private static ExportFileSystem Open(string root, FileSystemKind kind) =>
+        new(
+            root,
+            Policy.ForWorkingTree(),
+            new GitFilterOptions(),
+            TimeProvider.System,
+            new ScriptedGitDirFiles(kind, GitFilterTesting.Files),
+            GitFilterTesting.NewEvents());
 
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
     {
@@ -473,6 +484,22 @@ public class ExportFileSystemTests
     }
 
     [Fact]
+    public void AReadFillsTheBufferWhenTheFileGivesLessAtATimeBeforeItsEnd()
+    {
+        // A seq_file in /proc gives about a page a read, as a VM's file sharing can give less than asked for.
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux's /proc gives short reads before the end");
+        using var file = File.OpenHandle("/proc/self/maps");
+        var buffer = new byte[ExportFileSystem.MaxReadCount];
+        var once = Native.ReadAt(file, buffer, 0);
+
+        var read = ExportFileSystem.ReadFile(file, 0, buffer);
+
+        Assert.Equal((FsStatus.Ok, true), (read.Status, read.IsEndOfFile));
+        Assert.True(read.Count > once, $"{read.Count} bytes read, and {once} by one pread");
+        Assert.Equal(0, Native.ReadAt(file, buffer, read.Count));
+    }
+
+    [Fact]
     public async Task ReadingADirectoryIsRefused()
     {
         using var t = new TempDir();
@@ -698,18 +725,163 @@ public class ExportFileSystemTests
 
         var (result, _) = await ReadAsync(fs, id, 0, 4);
 
-        Assert.True(swaps > 0);
-        Assert.Equal(new ReadResult(FsStatus.Io, 0, false), result);
+        // Tried again, the ID names a file the path no longer holds.
+        Assert.Equal(1, swaps);
+        Assert.Equal(new ReadResult(FsStatus.Superseded, 0, false), result);
     }
 
     [Fact]
-    public async Task AFileTheHostRewritesInPlace_AsItsOpened_IsRefused()
+    public async Task AFileTheHostReplacesWithALookalike_BetweenItsResolutionAndItsOpen_IsRefused()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(root, "file");
+        var spare = Path.Combine(t.Sub("outside"), "spare");
+        WriteLookalike(leaf, "ours");
+        using var fs = Open(root);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        // Once the read has stat'ed the path to resolve the ID, and before it opens the file, another file with the
+        // same mode, size and time takes the path's place, as rsync -a or cp -p would make it.
+        var swaps = 0;
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != leaf || swaps > 0)
+                return;
+            WriteLookalike(spare, "host");
+            File.Move(spare, leaf, overwrite: true);
+            swaps++;
+        };
+
+        var (result, _) = await ReadAsync(fs, id, 0, 4);
+
+        // Tried again, the ID names a file the path no longer holds.
+        Assert.Equal(1, swaps);
+        Assert.Equal(new ReadResult(FsStatus.Superseded, 0, false), result);
+    }
+
+    [Theory]
+    [InlineData(nameof(FileSystemKind.Local))]
+    [InlineData(nameof(FileSystemKind.VmShared))]
+    [InlineData(nameof(FileSystemKind.Unknown))]
+    [InlineData(nameof(FileSystemKind.Overlay))]
+    public async Task AFileTheHostAppendsTo_KeepsItsId_OnlyOnALocalFileSystemThatReportsBirthTimes(string fileSystem)
+    {
+        var kind = Enum.Parse<FileSystemKind>(fileSystem);
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var path = Path.Combine(root, "file");
+        File.WriteAllText(path, "ours");
+        using var fs = Open(root, kind);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        var isKept = kind == FileSystemKind.Local && Native.TryStat(path, out var stat) && stat.BirthTime is not null;
+
+        File.AppendAllText(path, " and the host's");
+
+        // An open to write the agent holds goes on writing the file, or gets ESTALE.
+        var written = await fs.WriteAsync(id, 0, "OURS"u8.ToArray());
+        var now = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        if (isKept)
+        {
+            Assert.Equal((FsStatus.Ok, id), (written.Status, now));
+            Assert.Equal("OURS and the host's", (await ReadAsync(fs, id, 0, 100)).Text);
+        }
+        else
+        {
+            Assert.Equal(FsStatus.Superseded, written.Status);
+            Assert.NotEqual(id, now);
+            Assert.Equal("ours and the host's", (await ReadAsync(fs, now, 0, 100)).Text);
+        }
+    }
+
+    [Theory]
+    [InlineData(nameof(FileSystemKind.Overlay))]
+    [InlineData(nameof(FileSystemKind.VmShared))]
+    public async Task AWriteWhoseOpenMovesTheFilesChangeTime_AsAnOverlayCopyingItUpDoes_GoesThroughUnderItsId(
+        string fileSystem)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var path = Path.Combine(root, "file");
+        File.WriteAllText(path, "ours");
+        using var fs = Open(root, Enum.Parse<FileSystemKind>(fileSystem));
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        Assert.True(Native.TryStat(path, out var before));
+
+        // Copying a lower layer's file up as it's opened to write keeps its inode, mode, size and modification time,
+        // and moves its change time.
+        var isCopiedUp = false;
+        fs.BeforeOpenToWrite = opened =>
+        {
+            var deadline = Stopwatch.StartNew();
+            FileStat after;
+            do
+            {
+                File.SetUnixFileMode(opened, UnixFileMode.UserRead);
+                File.SetUnixFileMode(opened, (UnixFileMode)before.Mode);
+                Assert.True(Native.TryStat(opened, out after));
+            }
+            while (after.CTime == before.CTime && deadline.Elapsed < TimeSpan.FromSeconds(5));
+            isCopiedUp = after.File == before.File && after.CTime != before.CTime;
+        };
+
+        var written = await fs.WriteAsync(id, 0, "OURS"u8.ToArray());
+
+        Assert.True(isCopiedUp);
+        Assert.Equal(FsStatus.Ok, written.Status);
+        Assert.Equal("OURS", File.ReadAllText(path));
+        Assert.Equal(id, (await LookAsync(fs, NodeIds.RootId, "file")).Id);
+    }
+
+    [Theory]
+    [InlineData(nameof(FileSystemKind.VmShared), "write")]
+    [InlineData(nameof(FileSystemKind.Unknown), "write")]
+    [InlineData(nameof(FileSystemKind.Overlay), "write")]
+    [InlineData(nameof(FileSystemKind.VmShared), "size")]
+    [InlineData(nameof(FileSystemKind.VmShared), "mode")]
+    [InlineData(nameof(FileSystemKind.Unknown), "mode")]
+    [InlineData(nameof(FileSystemKind.Overlay), "mode")]
+    public async Task AChangeRefusedAsTheHostRewritesTheFileInPlace_NeverGivesTheIdTheRewrittenFile(
+        string fileSystem, string change)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        File.SetLastWriteTimeUtc(leaf, new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+        using var fs = Open(root, Enum.Parse<FileSystemKind>(fileSystem));
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+
+        // Once the change is checked, the same file gets more bytes and a later time: another file, where the inode
+        // and birth time don't name one, which the change mustn't open or record as the ID's.
+        fs.BeforeChange = path =>
+        {
+            File.AppendAllText(path, " and the host's");
+            File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, 1, DateTimeKind.Utc));
+            return ValueTask.CompletedTask;
+        };
+
+        var status = change switch
+        {
+            "write" => (await fs.WriteAsync(id, 0, "OURS"u8.ToArray())).Status,
+            "size" => (await fs.SetAttrAsync(id, new(Size: 1), Caller)).Status,
+            _ => (await fs.SetAttrAsync(id, new(Mode: 0x180), Caller)).Status,
+        };
+        fs.BeforeChange = null;
+
+        Assert.Equal(FsStatus.Io, status);
+        Assert.Equal("ours and the host's", File.ReadAllText(leaf));
+        Assert.NotEqual(id, (await LookAsync(fs, NodeIds.RootId, "file")).Id);
+        Assert.Equal(FsStatus.Superseded, await GetAttrStatusAsync(fs, id));
+    }
+
+    [Fact]
+    public async Task OnAVmShare_AFileTheHostRewritesInPlace_AsItsOpened_IsRefused()
     {
         using var t = new TempDir();
         var root = t.Sub("export");
         var leaf = Path.Combine(root, "file");
         WriteLookalike(leaf, "ours");
-        using var fs = Open(root);
+        using var fs = Open(root, FileSystemKind.VmShared);
         var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
         // Each time the read is about to open, the same file gets other contents of the same size and a later time:
         // only the time tells it apart from what was stat'ed.
@@ -725,8 +897,40 @@ public class ExportFileSystemTests
 
         var (result, _) = await ReadAsync(fs, id, 0, 4);
 
-        Assert.True(rewrites > 0);
-        Assert.Equal(new ReadResult(FsStatus.Io, 0, false), result);
+        // Tried again, the ID names the file as it was, which the path no longer holds.
+        Assert.Equal(1, rewrites);
+        Assert.Equal(new ReadResult(FsStatus.Superseded, 0, false), result);
+    }
+
+    [Fact]
+    public async Task OnALocalFileSystemWithBirthTimes_AFileTheHostRewritesInPlaceAsItsOpened_IsOpenedAgainUnderItsId()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var leaf = Path.Combine(root, "file");
+        WriteLookalike(leaf, "ours");
+        Assert.SkipUnless(
+            Native.TryStat(leaf, out var stat) && stat.BirthTime is not null,
+            "the temp dir's file system reports no birth times");
+        using var fs = Open(root, FileSystemKind.Local);
+        var id = (await LookAsync(fs, NodeIds.RootId, "file")).Id;
+        var rewrites = 0;
+        fs.BeforeOpenToRead = path =>
+        {
+            if (rewrites++ == 0)
+            {
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Write))
+                    stream.Write("host"u8);
+                File.SetLastWriteTimeUtc(path, new DateTime(2026, 1, 1, 0, 0, 1, DateTimeKind.Utc));
+            }
+
+            return ValueTask.CompletedTask;
+        };
+
+        var result = await ReadAsync(fs, id, 0, 4);
+
+        // The open saw the file changed since it was stat'ed, and resolved it again: the same file, so the same ID.
+        Assert.Equal((2, new ReadResult(FsStatus.Ok, 4, true), "host"), (rewrites, result.Result, result.Text));
     }
 
     [Fact]

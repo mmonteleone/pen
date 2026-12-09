@@ -77,4 +77,19 @@ internal sealed class GitFilterOptions
     /// its next version is read.</remarks>
     [Range(1 << 20, int.MaxValue)]
     public int MaxSnapshotBytes { get; set; } = 1 << 29;
+
+    /// <summary>Gets or sets how many FUSE requests an export serves at once; the kernel queues the rest.</summary>
+    /// <remarks>Each has two buffers of its own for as long as the export is served: one for a request, a mebibyte
+    /// (the largest write) and a page, and one for a reply, as large as the largest read the kernel can ask for (a
+    /// mebibyte, or two on a kernel with 64 KiB pages that can't be told the largest).</remarks>
+    [Range(1, 256)]
+    public int MaxConcurrentRequests { get; set; } = 16;
+
+    /// <summary>Gets or sets how many files an export's FUSE connection keeps open; past it, an open or create fails
+    /// with ENFILE.</summary>
+    /// <remarks>Each file open only to read holds a host descriptor until it's closed, so every export's
+    /// <see cref="MaxOpenFiles"/> and <see cref="MaxKeptDescriptors"/> together must fit under the process's
+    /// descriptor limit, which pen-proxy raises to its hard limit at start.</remarks>
+    [Range(1, 65536)]
+    public int MaxOpenFiles { get; set; } = 4096;
 }

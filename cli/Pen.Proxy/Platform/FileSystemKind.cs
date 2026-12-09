@@ -17,4 +17,10 @@ internal enum FileSystemKind
     /// fold and stamps the times with its own clock.
     /// </summary>
     VmShared,
+
+    /// <summary>
+    /// An overlay of Linux file systems, as a container's own files are: <see cref="Local"/> in all but birth times.
+    /// Copying a lower layer's file up, as the first change to it does, keeps its inode and gives it a new birth time.
+    /// </summary>
+    Overlay,
 }

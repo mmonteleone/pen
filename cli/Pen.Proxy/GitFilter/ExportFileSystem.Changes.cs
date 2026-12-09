@@ -13,15 +13,18 @@ namespace Pen.Proxy.GitFilter;
 /// removals. Each is checked against <see cref="Policy"/> by the path it changes, relative to the root, and a refusal
 /// ends it with <see cref="FsStatus.Refused"/> before the host is touched. Each takes the locks the class remarks give
 /// it and holds them from resolving its IDs until the change is made and the IDs, kept descriptors and listings that
-/// record it are updated. A change to a snapshot file retires its current version (<see cref="FileSnapshots.Retire"/>)
-/// just before the host is changed.
+/// record it are updated. A regular file a change writes, truncates or gives a new mode or times is recorded as its
+/// ID's file again (<see cref="NodeIds.TryIdOfFile"/>), so only the host's own changes give it a new ID. A change to a
+/// snapshot file retires its current version (<see cref="FileSnapshots.Retire"/>) just before the host is changed.
 /// </para>
 /// <para>
 /// A change never follows a host symlink and never opens anything but a regular file or a directory. A new entry is
 /// made only where lstat finds nothing, by calls that fail rather than follow or replace what's at the name. An
 /// existing file or directory is changed through a descriptor opened without following a symlink at the name and
-/// checked to be the one lstat found there under the locks, by device and inode, so a FIFO is never waited on and a
-/// file the host swaps in isn't changed. A write's content check reads the very descriptor it then writes.
+/// checked to be the one its ID resolved to under the locks: a regular file the one the resolution stat'ed, as the IDs
+/// tell files apart (<see cref="NodeIds.IsSameFile"/>), a kept descriptor included, and a directory by device and
+/// inode. So a FIFO is never waited on, and a file the host swaps in isn't changed or recorded as the ID's. A write's
+/// content check reads the very descriptor it then writes.
 /// </para>
 /// <para>
 /// A file in a git dir's objects/ that the server didn't create in this run can't be written or truncated, and Git
@@ -53,6 +56,12 @@ internal sealed partial class ExportFileSystem
     /// <summary>The owner's write bit.</summary>
     private const uint OwnerWrite = 0x80;
 
+    /// <summary>The setuid bit.</summary>
+    private const uint SetUserId = 0x800;
+
+    /// <summary>The setgid bit.</summary>
+    private const uint SetGroupId = 0x400;
+
     /// <summary>The IDs of the files the server created in a git dir's objects/, which stay writable.</summary>
     private readonly ConcurrentDictionary<ulong, byte> _createdObjects = new();
 
@@ -69,10 +78,17 @@ internal sealed partial class ExportFileSystem
     internal Func<string, ValueTask>? BeforeChange { get; set; }
 
     /// <summary>
-    /// Gets or sets what the owner override runs with the file's path while its owner write bit is set, before it
-    /// opens the file to write. Null but in tests, which use it to change the host under the override.
+    /// Gets or sets what opening a file to write by its path runs, once the descriptor open to read is checked and,
+    /// for the owner override, while its owner write bit is set. Null but in tests, which use it to change the host
+    /// there.
     /// </summary>
-    internal Action<string>? DuringOwnerOverride { get; set; }
+    internal Action<string>? BeforeOpenToWrite { get; set; }
+
+    /// <summary>
+    /// Gets or sets what the owner override runs as it puts a file's mode back, given the descriptor it opened to
+    /// write, if any. Null but in tests, which use it to make putting the mode back fail.
+    /// </summary>
+    internal Action<SafeFileHandle?>? BeforeModeRestored { get; set; }
 
     /// <summary>Changes a file's or directory's mode, size or times.</summary>
     /// <param name="id">The file's ID.</param>
@@ -81,7 +97,8 @@ internal sealed partial class ExportFileSystem
     /// <returns>The attributes after the change, when the status is <see cref="FsStatus.Ok"/>.</returns>
     /// <remarks>
     /// A symlink's own attributes can't be changed. A new mode must leave a git dir's own HEAD, objects and refs usable
-    /// by their owner (<see cref="Policy.CheckMode"/>). A new size is checked as a write is: never a git dir's index or
+    /// by their owner (<see cref="Policy.CheckMode"/>), and can't be setuid, or setgid on a file
+    /// (<see cref="RefusalOfSpecialBits"/>). A new size is checked as a write is: never a git dir's index or
     /// an object the server didn't create, and a file with a content rule must pass it truncated or extended.
     /// </remarks>
     public async ValueTask<FsChange> SetAttrAsync(ulong id, FsSetAttributes set, FsCaller caller)
@@ -104,6 +121,8 @@ internal sealed partial class ExportFileSystem
             return new(FsStatus.IsDirectory, default);
 
         var relative = RelativeOf(resolved.Path);
+        if (set.Mode is { } newMode && RefusalOfSpecialBits(newMode, isDirectory) is { } special)
+            return Refuse(relative, special);
         var check = set.Mode is { } mode
             ? Policy.CheckMode(relative, isDirectory, mode)
             : Policy.Check(relative, isDirectory);
@@ -111,8 +130,9 @@ internal sealed partial class ExportFileSystem
             return Refuse(relative, refusal);
         if (set.Size is not null && RefusalOfRewrite(check, id) is { } rewrite)
             return Refuse(relative, rewrite);
-        if (!Native.TryGetFileId(resolved.Path, out var fileId))
-            return new(FsStatus.Io, default);
+        var targetStatus = TryGetTarget(resolved, out var target);
+        if (targetStatus != FsStatus.Ok)
+            return new(targetStatus == FsStatus.NotFound ? FsStatus.Io : targetStatus, default);
         if (BeforeChange is { } beforeChange)
             await beforeChange(resolved.Path);
         Snapshots.Retire(resolved.Path);
@@ -121,7 +141,7 @@ internal sealed partial class ExportFileSystem
         {
             if (isDirectory)
             {
-                using var directory = OpenDirectoryToChange(resolved.Path, fileId);
+                using var directory = OpenDirectoryToChange(resolved.Path, target.File);
                 if (directory is null)
                     return new(FsStatus.Io, default);
                 ApplyModeAndTimes(directory, set);
@@ -129,20 +149,34 @@ internal sealed partial class ExportFileSystem
             }
             else if (set.Size is { } size)
             {
-                using var file = OpenToWrite(id, resolved.Path, resolved.Attributes.Mode, fileId);
+                using var file = OpenToWrite(id, resolved.Path, target);
                 if (file.Handle is not { } handle)
                     return new(FsStatus.Io, default);
-                if (check.HasContentRule && RefusalOfContent(handle, check.InGitDir, 0, [], size) is { } content)
-                    return Refuse(relative, content);
-                RandomAccess.SetLength(handle, size);
-                ApplyModeAndTimes(handle, set);
+                try
+                {
+                    if (check.HasContentRule && RefusalOfContent(handle, check.InGitDir, 0, [], size) is { } content)
+                        return Refuse(relative, content);
+                    RandomAccess.SetLength(handle, size);
+                    ApplyModeAndTimes(handle, set);
+                }
+                finally
+                {
+                    RecordChanged(resolved.Path, handle);
+                }
             }
             else
             {
-                using var file = OpenToChangeAttributes(resolved.Path, fileId);
+                using var file = OpenToChangeAttributes(resolved.Path, target);
                 if (file is null)
                     return new(FsStatus.Io, default);
-                ApplyModeAndTimes(file, set);
+                try
+                {
+                    ApplyModeAndTimes(file, set);
+                }
+                finally
+                {
+                    RecordChanged(resolved.Path, file);
+                }
             }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -182,25 +216,34 @@ internal sealed partial class ExportFileSystem
         var refusal = check.Refusal ?? RefusalOfRewrite(check, id);
         if (refusal is not null)
             return new(FsStatus.Refused, 0, new FsRefusal(relative, refusal));
-        if (!Native.TryGetFileId(resolved.Path, out var fileId))
-            return new(FsStatus.Io, 0);
+        var targetStatus = TryGetTarget(resolved, out var target);
+        if (targetStatus != FsStatus.Ok)
+            return new(targetStatus == FsStatus.NotFound ? FsStatus.Io : targetStatus, 0);
         if (BeforeChange is { } beforeChange)
             await beforeChange(resolved.Path);
         Snapshots.Retire(resolved.Path);
 
         try
         {
-            using var file = OpenToWrite(id, resolved.Path, resolved.Attributes.Mode, fileId);
+            using var file = OpenToWrite(id, resolved.Path, target);
             if (file.Handle is not { } handle)
                 return new(FsStatus.Io, 0);
-            if (check.HasContentRule
-                && RefusalOfContent(handle, check.InGitDir, offset, data.Span, null) is { } content)
+            try
             {
-                return new(FsStatus.Refused, 0, new FsRefusal(relative, content));
-            }
+                if (check.HasContentRule
+                    && RefusalOfContent(handle, check.InGitDir, offset, data.Span, null) is { } content)
+                {
+                    return new(FsStatus.Refused, 0, new FsRefusal(relative, content));
+                }
 
-            RandomAccess.Write(handle, data.Span, offset);
-            return new(FsStatus.Ok, data.Length);
+                RandomAccess.Write(handle, data.Span, offset);
+                return new(FsStatus.Ok, data.Length);
+            }
+            finally
+            {
+                // The write, or the owner override's turn of the mode, moved the file's change time.
+                RecordChanged(resolved.Path, handle);
+            }
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -208,10 +251,40 @@ internal sealed partial class ExportFileSystem
         }
     }
 
+    /// <summary>Checks that a file may be opened to write, so a refusal comes at open() rather than at a write.
+    /// </summary>
+    /// <param name="id">The file's ID.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <returns>
+    /// The file's attributes, when the status is <see cref="FsStatus.Ok"/>; <see cref="FsStatus.Refused"/> for a file
+    /// no write to which <see cref="WriteAsync"/> would allow, whatever its content.
+    /// </returns>
+    /// <remarks>
+    /// Nothing is opened or changed, and the mode isn't checked: the owner may write a file whatever its mode says.
+    /// Each write is checked again, its content included.
+    /// </remarks>
+    public async ValueTask<FsChange> CheckOpenToWriteAsync(ulong id, FsCaller caller)
+    {
+        using var gate = await Gate.SharedAsync();
+        var resolved = await ResolveLockedAsync(id, null, caller);
+        using var locks = resolved.Locks;
+        if (resolved.Status != FsStatus.Ok)
+            return new(resolved.Status, default);
+        var type = resolved.Attributes.Type;
+        if (type != FsNodeType.File)
+            return new(type == FsNodeType.Directory ? FsStatus.IsDirectory : FsStatus.Invalid, default);
+
+        var relative = RelativeOf(resolved.Path);
+        var check = Policy.Check(relative, isDirectory: false);
+        var refusal = check.Refusal ?? RefusalOfRewrite(check, id);
+        return refusal is null ? new(FsStatus.Ok, resolved.Attributes) : Refuse(relative, refusal);
+    }
+
     /// <summary>Creates an empty regular file, keeping its descriptor for the writes that follow.</summary>
     /// <param name="directoryId">The directory's ID.</param>
     /// <param name="name">The file's name.</param>
-    /// <param name="mode">Its permission bits, given it exactly.</param>
+    /// <param name="mode">Its permission bits, given it exactly; neither setuid nor setgid
+    /// (<see cref="RefusalOfSpecialBits"/>).</param>
     /// <param name="caller">Who asks, reported as the owner.</param>
     /// <returns>
     /// The new file's attributes, when the status is <see cref="FsStatus.Ok"/>; <see cref="FsStatus.Exists"/> if
@@ -229,6 +302,8 @@ internal sealed partial class ExportFileSystem
             return new(resolved.Status, default);
         var path = Path.Join(resolved.Path, name);
         var relative = RelativeOf(path);
+        if (RefusalOfSpecialBits(mode, isDirectory: false) is { } special)
+            return Refuse(relative, special);
         var check = Policy.Check(relative, isDirectory: false);
         if (check.Refusal is { } refusal)
             return Refuse(relative, refusal);
@@ -278,7 +353,8 @@ internal sealed partial class ExportFileSystem
     /// <summary>Creates a directory.</summary>
     /// <param name="directoryId">The ID of the directory to make it in.</param>
     /// <param name="name">The new directory's name.</param>
-    /// <param name="mode">Its permission bits, less the server's umask.</param>
+    /// <param name="mode">Its permission bits, less the server's umask; not setuid
+    /// (<see cref="RefusalOfSpecialBits"/>).</param>
     /// <param name="caller">Who asks, reported as the owner.</param>
     /// <returns>
     /// The new directory's attributes, when the status is <see cref="FsStatus.Ok"/>; <see cref="FsStatus.Exists"/>
@@ -296,6 +372,8 @@ internal sealed partial class ExportFileSystem
             return new(resolved.Status, default);
         var path = Path.Join(resolved.Path, name);
         var relative = RelativeOf(path);
+        if (RefusalOfSpecialBits(mode, isDirectory: true) is { } special)
+            return Refuse(relative, special);
         if (Policy.Check(relative, isDirectory: true).Refusal is { } refusal)
             return Refuse(relative, refusal);
         var status = CheckFree(resolved, name, path);
@@ -522,45 +600,115 @@ internal sealed partial class ExportFileSystem
     }
 
     /// <summary>
-    /// Opens a file to write: the descriptor kept since the server created it, or the file at its path, which must be
-    /// the regular file lstat found there.
+    /// Gets the stat of what a change to a resolved ID may touch at its path, which the descriptor it changes through
+    /// must match.
+    /// </summary>
+    /// <param name="resolved">The ID's resolution, with its stripes held.</param>
+    /// <param name="target">
+    /// For a regular file the host answers for, the stat the resolution found the ID's file by, so a file the host
+    /// swaps in since is never changed and then recorded as the ID's. For a file a snapshot version answered for, the
+    /// file lstat finds now, once the version is retired, which records the file it was read from as the ID's, and
+    /// only if it's that file. For a directory, whose ID follows its path, what lstat finds now.
+    /// </param>
+    /// <returns>
+    /// <see cref="FsStatus.NotFound"/> if nothing is at the path now; <see cref="FsStatus.Stale"/> or
+    /// <see cref="FsStatus.Superseded"/> if anything other than the ID's file is; <see cref="FsStatus.Io"/> if it
+    /// needs an ID and none is left.
+    /// </returns>
+    private FsStatus TryGetTarget(in Resolved resolved, out FileStat target)
+    {
+        if (resolved.File is { } stated)
+        {
+            target = stated;
+            return FsStatus.Ok;
+        }
+        if (resolved.Attributes.Type != FsNodeType.File)
+            return Native.TryStat(resolved.Path, out target) ? FsStatus.Ok : FsStatus.NotFound;
+
+        // Retired first, so no version answers for the ID once the host's file is checked against it, and the change
+        // that follows acts only on the file the version was read from.
+        var id = resolved.Attributes.Id;
+        Snapshots.Retire(resolved.Path);
+        // Only a regular file can be the ID's; anything else there gets an ID of its own type.
+        target = default;
+        var status = TryStat(resolved.Path, default, out var attributes, out var file);
+        if (status != FsStatus.Ok)
+            return status;
+        if (attributes.Type != FsNodeType.File || attributes.Id != id || file is not { } host)
+            return StaleOrSuperseded(id);
+        target = host;
+        return FsStatus.Ok;
+    }
+
+    /// <summary>
+    /// Opens a file to write: the descriptor kept since the server created it, or the file at its path; either must be
+    /// the file the change targets.
     /// </summary>
     /// <param name="id">The file's ID.</param>
     /// <param name="path">Its path, resolved under the caller's locks.</param>
-    /// <param name="mode">Its mode, as resolved.</param>
-    /// <param name="fileId">The device and inode lstat found at the path under the caller's locks.</param>
-    /// <returns>A descriptor to dispose once, with no handle if the path holds another file.</returns>
+    /// <param name="target">The file the change targets (<see cref="TryGetTarget"/>).</param>
+    /// <returns>A descriptor to dispose once, with no handle if it isn't open on the target.</returns>
     [SuppressMessage("Reliability", "CA2000", Justification = "Returned to the caller, which disposes it")]
-    private WriteHandle OpenToWrite(ulong id, string path, uint mode, FileId fileId)
+    private WriteHandle OpenToWrite(ulong id, string path, FileStat target)
     {
         if (Descriptors.TryLease(id, out var lease))
-            return new WriteHandle(lease.Handle, lease, isLeased: true);
-        if ((mode & OwnerWrite) != 0)
-            return new WriteHandle(Verified(Native.OpenRegularNoFollowForWriting(path), fileId), default, false);
+        {
+            if (IsTarget(lease.Handle, target))
+                return new WriteHandle(lease.Handle, lease, isLeased: true);
+            lease.Dispose();
+            return default;
+        }
 
-        // The owner override: write access for as long as it takes to open, through a descriptor checked to be the
-        // file's, and the mode it had put back.
-        using var reader = Verified(Native.OpenRegularNoFollow(path), fileId);
+        // Opening to write can move the change time itself, as an overlay copies a lower layer's file up, keeping its
+        // inode; so can the owner override, which gives write access for as long as it takes to open and puts the mode
+        // back. So the file is first opened to read and checked to be the target, and the descriptor opened to write
+        // is checked by device and inode against it, as the one open to read holds the file's inode meanwhile.
+        using var reader = VerifiedFile(Native.OpenRegularNoFollow(path), target);
         if (reader is null)
             return default;
-        Native.SetMode(reader, (UnixFileMode)(mode | OwnerWrite));
+        var mode = target.Mode;
+        var isOverride = (mode & OwnerWrite) == 0;
+        if (isOverride)
+            Native.SetMode(reader, (UnixFileMode)(mode | OwnerWrite));
+        SafeFileHandle? writer = null;
         try
         {
-            DuringOwnerOverride?.Invoke(path);
-            return new WriteHandle(Verified(Native.OpenRegularNoFollowForWriting(path), fileId), default, false);
+            BeforeOpenToWrite?.Invoke(path);
+            writer = Verified(Native.OpenRegularNoFollowForWriting(path), target.File);
+            return new WriteHandle(writer, default, false);
         }
         finally
         {
-            Native.SetMode(reader, (UnixFileMode)mode);
+            if (isOverride)
+                RestoreMode(reader, mode, writer);
         }
     }
 
     /// <summary>
-    /// Opens a regular file to change its mode or times, checked to be the one with the device and inode lstat found.
+    /// Puts back the mode the owner override changed. If it can't, the descriptor opened to write meanwhile is closed,
+    /// so nothing is written to a file left writable, and the failure is thrown.
     /// </summary>
+    /// <param name="reader">The file, open to read.</param>
+    /// <param name="mode">Its mode before the override.</param>
+    /// <param name="writer">The descriptor the override opened to write, or null if none.</param>
+    private void RestoreMode(SafeFileHandle reader, uint mode, SafeFileHandle? writer)
+    {
+        try
+        {
+            BeforeModeRestored?.Invoke(writer);
+            Native.SetMode(reader, (UnixFileMode)mode);
+        }
+        catch
+        {
+            writer?.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Opens a regular file to change its mode or times, checked to be the file the change targets.</summary>
     /// <returns>The descriptor, which the caller owns, or null if the path holds anything else.</returns>
-    private static SafeFileHandle? OpenToChangeAttributes(string path, FileId fileId) =>
-        Verified(Native.OpenRegularNoFollow(path), fileId);
+    private SafeFileHandle? OpenToChangeAttributes(string path, FileStat target) =>
+        VerifiedFile(Native.OpenRegularNoFollow(path), target);
 
     /// <summary>
     /// Opens a directory to change its mode or times, checked to be the one with the device and inode lstat found.
@@ -568,6 +716,33 @@ internal sealed partial class ExportFileSystem
     /// <returns>The descriptor, which the caller owns, or null if the path holds anything else.</returns>
     private static SafeFileHandle? OpenDirectoryToChange(string path, FileId fileId) =>
         Verified(Native.OpenDirectoryNoFollow(path), fileId);
+
+    /// <summary>Keeps a descriptor only if it's open on the file a change targets.</summary>
+    /// <returns>The descriptor, which the caller owns, or null, having closed it.</returns>
+    private SafeFileHandle? VerifiedFile(SafeFileHandle? opened, FileStat target)
+    {
+        if (opened is null || IsTarget(opened, target))
+            return opened;
+        opened.Dispose();
+        return null;
+    }
+
+    /// <summary>
+    /// Tells whether an open regular file is the one a change targets, as the export's IDs tell files apart
+    /// (<see cref="NodeIds.IsSameFile"/>). One that can't be stat'ed isn't known to be, and is refused like one that
+    /// isn't.
+    /// </summary>
+    private bool IsTarget(SafeFileHandle file, FileStat target)
+    {
+        try
+        {
+            return Ids.IsSameFile(target, Native.StatOf(file));
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+    }
 
     /// <summary>Keeps a descriptor only if it's open on a file with the given device and inode.</summary>
     /// <returns>The descriptor, which the caller owns, or null, having closed it.</returns>
@@ -627,6 +802,24 @@ internal sealed partial class ExportFileSystem
 
     /// <summary>Gets a path in the export relative to the root, with '/' between names; "" for the root.</summary>
     private string RelativeOf(string path) => path.Length == Root.Length ? "" : path[(Root.Length + 1)..];
+
+    /// <summary>Checks a mode a change would give a file or directory for setuid and setgid.</summary>
+    /// <returns>
+    /// Null if it's allowed: neither bit, or setgid on a directory, where it only makes new entries take the
+    /// directory's group (Git sets it for core.sharedRepository).
+    /// </returns>
+    /// <remarks>
+    /// The host's file is the host user's, so a program the agent marked setuid or setgid would run with that user's
+    /// IDs for whoever else on the host runs it.
+    /// </remarks>
+    private static string? RefusalOfSpecialBits(uint mode, bool isDirectory)
+    {
+        if ((mode & SetUserId) != 0)
+            return "setuid, which would run the file as its host owner";
+        return !isDirectory && (mode & SetGroupId) != 0
+            ? "setgid on a file, which would run it with its host group"
+            : null;
+    }
 
     private static FsChange Refuse(string relative, string reason) =>
         new(FsStatus.Refused, default, new FsRefusal(relative, reason));

@@ -603,13 +603,17 @@ public class ExportFileSystemRenameTests
     // Objects
 
     [Fact]
-    public async Task ARenameOntoAnObjectThatExistedIsRefused()
+    public async Task ARenameOntoAnObjectThatExistedIsRefusedAsExisting()
     {
         using var t = new TempDir();
         var root = MakeGitDir(t);
         using var fs = OpenGitDir(root);
 
-        AssertRefused(await PutAsync(fs, "objects/01/tmp_obj_1", ExistingObject, "forged"), ExistingObject);
+        var change = await PutAsync(fs, "objects/01/tmp_obj_1", ExistingObject, "forged");
+
+        Assert.Equal(FsStatus.Exists, change.Status);
+        Assert.Equal(ExistingObject, change.Refusal?.Path);
+        Assert.False(string.IsNullOrEmpty(change.Refusal?.Reason));
 
         Assert.Equal("trusted", File.ReadAllText(Path.Combine(root, ExistingObject)));
     }
@@ -1199,6 +1203,106 @@ public class ExportFileSystemRenameTests
 
         Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(other, "b")));
         Assert.Equal("ours", File.ReadAllText(Path.Combine(root, "x")));
+    }
+
+    [Fact]
+    public async Task ASourceTheHostSwapsAfterItsIdIsResolved_IsntMovedUnderThatId()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var from = Path.Combine(root, "a");
+        File.WriteAllText(from, "ours");
+        var spare = Path.Combine(t.Sub("outside"), "spare");
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "a");
+
+        // The host puts another file in the source's place once the rename has stat'ed it to find its ID.
+        var swaps = 0;
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != from || swaps > 0)
+                return;
+            swaps++;
+            File.WriteAllText(spare, "host");
+            File.Move(spare, from, overwrite: true);
+        };
+
+        Assert.Equal(FsStatus.Io, (await RenameAsync(fs, "a", "b")).Status);
+
+        Assert.Equal(1, swaps);
+        Assert.Equal("host", File.ReadAllText(from));
+        Assert.False(File.Exists(Path.Combine(root, "b")));
+        Assert.NotEqual(id, await IdOfAsync(fs, "a"));
+    }
+
+    [Theory]
+    [InlineData("000")]
+    [InlineData("200")]
+    public async Task AFileItsOwnerCantReadIsRenamedWithItsId(string mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux holds a file it can't read, with O_PATH");
+        Assert.SkipWhen(Environment.UserName == "root", "permissions don't bind this user");
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var from = Path.Combine(root, "a");
+        File.WriteAllText(from, "ours");
+        File.SetUnixFileMode(from, (UnixFileMode)Octal(mode));
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "a");
+
+        var change = await RenameAsync(fs, "a", "b");
+
+        Assert.Equal(FsStatus.Ok, change.Status);
+        Assert.False(File.Exists(from));
+        Assert.Equal(id, await IdOfAsync(fs, "b"));
+    }
+
+    [Fact]
+    public async Task AnUnreadableSourceTheHostSwapsIsStillRefused()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux holds a file it can't read, with O_PATH");
+        Assert.SkipWhen(Environment.UserName == "root", "permissions don't bind this user");
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var from = Path.Combine(root, "a");
+        File.WriteAllText(from, "ours");
+        File.SetUnixFileMode(from, UnixFileMode.None);
+        var spare = Path.Combine(t.Sub("outside"), "spare");
+        using var fs = OpenTree(root);
+        await IdOfAsync(fs, "a");
+        var swaps = 0;
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != from || swaps > 0)
+                return;
+            swaps++;
+            File.WriteAllText(spare, "host");
+            File.SetUnixFileMode(spare, UnixFileMode.None);
+            File.Move(spare, from, overwrite: true);
+        };
+
+        Assert.Equal(FsStatus.Io, (await RenameAsync(fs, "a", "b")).Status);
+
+        Assert.Equal(1, swaps);
+        Assert.False(File.Exists(Path.Combine(root, "b")));
+    }
+
+    [Fact]
+    public async Task ASourceThatCantBeOpenedToHoldIsAStatus_NotAnException()
+    {
+        Assert.SkipWhen(OperatingSystem.IsLinux(), "Linux holds a file it can't read without reading it");
+        Assert.SkipWhen(Environment.UserName == "root", "permissions don't bind this user");
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var from = Path.Combine(root, "a");
+        File.WriteAllText(from, "ours");
+        File.SetUnixFileMode(from, UnixFileMode.None);
+        using var fs = OpenTree(root);
+
+        var change = await RenameAsync(fs, "a", "b");
+
+        Assert.Equal(FsStatus.AccessDenied, change.Status);
+        Assert.True(File.Exists(from));
     }
 
     [Fact]

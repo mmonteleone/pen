@@ -28,7 +28,7 @@ internal static partial class Program
 
     private static async Task<int> RunServerAsync()
     {
-        if (MakeNonDumpable() is { } failure)
+        if ((MakeNonDumpable() ?? RaiseOpenFileLimit()) is { } failure)
         {
             ReportStartupFailure(failure);
             return 1;
@@ -115,6 +115,27 @@ internal static partial class Program
         catch (IOException ex)
         {
             return $"can't make itself non-dumpable: {ex.Message}";
+        }
+    }
+
+    /// <summary>Raises the soft limit on open descriptors to the hard limit, which container runtimes often set far
+    /// higher (containerd's soft limit is 1024).</summary>
+    /// <remarks>The git filter holds a host descriptor for each file the agent has open to read, up to
+    /// <see cref="GitFilterOptions.MaxOpenFiles"/> an export, besides the egress proxy's connections. pen-proxy runs
+    /// on Linux; its tests also run on macOS, where nothing is changed.</remarks>
+    /// <returns>Null, or why it couldn't.</returns>
+    private static string? RaiseOpenFileLimit()
+    {
+        if (!OperatingSystem.IsLinux())
+            return null;
+        try
+        {
+            Native.RaiseOpenFileLimit();
+            return null;
+        }
+        catch (IOException ex)
+        {
+            return $"can't raise its descriptor limit: {ex.Message}";
         }
     }
 

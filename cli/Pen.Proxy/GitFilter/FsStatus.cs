@@ -56,6 +56,12 @@ internal enum FsStatus
     /// <summary>The host refused the server access.</summary>
     AccessDenied,
 
+    /// <summary>
+    /// The server has no descriptor left to open the file with, for now: closing files, as Git does with its packs,
+    /// lets it try again.
+    /// </summary>
+    TooManyOpenFiles,
+
     /// <summary>The host failed the operation for another reason.</summary>
     Io,
 }

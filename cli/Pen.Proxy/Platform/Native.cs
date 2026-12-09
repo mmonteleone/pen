@@ -30,12 +30,23 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "fstatat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int FstatatNative(SafeHandle directory, string name, Span<byte> stat, int flags);
 
+    [LibraryImport(Libc, EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int StatxNative(int directory, string path, int flags, uint mask, Span<byte> statx);
+
+    [LibraryImport(Libc, EntryPoint = "statx", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int FstatxNative(SafeHandle fd, string path, int flags, uint mask, Span<byte> statx);
+
+    // statx(2) is Linux's own, so these are its values. Each libc Pen runs on (glibc 2.28 and later, musl 1.2.5 and
+    // later) falls back to fstatat, without a birth time, on a kernel without it.
+    private const int AT_FDCWD = -100, AT_EMPTY_PATH = 0x1000;
+    private const uint STATX_BASIC_STATS = 0x7FF, STATX_BTIME = 0x800;
+
     [LibraryImport(Libc, EntryPoint = "renameat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int RenameatNative(SafeHandle fromDirectory, string fromName, SafeHandle toDirectory,
         string toName);
 
     private const int O_RDONLY = 0, O_RDWR = 2, EPERM = 1, ENOENT = 2, EINTR = 4, EACCES = 13, ENOTDIR = 20;
-    private const int EEXIST = 17, EXDEV = 18, EISDIR = 21, EINVAL = 22;
+    private const int EEXIST = 17, EXDEV = 18, EISDIR = 21, EINVAL = 22, ENFILE = 23, EMFILE = 24;
     private static int ENOTEMPTY => OperatingSystem.IsMacOS() ? 66 : 39;
     private static int ENAMETOOLONG => OperatingSystem.IsMacOS() ? 63 : 36;
     private static int AT_SYMLINK_NOFOLLOW => OperatingSystem.IsMacOS() ? 0x20 : 0x100;
@@ -43,6 +54,7 @@ internal static partial class Native
     private static int O_CREAT => OperatingSystem.IsMacOS() ? 0x200 : 0x40;
     private static int O_EXCL => OperatingSystem.IsMacOS() ? 0x800 : 0x80;
     private static int O_CLOEXEC => OperatingSystem.IsMacOS() ? 0x1000000 : 0x80000;
+    private const int O_PATH = 0x200000; // the same on x86-64 and arm64 Linux
     private static int O_NONBLOCK => OperatingSystem.IsMacOS() ? 0x4 : 0x800;
 
     /// <summary>Gets O_NOFOLLOW, which differs by architecture on Linux.</summary>
@@ -67,6 +79,9 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "prctl", SetLastError = true)]
     private static partial int PrctlNative(int option, nuint arg2, nuint arg3, nuint arg4, nuint arg5);
 
+    [LibraryImport(Libc, EntryPoint = "fsync", SetLastError = true)]
+    private static partial int FsyncNative(SafeHandle fd);
+
     [LibraryImport(Libc, EntryPoint = "fchmod", SetLastError = true)]
     private static partial int FchmodNative(SafeHandle fd, uint mode);
 
@@ -83,6 +98,50 @@ internal static partial class Native
     // FS_IOC_GETFLAGS is _IOR('f', 1, long) on 64-bit Linux, though the kernel reads and writes an int.
     private const nuint FS_IOC_GETFLAGS = 0x80086601;
     private const int FS_CASEFOLD_FL = 0x40000000;
+
+    [LibraryImport(Libc, EntryPoint = "getrlimit", SetLastError = true)]
+    private static partial int GetrlimitNative(int resource, out ResourceLimit limit);
+
+    [LibraryImport(Libc, EntryPoint = "setrlimit", SetLastError = true)]
+    private static partial int SetrlimitNative(int resource, in ResourceLimit limit);
+
+    private static int RLIMIT_NOFILE => OperatingSystem.IsMacOS() ? 8 : 7;
+
+    /// <summary>struct rlimit on 64-bit Linux and macOS: the soft limit, then the hard one.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ResourceLimit
+    {
+        public ulong Current;
+        public ulong Maximum;
+    }
+
+    /// <summary>Gets the soft and hard limits on the process's open descriptors (RLIMIT_NOFILE).</summary>
+    /// <exception cref="IOException">getrlimit failed; the message names the errno.</exception>
+    public static (ulong Soft, ulong Hard) OpenFileLimits()
+    {
+        if (GetrlimitNative(RLIMIT_NOFILE, out var limit) != 0)
+            throw new IOException($"getrlimit(RLIMIT_NOFILE) failed: errno {Marshal.GetLastPInvokeError()}");
+        return (limit.Current, limit.Maximum);
+    }
+
+    /// <summary>Raises the soft limit on the process's open descriptors to its hard limit (Linux only), which needs
+    /// no privilege.</summary>
+    /// <returns>The soft limit in force afterwards.</returns>
+    /// <exception cref="IOException">getrlimit or setrlimit failed; the message names the errno.</exception>
+    /// <exception cref="PlatformNotSupportedException">This isn't Linux, where macOS's hard limit can be more than
+    /// setrlimit takes.</exception>
+    public static ulong RaiseOpenFileLimit()
+    {
+        if (!OperatingSystem.IsLinux())
+            throw new PlatformNotSupportedException("the descriptor limit is raised only on Linux");
+        var (soft, hard) = OpenFileLimits();
+        if (soft >= hard)
+            return soft;
+        var raised = new ResourceLimit { Current = hard, Maximum = hard };
+        if (SetrlimitNative(RLIMIT_NOFILE, in raised) != 0)
+            throw new IOException($"setrlimit(RLIMIT_NOFILE) failed: errno {Marshal.GetLastPInvokeError()}");
+        return raised.Current;
+    }
 
     /// <summary>Marks the process dumpable or not. Non-dumpable, only a process with CAP_SYS_PTRACE in its user
     /// namespace can trace it or open its <c>/proc/&lt;pid&gt;</c> <c>root</c>, <c>cwd</c>, <c>fd</c>, <c>mem</c>
@@ -146,8 +205,21 @@ internal static partial class Native
         {
             EACCES or EPERM => new UnauthorizedAccessException($"permission denied: {path}"),
             ENOENT or ENOTDIR => new DirectoryNotFoundException($"no such directory for {path}"),
+            EMFILE or ENFILE => new TooManyOpenFilesException($"open({path}) failed: errno {errno}"),
             _ => new IOException($"open({path}) failed: errno {errno}"),
         };
+    }
+
+    /// <summary>Flushes the open file or directory <paramref name="handle"/> to its storage, with fsync.</summary>
+    /// <exception cref="IOException">fsync failed; the message names the errno.</exception>
+    public static void Sync(SafeHandle handle)
+    {
+        while (FsyncNative(handle) != 0)
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno != EINTR)
+                throw new IOException($"fsync failed: errno {errno}");
+        }
     }
 
     /// <summary>Gets how many hard links the open file <paramref name="handle"/> has.</summary>
@@ -228,6 +300,12 @@ internal static partial class Native
     public static FileStat StatOf(SafeHandle handle)
     {
         Span<byte> stat = stackalloc byte[StatBufferBytes];
+        if (OperatingSystem.IsLinux())
+        {
+            if (FstatxNative(handle, "", AT_EMPTY_PATH, STATX_BASIC_STATS | STATX_BTIME, stat) != 0)
+                throw new IOException($"statx failed: errno {Marshal.GetLastPInvokeError()}");
+            return FileStatInStatx(stat);
+        }
         if (FstatNative(handle, stat) != 0)
             throw new IOException($"fstat failed: errno {Marshal.GetLastPInvokeError()}");
         return FileStatIn(stat);
@@ -239,6 +317,12 @@ internal static partial class Native
     public static bool TryStat(string path, out FileStat stat)
     {
         Span<byte> buffer = stackalloc byte[StatBufferBytes];
+        if (OperatingSystem.IsLinux())
+        {
+            var found = StatxNative(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, buffer) == 0;
+            stat = found ? FileStatInStatx(buffer) : default;
+            return found;
+        }
         if (LstatNative(path, buffer) != 0)
         {
             stat = default;
@@ -311,31 +395,57 @@ internal static partial class Native
             : throw new PlatformNotSupportedException("struct stat isn't known on this architecture");
     }
 
-    /// <summary>Reads the fields of <see cref="FileStat"/> from a <c>struct stat</c> that fstat or lstat filled in.
-    /// </summary>
+    /// <summary>Reads the fields of <see cref="FileStat"/> from a macOS <c>struct stat</c> that fstat or lstat filled
+    /// in.</summary>
     private static FileStat FileStatIn(ReadOnlySpan<byte> stat)
     {
-        // Where st_mode, st_size and the access, modification and change times are, each time a 64-bit tv_sec then
-        // tv_nsec: on 64-bit Linux (glibc and musl) after st_blocks, and on macOS after st_rdev, ahead of st_size.
-        var (mode, size, times) = (OperatingSystem.IsMacOS(), RuntimeInformation.ProcessArchitecture) switch
+        // st_mode, then after st_rdev the access, modification, change and (on arm64, whose plain stat is the 64-bit
+        // inode one) birth times, each a 64-bit tv_sec then tv_nsec, then st_size.
+        var (mode, size, times, hasBirthTime) = RuntimeInformation.ProcessArchitecture switch
         {
-            (false, Architecture.X64) => (24, 48, 72),
-            (false, Architecture.Arm64) => (16, 48, 72),
-            (true, Architecture.Arm64) => (4, 96, 32),
-            (true, Architecture.X64) => (8, 72, 24),
+            Architecture.Arm64 => (4, 96, 32, true),
+            Architecture.X64 => (8, 72, 24, false),
             _ => throw new PlatformNotSupportedException("struct stat isn't known on this architecture"),
         };
-        var modeBits = OperatingSystem.IsMacOS()
-            ? BitConverter.ToUInt16(stat[mode..])
-            : BitConverter.ToUInt32(stat[mode..]);
         return new FileStat(
             FileIdIn(stat),
-            modeBits & 0xFFF,
+            BitConverter.ToUInt16(stat[mode..]) & 0xFFFu,
             BitConverter.ToInt64(stat[size..]),
             TimeIn(stat[times..]),
             TimeIn(stat[(times + 16)..]),
-            TimeIn(stat[(times + 32)..]));
+            TimeIn(stat[(times + 32)..]),
+            hasBirthTime ? TimeIn(stat[(times + 48)..]) : null);
     }
+
+    /// <summary>Reads the fields of <see cref="FileStat"/> from a <c>struct statx</c>, whose layout is the same on
+    /// every Linux architecture.</summary>
+    /// <remarks>
+    /// The device is put together from its major and minor numbers as glibc's and musl's <c>makedev</c> do, so it's
+    /// the st_dev that fstat and lstat report (<see cref="FileIdIn"/>).
+    /// </remarks>
+    private static FileStat FileStatInStatx(ReadOnlySpan<byte> statx)
+    {
+        var mask = BitConverter.ToUInt32(statx);
+        ulong major = BitConverter.ToUInt32(statx[136..]);
+        ulong minor = BitConverter.ToUInt32(statx[140..]);
+        var device = ((major & 0xFFFFF000) << 32) | ((major & 0xFFF) << 8)
+            | ((minor & 0xFFFFFF00) << 12) | (minor & 0xFF);
+        return new FileStat(
+            new FileId(device, BitConverter.ToUInt64(statx[32..])),
+            BitConverter.ToUInt16(statx[28..]) & 0xFFFu,
+            BitConverter.ToInt64(statx[40..]),
+            StatxTimeIn(statx[64..]),
+            StatxTimeIn(statx[112..]),
+            StatxTimeIn(statx[96..]),
+            (mask & STATX_BTIME) != 0 ? StatxTimeIn(statx[80..]) : null);
+    }
+
+    /// <summary>Reads a <c>struct statx_timestamp</c> of a 64-bit tv_sec and a 32-bit tv_nsec as a UTC time.
+    /// </summary>
+    private static DateTime StatxTimeIn(ReadOnlySpan<byte> timestamp) =>
+        DateTime.UnixEpoch.AddTicks(
+            (BitConverter.ToInt64(timestamp) * TimeSpan.TicksPerSecond)
+            + (BitConverter.ToUInt32(timestamp[8..]) / 100));
 
     /// <summary>Reads a <c>struct timespec</c> of a 64-bit tv_sec and tv_nsec as a UTC time.</summary>
     private static DateTime TimeIn(ReadOnlySpan<byte> timespec) =>
@@ -391,6 +501,24 @@ internal static partial class Native
     public static SafeFileHandle? OpenRegularNoFollow(string path) => OpenRegularNoFollow(path, O_RDONLY | O_NONBLOCK);
 
     /// <summary>
+    /// Opens the regular file at <paramref name="path"/> only to hold it and stat it, never through a symlink at that
+    /// name.
+    /// </summary>
+    /// <returns>
+    /// The handle, or null if a symlink or anything but a regular file is there, or it can't be opened.
+    /// </returns>
+    /// <exception cref="FileNotFoundException">Nothing is at the path.</exception>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied (not on Linux).</exception>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    /// <remarks>
+    /// On Linux the descriptor is O_PATH, which needs no permission on the file and still pins its inode, so a file
+    /// its owner can't read can be held. Nothing can be read or written through it, only stat'ed. Elsewhere it's
+    /// opened for reading.
+    /// </remarks>
+    public static SafeFileHandle? OpenRegularNoFollowToHold(string path) =>
+        OpenRegularNoFollow(path, OperatingSystem.IsLinux() ? O_PATH : O_RDONLY | O_NONBLOCK);
+
+    /// <summary>
     /// Opens the existing regular file at <paramref name="path"/> for reading and writing, never through a symlink at
     /// that name.
     /// </summary>
@@ -418,6 +546,23 @@ internal static partial class Native
     public static SafeFileHandle? OpenDirectoryNoFollow(string path) =>
         OpenNoFollow(path, O_RDONLY | O_NONBLOCK, FileHandleType.Directory);
 
+    /// <summary>Gets what an open that never follows a symlink throws for an errno.</summary>
+    /// <returns>
+    /// Null for one that means a symlink or the wrong type of file is there (ELOOP, ENXIO and the like), or anything
+    /// else the caller takes as the path not holding the file it wants.
+    /// </returns>
+    /// <remarks>
+    /// Running out of descriptors (EMFILE, ENFILE) is <see cref="TooManyOpenFilesException"/>, so a reader can be told
+    /// to close files and try again rather than that the file is gone or broken.
+    /// </remarks>
+    internal static Exception? OpenFailure(int errno, string path) => errno switch
+    {
+        EACCES or EPERM => new UnauthorizedAccessException($"permission denied: {path}"),
+        ENOENT or ENOTDIR => new FileNotFoundException(null, path),
+        EMFILE or ENFILE => new TooManyOpenFilesException($"open({path}) failed: errno {errno}"),
+        _ => null,
+    };
+
     private static SafeFileHandle? OpenRegularNoFollow(string path, int flags) =>
         OpenNoFollow(path, flags, FileHandleType.RegularFile);
 
@@ -427,11 +572,7 @@ internal static partial class Native
         if (fd < 0)
         {
             var errno = Marshal.GetLastPInvokeError();
-            if (errno is EACCES or EPERM)
-                throw new UnauthorizedAccessException($"permission denied: {path}");
-            if (errno is ENOENT or ENOTDIR)
-                throw new FileNotFoundException(null, path);
-            return null;
+            return OpenFailure(errno, path) is { } failure ? throw failure : null;
         }
         var handle = new SafeFileHandle(fd, ownsHandle: true);
         if (handle.Type == type)

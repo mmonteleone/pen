@@ -1,6 +1,9 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.GitFilter;
+using Pen.Proxy.Platform;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -782,12 +785,174 @@ public class ExportFileSystemChangesTests
 
         // A writable file of the same size takes the path once the override has made the original writable, so only
         // checking the descriptor the override opens keeps the write out of it.
-        fs.DuringOwnerOverride = path => File.Move(other, path, overwrite: true);
+        fs.BeforeOpenToWrite = path => File.Move(other, path, overwrite: true);
 
         Assert.Equal(FsStatus.Io, (await WriteAsync(fs, id, 0, "host")).Status);
 
         Assert.Equal("same", File.ReadAllText(leaf));
         Assert.Equal((UnixFileMode)Octal("644"), ModeOf(leaf));
+    }
+
+    [Fact]
+    public async Task AnOwnerOverrideThatCantPutTheModeBack_ClosesWhatItOpenedToWrite()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        File.SetUnixFileMode(leaf, (UnixFileMode)Octal("444"));
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "file");
+        SafeFileHandle? opened = null;
+        fs.BeforeModeRestored = writer =>
+        {
+            opened = writer;
+            throw new IOException("fchmod failed: errno 5");
+        };
+
+        var written = await WriteAsync(fs, id, 0, "OURS");
+
+        Assert.Equal(FsStatus.Io, written.Status);
+        Assert.NotNull(opened);
+        Assert.True(opened.IsClosed);
+        Assert.Equal("ours", File.ReadAllText(leaf));
+    }
+
+    /// <summary>
+    /// Has the host put a lookalike (same mode, size and time, as rsync -a or cp -p would make it) in a file's place
+    /// once, as soon as a change has stat'ed the path to resolve the file's ID.
+    /// </summary>
+    /// <returns>A count of the swaps made.</returns>
+    private static StrongBox<int> SwapInLookalikeOnResolution(ExportFileSystem fs, string leaf, string spare)
+    {
+        var swaps = new StrongBox<int>();
+        var mode = ModeOf(leaf);
+        var mtime = File.GetLastWriteTimeUtc(leaf);
+        fs.Ids.BetweenFastLookups = path =>
+        {
+            if (path != leaf || swaps.Value > 0)
+                return;
+            File.WriteAllText(spare, "host");
+            File.SetUnixFileMode(spare, mode);
+            File.SetLastWriteTimeUtc(spare, mtime);
+            File.Move(spare, leaf, overwrite: true);
+            swaps.Value++;
+        };
+        return swaps;
+    }
+
+    [Fact]
+    public async Task AWriteNeverReachesALookalikeTheHostSwapsInAfterItsResolution()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "file");
+        var swaps = SwapInLookalikeOnResolution(fs, leaf, Path.Combine(t.Sub("outside"), "spare"));
+
+        var written = await WriteAsync(fs, id, 0, "OURS");
+
+        Assert.Equal((1, FsStatus.Io), (swaps.Value, written.Status));
+        Assert.Equal("host", File.ReadAllText(leaf));
+        Assert.NotEqual(id, await IdOfAsync(fs, "file"));
+    }
+
+    [Fact]
+    public async Task AnOwnerOverrideNeverReachesALookalikeTheHostSwapsInAfterItsResolution()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        File.SetUnixFileMode(leaf, (UnixFileMode)Octal("444"));
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "file");
+        var swaps = SwapInLookalikeOnResolution(fs, leaf, Path.Combine(t.Sub("outside"), "spare"));
+
+        var written = await WriteAsync(fs, id, 0, "OURS");
+
+        Assert.Equal((1, FsStatus.Io), (swaps.Value, written.Status));
+        Assert.Equal("host", File.ReadAllText(leaf));
+        Assert.Equal((UnixFileMode)Octal("444"), ModeOf(leaf));
+    }
+
+    [Fact]
+    public async Task AWriteThroughAKeptDescriptorNeverRecordsALookalikeTheHostSwapsInAsTheIdsFile()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        using var fs = OpenTree(root);
+        var created = await fs.CreateAsync(NodeIds.RootId, "file", Octal("644"), Caller);
+        Assert.Equal(FsStatus.Ok, created.Status);
+        var id = created.Attributes.Id;
+        Assert.Equal(FsStatus.Ok, (await WriteAsync(fs, id, 0, "ours")).Status);
+        var trustsBirthTimes = GitFilterTesting.Files.KindOf(root) == FileSystemKind.Local
+            && Native.TryStat(leaf, out var stat) && stat.BirthTime is not null;
+        var swaps = SwapInLookalikeOnResolution(fs, leaf, Path.Combine(t.Sub("outside"), "spare"));
+
+        // The kept descriptor is the ID's file still where inode and birth time tell files apart, so the write goes
+        // there; elsewhere the unlink that replaced it moved its change time, which makes it another file.
+        var written = await WriteAsync(fs, id, 0, "OURS");
+
+        Assert.Equal((1, trustsBirthTimes ? FsStatus.Ok : FsStatus.Io), (swaps.Value, written.Status));
+        Assert.Equal("host", File.ReadAllText(leaf));
+        var (status, opened) = await fs.OpenToReadAsync(id);
+        opened?.Dispose();
+        Assert.NotEqual(FsStatus.Ok, status);
+        Assert.NotEqual(id, await IdOfAsync(fs, "file"));
+    }
+
+    [Theory]
+    [InlineData("mode")]
+    [InlineData("size")]
+    [InlineData("times")]
+    public async Task SetAttrNeverChangesALookalikeTheHostSwapsInAfterItsResolution(string change)
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        File.SetUnixFileMode(leaf, (UnixFileMode)Octal("644"));
+        File.SetLastWriteTimeUtc(leaf, Then);
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "file");
+        var swaps = SwapInLookalikeOnResolution(fs, leaf, Path.Combine(t.Sub("outside"), "spare"));
+        FsSetAttributes set = change switch
+        {
+            "mode" => new(Mode: Octal("600")),
+            "size" => new(Size: 1),
+            _ => new(MTime: Then.AddDays(1)),
+        };
+
+        var changed = await fs.SetAttrAsync(id, set, Caller);
+
+        Assert.Equal((1, FsStatus.Io), (swaps.Value, changed.Status));
+        Assert.Equal("host", File.ReadAllText(leaf));
+        Assert.Equal((UnixFileMode)Octal("644"), ModeOf(leaf));
+        Assert.Equal(Then, File.GetLastWriteTimeUtc(leaf));
+        Assert.NotEqual(id, await IdOfAsync(fs, "file"));
+    }
+
+    [Fact]
+    public async Task SyncNeverFlushesALookalikeTheHostSwapsInAfterItsResolution()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("tree");
+        var leaf = Path.Combine(root, "file");
+        File.WriteAllText(leaf, "ours");
+        using var fs = OpenTree(root);
+        var id = await IdOfAsync(fs, "file");
+        var synced = 0;
+        fs.AfterSync = _ => synced++;
+        var swaps = SwapInLookalikeOnResolution(fs, leaf, Path.Combine(t.Sub("outside"), "spare"));
+
+        var status = await fs.SyncAsync(id);
+
+        Assert.Equal((1, FsStatus.Stale, 0), (swaps.Value, status, synced));
+        Assert.Equal("host", File.ReadAllText(leaf));
     }
 
     [Fact]
@@ -834,7 +999,7 @@ public class ExportFileSystemChangesTests
         var id = await IdOfAsync(fs, "file");
 
         // Another regular file takes the path's place after its device and inode were read: only checking what was
-        // opened tells them apart.
+        // opened tells them apart. The ID then names a file the path no longer holds, so each change looks it up anew.
         fs.BeforeChange = path =>
         {
             File.WriteAllText(spare, "host");
@@ -843,8 +1008,10 @@ public class ExportFileSystemChangesTests
         };
 
         Assert.Equal(FsStatus.Io, (await WriteAsync(fs, id, 0, "1234")).Status);
-        Assert.Equal(FsStatus.Io, (await fs.SetAttrAsync(id, new(Octal("600")), Caller)).Status);
-        Assert.Equal(FsStatus.Io, (await fs.SetAttrAsync(id, new(Size: 1), Caller)).Status);
+        Assert.Equal(FsStatus.Superseded, (await WriteAsync(fs, id, 0, "1234")).Status);
+        var mode = await fs.SetAttrAsync(await IdOfAsync(fs, "file"), new(Octal("600")), Caller);
+        var size = await fs.SetAttrAsync(await IdOfAsync(fs, "file"), new(Size: 1), Caller);
+        Assert.Equal((FsStatus.Io, FsStatus.Io), (mode.Status, size.Status));
 
         Assert.Equal("host", File.ReadAllText(leaf));
         Assert.NotEqual((UnixFileMode)Octal("600"), ModeOf(leaf));
