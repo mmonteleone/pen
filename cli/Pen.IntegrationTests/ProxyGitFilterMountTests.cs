@@ -82,6 +82,22 @@ public sealed class ProxyGitFilterMountTests
         }
     }
 
+    [Fact(DisplayName = "pen-mount reaches an export in a project only its owner, the target's user, can search")]
+    public void MountsInAProjectOnlyItsOwnerCanSearch()
+    {
+        using var scene = new Scene();
+        // A project of mode 0700, as a umask of 077 makes them: root without CAP_DAC_READ_SEARCH can't search it.
+        // Only Linux Docker hosts catch a broken fallback: on macOS (OrbStack) root can search a 0700 shared directory.
+        File.SetUnixFileMode(scene.Project, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        scene.StartAgent(scene.Project);
+        scene.StartProxy(scene.GitDir);
+        scene.WaitUntilReady();
+
+        Assert.Single(scene.FilterMounts());
+        var head = scene.InAgent($"cat {scene.GitDir}/HEAD");
+        Assert.Equal("ref: refs/heads/main", head.RequireSuccess().CapturedStdout);
+    }
+
     [Fact(DisplayName = "a killed pen-proxy comes back and mounts again while the target runs, never showing .git")]
     public void ARestartMountsAgainWhileTheTargetRuns()
     {

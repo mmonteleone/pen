@@ -14,21 +14,49 @@ public class ComposeHardeningTests
     private static IReadOnlyDictionary<string, string> Agent => Services["agent"];
 
     [Fact]
-    public void TheProxyDropsEveryCapability_AddingOnlyWhatItsStartNeedsToDropToTheHostUser()
+    public void TheProxyDropsEveryCapability_AddingOnlyWhatItsStartNeedsToMountAndDropToTheHostUser()
     {
         Assert.Equal(["ALL"], ReadList(Proxy["cap_drop"]));
-        Assert.Equal(["SETGID", "SETPCAP", "SETUID"], ReadList(Proxy["cap_add"]).Order(StringComparer.Ordinal));
+        Assert.Equal(
+            ["SETGID", "SETPCAP", "SETUID", "SYS_ADMIN", "SYS_CHROOT"],
+            ReadList(Proxy["cap_add"]).Order(StringComparer.Ordinal));
         Assert.DoesNotContain(ReadList(Proxy["cap_add"]), cap => cap.StartsWith("DAC_", StringComparison.Ordinal));
+        Assert.Equal(["/dev/fuse"], ReadList(Proxy["devices"]));
     }
 
     [Fact]
-    public void TheProxyRunsReadOnly_WithoutDockersInit_OrNewPrivileges()
+    public void TheProxyRunsReadOnly_WithoutDockersInit_OrNewPrivileges_OrAppArmor()
     {
         Assert.Equal("true", Proxy["read_only"]);
         Assert.Equal("false", Proxy["init"]);
-        Assert.Equal(["no-new-privileges:true"], ReadList(Proxy["security_opt"]));
+        Assert.Equal(["no-new-privileges:true", "apparmor=unconfined"], ReadList(Proxy["security_opt"]));
         Assert.False(Proxy.ContainsKey("privileged"));
         Assert.False(Proxy.ContainsKey("user"));
+    }
+
+    [Fact]
+    public void TheAgentKeepsDockersAppArmorProfile()
+    {
+        Assert.Equal(["no-new-privileges:true"], ReadList(Agent["security_opt"]));
+    }
+
+    [Fact]
+    public void TheProxyMountsTheGitFilterInThePidOneOfTheAgentsContainer_WhereTheCliSaysAndAsItSays()
+    {
+        Assert.Contains("\nPEN_PROXY_TARGET: \"1\"", Proxy["environment"], StringComparison.Ordinal);
+        Assert.Contains("\nPEN_PROXY_MOUNT: ${PEN_PROXY_MOUNT:-}", Proxy["environment"], StringComparison.Ordinal);
+        Assert.Contains(
+            "\nPEN_PROXY_FEATURES: ${PEN_PROXY_FEATURES:?PEN_PROXY_FEATURES is required}",
+            Proxy["environment"],
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheProxyBindsTheProject_AtTheSamePathAsTheAgent()
+    {
+        const string Bind = "\n- type: bind\nsource: ${PROJECT_DIR}\ntarget: ${PROJECT_DIR}\n";
+        Assert.Contains(Bind, Proxy["volumes"] + "\n", StringComparison.Ordinal);
+        Assert.Contains(Bind, Agent["volumes"] + "\n", StringComparison.Ordinal);
     }
 
     [Fact]
@@ -70,9 +98,9 @@ public class ComposeHardeningTests
     {
         var overrides = new[]
         {
-            SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: true, dind: null, ports: null),
+            SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: true, dind: null, ports: null, files: ProxyTestFiles.NoFilter),
             SessionCompose.GenerateOverride([], readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"),
-                ports: new([80], "x-ports", "x-agent")),
+                ports: new([80], "x-ports", "x-agent"), files: ProxyTestFiles.NoFilter),
         };
 
         Assert.All(overrides, json => Assert.DoesNotContain("cap_add", json, StringComparison.Ordinal));

@@ -4,8 +4,8 @@ using System.Globalization;
 namespace Pen.IntegrationTests;
 
 /// <summary>The nested-repo scan over a 100k-file node_modules and obj/ trees: it finds a repo at the bottom, and
-/// quickly. The session-end scans also find a repo the agent puts inside the git dir, with a symlink to it in the
-/// project.</summary>
+/// quickly. A repo the agent tries to put inside the git dir, with a symlink to it in the project, is refused as it's
+/// made.</summary>
 /// <remarks>
 /// The planted repo makes pen refuse right after the scan, before any Docker call, so the refusal's time is the
 /// scan's (plus pen's own startup). The repo in the git dir sets core.fsmonitor to a host script that touches a
@@ -32,15 +32,15 @@ public sealed class NestedRepoScanTests(NestedRepoScanTests.Fixture fixture)
     [Fact(DisplayName = "a repo in .git/foo/bar, docs linked to it: host git in docs runs it (the replay is real)")]
     public void GitDirPlantFiresOnTheHost() => Assert.True(fixture.GitDirPlantFiresBefore);
 
-    [Fact(DisplayName = "...the agent planting it: warned at session end")]
-    public void GitDirPlantWarns() =>
-        IntegrationAssert.ContainsAll(
-            fixture.GitDirPlant, GitWarnings.Headlines[0], "inside the git dir", "a symlink into the git dir",
-            "docs (a symlink to .git/foo/bar) removed", "ln -s '.git/foo/bar' ");
+    [Fact(DisplayName = "...the agent planting it: refused as it's made, with nothing to warn about at session end")]
+    public void GitDirPlantIsRefused() =>
+        Assert.True(
+            fixture.GitDirPlant.ExitCode != 0 && !GitWarnings.In(fixture.GitDirPlant.Output),
+            fixture.GitDirPlant.Describe());
 
-    [Fact(DisplayName = "...with .git/foo/bar/.git moved aside and docs removed, not renamed")]
-    public void GitDirPlantIsMoved() =>
-        Assert.True(fixture.GitDirPlantMoved, fixture.GitDirPlant.Describe());
+    [Fact(DisplayName = "...leaving no .git/foo and no docs")]
+    public void GitDirPlantLeavesNothing() =>
+        Assert.True(fixture.GitDirPlantLeftNothing, fixture.GitDirPlant.Describe());
 
     [Fact(DisplayName = "...and host git there no longer runs it")]
     public void GitDirPlantNoLongerFires() => Assert.False(fixture.GitDirPlantFiresAfter);
@@ -59,12 +59,11 @@ public sealed class NestedRepoScanTests(NestedRepoScanTests.Fixture fixture)
         /// <summary>Gets whether host git in docs ran the repo's fsmonitor when the host planted it.</summary>
         internal bool GitDirPlantFiresBefore { get; private set; }
 
-        /// <summary>Gets the session whose agent planted the repo in the git dir and docs.</summary>
+        /// <summary>Gets the session whose agent tried to plant the repo in the git dir and docs.</summary>
         internal CommandResult GitDirPlant { get; private set; } = null!;
 
-        /// <summary>Gets whether .git/foo/bar/.git was gone and its quarantined name there after it, and docs gone
-        /// with no quarantined name.</summary>
-        internal bool GitDirPlantMoved { get; private set; }
+        /// <summary>Gets whether neither .git/foo nor docs was there after it.</summary>
+        internal bool GitDirPlantLeftNothing { get; private set; }
 
         /// <summary>Gets whether host git in .git/foo/bar then ran it.</summary>
         internal bool GitDirPlantFiresAfter { get; private set; }
@@ -109,9 +108,8 @@ public sealed class NestedRepoScanTests(NestedRepoScanTests.Fixture fixture)
             File.Delete(Docs);
 
             GitDirPlant = Cli.Run("run", "bash", "-c", plant);
-            GitDirPlantMoved = !Files.Exists(Path.Combine(Bar, ".git")) && !Files.Exists(Docs)
-                && Files.IsDirectory(Path.Combine(Bar, ".git.pen-quarantine"))
-                && !Files.Exists(Docs + ".pen-quarantine");
+            GitDirPlantLeftNothing =
+                !Files.Exists(Path.Combine(Project.Dir, ".git", "foo")) && !Files.Exists(Docs);
             GitDirPlantFiresAfter = Fires(Bar, canary);
             Files.DeleteTree(Path.Combine(Project.Dir, ".git", "foo"));
         }

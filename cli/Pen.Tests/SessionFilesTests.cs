@@ -122,7 +122,7 @@ public class SessionFilesTests
         [
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
-            "events", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
+            "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
             "proxy", "seed", "session.env", "session.lock", "session.yaml", "started",
             "started-with-git", "tool-domains", "tools",
         ];
@@ -132,7 +132,8 @@ public class SessionFilesTests
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
             ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
-                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE"],
+                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES",
+                "PEN_PROXY_MOUNT"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -145,15 +146,40 @@ public class SessionFilesTests
         var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
             .GetProperty("services").GetProperty("agent");
         Assert.Equal(docker ? $"tcp://dind-{Project.HashPath(Path.Combine(t.Path, "repo"))}:2375" : null,
-            agent.TryGetProperty("environment", out var environment)
-                ? environment.GetProperty("DOCKER_HOST").GetString()
+            agent.GetProperty("environment").TryGetProperty("DOCKER_HOST", out var dockerHost)
+                ? dockerHost.GetString()
                 : null);
         Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
-        // proxy.json: the features a session runs, its policy as revision 1, and where the proxy's container has the
-        // events dir. Both dirs are the host user's alone.
+        var gitDir = Path.Combine(t.Path, "repo", ".git");
+        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", $"PEN_PROXY_MOUNT={gitDir}"], env[12..]);
+        // The agent's .git is the empty dir, read-only, until the git filter is mounted over it, and nothing of
+        // dind's .git mounts is inside it; dind keeps them.
+        Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
+        var agentMounts = agent.GetProperty("volumes").EnumerateArray()
+            .Select(volume => (volume.GetProperty("source").GetString(), volume.GetProperty("target").GetString(),
+                volume.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean()))
+            .ToList();
+        Assert.Contains((started.Session.FailClosedDir, gitDir, true), agentMounts);
+        Assert.DoesNotContain(agentMounts, mount => mount.Item2!.StartsWith(gitDir + "/", StringComparison.Ordinal));
+        Assert.Single(agentMounts, mount => mount.Item2 == gitDir);
+        if (docker)
+        {
+            var dind = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
+                .GetProperty("services").GetProperty("dind").GetProperty("volumes").EnumerateArray()
+                .Select(volume => volume.GetProperty("target").GetString())
+                .ToList();
+            Assert.Contains(Path.Combine(gitDir, "config"), dind);
+            Assert.Contains(gitDir, dind);
+        }
+        // proxy.json: the features a session runs, its policy as revision 1, where the proxy's container has the
+        // events dir, and the tree it watches and the git dir it serves. Both dirs are the host user's alone.
         var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
             Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
-        Assert.Equal(["control", "egress"], proxy.Features);
+        Assert.Equal(["control", "egress", "watcher", "git-filter"], proxy.Features);
+        Assert.Equal(Path.Combine(t.Path, "repo"), proxy.Watcher!.Tree);
+        Assert.Equal(gitDir, proxy.Watcher.GitDir);
+        Assert.Empty(proxy.Watcher.Kept);
+        Assert.Equal(gitDir, Assert.Single(proxy.GitFilter!.Exports).Root);
         Assert.Equal("internal", proxy.Egress.ListenAddress);
         Assert.Equal("/var/log/pen-proxy", proxy.Events.Directory);
         Assert.Equal(1, proxy.Policy.Revision);
@@ -191,6 +217,55 @@ public class SessionFilesTests
         var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
             .GetProperty("services").GetProperty("agent");
         Assert.Equal($"tcp://dind-{hash}:2375", agent.GetProperty("environment").GetProperty("DOCKER_HOST").GetString());
+    }
+
+    /// <summary>
+    /// A linked worktree's proxy watches its tree with the common dir as the git dir, bound read-only in the proxy's
+    /// container, and doesn't run the git filter: the agent keeps the common dir's mounts.
+    /// </summary>
+    [Fact]
+    public void ALinkedWorktreesProxyWatchesItsTree_WithoutTheGitFilter()
+    {
+        using var t = new TempDir();
+        var seen = t.Sub("seen");
+        string Body(string sessions) => $$"""
+            case "$*" in *" run --rm "*)
+              for d in '{{sessions}}'/*; do
+                ls -A "$d" > '{{seen}}/entries'
+                cat "$d/session.env" > '{{seen}}/env'
+                cat "$d/session.yaml" > '{{seen}}/override'
+                cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
+              done
+              ;;
+            esac
+            exit 0
+
+            """;
+
+        var started = Run(t, docker: false, dockerBody: Body, linked: true);
+
+        Assert.Null(started.Error);
+        var common = Path.Combine(t.Path, "repo", ".git");
+        var env = File.ReadAllLines(Path.Combine(seen, "env"));
+        Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher", env);
+        Assert.Contains("PEN_PROXY_MOUNT=", env);
+        Assert.DoesNotContain("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
+        var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
+            Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
+        Assert.Equal(["control", "egress", "watcher"], proxy.Features);
+        Assert.Null(proxy.GitFilter);
+        Assert.Equal(Path.Combine(t.Path, "wt"), proxy.Watcher!.Tree);
+        Assert.Equal(common, proxy.Watcher.GitDir);
+        var services = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
+            .GetProperty("services");
+        var proxyMount = Assert.Single(services.GetProperty("proxy").GetProperty("volumes").EnumerateArray());
+        Assert.Equal(common, proxyMount.GetProperty("source").GetString());
+        Assert.Equal(common, proxyMount.GetProperty("target").GetString());
+        Assert.True(proxyMount.GetProperty("read_only").GetBoolean());
+        var agent = services.GetProperty("agent");
+        Assert.False(agent.TryGetProperty("environment", out _));
+        Assert.Contains(agent.GetProperty("volumes").EnumerateArray(), volume =>
+            volume.GetProperty("target").GetString() == common && !volume.GetProperty("read_only").GetBoolean());
     }
 
     /// <summary>

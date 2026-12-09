@@ -465,7 +465,7 @@ public class MaskSessionTests
         var mounts = SessionFiles.WriteMasks(session, [new("/p/.git", false), new("/p/.pen", true)], Sample());
 
         var json = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false,
-            dind: docker ? new("x-dind", "dind-0011aabb") : null, ports: null);
+            dind: docker ? new("x-dind", "dind-0011aabb") : null, ports: null, files: ProxyTestFiles.NoFilter);
 
         var services = JsonDocument.Parse(json).RootElement.GetProperty("services");
         var names = docker ? new[] { "agent", "dind" } : ["agent"];

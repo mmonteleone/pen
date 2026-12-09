@@ -4,14 +4,14 @@ using Pen.TestSupport;
 namespace Pen.IntegrationTests;
 
 /// <summary>pen worktree add while sessions run in the main checkout: they're paused for its Git calls and running
-/// again after, their ends say nothing about the new entry unless an agent changed its config.worktree, .git/config
-/// is left byte for byte, no filter driver, hook named in config or LFS smudge runs, a session starts in the new
-/// worktree, and add refuses a planted hazard, an open session whose container isn't running, and a .git/CONFIG
-/// edit. Then pen worktree remove: it refuses while a session runs in the worktree, removes one while a session runs
-/// in the main checkout (whose agent runs again after, and whose end says nothing about the removed entry it had
-/// mounted) with no filter driver or hook running, and its Docker-in-Docker volume and approvals with it, leaves
-/// nothing with --force when an agent made a directory there unwritable, keeps another worktree's prunable entry,
-/// and refuses a worktree with another inside it.</summary>
+/// again after, their ends say nothing about the new entry (the git filter refuses an agent's change to its
+/// config.worktree), .git/config is left byte for byte, no filter driver, hook named in config or LFS smudge runs, a
+/// session starts in the new worktree, and add refuses a planted hazard, an open session whose container isn't
+/// running, and a .git/CONFIG edit. Then pen worktree remove: it refuses while a session runs in the worktree,
+/// removes one while a session runs in the main checkout (whose agent runs again after, and whose end says nothing
+/// about the removed entry it had mounted) with no filter driver or hook running, and its Docker-in-Docker volume and
+/// approvals with it, leaves nothing with --force when an agent made a directory there unwritable, keeps another
+/// worktree's prunable entry, and refuses a worktree with another inside it.</summary>
 /// <remarks>
 /// The filter drivers and hooks write a marker in the fixture's scratch dir if they run; the new worktrees go there
 /// too, since pen worktree add refuses a path inside a Git working tree.
@@ -69,11 +69,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => IntegrationAssert.Lacks(fixture.UnchangedSession, "config.worktree"),
             () => Assert.True(fixture.ConfigKeptAfterUnchangedSession, fixture.UnchangedSession.Describe()));
 
-    [Fact(DisplayName = "the end of one whose agent named a hook in the new entry's config.worktree quarantines it")]
-    public void ChangedConfigIsQuarantined() =>
-        Assert.Multiple(
-            () => IntegrationAssert.Contains(fixture.ChangingSession, "config.worktree"),
-            () => Assert.True(fixture.ChangedConfigQuarantined, fixture.ChangingSession.Describe()));
+    [Fact(DisplayName = "an agent naming a hook in the new entry's config.worktree is refused, leaving Git's there")]
+    public void ChangedConfigIsRefused() =>
+        Assert.True(fixture.ChangedConfigKept, fixture.ChangingSession.Describe());
 
     [Fact(DisplayName = "...so host Git in the new worktree doesn't run that hook afterwards")]
     public void AgentsHookDoesntRunAfterwards()
@@ -94,11 +92,14 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => IntegrationAssert.Refused(fixture.WithStoppedAgent, "a session is starting or ending in this repo"),
             () => Assert.False(fixture.StoppedAgentWorktreeMade));
 
+    [Fact(DisplayName = "a session's write to .git/CONFIG doesn't reach .git/config")]
+    public void ConfigCaseVariantDoesntReachConfig() => Assert.False(fixture.CaseVariantReachedConfig);
+
     [Fact(DisplayName = "on a case-insensitive filesystem, a session's write to .git/CONFIG makes add refuse")]
     public void ConfigCaseVariantRefuses()
     {
         Assert.SkipUnless(fixture.CaseVariantReachedConfig,
-            "skipped: the session's write to .git/CONFIG didn't change .git/config (a case-sensitive filesystem)");
+            "skipped: the session's write to .git/CONFIG didn't change .git/config");
         Assert.Multiple(
             () => IntegrationAssert.Refused(fixture.WithCaseVariant, "protected files differ"),
             () => Assert.False(fixture.CaseVariantWorktreeMade));
@@ -108,7 +109,7 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
     public void CaseVariantSessionRestoresConfig()
     {
         Assert.SkipUnless(fixture.CaseVariantReachedConfig,
-            "skipped: the session's write to .git/CONFIG didn't change .git/config (a case-sensitive filesystem)");
+            "skipped: the session's write to .git/CONFIG didn't change .git/config");
         Assert.True(fixture.ConfigRestoredAfterCaseVariant, fixture.CaseVariantSession.Describe());
     }
 
@@ -207,7 +208,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
         internal CommandResult ChangingSession { get; private set; } = null!;
 
-        internal bool ChangedConfigQuarantined { get; private set; }
+        /// <summary>Gets whether the new entry's config.worktree was still what Git copied, and nothing quarantined,
+        /// after the session whose agent tried to name a hook in it.</summary>
+        internal bool ChangedConfigKept { get; private set; }
 
         /// <summary>
         /// Gets whether the agent's hook ran when host Git updated a ref in the new worktree, or null if that failed.
@@ -373,7 +376,8 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             UnchangedSession = Stop(unchanged, "stop-unchanged");
             ConfigKeptAfterUnchangedSession = File.Exists(CopiedConfig);
             ChangingSession = Stop(changing, "stop-changing");
-            ChangedConfigQuarantined = !File.Exists(CopiedConfig) && File.Exists(CopiedConfig + ".pen-quarantine");
+            ChangedConfigKept = File.Exists(CopiedConfig) && File.ReadAllText(CopiedConfig) == WorktreeConfig
+                && !File.Exists(CopiedConfig + ".pen-quarantine");
             if (AddResult.ExitCode == 0)
             {
                 // As the user's own Git would, after the session: the host's hooks above run, the agent's mustn't.

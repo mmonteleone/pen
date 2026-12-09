@@ -220,7 +220,14 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_NUGET_SCRATCH"] = host.NuGetScratchDir,
             ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
             ["PEN_PROXY_IMAGE"] = prepared.ProxyImage,
+            ["PEN_PROXY_FEATURES"] = string.Join(',', CreateProxyConfig(prepared).Features),
+            ["PEN_PROXY_MOUNT"] = prepared.Files.FilterRoot ?? "",
         };
+
+    /// <summary>Makes the session's proxy.json, with the policy it starts with.</summary>
+    private static ProxyConfigFile CreateProxyConfig(Preparation prepared) =>
+        ProxyConfigFile.ForSession(ProxyEventsDir, prepared.Egress, FirstPolicyRevision,
+            prepared.Files.ToWatcherSettings(), prepared.Files.ToGitFilterSettings());
 
     /// <summary>
     /// Writes the session's records for pen ps and the stack: the docker marker, and its ports, tools, command and
@@ -245,7 +252,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Writes the stack's files: proxy.json, the mask files, the override, the proxy's events dir and compose.yaml.
+    /// Writes the stack's files: proxy.json, the mask files, the empty dir over the git dir the git filter serves, the
+    /// override, the proxy's events dir and compose.yaml.
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
@@ -256,13 +264,17 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         // The proxy runs as the host user, or under rootless Docker as container root, which is the host user: both
         // dirs stay the host user's alone.
         Directory.CreateDirectory(session.ProxyConfigDir, Dir700);
-        session.WriteProxyConfig(ProxyConfigFile.ForSession(ProxyEventsDir, prepared.Egress, FirstPolicyRevision));
+        session.WriteProxyConfig(CreateProxyConfig(prepared));
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
+        // Empty for as long as the session runs: what the agent sees at the git dir while the filter isn't there.
+        if (prepared.Files.FilterRoot is not null)
+            Directory.CreateDirectory(session.FailClosedDir, Dir700);
         File.WriteAllText(session.OverrideFile,
-            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports));
+            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports,
+                new(prepared.Files, session.FailClosedDir)));
         // Last before compose.yaml: it outlives the session, so a start that fails before here leaves nothing.
         Directory.CreateDirectory(session.EventsDir, Dir700);
         // compose.yaml goes last: its presence is what marks a session as open.

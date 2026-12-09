@@ -19,7 +19,8 @@
 //      and its capabilities are no more than the opener's;
 //   3. enters it;
 //   4. opens MOUNT without following any symlink (openat2 with RESOLVE_NO_SYMLINKS), so the agent can't send the
-//      mount elsewhere;
+//      mount elsewhere; as TARGET's user if root can't: without CAP_DAC_READ_SEARCH, root can't search a directory
+//      on the way that only its owner can (a project of mode 0700, say), and TARGET can reach every one of them;
 //   5. checks MOUNT is a mount's root, and that what's mounted there is the fail-closed mount (read-only) with at
 //      most filter mounts over it: the agent can't mount, but it can rename a directory above MOUNT and make a
 //      plain one in its place, which this refuses rather than mount the filter where the agent chose;
@@ -120,6 +121,9 @@ struct mount_entry {
 
 static const char *mount_path;
 
+// The target's user and group, which the target's paths are resolved as.
+static unsigned target_uid, target_gid;
+
 static void die(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
 
 static void die(const char *format, ...) {
@@ -183,26 +187,36 @@ static unsigned read_id(const char *pid, const char *key) {
   die("can't read the %s line of %s", key, path);
 }
 
-// Opens the target's mount namespace as the target's user, then turns back to root.
-static int open_target_namespace(const char *pid) {
-  unsigned uid = read_id(pid, "Uid:");
-  unsigned gid = read_id(pid, "Gid:");
-  char path[64];
-  snprintf(path, sizeof path, "/proc/%s/ns/mnt", pid);
-
-  setfsgid(gid);
-  setfsuid(uid);
+// Takes the target's user and group for file system access, as what's opened next is the target's.
+static void become_target(void) {
+  setfsgid(target_gid);
+  setfsuid(target_uid);
   // Each returns the ID in force; -1, never valid, changes nothing.
-  if ((unsigned)setfsuid((uid_t)-1) != uid || (unsigned)setfsgid((gid_t)-1) != gid)
-    die("can't take process %s's user %u and group %u to open its mount namespace", pid, uid, gid);
-  int ns = open(path, O_RDONLY | O_CLOEXEC);
-  int error = errno;
+  if ((unsigned)setfsuid((uid_t)-1) != target_uid || (unsigned)setfsgid((gid_t)-1) != target_gid)
+    die("can't take the target's user %u and group %u", target_uid, target_gid);
+}
+
+// Turns back to root for file system access.
+static void become_root(void) {
   setfsuid(0);
   setfsgid(0);
   if ((unsigned)setfsuid((uid_t)-1) != 0 || (unsigned)setfsgid((gid_t)-1) != 0)
-    die("can't turn back to root after opening %s", path);
+    die("can't turn back to root after acting as the target's user");
+}
+
+// Opens the target's mount namespace as the target's user, then turns back to root.
+static int open_target_namespace(const char *pid) {
+  target_uid = read_id(pid, "Uid:");
+  target_gid = read_id(pid, "Gid:");
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%s/ns/mnt", pid);
+
+  become_target();
+  int ns = open(path, O_RDONLY | O_CLOEXEC);
+  int error = errno;
+  become_root();
   if (ns < 0)
-    die("can't open %s as user %u and group %u: %s", path, uid, gid, strerror(error));
+    die("can't open %s as user %u and group %u: %s", path, target_uid, target_gid, strerror(error));
 
   // A target that shares this container's mount namespace isn't another container's.
   struct stat target, own;
@@ -213,13 +227,22 @@ static int open_target_namespace(const char *pid) {
   return ns;
 }
 
-// Opens the mount point as a path only, without following a symlink anywhere on the way.
+// Opens the mount point as a path only, without following a symlink anywhere on the way: as root, or where root may
+// not search a directory on the way, as the target's user. Root goes first: on OrbStack's file sharing, a walk as the
+// target's user was seen to leave the target's read-only mount over a file the host had just replaced detached.
 static int open_mount_point(void) {
   struct open_how how = {
       .flags = O_PATH | O_DIRECTORY | O_CLOEXEC,
       .resolve = PEN_RESOLVE_NO_SYMLINKS | PEN_RESOLVE_NO_MAGICLINKS,
   };
   int fd = (int)syscall(SYS_openat2, AT_FDCWD, mount_path, &how, sizeof how);
+  if (fd < 0 && errno == EACCES) {
+    become_target();
+    fd = (int)syscall(SYS_openat2, AT_FDCWD, mount_path, &how, sizeof how);
+    int error = errno;
+    become_root();
+    errno = error;
+  }
   if (fd >= 0)
     return fd;
   switch (errno) {

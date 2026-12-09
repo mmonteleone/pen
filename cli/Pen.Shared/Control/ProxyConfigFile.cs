@@ -8,21 +8,31 @@ namespace Pen.Shared.Control;
 /// policy last applied. Serialized by <see cref="ProxyConfigJson"/>, with the names pen-proxy's options use.</para>
 /// <para>Each setting pen leaves out keeps pen-proxy's default.</para>
 /// </remarks>
-/// <param name="Features">The features to run (<see cref="SessionFeatures"/>).</param>
+/// <param name="Features">The features to run (<see cref="ForSession"/>).</param>
 /// <param name="Egress">Where the egress proxy listens.</param>
 /// <param name="Events">Where the event log writes.</param>
 /// <param name="Policy">The egress policy to start with.</param>
+/// <param name="Watcher">The working tree the watcher keeps free of planted repos, or null when it doesn't run.</param>
+/// <param name="GitFilter">What the git filter serves, or null when it doesn't run.</param>
 internal sealed record ProxyConfigFile(
     IReadOnlyList<string> Features,
     ProxyConfigFile.EgressSettings Egress,
     ProxyConfigFile.EventSettings Events,
-    ProxyConfigFile.PolicySettings Policy)
+    ProxyConfigFile.PolicySettings Policy,
+    ProxyConfigFile.WatcherSettings? Watcher = null,
+    ProxyConfigFile.GitFilterSettings? GitFilter = null)
 {
     /// <summary>The control channel's feature name.</summary>
     public const string ControlFeature = "control";
 
     /// <summary>The egress proxy's feature name.</summary>
     public const string EgressFeature = "egress";
+
+    /// <summary>The working-tree watcher's feature name.</summary>
+    public const string WatcherFeature = "watcher";
+
+    /// <summary>The git filter's feature name.</summary>
+    public const string GitFilterFeature = "git-filter";
 
     /// <summary>The listen address that means the container's internal network: its one interface with no gateway.
     /// </summary>
@@ -31,15 +41,26 @@ internal sealed record ProxyConfigFile(
     /// </remarks>
     public const string InternalNetwork = "internal";
 
-    /// <summary>Gets the features a session's pen-proxy runs.</summary>
-    public static IReadOnlyList<string> SessionFeatures { get; } = [ControlFeature, EgressFeature];
-
-    /// <summary>Makes a session's proxy.json.</summary>
+    /// <summary>Makes a session's proxy.json: the control channel, the egress proxy and the watcher, with the git
+    /// filter when it serves anything.</summary>
     /// <param name="eventsDirectory">The event log's directory, as pen-proxy's container sees it.</param>
     /// <param name="policy">The egress policy.</param>
     /// <param name="revision">The policy's revision.</param>
-    public static ProxyConfigFile ForSession(string eventsDirectory, EgressPolicy policy, long revision) =>
-        new(SessionFeatures, new(InternalNetwork), new(eventsDirectory), PolicySettings.From(policy, revision));
+    /// <param name="watcher">The working tree the watcher keeps free of planted repos.</param>
+    /// <param name="gitFilter">What the git filter serves, or null when it doesn't run.</param>
+    public static ProxyConfigFile ForSession(
+        string eventsDirectory,
+        EgressPolicy policy,
+        long revision,
+        WatcherSettings watcher,
+        GitFilterSettings? gitFilter)
+    {
+        IReadOnlyList<string> features = gitFilter is null
+            ? [ControlFeature, EgressFeature, WatcherFeature]
+            : [ControlFeature, EgressFeature, WatcherFeature, GitFilterFeature];
+        return new(features, new(InternalNetwork), new(eventsDirectory), PolicySettings.From(policy, revision), watcher,
+            gitFilter);
+    }
 
     /// <summary>Where the egress proxy listens.</summary>
     /// <param name="ListenAddress">An IP address, or <see cref="InternalNetwork"/>.</param>
@@ -48,6 +69,24 @@ internal sealed record ProxyConfigFile(
     /// <summary>Where the event log writes.</summary>
     /// <param name="Directory">The directory, an absolute path in pen-proxy's container.</param>
     internal sealed record EventSettings(string Directory);
+
+    /// <summary>The working tree the watcher keeps free of planted repos.</summary>
+    /// <param name="Tree">The tree, an absolute path with no symlink in it, the same in pen-proxy's container.</param>
+    /// <param name="GitDir">The git dir of the repo the tree belongs to (a linked worktree's common dir), which the
+    /// watcher leaves alone along with the <c>.git</c> files pointing into its <c>modules/</c> and
+    /// <c>worktrees/</c>; or null outside a repo.</param>
+    /// <param name="Kept">The <c>.git</c> entries the session started with that stay, relative to
+    /// <paramref name="Tree"/>: each must be under a git filter export or read-only to the agent.</param>
+    internal sealed record WatcherSettings(string Tree, string? GitDir, IReadOnlyList<string> Kept);
+
+    /// <summary>What the git filter serves.</summary>
+    /// <param name="Exports">The directories it serves, each with the git dir rules and mounted at the same path in
+    /// the agent's container.</param>
+    internal sealed record GitFilterSettings(IReadOnlyList<ExportSettings> Exports);
+
+    /// <summary>A directory the git filter serves.</summary>
+    /// <param name="Root">The directory, an absolute path in normal form, the same in both containers.</param>
+    internal sealed record ExportSettings(string Root);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

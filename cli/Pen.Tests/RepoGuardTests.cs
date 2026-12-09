@@ -1015,7 +1015,7 @@ public class RepoGuardTests
     [Fact]
     public void ComposeOverrideQuotesPathsAndEscapesDollars()
     {
-        var yaml = SessionCompose.GenerateOverride([new("/p/a \"b\" $HOME é/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null);
+        var yaml = SessionCompose.GenerateOverride([new("/p/a \"b\" $HOME é/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null, files: ProxyTestFiles.NoFilter);
         Assert.Contains("\"source\": \"/p/a \\\"b\\\" $$HOME é/.git\"", yaml);
         Assert.Contains("\"read_only\": true", yaml);
         Assert.Contains("\"create_host_path\": false", yaml);

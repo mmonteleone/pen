@@ -11,8 +11,14 @@ internal sealed class Preparation
     /// <summary>Gets the session's tools, merged and canonical.</summary>
     public required IReadOnlyList<ToolSpec> Tools { get; init; }
 
-    /// <summary>Gets the git-protection mounts over the project mount.</summary>
+    /// <summary>
+    /// Gets the git-protection mounts over the project mount: dind's all, and the agent's those outside the git dir
+    /// <see cref="Files"/> has the git filter serve.
+    /// </summary>
     public required IReadOnlyList<Mount> Mounts { get; init; }
+
+    /// <summary>Gets what the session's proxy watches and serves of the project.</summary>
+    public required ProxyFilePlan Files { get; init; }
 
     /// <summary>Gets what the session hides and replaces, mounted after <see cref="Mounts"/>.</summary>
     public required MaskPlan Masks { get; init; }

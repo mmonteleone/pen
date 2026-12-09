@@ -64,6 +64,7 @@ internal sealed class SessionPreparer(
         {
             Tools = tools,
             Mounts = mounts,
+            Files = ProxyFilePlan.For(Project),
             Masks = masks,
             Modules = modules,
             Image = image,

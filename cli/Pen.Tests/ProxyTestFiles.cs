@@ -7,6 +7,9 @@ namespace Pen.Tests;
 /// <summary>Writes the files a session's proxy has: proxy.json, and its event log as pen-proxy writes it.</summary>
 internal static class ProxyTestFiles
 {
+    /// <summary>The wiring of a session whose project has no git dir the filter serves.</summary>
+    public static ProxyFileWiring NoFilter { get; } = new(new("/p", null, null, []), "/run/s1/git-closed");
+
     /// <summary>Writes <paramref name="session"/>'s proxy.json as a session's start does.</summary>
     /// <param name="session">The session.</param>
     /// <param name="policy">The policy; none allows or denies nothing.</param>
@@ -15,7 +18,8 @@ internal static class ProxyTestFiles
     {
         Directory.CreateDirectory(session.ProxyConfigDir);
         session.WriteProxyConfig(ProxyConfigFile.ForSession(
-            SessionFiles.ProxyEventsDir, policy ?? new([], open: false, deny: [], toolDomains: []), revision));
+            SessionFiles.ProxyEventsDir, policy ?? new([], open: false, deny: [], toolDomains: []), revision,
+            new("/p", "/p/.git", []), new([new("/p/.git")])));
     }
 
     /// <summary>Makes an event log line of a request the proxy decided on.</summary>

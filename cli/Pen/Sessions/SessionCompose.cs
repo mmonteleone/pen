@@ -29,12 +29,15 @@ internal static class SessionCompose
     /// </param>
     /// <param name="dind">In a docker session, the dind service's container name and alias.</param>
     /// <param name="ports">The ports to forward; none adds no ports service.</param>
+    /// <param name="files">What the proxy watches and serves, and the agent's fail-closed mount over it.</param>
     /// <returns>The override, as indented JSON and a final newline.</returns>
     /// <remarks>
     /// <para>It's JSON, which YAML reads as is, so any path is quoted correctly; $ is doubled, since compose
     /// interpolates it, everywhere but in PEN_DOCKER_SHARED, which leaves ${PROJECT_DIR} for compose to fill in.</para>
     /// <para>Dind gets the agent's mounts, so containers the agent starts with -v $PWD:… can't write what the agent
-    /// can't.</para>
+    /// can't. Where the proxy's git filter serves the git dir, the agent instead gets an empty read-only directory
+    /// over it, which the filter is mounted over once the proxy starts, and none of the mounts inside it; dind keeps
+    /// them all.</para>
     /// <para>The agent's /tmp and /var/tmp are tmpfs mounts of its own, or in a docker session tmpfs-backed volumes
     /// that dind mounts at the same paths, so the agent's temp files can be bind-mounted into its containers.</para>
     /// <para>Forwarded ports need a service of their own because the agent's network is internal and Docker
@@ -44,7 +47,8 @@ internal static class SessionCompose
         IReadOnlyList<Mount> mounts,
         bool readOnlyRoot,
         DindService? dind,
-        PortForward? ports)
+        PortForward? ports,
+        ProxyFileWiring files)
     {
         if (ports is { Ports.Count: 0 })
             ports = null;
@@ -56,7 +60,10 @@ internal static class SessionCompose
             writer.WriteString("x-pen",
                 "this session's mounts over the project mount and its services, written by pen");
             writer.WriteStartObject("services");
-            WriteAgentService(writer, mounts, readOnlyRoot, dind, ports);
+            WriteAgentService(writer, files.SelectAgentMounts(mounts), readOnlyRoot, dind,
+                ports, files.Plan.FilterRoot);
+            if (files.Plan.GitDirOutsideTree is { } gitDir)
+                WriteProxyService(writer, gitDir);
             if (dind is not null)
                 WriteDindService(writer, mounts, dind);
             if (ports is not null)
@@ -72,31 +79,41 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes the agent service: its root filesystem, dind's settings, its dependencies, the mounts and its temp
-    /// dirs.
+    /// Writes the agent service: its root filesystem, dind's settings, where the entrypoint waits for the git filter,
+    /// its dependencies, the mounts and its temp dirs.
     /// </summary>
     private static void WriteAgentService(
         Utf8JsonWriter writer,
         IReadOnlyList<Mount> mounts,
         bool readOnlyRoot,
         DindService? dind,
-        PortForward? ports)
+        PortForward? ports,
+        string? filterRoot)
     {
         writer.WriteStartObject("agent");
         if (readOnlyRoot)
             writer.WriteBoolean("read_only", true);
-        if (dind is not null)
+        if (dind is not null || filterRoot is not null)
         {
-            // The Docker client sends a tcp:// daemon's API calls through HTTP_PROXY unless NO_PROXY names it, and
-            // dind there matches only dind and names ending in .dind.
             writer.WriteStartObject("environment");
-            writer.WriteString("DOCKER_HOST", dind.Host);
-            writer.WriteString("NO_PROXY", $"{NoProxy},{dind.Alias}");
-            writer.WriteString("no_proxy", $"{NoProxy},{dind.Alias}");
-            writer.WriteString("PEN_DOCKER", "1");
-            // The paths dind mounts at the same place, which bind mounts can name. Unlike every other string here,
-            // its $ isn't doubled: compose fills in ${PROJECT_DIR}, as it does for compose.yaml's project mount.
-            writer.WriteString("PEN_DOCKER_SHARED", "${PROJECT_DIR}:/tmp:/var/tmp");
+            if (dind is not null)
+            {
+                // The Docker client sends a tcp:// daemon's API calls through HTTP_PROXY unless NO_PROXY names it, and
+                // dind there matches only dind and names ending in .dind.
+                writer.WriteString("DOCKER_HOST", dind.Host);
+                writer.WriteString("NO_PROXY", $"{NoProxy},{dind.Alias}");
+                writer.WriteString("no_proxy", $"{NoProxy},{dind.Alias}");
+                writer.WriteString("PEN_DOCKER", "1");
+                // The paths dind mounts at the same place, which bind mounts can name. Unlike every other string here,
+                // its $ isn't doubled: compose fills in ${PROJECT_DIR}, as it does for compose.yaml's project mount.
+                writer.WriteString("PEN_DOCKER_SHARED", "${PROJECT_DIR}:/tmp:/var/tmp");
+            }
+            // The entrypoint waits for the git filter's mount here before the agent runs.
+            if (filterRoot is not null)
+            {
+                writer.WriteString(
+                    ProxyFilePlan.GitFilterVariable, filterRoot.Replace("$", "$$", StringComparison.Ordinal));
+            }
             writer.WriteEndObject();
         }
         if (dind is not null || ports is not null)
@@ -142,6 +159,17 @@ internal static class SessionCompose
         writer.WriteEndObject();
         writer.WriteEndObject();
         WriteMounts(writer, mounts, sharedTemp: true);
+        writer.WriteEndObject();
+    }
+
+    /// <summary>
+    /// Writes the proxy service's bind of the git dir outside the project, read-only at the same path: the watcher
+    /// follows the .git file of the linked worktree the project is into it.
+    /// </summary>
+    private static void WriteProxyService(Utf8JsonWriter writer, string gitDir)
+    {
+        writer.WriteStartObject("proxy");
+        WriteMounts(writer, [new(gitDir, ReadOnly: true)], sharedTemp: false);
         writer.WriteEndObject();
     }
 

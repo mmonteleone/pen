@@ -558,7 +558,7 @@ public class WorktreeTests
     {
         using var t = new TempDir();
         var (repo, wt, _) = RepoWithWorktree(t);
-        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null);
+        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null, files: ProxyTestFiles.NoFilter);
         var dind = yaml[yaml.IndexOf("\"dind\"", StringComparison.Ordinal)..];
         Assert.Contains($"\"source\": \"{Path.Combine(repo, ".git")}\"", dind);
         Assert.Contains($"\"source\": \"{Path.Combine(wt, ".git")}\"", dind);

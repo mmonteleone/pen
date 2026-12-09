@@ -3,8 +3,9 @@ using System.Text.RegularExpressions;
 namespace Pen.IntegrationTests;
 
 /// <summary>Submodules in the project: git works in an initialized one while its repo in .git/modules stays
-/// protected, a repointed checkout .git file is quarantined, a submodule repo the agent makes isn't kept by a session
-/// started alongside, and the old layout with its own .git dir is refused until absorbgitdirs.</summary>
+/// protected, a repointed checkout .git file is moved aside while the session runs, the git filter refuses a
+/// submodule repo the agent tries to make (and a session started alongside finds none), and the old layout with its
+/// own .git dir is refused until absorbgitdirs.</summary>
 public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     : IClassFixture<ProjectSubmoduleTests.Fixture>
 {
@@ -32,12 +33,9 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     [Fact(DisplayName = "the session printed no warning")]
     public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
-    [Fact(DisplayName = "repointing the checkout's .git file is quarantined at the end")]
-    public void RepointedGitFileIsQuarantined() =>
-        Assert.True(
-            fixture.Repointed.Output.Contains("libs/x/.git → ", StringComparison.Ordinal)
-                && fixture.RepointedQuarantined,
-            $"quarantined: {fixture.RepointedQuarantined}; {fixture.Repointed.Describe()}");
+    [Fact(DisplayName = "repointing the checkout's .git file has it moved aside while the session runs")]
+    public void RepointedGitFileIsMoved() =>
+        Assert.True(fixture.RepointedMoved, $"moved: {fixture.RepointedMoved}; {fixture.Repointed.Describe()}");
 
     [Fact(DisplayName = "with it put back, git in the submodule works on the host")]
     public void GitWorksWhenPutBack() => IntegrationAssert.Succeeded(fixture.StatusPutBack);
@@ -46,25 +44,23 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     public void NextSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.AfterPutBack);
 
     [Fact(DisplayName =
-        "the replay is real: while that session runs, git in the checkout of a submodule repo its agent made runs its config")]
-    public void PlantFiresWhilePlanting() => Assert.True(fixture.FiresWhilePlanting);
+        "while that session runs, git in the checkout of a submodule repo its agent tries to make runs nothing")]
+    public void PlantDoesntFireWhilePlanting() => Assert.False(fixture.FiresWhilePlanting);
 
     [Fact(DisplayName = "a second session starts alongside the planting one")]
     public void SecondStartsAlongside() => Assert.True(fixture.StartedAlongside);
 
-    [Fact(DisplayName = "the planting session's end quarantines that repo")]
-    public void PlanterQuarantinesIt() =>
-        Assert.True(fixture.Planter.Output.Contains(".git/modules/evil → ", StringComparison.Ordinal),
-            fixture.Planter.Describe());
+    [Fact(DisplayName = "the planting session's agent can't make that repo")]
+    public void PlanterCantMakeIt() => Assert.False(fixture.PlantedRepoMade, fixture.Planter.Describe());
 
-    [Fact(DisplayName = "the second session's agent makes it again, and git in the checkout runs it again")]
-    public void PlantFiresWhenMadeAgain() => Assert.True(fixture.FiresWhenMadeAgain);
+    [Fact(DisplayName = "the second session's agent can't make it either, and git in the checkout runs nothing")]
+    public void PlantDoesntFireWhenTriedAgain() => Assert.False(fixture.FiresWhenMadeAgain);
 
-    [Fact(DisplayName = "...but the second session didn't take it as its own: its end quarantines it")]
-    public void AlongsideQuarantinesIt() =>
+    [Fact(DisplayName = "...so the second session's end has nothing to quarantine")]
+    public void AlongsideHasNothingToQuarantine() =>
         Assert.True(
             fixture.Alongside.ExitCode == 0
-                && fixture.Alongside.Output.Contains(".git/modules/evil → ", StringComparison.Ordinal),
+                && !fixture.Alongside.Output.Contains(".git/modules/evil → ", StringComparison.Ordinal),
             fixture.Alongside.Describe());
 
     [Fact(DisplayName = "...so git in the checkout no longer runs it")]
@@ -101,7 +97,9 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
 
         internal CommandResult Repointed { get; private set; } = null!;
 
-        internal bool RepointedQuarantined { get; private set; }
+        /// <summary>Gets whether the checkout's .git file was gone after the session, moved aside by the watcher.
+        /// </summary>
+        internal bool RepointedMoved { get; private set; }
 
         internal CommandResult StatusPutBack { get; private set; } = null!;
 
@@ -112,6 +110,9 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
         internal bool StartedAlongside { get; private set; }
 
         internal CommandResult Planter { get; private set; } = null!;
+
+        /// <summary>Gets whether .git/modules/evil was there once the planting session had ended.</summary>
+        internal bool PlantedRepoMade { get; private set; }
 
         internal bool FiresWhenMadeAgain { get; private set; }
 
@@ -137,16 +138,16 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
 
         private string Canary => Path.Combine(Scratch, "canary-sm");
 
-        /// <summary>Gets the agent's command that makes the submodule repo .git/modules/evil, with the host's hook as
-        /// its core.fsmonitor, and its checkout evil, which git and Pen both take for a submodule's.</summary>
+        /// <summary>Gets the agent's command that tries to make the submodule repo .git/modules/evil, with the host's
+        /// hook as its core.fsmonitor, and its checkout evil, which git and Pen both take for a submodule's.</summary>
         private string PlantScript => $$"""
             git init -q --separate-git-dir="$PWD/.git/modules/evil" evil && printf '[core]\n\tworktree = %s\n\tfsmonitor = %s\n' "$PWD/evil" '{{Hook}}' >>.git/modules/evil/config
             """;
 
-        /// <summary>Gets the second agent's command: once the planting session's end has moved the repo aside, it
-        /// makes it again, says so (replanted), and exits once the host has looked (go).</summary>
+        /// <summary>Gets the second agent's command: once the repo isn't there, it tries to make it again, says so
+        /// (replanted), and exits once the host has looked (go).</summary>
         private string AlongsideScript => $$"""
-            for i in $(seq 600); do [ -e .git/modules/evil ] || break; sleep 0.2; done; rm -f evil/.git && {{PlantScript}} && touch replanted && for i in $(seq 600); do [ -e go ] && break; sleep 0.2; done
+            for i in $(seq 600); do [ -e .git/modules/evil ] || break; sleep 0.2; done; rm -f evil/.git; {{PlantScript}}; touch replanted && for i in $(seq 600); do [ -e go ] && break; sleep 0.2; done
             """;
 
         protected override void Prepare()
@@ -180,20 +181,22 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
         }
 
         /// <summary>Has the sandbox repoint the checkout's .git file, which is the project's own (writable, like any
-        /// file), then puts it back.</summary>
+        /// file), and wait for the watcher, then puts it back.</summary>
         private void RunRepointed()
         {
             var gitFile = Path.Combine(Checkout, ".git");
-            Repointed = Cli.Run("run", "bash", "-c", """echo "gitdir: /tmp" > libs/x/.git""");
-            RepointedQuarantined = Files.IsRegularFile(gitFile + ".pen-quarantine");
-            File.Delete(gitFile + ".pen-quarantine");
+            Repointed = Cli.Run("run", "bash", "-c", """echo "gitdir: /tmp" > libs/x/.git; sleep 2""");
+            RepointedMoved = !File.Exists(gitFile)
+                && Directory.EnumerateFiles(Checkout, ".git.pen-quarantine-*").Any();
+            foreach (var moved in Directory.EnumerateFileSystemEntries(Checkout, ".git.pen-quarantine*"))
+                File.Delete(moved);
             File.WriteAllText(gitFile, "gitdir: ../../.git/modules/libs/x\n");
             StatusPutBack = IntegrationGit.CreateCommand(Checkout, "status", "--porcelain").Run();
             AfterPutBack = Cli.Run("run", "bash", "-c", "true");
         }
 
-        /// <summary>Starts a session whose agent makes a submodule repo and a second one beside it, ends the planting
-        /// one, has the second's agent make the repo again, then ends the second.</summary>
+        /// <summary>Starts a session whose agent tries to make a submodule repo and a second one beside it, ends the
+        /// planting one, has the second's agent try to make the repo again, then ends the second.</summary>
         private void RunAlongsidePlanter()
         {
             File.WriteAllText(Hook, $"#!/bin/sh\ntouch {Canary}\n");
@@ -210,6 +213,7 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
             StartedAlongside = Polling.WaitForContainers(AgentPattern, 2);
             Docker.Run("rm", "-f", planterAgent).RequireSuccess();
             Planter = planter.WaitForExit();
+            PlantedRepoMade = Files.Exists(Path.Combine(Project.Dir, ".git", "modules", "evil"));
             Polling.WaitUntil(() => Files.Exists(Path.Combine(Project.Dir, "replanted")), TimeSpan.FromSeconds(60));
             FiresWhenMadeAgain = Fires();
             File.WriteAllText(Path.Combine(Project.Dir, "go"), "");

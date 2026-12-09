@@ -67,13 +67,20 @@ public partial class ProxyOptionsLoaderTests
     {
         using var dir = new TempDir();
         var policy = new EgressPolicy([".github.com"], open: true, deny: ["gist.github.com"], ["api.example.com"]);
-        var file = ProxyConfigFile.ForSession("/var/log/pen-proxy", policy, revision: 7);
+        var file = ProxyConfigFile.ForSession("/var/log/pen-proxy", policy, revision: 7,
+            new("/home/u/project", "/home/u/project/.git", []), new([new("/home/u/project/.git")]));
 
         var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(
             dir, JsonSerializer.Serialize(file, ProxyConfigJson.Default.ProxyConfigFile)));
 
-        Assert.Equal(ProxyConfigFile.SessionFeatures, options.Features);
+        Assert.Equal(["control", "egress", "watcher", "git-filter"], options.Features);
         Assert.All(options.Features, name => Assert.Contains(ProxyFeatures.All, feature => feature.Name == name));
+        Assert.Equal("/home/u/project", options.Watcher.Tree);
+        Assert.Equal("/home/u/project/.git", options.Watcher.GitDir);
+        Assert.Empty(options.Watcher.Kept);
+        var export = Assert.Single(options.GitFilter.Exports);
+        Assert.Equal("/home/u/project/.git", export.Root);
+        Assert.Equal(GitFilterExportKind.GitDir, export.Kind);
         Assert.Equal(ProxyConfigFile.InternalNetwork, options.Egress.ListenAddress);
         Assert.Equal("/var/log/pen-proxy", options.Events.Directory);
         Assert.Equal(7, options.Policy.Revision);
@@ -82,6 +89,23 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(["gist.github.com"], options.Policy.Deny);
         Assert.Equal(["api.example.com"], options.Policy.ToolDomains);
         Assert.Equal(EgressDecision.Denied, options.Policy.CreatePolicy().Decide("gist.github.com"));
+    }
+
+    [Fact]
+    public void LoadsTheProxyJsonPenWritesForASessionOutsideARepo()
+    {
+        using var dir = new TempDir();
+        var policy = new EgressPolicy([], open: false, deny: [], []);
+        var file = ProxyConfigFile.ForSession("/var/log/pen-proxy", policy, revision: 1,
+            new("/home/u/plain", null, []), gitFilter: null);
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(
+            dir, JsonSerializer.Serialize(file, ProxyConfigJson.Default.ProxyConfigFile)));
+
+        Assert.Equal(["control", "egress", "watcher"], options.Features);
+        Assert.Equal("/home/u/plain", options.Watcher.Tree);
+        Assert.Null(options.Watcher.GitDir);
+        Assert.Empty(options.GitFilter.Exports);
     }
 
     [Fact]

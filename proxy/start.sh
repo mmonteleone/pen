@@ -8,7 +8,8 @@
 #   PEN_PROXY_FEATURES  the features to run, comma-separated (may be empty)
 #   PEN_PROXY_TARGET    git-filter only: the PID, in the shared PID namespace,
 #                       of the process whose mount namespace gets the mount
-#                       (the init of the agent's or dind's container)
+#                       (the init of the agent's or dind's container), which
+#                       this waits to have no capability the container lacks
 #   PEN_PROXY_MOUNT     git-filter only: the absolute path to mount over in
 #                       the target, the root of an export in proxy.json, which
 #                       pen-proxy serves at the same path here
@@ -48,6 +49,7 @@ is_id() {
 # a program (at execve, and again when setpriv changes uid). At 1 every process
 # would stay dumpable until pen-proxy's prctl, so only 0 or 2 will do.
 cap_sets=0
+own_caps=
 while read -r name value; do
   case $name in
     CapInh: | CapPrm: | CapEff: | CapBnd: | CapAmb:)
@@ -57,6 +59,7 @@ while read -r name value; do
       [ $((0x${value#"${value%?}"} & 6)) = 0 ] \
         || fail "the container has CAP_DAC_OVERRIDE or CAP_DAC_READ_SEARCH; drop them"
       cap_sets=$((cap_sets + 1))
+      [ "$name" != CapPrm: ] || own_caps=$value
       ;;
   esac
 done </proc/self/status
@@ -91,6 +94,33 @@ for feature in $PEN_PROXY_FEATURES; do
 done
 IFS=$old_ifs
 
+# Succeeds if every capability in the mask $1 is in the mask $2, both as
+# /proc/<pid>/status shows them (hex, one length). A digit at a time, so no
+# number needs more than a few bits.
+caps_within() {
+  set -- "$1" "$2"
+  while [ -n "$1" ]; do
+    [ $((0x${1%"${1#?}"} & ~0x${2%"${2#?}"})) = 0 ] || return 1
+    set -- "${1#?}" "${2#?}"
+  done
+}
+
+# Succeeds once process $1 has no capability this script lacks, or when its
+# permitted set can't be read (pen-mount then says why it can't open the
+# process's mount namespace).
+target_settled() {
+  target_caps=
+  [ -r "/proc/$1/status" ] || return 0
+  while read -r name value; do
+    [ "$name" != CapPrm: ] || target_caps=$value
+  done <"/proc/$1/status"
+  case $target_caps in
+    '' | *[!0-9a-f]*) return 0 ;;
+  esac
+  [ ${#target_caps} = ${#own_caps} ] || return 0
+  caps_within "$target_caps" "$own_caps"
+}
+
 # The host user with no supplementary groups, no capabilities in any set, root
 # given none on exec (for rootless Docker, where the host user is root here),
 # and no way to gain privileges again. Split into words where it's used (no
@@ -116,6 +146,20 @@ if [ -n "$git_filter" ]; then
   # logs why it refuses.
   # shellcheck disable=SC2086 # $drop is split on purpose
   /bin/setpriv $drop -- /usr/local/bin/pen-proxy check || exit 1
+
+  # pen-mount opens the target's mount namespace as the target's user, which
+  # Linux allows only while the target has no capability this script lacks. A
+  # session's agent starts as root with capabilities of its own (CHOWN) and
+  # drops them all moments after its container starts, which is when pen starts
+  # this one: so this waits for that, for up to target_wait seconds.
+  target_wait=60
+  waited=0
+  until target_settled "$PEN_PROXY_TARGET"; do
+    [ "$waited" -lt $((target_wait * 10)) ] \
+      || fail "process $PEN_PROXY_TARGET still has capabilities this container lacks after $target_wait seconds, so the git filter can't be mounted in its mount namespace"
+    /bin/busybox sleep 0.1
+    waited=$((waited + 1))
+  done
 
   # A missing /dev/fuse would make the open below create a regular file.
   [ -c /dev/fuse ] || fail "/dev/fuse isn't a character device: the container needs the device /dev/fuse"

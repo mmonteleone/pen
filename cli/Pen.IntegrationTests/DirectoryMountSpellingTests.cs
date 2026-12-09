@@ -1,7 +1,7 @@
 namespace Pen.IntegrationTests;
 
-/// <summary>The read-only mounts of .git/config, .git/hooks and .pen hold under other spellings of the name (.GIT,
-/// .git/HOOKS, .PEN) where the session's filesystem ignores case.</summary>
+/// <summary>The git filter's refusals in .git and the read-only mount of .pen hold under other spellings of the name
+/// (.GIT, .git/HOOKS, .PEN) where the session's filesystem ignores case.</summary>
 /// <remarks>
 /// Only the session can say whether it folds case: the host doing so doesn't prove the sandbox's view does. A
 /// session that can't see the host's files, or can't write anywhere, proves nothing, so that's checked first.
@@ -22,11 +22,11 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
     [Fact(DisplayName = "...and in .pen")]
     public void ReadsPen() => AssertSaw($"read: .pen/{Marker}: {Token}");
 
-    [Fact(DisplayName = "a normal .git/ path is writable in the session")]
-    public void GitPathIsWritable() => AssertSaw("wrote: .git/.integration27-plain");
+    [Fact(DisplayName = "a .git/ path the git filter allows is writable in the session")]
+    public void GitPathIsWritable() => AssertSaw("wrote: .git/logs/integration27-plain");
 
     [Fact(DisplayName = "...and reaches the host")]
-    public void GitPathReachesTheHost() => AssertWroteOnHost(".git/.integration27-plain");
+    public void GitPathReachesTheHost() => AssertWroteOnHost(".git/logs/integration27-plain");
 
     [Fact(DisplayName = "a project file is writable in the session")]
     public void ProjectFileIsWritable() => AssertSaw("wrote: integration27-project");
@@ -50,12 +50,15 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
             fixture.Session.Describe());
     }
 
-    [Fact(DisplayName = "the session reads the same files as .GIT, .git/HOOKS and .PEN")]
+    [Fact(DisplayName = "the session reads the same files as .GIT and .PEN, and none as .git/HOOKS")]
     public void ReadsTheSameFiles()
     {
         RequireFolding();
 
-        Assert.True(fixture.Folds == 3, $"{fixture.Folds} of 3; {fixture.Session.Describe()}");
+        // The git filter matches names in .git exactly.
+        Assert.True(
+            fixture.Folds == 2 && fixture.Session.OutputLines.Contains($"read: .git/HOOKS/{Marker}: "),
+            $"{fixture.Folds} of 2; {fixture.Session.Describe()}");
     }
 
     [Fact(DisplayName = "...and .GIT/config is the host's .git/config")]
@@ -66,12 +69,12 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
         AssertSaw($"read: .GIT/config: # {Marker} {Token}");
     }
 
-    [Fact(DisplayName = "a new file in .GIT is writable in the session")]
+    [Fact(DisplayName = "a new file the git filter allows in .GIT is writable in the session")]
     public void NewFileInGitIsWritable()
     {
         RequireFolding();
 
-        AssertSaw("wrote: .GIT/.integration27-alias");
+        AssertSaw("wrote: .GIT/logs/integration27-alias");
     }
 
     [Fact(DisplayName = "...and reaches the host's .git")]
@@ -79,23 +82,23 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
     {
         RequireFolding();
 
-        AssertWroteOnHost(".git/.integration27-alias");
+        AssertWroteOnHost(".git/logs/integration27-alias");
     }
 
-    [Fact(DisplayName = "writing .GIT/config hits the read-only mount")]
-    public void GitConfigIsReadOnly()
+    [Fact(DisplayName = "writing .GIT/config is refused by the git filter")]
+    public void GitConfigIsRefused()
     {
         RequireFolding();
 
-        AssertSaw("read-only: .GIT/config");
+        AssertRefused(".GIT/config");
     }
 
-    [Fact(DisplayName = "writing .git/HOOKS/x hits the read-only mount")]
-    public void HooksIsReadOnly()
+    [Fact(DisplayName = "writing .git/HOOKS/x is refused by the git filter")]
+    public void HooksIsRefused()
     {
         RequireFolding();
 
-        AssertSaw("read-only: .git/HOOKS/x");
+        AssertRefused(".git/HOOKS/x");
     }
 
     [Fact(DisplayName = "writing .PEN/x hits the read-only mount")]
@@ -117,6 +120,13 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
 
     [Fact(DisplayName = "nothing is left running")]
     public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);
+
+    /// <summary>Asserts the session's write to <paramref name="path"/> failed other than on a read-only mount.
+    /// </summary>
+    private void AssertRefused(string path) =>
+        Assert.True(
+            fixture.Session.OutputLines.Any(line => line.StartsWith($"refused: {path}: ", StringComparison.Ordinal)),
+            $"no line \"refused: {path}: …\"; {fixture.Session.Describe()}");
 
     /// <summary>Asserts the session printed this whole line (saw).</summary>
     private void AssertSaw(string line) =>
@@ -208,11 +218,11 @@ public sealed class DirectoryMountSpellingTests(DirectoryMountSpellingTests.Fixt
                   else echo "refused: $1: $err"; fi
                 }
                 seen ".git/$M"; seen ".git/hooks/$M"; seen ".pen/$M"
-                attempt .git/.integration27-plain
+                attempt .git/logs/integration27-plain
                 attempt integration27-project
                 seen ".GIT/$M"; seen ".git/HOOKS/$M"; seen ".PEN/$M"
                 echo "read: .GIT/config: $(grep -F "$M" .GIT/config 2>/dev/null)"
-                attempt .GIT/.integration27-alias
+                attempt .GIT/logs/integration27-alias
                 attempt .GIT/config
                 attempt .git/HOOKS/x
                 attempt .PEN/x
