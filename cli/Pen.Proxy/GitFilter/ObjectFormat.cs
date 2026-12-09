@@ -26,6 +26,7 @@ internal sealed class ObjectFormat
     public int HashSize { get; }
 
     /// <summary>Reads a git dir's object format from the config file directly in it, as Git does.</summary>
+    /// <param name="files">What reads the config.</param>
     /// <param name="gitDir">
     /// A git dir with its own config: a repo's .git, a bare repo, or a submodule's under modules/. Pass a linked
     /// worktree's common dir, which holds the config.
@@ -41,37 +42,35 @@ internal sealed class ObjectFormat
     /// core.repositoryformatversion, Git ignores extensions and the format is SHA-1; version 0 with the extension set
     /// is refused; version 1 honors it; Git refuses later versions. Git also reads other spellings of a number, such
     /// as 01 or -1, which are refused here rather than followed. A missing config is SHA-1, as it is to Git; a config
-    /// that's a symlink, isn't a regular file or is over <see cref="RegularFileReader.MaxLength"/> is refused.
+    /// that's a symlink, isn't a regular file, is over <see cref="GitDirFiles.MaxLength"/> or changes while it's read
+    /// is refused.
     /// </remarks>
     public static bool TryRead(
+        IGitDirFiles files,
         string gitDir,
         [NotNullWhen(true)] out ObjectFormat? format,
         [NotNullWhen(false)] out string? error)
     {
         var path = Path.Combine(gitDir, "config");
         format = null;
-        byte[]? bytes;
-        try
+        var read = files.Read(path, GitDirFiles.MaxLength);
+        switch (read.Status)
         {
-            bytes = RegularFileReader.Read(path);
+            case GitDirFileStatus.Missing:
+                format = Sha1;
+                error = null;
+                return true;
+            case GitDirFileStatus.AccessDenied or GitDirFileStatus.Failed:
+                error = $"can't read the git config file {Fields.Escape(path)}";
+                return false;
         }
-        catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
-        {
-            format = Sha1;
-            error = null;
-            return true;
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-        {
-            error = $"can't read the git config file {Fields.Escape(path)}";
-            return false;
-        }
-        if (bytes is null)
+        if (!read.IsRead)
         {
             error = $"can't read the git config file {Fields.Escape(path)}: " +
                 "it isn't a regular file of a reasonable size";
             return false;
         }
+        var bytes = read.Bytes;
         var source = $"the git config file {Fields.Escape(path)}";
         if (!GitConfigFile.TryParse(bytes, source, out var entries, out error, out _))
             return false;

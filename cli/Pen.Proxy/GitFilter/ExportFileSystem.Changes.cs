@@ -13,7 +13,8 @@ namespace Pen.Proxy.GitFilter;
 /// removals. Each is checked against <see cref="Policy"/> by the path it changes, relative to the root, and a refusal
 /// ends it with <see cref="FsStatus.Refused"/> before the host is touched. Each takes the locks the class remarks give
 /// it and holds them from resolving its IDs until the change is made and the IDs, kept descriptors and listings that
-/// record it are updated.
+/// record it are updated. A change to a snapshot file retires its current version (<see cref="FileSnapshots.Retire"/>)
+/// just before the host is changed.
 /// </para>
 /// <para>
 /// A change never follows a host symlink and never opens anything but a regular file or a directory. A new entry is
@@ -114,6 +115,7 @@ internal sealed partial class ExportFileSystem
             return new(FsStatus.Io, default);
         if (BeforeChange is { } beforeChange)
             await beforeChange(resolved.Path);
+        Snapshots.Retire(resolved.Path);
 
         try
         {
@@ -184,6 +186,7 @@ internal sealed partial class ExportFileSystem
             return new(FsStatus.Io, 0);
         if (BeforeChange is { } beforeChange)
             await beforeChange(resolved.Path);
+        Snapshots.Retire(resolved.Path);
 
         try
         {
@@ -239,6 +242,7 @@ internal sealed partial class ExportFileSystem
             return new(status, default);
         if (BeforeChange is { } beforeChange)
             await beforeChange(path);
+        Snapshots.Retire(path);
 
         SafeFileHandle? file = null;
         try
@@ -437,6 +441,7 @@ internal sealed partial class ExportFileSystem
             return Refuse(relative, refusal);
         if (BeforeChange is { } beforeChange)
             await beforeChange(path);
+        Snapshots.Retire(path);
 
         try
         {
@@ -488,7 +493,7 @@ internal sealed partial class ExportFileSystem
     {
         var length = RandomAccess.GetLength(file);
         var end = size ?? Math.Max(length, offset + data.Length);
-        if (end > RegularFileReader.MaxLength)
+        if (end > GitDirFiles.MaxLength)
             return "too large for a file git keeps state in";
 
         // What's kept of the file, then zeros up to the write or the new end.

@@ -25,6 +25,10 @@ internal sealed class GitFilterOptions
     /// </remarks>
     public static readonly TimeSpan MinRacyListingWindow = TimeSpan.FromSeconds(1);
 
+    /// <summary>The longest <see cref="SnapshotPatience"/> allowed.</summary>
+    /// <remarks>Each lookup that waits for a whole version may wait this long.</remarks>
+    public static readonly TimeSpan MaxSnapshotPatience = TimeSpan.FromSeconds(5);
+
     /// <summary>Gets or sets how many write descriptors an export keeps open for files the server created; past it,
     /// a new file's descriptor isn't kept.</summary>
     [Range(1, 65536)]
@@ -36,7 +40,7 @@ internal sealed class GitFilterOptions
     public TimeSpan KeptDescriptorIdleTimeout { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets or sets the largest index, in bytes, a rename may put in place of a git dir's index: every
-    /// new index is read whole to be checked.</summary>
+    /// new index is read whole to be checked. Snapshots read an index or packed-refs up to this size.</summary>
     /// <remarks>Git's index takes about 100 bytes a file, so the default fits a working tree of over two million
     /// files.</remarks>
     [Range(1 << 20, 1 << 30)]
@@ -49,8 +53,28 @@ internal sealed class GitFilterOptions
 
     /// <summary>Gets or sets how far a directory's modification time must be behind the moment it was listed for
     /// the listing to be kept: at least the coarsest step a file system takes its times in, plus any difference
-    /// between pen-proxy's clock and the one that stamps the times (a VM's file sharing).</summary>
+    /// between pen-proxy's clock and the one that stamps the times (a VM's file sharing). A snapshot's stat stands for
+    /// its content only once the file's change time was this far behind the read, by the same rule.</summary>
     /// <remarks>From <see cref="MinRacyListingWindow"/> to <see cref="MaxTimeSpan"/>, which
     /// <c>ProxyOptionsLoader</c> checks.</remarks>
     public TimeSpan RacyListingWindow { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Gets or sets how long a lookup of a file Git replaces by rename keeps reading it while it's missing
+    /// or doesn't look whole, before going on with what it finds: a VM's file sharing can show a file the host
+    /// replaced missing, empty or cut short for about a tenth of a second.</summary>
+    /// <remarks>From zero to <see cref="MaxSnapshotPatience"/>, which <c>ProxyOptionsLoader</c> checks.</remarks>
+    public TimeSpan SnapshotPatience { get; set; } = TimeSpan.FromMilliseconds(400);
+
+    /// <summary>Gets or sets how many superseded versions of one file an export keeps serving to those still
+    /// reading them; past it, the oldest goes.</summary>
+    [Range(1, 64)]
+    public int MaxSupersededVersions { get; set; } = 4;
+
+    /// <summary>Gets or sets the most bytes of snapshots an export holds, current and superseded versions (each with
+    /// a small fixed amount for its bookkeeping) and the reads under way together; a version that doesn't fit is
+    /// served from its path.</summary>
+    /// <remarks>The default is twice the default <see cref="MaxIndexSize"/>, so the largest index can be held while
+    /// its next version is read.</remarks>
+    [Range(1 << 20, int.MaxValue)]
+    public int MaxSnapshotBytes { get; set; } = 1 << 29;
 }

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Configuration;
+using Pen.Proxy.Events;
 using Pen.Proxy.Platform;
 
 namespace Pen.Proxy.GitFilter;
@@ -51,7 +52,11 @@ namespace Pen.Proxy.GitFilter;
 /// reports what it finds.
 /// </para>
 /// <para>
-/// An ID that a newer version of its file superseded (<see cref="NodeIds.TryNewVersion"/>) resolves to
+/// In a git dir, the files Git replaces by rename (<see cref="Policy.TryGetSnapshotPath"/>) are served from versions
+/// read whole (<see cref="Snapshots"/>): a lookup reads and checks the file, waiting without locks between reads,
+/// and an ID a version answers for gets its attributes and reads from the version, without the host. Every change
+/// through the server to such a file retires its current version first. An ID that a newer version of its file
+/// superseded (<see cref="NodeIds.TryNewVersion"/>) and that no version answers for resolves to
 /// <see cref="FsStatus.Superseded"/>, never <see cref="FsStatus.Stale"/>: the path answers only for its current ID.
 /// </para>
 /// <para>
@@ -85,13 +90,20 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// <param name="root">The export root: an absolute path in normal form, without a trailing separator.</param>
     /// <param name="policy">The rules for changes to the export.</param>
     /// <param name="options">The limits for the export's caches.</param>
-    /// <param name="time">The clock for the descriptor cache's sweeper and the directory listings' times.</param>
-    /// <param name="versions">What takes the versions of git dir files that checked renames put in place.</param>
+    /// <param name="time">The clock for the descriptor cache's sweeper, the directory listings' times and the
+    /// snapshots' patience.</param>
+    /// <param name="files">What reads the git dir files decided on by content: snapshots, configs, indexes.</param>
+    /// <param name="events">Where the snapshots publish their events.</param>
     /// <exception cref="ArgumentException">The root isn't an absolute path in normal form.</exception>
     /// <exception cref="IOException">The root isn't a directory, or is a symlink.</exception>
     /// <remarks>The baseline of each git dir's index is read here (see <see cref="IndexCheck"/>).</remarks>
     public ExportFileSystem(
-        string root, Policy policy, GitFilterOptions options, TimeProvider time, IFileVersions versions)
+        string root,
+        Policy policy,
+        GitFilterOptions options,
+        TimeProvider time,
+        IGitDirFiles files,
+        EventPublisher events)
     {
         if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root) != root || Path.GetFileName(root).Length == 0)
             throw new ArgumentException($"the export root {root} isn't an absolute path in normal form", nameof(root));
@@ -105,9 +117,10 @@ internal sealed partial class ExportFileSystem : IDisposable
         Locks = new PathLocks();
         Names = new DirectoryNames(time, options.MaxCachedDirectories, options.RacyListingWindow);
         Descriptors = new WriteDescriptors(time, options.MaxKeptDescriptors, options.KeptDescriptorIdleTimeout);
-        Indexes = new IndexCheck(root, policy.GitDirs, options.MaxIndexSize);
+        Indexes = new IndexCheck(root, policy.GitDirs, files, options.MaxIndexSize);
+        Snapshots = new FileSnapshots(root, Ids, files, options, time, events);
+        _files = files;
         _maxIndexSize = options.MaxIndexSize;
-        _versions = versions;
     }
 
     /// <summary>Gets the export root.</summary>
@@ -139,12 +152,17 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// <summary>Gets the check of new indexes for the export's git dirs.</summary>
     public IndexCheck Indexes { get; }
 
+    /// <summary>Gets the versions the files Git replaces by rename are served from.</summary>
+    public FileSnapshots Snapshots { get; }
+
     /// <summary>Gets a file's attributes.</summary>
     /// <param name="id">The file's ID.</param>
     /// <param name="caller">Who asks, reported as the owner.</param>
     /// <returns>The attributes, when the status is <see cref="FsStatus.Ok"/>.</returns>
     public async ValueTask<FsResult<FsAttributes>> GetAttrAsync(ulong id, FsCaller caller)
     {
+        if (Snapshots.TryGetAttributes(id, caller, out var held))
+            return new(FsStatus.Ok, held);
         using var gate = await Gate.SharedAsync();
         var resolved = await ResolveLockedAsync(id, null, caller);
         resolved.Locks.Dispose();
@@ -158,28 +176,62 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// <returns>
     /// The entry's attributes, its ID included, when the status is <see cref="FsStatus.Ok"/>; a symlink's own.
     /// </returns>
+    /// <remarks>
+    /// A lookup that returns the ID of a snapshot version counts one reference to it, which the transport gives back
+    /// with <see cref="Forget"/>, also when it can't deliver the reply.
+    /// </remarks>
     public async ValueTask<FsResult<FsAttributes>> LookupAsync(ulong directoryId, string name, FsCaller caller)
     {
-        using var gate = await Gate.SharedAsync();
-        var resolved = await ResolveEntryLockedAsync(directoryId, name, caller);
-        using var locks = resolved.Locks;
-        var status = resolved.Status;
-        if (status == FsStatus.Ok && FoldsNames)
-            status = CheckSpelling(resolved, name);
-        if (status != FsStatus.Ok)
-            return new(status, default);
-        status = TryStat(Path.Join(resolved.Path, name), caller, out var entry);
-        return new(status, entry);
+        var started = Snapshots.StartLookup();
+        while (true)
+        {
+            var (status, entry, isWaiting) = await LookupOnceAsync(directoryId, name, caller, started);
+            if (!isWaiting)
+                return new(status, entry);
+            await Snapshots.WaitAsync();
+        }
     }
+
+    /// <summary>Records an open file handle: one on a snapshot version keeps it until <see cref="Release"/>.</summary>
+    /// <param name="id">The file's ID.</param>
+    /// <returns>The handle to pass to <see cref="ReadAsync(ulong, ulong, long, Memory{byte})"/> and
+    /// <see cref="Release"/>, or 0 if no version answers for the ID and reads go to the host.</returns>
+    /// <remarks>Nothing is checked: the transport checks the open first.</remarks>
+    public ulong Open(ulong id) => Snapshots.Open(id);
+
+    /// <summary>Closes a handle <see cref="Open"/> gave (FUSE RELEASE).</summary>
+    /// <param name="handle">The handle; 0 changes nothing.</param>
+    public void Release(ulong handle) => Snapshots.Release(handle);
+
+    /// <summary>Gives back references the kernel no longer holds to an ID (FUSE FORGET), or that a lookup's reply
+    /// didn't deliver.</summary>
+    /// <param name="id">The ID.</param>
+    /// <param name="count">How many references to give back.</param>
+    public void Forget(ulong id, ulong count) => Snapshots.Forget(id, count);
 
     /// <summary>Reads part of a file into a buffer.</summary>
     /// <param name="id">The file's ID.</param>
     /// <param name="offset">Where to start reading.</param>
     /// <param name="buffer">Where the bytes go; at most <see cref="MaxReadCount"/> are read.</param>
-    public async ValueTask<ReadResult> ReadAsync(ulong id, long offset, Memory<byte> buffer)
+    /// <remarks>Reads what a snapshot version answering for the ID holds, or the host's file.</remarks>
+    public ValueTask<ReadResult> ReadAsync(ulong id, long offset, Memory<byte> buffer) =>
+        ReadAsync(id, 0, offset, buffer);
+
+    /// <summary>Reads part of a file into a buffer, through an open handle.</summary>
+    /// <param name="id">The file's ID.</param>
+    /// <param name="handle">The handle <see cref="Open"/> gave, or 0.</param>
+    /// <param name="offset">Where to start reading.</param>
+    /// <param name="buffer">Where the bytes go; at most <see cref="MaxReadCount"/> are read.</param>
+    /// <remarks>
+    /// A handle on a snapshot version reads that version, even once it's superseded or retired. Without one, a
+    /// version answering for the ID is read, or else the host's file.
+    /// </remarks>
+    public async ValueTask<ReadResult> ReadAsync(ulong id, ulong handle, long offset, Memory<byte> buffer)
     {
         if (offset < 0)
             return new ReadResult(FsStatus.Invalid, 0, false);
+        if (Snapshots.TryRead(id, handle, offset, buffer.Span[..Math.Min(buffer.Length, MaxReadCount)], out var held))
+            return held;
         var (status, file) = await OpenToReadAsync(id);
         if (file is null)
             return new ReadResult(status, 0, false);
@@ -265,6 +317,8 @@ internal sealed partial class ExportFileSystem : IDisposable
             var name = position == 1 ? ".." : names[(int)position - 2];
             var path = position == 1 ? ParentOf(directory) : Path.Join(directory, name);
             status = TryStat(path, caller, out var attributes);
+            if (status == FsStatus.Ok && Snapshots.TryGetAttributes(attributes.Id, caller, out var held))
+                attributes = held;
             if (status == FsStatus.Ok)
                 entries.Add(new DirEntry(name, position + 1, attributes));
             else if (status != FsStatus.NotFound)
@@ -272,6 +326,38 @@ internal sealed partial class ExportFileSystem : IDisposable
         }
 
         return new(FsStatus.Ok, new DirListing(entries, position == total));
+    }
+
+    /// <summary>
+    /// Looks a name up once, with the gate and the stripes held; a snapshot file that doesn't look whole yet asks the
+    /// caller to wait, with the locks let go, and look again.
+    /// </summary>
+    /// <param name="directoryId">The directory's ID.</param>
+    /// <param name="name">The name.</param>
+    /// <param name="caller">Who asks, reported as the owner.</param>
+    /// <param name="started">When the lookup started, for the snapshots' patience.</param>
+    private async ValueTask<(FsStatus Status, FsAttributes Entry, bool IsWaiting)> LookupOnceAsync(
+        ulong directoryId, string name, FsCaller caller, long started)
+    {
+        using var gate = await Gate.SharedAsync();
+        var resolved = await ResolveEntryLockedAsync(directoryId, name, caller);
+        using var locks = resolved.Locks;
+        var status = resolved.Status;
+        if (status == FsStatus.Ok && FoldsNames)
+            status = CheckSpelling(resolved, name);
+        if (status != FsStatus.Ok)
+            return (status, default, false);
+        var path = Path.Join(resolved.Path, name);
+        if (Policy.TryGetSnapshotPath(RelativeOf(path), out var snapshot))
+        {
+            var look = Snapshots.Look(path, snapshot, caller, started);
+            if (look.Outcome == SnapshotOutcome.Wait)
+                return (FsStatus.Ok, default, true);
+            if (look.Outcome == SnapshotOutcome.Served)
+                return (FsStatus.Ok, look.Attributes, false);
+        }
+        status = TryStat(path, caller, out var entry);
+        return (status, entry, false);
     }
 
     /// <summary>Checks a name that a change would create or replace in a directory.</summary>

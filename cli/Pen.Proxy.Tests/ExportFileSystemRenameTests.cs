@@ -88,16 +88,15 @@ public class ExportFileSystemRenameTests
         return index;
     }
 
-    private static ExportFileSystem OpenGitDir(string root, IFileVersions? versions = null, int? maxIndexSize = null)
+    private static ExportFileSystem OpenGitDir(string root, int? maxIndexSize = null)
     {
         var options = new GitFilterOptions();
         if (maxIndexSize is { } size)
             options.MaxIndexSize = size;
-        return new(root, Policy.ForGitDir(root), options, TimeProvider.System, versions ?? new DiscardedVersions());
+        return GitFilterTesting.Open(root, GitFilterTesting.ForGitDir(root), options);
     }
 
-    private static ExportFileSystem OpenTree(string root) =>
-        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System, new DiscardedVersions());
+    private static ExportFileSystem OpenTree(string root) => GitFilterTesting.Open(root, Policy.ForWorkingTree());
 
     /// <summary>Looks a path up from the root, one name at a time; "" is the root.</summary>
     private static async Task<ulong> IdOfAsync(ExportFileSystem fs, string relative)
@@ -430,15 +429,15 @@ public class ExportFileSystemRenameTests
         AssertRefused(await RenameAsync(fs, "index.stash.1", "index"), "index");
     }
 
-    // The snapshot layer's seam
+    // Snapshots
 
     [Fact]
-    public async Task ACheckedIndexIsHandedOnAsANewVersion_AndTheOneItReplacedKeptIfTaken()
+    public async Task ACheckedIndexIsItsNewSnapshot_AndTheOneItReplacedIsServedWhileLookedUp()
     {
         using var t = new TempDir();
         var root = MakeRepo(t, "sha1", ["mod"]);
-        var versions = new RecordedVersions(keep: true);
-        using var fs = OpenGitDir(root, versions);
+        var before = File.ReadAllBytes(Path.Combine(root, "index"));
+        using var fs = OpenGitDir(root);
         var old = await IdOfAsync(fs, "index");
         var index = IndexWith(t, "sha1", 4, ["mod"]);
         var lockId = await CreateAsync(fs, "index.lock", index);
@@ -446,58 +445,69 @@ public class ExportFileSystemRenameTests
         var change = await RenameAsync(fs, "index.lock", "index");
 
         Assert.Equal(FsStatus.Ok, change.Status);
-        var version = Assert.Single(versions.Added);
-        Assert.Equal(("index", change.Attributes.Id, (ulong?)old), (version.Path, version.Id, version.ReplacedId));
-        Assert.Equal(index, version.Content);
-        Assert.Equal(change.Attributes.Id, await IdOfAsync(fs, "index"));
-        Assert.NotEqual(lockId, change.Attributes.Id);
-        Assert.Equal(FsStatus.Superseded, (await fs.GetAttrAsync(old, Caller)).Status);
+        var id = change.Attributes.Id;
+        Assert.NotEqual(lockId, id);
+        Assert.NotEqual(old, id);
+        Assert.Equal(id, await IdOfAsync(fs, "index"));
+        Assert.Equal(index, await ReadAllAsync(fs, id));
+        Assert.Equal(before, await ReadAllAsync(fs, old));
+        Assert.Equal(before.Length, (await fs.GetAttrAsync(old, Caller)).Value.Size);
         Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(lockId, Caller)).Status);
+
+        fs.Forget(old, 1);
+
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(old, Caller)).Status);
+        Assert.Equal(FileSnapshots.RoomFor(Path.Join(fs.Root, "index"), index.Length), fs.Snapshots.HeldBytes);
     }
 
     [Fact]
-    public async Task AReplacedVersionNoOneTakesIsForgotten_AndAFirstIndexReplacesNone()
+    public async Task AReplacedVersionNothingHoldsIsForgotten_AndAFirstIndexReplacesNone()
     {
         using var t = new TempDir();
         var root = MakeRepo(t, "sha1", []);
         File.Delete(Path.Combine(root, "index"));
-        var versions = new RecordedVersions(keep: false);
-        using var fs = OpenGitDir(root, versions);
+        using var fs = OpenGitDir(root);
 
         Assert.Equal(FsStatus.Ok, (await PutAsync(fs, "index.lock", "index", IndexWith(t, "sha1", 2, []))).Status);
         var first = await IdOfAsync(fs, "index");
-        Assert.Equal(FsStatus.Ok, (await PutAsync(fs, "index.lock", "index", IndexWith(t, "sha1", 3, []))).Status);
+        fs.Forget(first, 1);
+        var second = IndexWith(t, "sha1", 3, []);
+        Assert.Equal(FsStatus.Ok, (await PutAsync(fs, "index.lock", "index", second)).Status);
 
-        Assert.Equal(new ulong?[] { null, first }, versions.Added.Select(version => version.ReplacedId));
         Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(first, Caller)).Status);
+        Assert.Equal(
+            (1, FileSnapshots.RoomFor(Path.Join(fs.Root, "index"), second.Length)),
+            (fs.Snapshots.Count, fs.Snapshots.HeldBytes));
     }
 
     [Fact]
-    public async Task OtherRenamesMoveTheirIdAndHandNothingOn()
+    public async Task OtherRenamesMoveTheirId_AndRetireTheSnapshotTheyReplace()
     {
         using var t = new TempDir();
         var root = MakeGitDir(t);
-        var versions = new RecordedVersions(keep: true);
-        using var fs = OpenGitDir(root, versions);
+        using var fs = OpenGitDir(root);
+        var head = await IdOfAsync(fs, "HEAD");
         var id = await CreateAsync(fs, "HEAD.lock", "ref: refs/heads/next\n");
 
         var change = await RenameAsync(fs, "HEAD.lock", "HEAD");
 
         Assert.Equal((FsStatus.Ok, id), (change.Status, change.Attributes.Id));
-        Assert.Empty(versions.Added);
+        Assert.Equal(0, fs.Snapshots.Count);
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(head, Caller)).Status);
+
+        // The ID the create's reply handed out was read from the host, so the version a lookup takes gets its own.
+        var version = await IdOfAsync(fs, "HEAD");
+        Assert.NotEqual(id, version);
+        Assert.Equal("ref: refs/heads/next\n"u8.ToArray(), await ReadAllAsync(fs, version));
+        Assert.Equal(FsStatus.Stale, (await fs.GetAttrAsync(id, Caller)).Status);
     }
 
-    /// <summary>Records each version it's handed.</summary>
-    private sealed class RecordedVersions(bool keep) : IFileVersions
+    private static async Task<byte[]> ReadAllAsync(ExportFileSystem fs, ulong id)
     {
-        public List<FileVersion> Added { get; } = [];
-
-        public bool Add(FileVersion version)
-        {
-            lock (Added)
-                Added.Add(version);
-            return keep;
-        }
+        var buffer = new byte[ExportFileSystem.MaxReadCount];
+        var read = await fs.ReadAsync(id, 0, buffer);
+        Assert.Equal((FsStatus.Ok, true), (read.Status, read.IsEndOfFile));
+        return buffer[..read.Count];
     }
 
     // Content rules and the policy
@@ -548,7 +558,7 @@ public class ExportFileSystemRenameTests
         using var t = new TempDir();
         var root = MakeGitDir(t);
         using var fs = OpenGitDir(root);
-        var content = "ref: refs/heads/" + new string('x', RegularFileReader.MaxLength) + "\n";
+        var content = "ref: refs/heads/" + new string('x', GitDirFiles.MaxLength) + "\n";
 
         AssertRefused(await PutAsync(fs, "HEAD.lock", "HEAD", content), "HEAD");
     }

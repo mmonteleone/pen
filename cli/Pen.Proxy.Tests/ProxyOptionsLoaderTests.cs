@@ -47,6 +47,9 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(4096, options.GitFilter.MaxCachedDirectories);
         Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
         Assert.Equal(256 * 1024 * 1024, options.GitFilter.MaxIndexSize);
+        Assert.Equal(TimeSpan.FromMilliseconds(400), options.GitFilter.SnapshotPatience);
+        Assert.Equal(4, options.GitFilter.MaxSupersededVersions);
+        Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
     }
 
     [Fact]
@@ -177,6 +180,11 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00.999" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:01:01" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "SnapshotPatience": "-00:00:00.001" } }""", "GitFilter:SnapshotPatience")]
+    [InlineData("""{ "GitFilter": { "SnapshotPatience": "00:00:05.001" } }""", "GitFilter:SnapshotPatience")]
+    [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 0 } }""", "MaxSupersededVersions")]
+    [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 65 } }""", "MaxSupersededVersions")]
+    [InlineData("""{ "GitFilter": { "MaxSnapshotBytes": 1048575 } }""", "MaxSnapshotBytes")]
     public void RefusesAnInvalidSetting_NamingIt(string json, string named)
     {
         using var dir = new TempDir();
@@ -186,6 +194,19 @@ public partial class ProxyOptionsLoaderTests
 
         Assert.StartsWith($"invalid {path}: ", error.Message, StringComparison.Ordinal);
         Assert.Contains(named, error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public void AcceptsTheSnapshotPatienceAtItsBounds(int seconds)
+    {
+        using var dir = new TempDir();
+        var json = $$"""{ "GitFilter": { "SnapshotPatience": "{{TimeSpan.FromSeconds(seconds)}}" } }""";
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), options.GitFilter.SnapshotPatience);
     }
 
     [Theory]

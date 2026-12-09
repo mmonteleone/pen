@@ -99,14 +99,13 @@ internal sealed class Policy
     public IReadOnlyList<string> GitDirs => _isWorkingTree ? [] : ["", .. _submoduleGitDirs];
 
     /// <summary>Makes the policy for a git dir, recording the submodules' git dirs it holds now.</summary>
+    /// <param name="files">What finds the submodules' git dirs (<see cref="IGitDirFiles.FindSubmoduleGitDirs"/>).
+    /// </param>
     /// <param name="gitDir">The repo's git dir.</param>
     /// <returns>The policy, which keeps the submodules' git dirs it found for its lifetime.</returns>
-    /// <remarks>
-    /// A submodule's git dir is a directory under modules/ holding HEAD and objects/, its name may hold '/', and its
-    /// own submodules' git dirs are under its modules/. Like Git, it looks for none elsewhere inside one. It doesn't
-    /// walk into symlinked directories, and skips one it can't read, which leaves what's under them refused.
-    /// </remarks>
-    public static Policy ForGitDir(string gitDir) => new(false, FindSubmoduleGitDirs(gitDir));
+    /// <remarks>What's under a directory the search skips (a symlink, or one it can't read) is refused.</remarks>
+    public static Policy ForGitDir(IGitDirFiles files, string gitDir) =>
+        new(false, LongestFirst(files.FindSubmoduleGitDirs(gitDir)));
 
     /// <summary>Makes the policy for a submodule's working tree.</summary>
     public static Policy ForWorkingTree() => new(true, []);
@@ -218,6 +217,40 @@ internal sealed class Policy
         var from = Check(source, isDirectory: false);
         var to = Check(link, isDirectory: false);
         return from.IsInObjects && to.IsInObjects && from.GitDir == to.GitDir;
+    }
+
+    /// <summary>
+    /// Finds whether a path is one of the files Git replaces by renaming a new one over it, which snapshots serve:
+    /// a git dir's index, config, packed-refs, HEAD, AUTO_MERGE and other *_HEAD files, and the files below refs/,
+    /// but no *.lock file. None in a working tree.
+    /// </summary>
+    /// <param name="path">The path relative to the export.</param>
+    /// <param name="snapshot">The git dir it's in and what a whole version of it looks like, when the result is true.
+    /// </param>
+    /// <remarks>Reading isn't checked against the rules, so a file they refuse to change can still be one.</remarks>
+    public bool TryGetSnapshotPath(string path, out SnapshotPath snapshot)
+    {
+        snapshot = default;
+        if (_isWorkingTree || !TrySplit(path, out var parts, out _) || parts.Length == 0)
+            return false;
+        var (gitDir, depth) = FindGitDir(parts);
+        var within = parts.AsSpan(depth);
+        if (within.IsEmpty || within[^1].EndsWith(".lock", StringComparison.Ordinal))
+            return false;
+        SnapshotKind? kind = within switch
+        {
+            ["index"] => SnapshotKind.Index,
+            ["config"] => SnapshotKind.Config,
+            ["packed-refs"] => SnapshotKind.PackedRefs,
+            ["HEAD" or "AUTO_MERGE"] => SnapshotKind.Ref,
+            [var name] when name.EndsWith("_HEAD", StringComparison.Ordinal) => SnapshotKind.Ref,
+            ["refs", _, ..] => SnapshotKind.Ref,
+            _ => null,
+        };
+        if (kind is not { } found)
+            return false;
+        snapshot = new SnapshotPath(gitDir, found);
+        return true;
     }
 
     /// <summary>Tells whether an allowed path is a git dir's own HEAD, objects or refs.</summary>
@@ -444,37 +477,9 @@ internal sealed class Policy
         return true;
     }
 
-    private static string[] FindSubmoduleGitDirs(string gitDir)
-    {
-        var options = new EnumerationOptions { AttributesToSkip = FileAttributes.ReparsePoint };
-        List<string> found = [];
-        Stack<(string Dir, string Relative)> pending = [];
-        pending.Push((Path.Combine(gitDir, "modules"), "modules"));
-        while (pending.TryPop(out var next))
-        {
-            if (!Directory.Exists(next.Dir) || IsSymlink(next.Dir))
-                continue;
-            foreach (var child in new DirectoryInfo(next.Dir).EnumerateDirectories("*", options))
-            {
-                var relative = next.Relative + "/" + child.Name;
-                if (File.Exists(Path.Combine(child.FullName, "HEAD"))
-                    && Directory.Exists(Path.Combine(child.FullName, "objects")))
-                {
-                    found.Add(relative);
-                    pending.Push((Path.Combine(child.FullName, "modules"), relative + "/modules"));
-                }
-                else
-                {
-                    pending.Push((child.FullName, relative));
-                }
-            }
-        }
-
-        // Longest first, so a path is matched to the innermost git dir it's in.
-        return [.. found.OrderByDescending(dir => dir.Length).ThenBy(dir => dir, StringComparer.Ordinal)];
-    }
-
-    private static bool IsSymlink(string dir) => new DirectoryInfo(dir).LinkTarget is not null;
+    /// <summary>Orders git dirs longest first, so a path is matched to the innermost git dir it's in.</summary>
+    private static string[] LongestFirst(IReadOnlyList<string> gitDirs) =>
+        [.. gitDirs.OrderByDescending(dir => dir.Length).ThenBy(dir => dir, StringComparer.Ordinal)];
 }
 
 /// <summary>What a policy decided about a path, and the checks a change to it still needs when allowed.</summary>

@@ -14,7 +14,7 @@ public class GitFsPolicyTests
     private static Policy Plain()
     {
         using var t = new TempDir();
-        return Policy.ForGitDir(t.Path);
+        return GitFilterTesting.ForGitDir(t.Path);
     }
 
     private static void MakeGitDir(string dir)
@@ -457,7 +457,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         foreach (var root in new[] { "", "modules/a/" })
         {
@@ -485,7 +485,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
         uint Octal(string mode) => Convert.ToUInt32(mode, 8);
 
         foreach (var root in new[] { "", "modules/a/" })
@@ -516,7 +516,7 @@ public class GitFsPolicyTests
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
         MakeGitDir(Path.Combine(gitDir, "modules", "a", "modules", "b"));
         MakeGitDir(Path.Combine(gitDir, "modules", "libs", "foo"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/a/modules/b", "modules/libs/foo", "modules/a"], policy.SubmoduleGitDirs);
         var head = policy.Check("modules/a/modules/b/HEAD", isDirectory: false);
@@ -549,7 +549,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         AssertRefused(policy, "modules", isDirectory: true);
         AssertRefused(policy, "modules/a", isDirectory: true);
@@ -581,7 +581,7 @@ public class GitFsPolicyTests
         MakeGitDir(Path.Combine(outside, "s"));
         Directory.CreateSymbolicLink(Path.Combine(gitDir, "modules", "link"), outside);
 
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/a"], policy.SubmoduleGitDirs);
         Assert.Equal("modules/a", policy.Check("modules/a/objects/zz/config", isDirectory: false).GitDir);
@@ -595,7 +595,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", ".hidden"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/.hidden"], policy.SubmoduleGitDirs);
         AssertAllowed(policy, "modules/.hidden/HEAD");
@@ -673,7 +673,7 @@ public class GitFsPolicyTests
         Git.Run(repo, "commit", "-q", "-m", "sub");
         Git.Run(repo, "config", "rerere.enabled", "true");
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
         Assert.Equal(["modules/sub"], policy.SubmoduleGitDirs);
 
         using var touched = new GitDirRecorder(gitDir);
@@ -852,7 +852,7 @@ public class GitFsPolicyTests
         var repo = Git.Repo(t.Sub("repo"));
         var url = "file://" + origin;
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         using var touched = new GitDirRecorder(gitDir);
         touched.Start();
@@ -886,7 +886,7 @@ public class GitFsPolicyTests
         Git.Run(repo, "add", "a.txt");
         Git.Run(repo, "commit", "-q", "-m", "a");
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         using var touched = new GitDirRecorder(gitDir);
         touched.Start();

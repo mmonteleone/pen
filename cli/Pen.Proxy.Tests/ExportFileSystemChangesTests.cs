@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
 using Pen.TestSupport;
 
@@ -41,10 +40,9 @@ public class ExportFileSystemChangesTests
     }
 
     private static ExportFileSystem OpenGitDir(string root, TimeProvider? time = null) =>
-        new(root, Policy.ForGitDir(root), new GitFilterOptions(), time ?? TimeProvider.System, new DiscardedVersions());
+        GitFilterTesting.Open(root, GitFilterTesting.ForGitDir(root), time: time);
 
-    private static ExportFileSystem OpenTree(string root) =>
-        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System, new DiscardedVersions());
+    private static ExportFileSystem OpenTree(string root) => GitFilterTesting.Open(root, Policy.ForWorkingTree());
 
     /// <summary>Looks a path up from the root, one name at a time.</summary>
     private static async Task<ulong> IdOfAsync(ExportFileSystem fs, string relative)
@@ -380,9 +378,9 @@ public class ExportFileSystemChangesTests
         using var fs = OpenGitDir(root);
         var todo = await IdOfAsync(fs, "rebase-merge/git-rebase-todo");
 
-        AssertRefused(await WriteAsync(fs, todo, RegularFileReader.MaxLength, "p"), "rebase-merge/git-rebase-todo");
+        AssertRefused(await WriteAsync(fs, todo, GitDirFiles.MaxLength, "p"), "rebase-merge/git-rebase-todo");
         AssertRefused(
-            await fs.SetAttrAsync(todo, new(Size: RegularFileReader.MaxLength + 1), Caller),
+            await fs.SetAttrAsync(todo, new(Size: GitDirFiles.MaxLength + 1), Caller),
             "rebase-merge/git-rebase-todo");
         Assert.Equal(13, new FileInfo(Path.Combine(root, "rebase-merge", "git-rebase-todo")).Length);
     }

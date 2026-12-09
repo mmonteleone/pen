@@ -11,7 +11,8 @@ namespace Pen.Proxy.GitFilter;
 /// <list type="bullet">
 /// <item>
 /// A git dir's index: the new index must pass <see cref="IndexCheck"/>. Once it's in place, the index's path gets a
-/// new ID for it (<see cref="NodeIds.TryNewVersion"/>) and the bytes checked go to <see cref="IFileVersions"/>.
+/// new ID for it (<see cref="NodeIds.TryNewVersion"/>) and the bytes checked are its snapshot
+/// (<see cref="FileSnapshots.Placed"/>). A rename of or onto any other snapshot file retires its current version.
 /// </item>
 /// <item>A file with a content rule: what's moved there must pass it whole.</item>
 /// <item>
@@ -52,8 +53,8 @@ internal sealed partial class ExportFileSystem
     /// <summary>The largest index a rename may put in place, in bytes.</summary>
     private readonly int _maxIndexSize;
 
-    /// <summary>What takes the versions checked renames put in place.</summary>
-    private readonly IFileVersions _versions;
+    /// <summary>What reads the files a rename checks.</summary>
+    private readonly IGitDirFiles _files;
 
     /// <summary>The index turn: held by the one rename onto a git dir's index that may check it.</summary>
     private readonly SemaphoreSlim _indexTurn = new(1, 1);
@@ -181,6 +182,11 @@ internal sealed partial class ExportFileSystem
 
         if (BeforeChange is { } beforeChange)
             await beforeChange(toPath);
+
+        // A checked index's snapshot takes over from the one it replaces when it's placed.
+        Snapshots.Retire(fromPath);
+        if (content is not { Index: not null })
+            Snapshots.Retire(toPath);
         status = await RenameOnHostAsync(resolved, fromName, toName, sourceFile, (fromDirectoryFile, toDirectoryFile));
         if (status != FsStatus.Ok)
             return new(status, default);
@@ -189,7 +195,7 @@ internal sealed partial class ExportFileSystem
         if (content is { Index: { } checkedIndex, GitDir: { } gitDir })
         {
             Indexes.Placed(gitDir, content.Key, checkedIndex);
-            PlaceVersion(fromPath, toPath, source.Id, replaced, content.Bytes);
+            PlaceVersion(fromPath, toPath, source, replaced, content.Bytes);
         }
         else
         {
@@ -274,7 +280,7 @@ internal sealed partial class ExportFileSystem
                 status = FsStatus.Io;
                 return null;
             }
-            bytes = RegularFileReader.Read(handle, check.IsIndex ? _maxIndexSize : RegularFileReader.MaxLength);
+            bytes = _files.Read(handle, check.IsIndex ? _maxIndexSize : GitDirFiles.MaxLength);
             key = IndexCheck.KeyOf(handle);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
@@ -372,21 +378,21 @@ internal sealed partial class ExportFileSystem
     }
 
     /// <summary>
-    /// Gives a checked file's path a new ID for the version moved there, and hands its bytes to
-    /// <see cref="IFileVersions"/>. Without an ID to give, the source's ID moves with it instead.
+    /// Gives a checked file's path a new ID for the version moved there, and makes its bytes the path's snapshot.
+    /// Without an ID to give, the source's ID moves with it instead, and the target's snapshot is retired.
     /// </summary>
-    private void PlaceVersion(string fromPath, string toPath, ulong sourceId, FsAttributes? replaced, byte[] bytes)
+    private void PlaceVersion(string fromPath, string toPath, FsAttributes source, FsAttributes? replaced, byte[] bytes)
     {
         if (!Ids.TryNewVersion(toPath, out var id))
         {
-            Ids.Moved(sourceId, fromPath, toPath);
+            Snapshots.Retire(toPath);
+            Ids.Moved(source.Id, fromPath, toPath);
             return;
         }
 
         Ids.Forget(fromPath);
         ulong? replacedId = replaced is { Type: FsNodeType.File } file ? file.Id : null;
-        if (!_versions.Add(new FileVersion(RelativeOf(toPath), id, replacedId, bytes)) && replacedId is { } old)
-            Ids.ForgetVersion(old);
+        Snapshots.Placed(toPath, id, replacedId, bytes, source);
     }
 
     private static FsStatus StatusOf(RenameOutcome outcome) => outcome switch

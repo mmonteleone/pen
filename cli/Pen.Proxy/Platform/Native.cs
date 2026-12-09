@@ -222,6 +222,32 @@ internal static partial class Native
         return true;
     }
 
+    /// <summary>Stats the open file <paramref name="handle"/>.</summary>
+    /// <exception cref="IOException">fstat failed; the message names the errno.</exception>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static FileStat StatOf(SafeHandle handle)
+    {
+        Span<byte> stat = stackalloc byte[StatBufferBytes];
+        if (FstatNative(handle, stat) != 0)
+            throw new IOException($"fstat failed: errno {Marshal.GetLastPInvokeError()}");
+        return FileStatIn(stat);
+    }
+
+    /// <summary>Stats what is at <paramref name="path"/>, without following a symlink there.</summary>
+    /// <returns>False if nothing is there or it can't be stat'ed.</returns>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static bool TryStat(string path, out FileStat stat)
+    {
+        Span<byte> buffer = stackalloc byte[StatBufferBytes];
+        if (LstatNative(path, buffer) != 0)
+        {
+            stat = default;
+            return false;
+        }
+        stat = FileStatIn(buffer);
+        return true;
+    }
+
     /// <summary>Gets the device and inode of what is at <paramref name="name"/> in the open directory
     /// <paramref name="directory"/>, without following a symlink there.</summary>
     /// <returns>False if nothing is there or it can't be stat'ed.</returns>
@@ -284,6 +310,37 @@ internal static partial class Native
             ? new(BitConverter.ToUInt64(stat), BitConverter.ToUInt64(stat[8..]))
             : throw new PlatformNotSupportedException("struct stat isn't known on this architecture");
     }
+
+    /// <summary>Reads the fields of <see cref="FileStat"/> from a <c>struct stat</c> that fstat or lstat filled in.
+    /// </summary>
+    private static FileStat FileStatIn(ReadOnlySpan<byte> stat)
+    {
+        // Where st_mode, st_size and the access, modification and change times are, each time a 64-bit tv_sec then
+        // tv_nsec: on 64-bit Linux (glibc and musl) after st_blocks, and on macOS after st_rdev, ahead of st_size.
+        var (mode, size, times) = (OperatingSystem.IsMacOS(), RuntimeInformation.ProcessArchitecture) switch
+        {
+            (false, Architecture.X64) => (24, 48, 72),
+            (false, Architecture.Arm64) => (16, 48, 72),
+            (true, Architecture.Arm64) => (4, 96, 32),
+            (true, Architecture.X64) => (8, 72, 24),
+            _ => throw new PlatformNotSupportedException("struct stat isn't known on this architecture"),
+        };
+        var modeBits = OperatingSystem.IsMacOS()
+            ? BitConverter.ToUInt16(stat[mode..])
+            : BitConverter.ToUInt32(stat[mode..]);
+        return new FileStat(
+            FileIdIn(stat),
+            modeBits & 0xFFF,
+            BitConverter.ToInt64(stat[size..]),
+            TimeIn(stat[times..]),
+            TimeIn(stat[(times + 16)..]),
+            TimeIn(stat[(times + 32)..]));
+    }
+
+    /// <summary>Reads a <c>struct timespec</c> of a 64-bit tv_sec and tv_nsec as a UTC time.</summary>
+    private static DateTime TimeIn(ReadOnlySpan<byte> timespec) =>
+        DateTime.UnixEpoch.AddTicks(
+            (BitConverter.ToInt64(timespec) * TimeSpan.TicksPerSecond) + (BitConverter.ToInt64(timespec[8..]) / 100));
 
     /// <summary>Gets the type of the file system holding <paramref name="path"/>, the magic number <c>statfs</c>
     /// reports (Linux only).</summary>

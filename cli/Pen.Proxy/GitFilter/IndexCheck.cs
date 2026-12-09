@@ -33,6 +33,7 @@ namespace Pen.Proxy.GitFilter;
 internal sealed class IndexCheck
 {
     private readonly string _root;
+    private readonly IGitDirFiles _files;
     private readonly int _maxIndexSize;
     private readonly Dictionary<string, IReadOnlySet<string>> _baselines = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, KnownIndex> _current = new(StringComparer.Ordinal);
@@ -40,14 +41,16 @@ internal sealed class IndexCheck
     /// <summary>Reads the baseline of each git dir's index.</summary>
     /// <param name="root">The export root, absolute.</param>
     /// <param name="gitDirs">The export's git dirs relative to the root ("" for the root itself).</param>
+    /// <param name="files">What reads the indexes and the configs that give their object formats.</param>
     /// <param name="maxIndexSize">The largest index read, in bytes.</param>
-    public IndexCheck(string root, IReadOnlyList<string> gitDirs, int maxIndexSize)
+    public IndexCheck(string root, IReadOnlyList<string> gitDirs, IGitDirFiles files, int maxIndexSize)
     {
         _root = root;
+        _files = files;
         _maxIndexSize = maxIndexSize;
         foreach (var gitDir in gitDirs)
         {
-            _baselines[gitDir] = ObjectFormat.TryRead(PathOf(gitDir), out var format, out _)
+            _baselines[gitDir] = ObjectFormat.TryRead(files, PathOf(gitDir), out var format, out _)
                 ? Current(gitDir, format)
                 : FrozenSet<string>.Empty;
         }
@@ -66,7 +69,7 @@ internal sealed class IndexCheck
         [NotNullWhen(false)] out string? refusal)
     {
         checkedIndex = null;
-        if (!ObjectFormat.TryRead(PathOf(gitDir), out var format, out var error))
+        if (!ObjectFormat.TryRead(_files, PathOf(gitDir), out var format, out var error))
         {
             refusal = $"can't be checked, since the repo's object format can't be told: {error}";
             return false;
@@ -120,7 +123,7 @@ internal sealed class IndexCheck
             var key = KeyOf(file);
             if (_current.TryGetValue(gitDir, out var known) && known.Key == key && known.Format == format)
                 return known.Gitlinks;
-            var bytes = RegularFileReader.Read(file, _maxIndexSize);
+            var bytes = _files.Read(file, _maxIndexSize);
             var gitlinks = bytes is not null && IndexFile.TryReadGitlinks(bytes, format, out var found, out _)
                 ? found
                 : FrozenSet<string>.Empty;

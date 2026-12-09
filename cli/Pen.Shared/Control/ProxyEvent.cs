@@ -7,6 +7,7 @@ namespace Pen.Shared.Control;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(PolicyApplied), "policy-applied")]
 [JsonDerivedType(typeof(EgressDecided), "egress")]
+[JsonDerivedType(typeof(SnapshotIncomplete), "snapshot-incomplete")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -34,3 +35,14 @@ internal sealed record EgressDecided(
     int Port,
     EgressOutcome Decision,
     EgressReason Reason) : ProxyEvent;
+
+/// <summary>
+/// The git filter's patience ran out reading a file Git replaces by rename: the file still didn't look whole, or kept
+/// changing while it was read, and the filter went on with what it found.
+/// </summary>
+/// <param name="Time">When the patience ran out.</param>
+/// <param name="Export">The export's root, as the proxy container sees it.</param>
+/// <param name="Path">The file's path relative to <paramref name="Export"/>, with '/' between names.</param>
+/// <param name="WaitedMilliseconds">How long the lookup kept reading it.</param>
+internal sealed record SnapshotIncomplete(DateTimeOffset Time, string Export, string Path, long WaitedMilliseconds)
+    : ProxyEvent;

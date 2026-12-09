@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using System.Text;
-using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
 using Pen.TestSupport;
@@ -11,8 +10,7 @@ public class ExportFileSystemTests
 {
     private static readonly FsCaller Caller = new(1234, 5678);
 
-    private static ExportFileSystem Open(string root) =>
-        new(root, Policy.ForWorkingTree(), new GitFilterOptions(), TimeProvider.System, new DiscardedVersions());
+    private static ExportFileSystem Open(string root) => GitFilterTesting.Open(root, Policy.ForWorkingTree());
 
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
     {

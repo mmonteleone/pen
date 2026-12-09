@@ -297,15 +297,21 @@ internal static class ProxyOptionsLoader
             GitFilterOptions.MinKeptDescriptorIdleTimeout);
         CheckTimeSpan(
             path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
+        CheckTimeSpan(
+            path,
+            "GitFilter:SnapshotPatience",
+            gitFilter.SnapshotPatience,
+            TimeSpan.Zero,
+            GitFilterOptions.MaxSnapshotPatience);
     }
 
-    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min)
+    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min) =>
+        CheckTimeSpan(path, key, value, min, GitFilterOptions.MaxTimeSpan);
+
+    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min, TimeSpan max)
     {
-        if (value < min || value > GitFilterOptions.MaxTimeSpan)
-        {
-            throw new ProxyConfigurationException(
-                $"invalid {path}: {key} must be from {min} to {GitFilterOptions.MaxTimeSpan}");
-        }
+        if (value < min || value > max)
+            throw new ProxyConfigurationException($"invalid {path}: {key} must be from {min} to {max}");
     }
 
     private static void CheckTimeout(string path, string key, TimeSpan timeout)

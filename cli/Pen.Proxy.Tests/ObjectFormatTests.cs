@@ -8,13 +8,13 @@ public class ObjectFormatTests
 {
     private static ObjectFormat Read(string gitDir)
     {
-        Assert.True(ObjectFormat.TryRead(gitDir, out var format, out var error), error);
+        Assert.True(ObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error), error);
         return format;
     }
 
     private static string Fails(string gitDir)
     {
-        Assert.False(ObjectFormat.TryRead(gitDir, out var format, out var error));
+        Assert.False(ObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error));
         Assert.Null(format);
         return error;
     }
@@ -214,7 +214,7 @@ public class ObjectFormatTests
     {
         using var t = new TempDir();
         var header = "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n";
-        var atLimit = header + new string('#', RegularFileReader.MaxLength - header.Length);
+        var atLimit = header + new string('#', GitDirFiles.MaxLength - header.Length);
         var gitDir = GitDirWithConfig(t, atLimit);
         Assert.Same(ObjectFormat.Sha256, Read(gitDir));
 
