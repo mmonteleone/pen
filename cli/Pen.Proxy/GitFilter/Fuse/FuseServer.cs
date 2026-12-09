@@ -95,6 +95,7 @@ internal sealed partial class FuseServer
     private readonly TimeProvider _time;
     private readonly ILogger<FuseServer> _logger;
     private readonly int _workers;
+    private readonly TaskCompletionSource _initialized = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile bool _isInitialized;
 
     /// <summary>Creates the server for one connection.</summary>
@@ -123,6 +124,10 @@ internal sealed partial class FuseServer
 
     /// <summary>Gets the files the kernel has open.</summary>
     public FuseOpenFiles Files { get; }
+
+    /// <summary>Gets a task that completes once the connection is negotiated (INIT is answered), from when the
+    /// mount serves.</summary>
+    public Task Initialized => _initialized.Task;
 
     /// <summary>Serves requests until the file system is unmounted or the stop is asked for.</summary>
     /// <param name="stoppingToken">Cancelled to stop: each worker answers the request it holds, then returns.</param>
@@ -268,9 +273,14 @@ internal sealed partial class FuseServer
 
         // The kernel sends the next requests as soon as it has the reply, so the server is ready before it goes. A
         // newer major version is answered with pen-proxy's alone, and INIT comes again.
-        if (input.Major == FuseLayout.KernelMajor)
-            _isInitialized = true;
-        await ReplyAsync(header.Unique, reply);
+        if (input.Major != FuseLayout.KernelMajor)
+        {
+            await ReplyAsync(header.Unique, reply);
+            return;
+        }
+        _isInitialized = true;
+        if (await ReplyAsync(header.Unique, reply))
+            _initialized.TrySetResult();
     }
 
     /// <summary>Publishes a refusal the export reports.</summary>

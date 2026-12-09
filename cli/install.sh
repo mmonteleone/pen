@@ -98,7 +98,7 @@ else
   context=$stage/proxy-context
   mkdir -p "$context/bin/$docker_arch"
   build_pen_proxy "$context/bin/$docker_arch"
-  cp "$REPO/proxy/Dockerfile" "$REPO/proxy/start.sh" "$context/"
+  cp "$REPO/proxy/Dockerfile" "$REPO/proxy/start.sh" "$REPO/proxy/pen-mount.c" "$context/"
   echo "building the proxy image"
   image_id=$(docker build --quiet --platform "linux/$docker_arch" \
     --label "org.opencontainers.image.version=$version" --label "org.opencontainers.image.revision=$commit" \

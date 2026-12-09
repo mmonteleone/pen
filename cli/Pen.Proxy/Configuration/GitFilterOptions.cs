@@ -2,8 +2,8 @@ using System.ComponentModel.DataAnnotations;
 
 namespace Pen.Proxy.Configuration;
 
-/// <summary>Limits the git filter holds each export's caches to.</summary>
-/// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: each time span.</remarks>
+/// <summary>What the git filter serves, and the limits it holds each export's caches to.</summary>
+/// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the exports and each time span.</remarks>
 internal sealed class GitFilterOptions
 {
     /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/> and <see cref="RacyListingWindow"/> allowed.
@@ -28,6 +28,10 @@ internal sealed class GitFilterOptions
     /// <summary>The longest <see cref="SnapshotPatience"/> allowed.</summary>
     /// <remarks>Each lookup that waits for a whole version may wait this long.</remarks>
     public static readonly TimeSpan MaxSnapshotPatience = TimeSpan.FromSeconds(5);
+
+    /// <summary>Gets or sets the directories the git filter serves, each over a FUSE connection start.sh mounted:
+    /// at least one when the git filter runs, with no root given twice.</summary>
+    public IReadOnlyList<GitFilterExport> Exports { get; set; } = [];
 
     /// <summary>Gets or sets how many write descriptors an export keeps open for files the server created; past it,
     /// a new file's descriptor isn't kept.</summary>
@@ -89,7 +93,8 @@ internal sealed class GitFilterOptions
     /// with ENFILE.</summary>
     /// <remarks>Each file open only to read holds a host descriptor until it's closed, so every export's
     /// <see cref="MaxOpenFiles"/> and <see cref="MaxKeptDescriptors"/> together must fit under the process's
-    /// descriptor limit, which pen-proxy raises to its hard limit at start.</remarks>
+    /// descriptor limit, which pen-proxy raises to its hard limit at start and checks them against
+    /// (<c>DescriptorBudget</c>).</remarks>
     [Range(1, 65536)]
     public int MaxOpenFiles { get; set; } = 4096;
 }

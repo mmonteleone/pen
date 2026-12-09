@@ -148,7 +148,7 @@ internal static class ProxyOptionsLoader
         if (options.Events.Directory is { } eventDirectory && !Path.IsPathFullyQualified(eventDirectory))
             throw new ProxyConfigurationException($"invalid {path}: Events:Directory must be an absolute path");
         CheckEgress(path, options.Egress);
-        CheckGitFilter(path, options.GitFilter);
+        CheckGitFilter(path, options);
         CheckWatcher(path, options);
         CheckPolicy(path, options.Policy);
         return options;
@@ -289,10 +289,36 @@ internal static class ProxyOptionsLoader
         CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);
     }
 
-    /// <summary>Checks the git filter's time spans.</summary>
-    /// <exception cref="ProxyConfigurationException">One is outside its range.</exception>
-    private static void CheckGitFilter(string path, GitFilterOptions gitFilter)
+    /// <summary>Checks the git filter's exports and time spans.</summary>
+    /// <exception cref="ProxyConfigurationException">An export isn't of its form or repeats another's root, the git
+    /// filter runs with none, or a time span is outside its range.</exception>
+    private static void CheckGitFilter(string path, ProxyOptions options)
     {
+        var gitFilter = options.GitFilter;
+        HashSet<string> roots = new(StringComparer.Ordinal);
+        for (var i = 0; i < gitFilter.Exports.Count; i++)
+        {
+            var export = gitFilter.Exports[i];
+            if (export.Root is not { } root || !IsExportRoot(root))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Root must be an absolute path in normal form, not /, " +
+                    "with no control character");
+            }
+            if (!roots.Add(root))
+                throw new ProxyConfigurationException($"invalid {path}: GitFilter:Exports:{i}:Root repeats another's");
+            if (!Enum.IsDefined(export.Kind))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Kind must be GitDir or WorkingTree");
+            }
+        }
+        if (gitFilter.Exports.Count == 0 && options.Features.Contains(GitFilterFeature.FeatureName))
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: GitFilter:Exports must name an export for the " +
+                $"{GitFilterFeature.FeatureName} feature");
+        }
         CheckTimeSpan(
             path,
             "GitFilter:KeptDescriptorIdleTimeout",
@@ -307,6 +333,16 @@ internal static class ProxyOptionsLoader
             TimeSpan.Zero,
             GitFilterOptions.MaxSnapshotPatience);
     }
+
+    /// <summary>Tells whether <paramref name="root"/> can be an export's root: an absolute path in normal form (no
+    /// empty, "." or ".." name, no trailing '/'), not "/", and with no control character, as start.sh passes it on
+    /// and pen-proxy logs it.</summary>
+    private static bool IsExportRoot(string root) =>
+        root.Length > 1
+        && Path.IsPathFullyQualified(root)
+        && Path.GetFullPath(root) == root
+        && !root.EndsWith('/')
+        && !root.Any(char.IsControl);
 
     /// <summary>Checks the watcher's paths and time spans, and that it has a tree when it runs.</summary>
     /// <exception cref="ProxyConfigurationException">A path isn't of its form, a time span is outside its range, or

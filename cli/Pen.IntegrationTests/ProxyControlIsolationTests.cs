@@ -154,9 +154,13 @@ public sealed class ProxyControlIsolationTests
     {
         var modes = Docker.Run(
             "run", "--rm", "--entrypoint", "/bin/busybox", ProxyContainers.Image,
-            "stat", "-c", "%a %n", "/bin/busybox", "/bin/setpriv", "/usr/local/bin/pen-proxy");
+            "stat", "-c", "%a %n", "/bin/busybox", "/bin/setpriv", "/usr/local/bin/pen-mount",
+            "/usr/local/bin/pen-proxy");
 
-        string[] expected = ["111 /bin/busybox", "111 /bin/setpriv", "111 /usr/local/bin/pen-proxy"];
+        string[] expected =
+        [
+            "111 /bin/busybox", "111 /bin/setpriv", "111 /usr/local/bin/pen-mount", "111 /usr/local/bin/pen-proxy",
+        ];
         Assert.True(modes.ExitCode == 0, modes.Describe());
         Assert.Equal(expected, modes.StdoutLines);
     }

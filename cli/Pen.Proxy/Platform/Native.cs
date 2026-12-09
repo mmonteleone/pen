@@ -1048,8 +1048,8 @@ internal static partial class Native
     /// still there; its <see cref="InotifyMask.Ignored"/> event follows.</summary>
     public static void RemoveWatch(SafeHandle inotify, int watch) => _ = InotifyRmWatchNative(inotify, watch);
 
-    /// <summary>Opens a new eventfd, non-blocking, to wake a thread waiting in <see cref="WaitReadable"/> (Linux only).
-    /// </summary>
+    /// <summary>Opens a new eventfd, non-blocking, to wake a thread waiting in
+    /// <see cref="WaitReadable(SafeHandle, SafeHandle)"/> (Linux only).</summary>
     /// <exception cref="IOException">It couldn't be opened; the message names the errno.</exception>
     public static SafeFileHandle OpenEventFd()
     {
@@ -1140,4 +1140,104 @@ internal static partial class Native
         ENOSPC or ENOMEM => AddWatchOutcome.NoRoom,
         _ => AddWatchOutcome.Failed,
     };
+
+    // The FUSE device: the descriptor start.sh opened /dev/fuse on and mounted the git filter with (Linux only).
+
+    // fcntl(2) is variadic; the one argument it reads is an int, which Linux's calling conventions pass the same way
+    // for a variadic call.
+    [LibraryImport(Libc, EntryPoint = "fcntl", SetLastError = true)]
+    private static partial int FcntlNative(SafeHandle fd, int command, int argument);
+
+    private const int F_GETFD = 1, F_SETFD = 2, F_GETFL = 3, F_SETFL = 4, FD_CLOEXEC = 1;
+    private const int ENODEV = 19;
+    private const uint FileTypeMask = 0xF000, CharacterDevice = 0x2000;
+
+    /// <summary>/dev/fuse's major and minor device numbers.</summary>
+    private const uint FuseMajor = 10, FuseMinor = 229;
+
+    /// <summary>Tells whether <paramref name="fd"/> is open on /dev/fuse, to read and write (Linux only).</summary>
+    /// <exception cref="IOException">It can't be stat'ed; the message names the errno.</exception>
+    public static bool IsFuseDevice(SafeHandle fd)
+    {
+        Span<byte> statx = stackalloc byte[StatBufferBytes];
+        if (FstatxNative(fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, statx) != 0)
+            throw new IOException($"statx failed: errno {Marshal.GetLastPInvokeError()}");
+        // stx_mode at 28, and stx_rdev_major and stx_rdev_minor at 128 and 132.
+        var mode = BitConverter.ToUInt16(statx[28..]);
+        var isFuse = (mode & FileTypeMask) == CharacterDevice
+            && BitConverter.ToUInt32(statx[128..]) == FuseMajor
+            && BitConverter.ToUInt32(statx[132..]) == FuseMinor;
+        return isFuse && (FcntlNative(fd, F_GETFL, 0) & 3) == O_RDWR;
+    }
+
+    /// <summary>Makes <paramref name="fd"/> non-blocking and closed on exec (Linux only).</summary>
+    /// <exception cref="IOException">fcntl failed; the message names the errno.</exception>
+    public static void MakeNonBlockingAndCloseOnExec(SafeHandle fd)
+    {
+        var status = FcntlNative(fd, F_GETFL, 0);
+        if (status < 0 || FcntlNative(fd, F_SETFL, status | LinuxNonBlocking) != 0)
+            throw new IOException($"fcntl(F_SETFL) failed: errno {Marshal.GetLastPInvokeError()}");
+        var descriptorFlags = FcntlNative(fd, F_GETFD, 0);
+        if (descriptorFlags < 0 || FcntlNative(fd, F_SETFD, descriptorFlags | FD_CLOEXEC) != 0)
+            throw new IOException($"fcntl(F_SETFD) failed: errno {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>Reads once from the non-blocking descriptor <paramref name="fd"/>, as the FUSE device takes reads:
+    /// one whole request a read.</summary>
+    /// <returns>How it went, and the bytes read when it read some.</returns>
+    /// <exception cref="IOException">read failed otherwise; the message names the errno.</exception>
+    public static DeviceRead ReadDevice(SafeHandle fd, Span<byte> buffer, out int count)
+    {
+        while (true)
+        {
+            var read = ReadNative(fd, buffer, (nuint)buffer.Length);
+            count = (int)Math.Max(read, 0);
+            if (read > 0)
+                return DeviceRead.Read;
+            if (read == 0)
+                return DeviceRead.Ended;
+            switch (Marshal.GetLastPInvokeError())
+            {
+                case EINTR:
+                    continue;
+                case EAGAIN:
+                    return DeviceRead.Empty;
+                // The connection is gone: the file system was unmounted, or its mount namespace went with its
+                // processes.
+                case ENODEV:
+                    return DeviceRead.Ended;
+                case var errno:
+                    throw new IOException($"read from /dev/fuse failed: errno {errno}");
+            }
+        }
+    }
+
+    /// <summary>Writes <paramref name="reply"/> whole to the FUSE device <paramref name="fd"/>.</summary>
+    /// <returns>False if the kernel no longer waits for the reply: its request was interrupted, or the connection
+    /// is gone.</returns>
+    /// <exception cref="IOException">write failed otherwise, or wrote less; the message says which.</exception>
+    public static bool WriteDevice(SafeHandle fd, ReadOnlySpan<byte> reply)
+    {
+        while (true)
+        {
+            var written = WriteNative(fd, reply, (nuint)reply.Length);
+            if (written == reply.Length)
+                return true;
+            if (written >= 0)
+                throw new IOException($"a write to /dev/fuse took {written} of {reply.Length} bytes");
+            switch (Marshal.GetLastPInvokeError())
+            {
+                case EINTR:
+                    continue;
+                case ENOENT or ENODEV:
+                    return false;
+                case var errno:
+                    throw new IOException($"write to /dev/fuse failed: errno {errno}");
+            }
+        }
+    }
+
+    /// <summary>Waits until <paramref name="fd"/> can be read, or has failed.</summary>
+    /// <exception cref="IOException">poll failed; the message names the errno.</exception>
+    public static void WaitReadable(SafeHandle fd) => _ = WaitReadable(fd, fd);
 }

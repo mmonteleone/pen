@@ -178,6 +178,22 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Egress": { "ConnectTimeout": "-00:00:01" } }""", "Egress:ConnectTimeout")]
     [InlineData("""{ "Egress": { "IdleTimeout": "1.00:00:01" } }""", "Egress:IdleTimeout")]
     [InlineData("""{ "GitFilter": { "Unknown": 1 } }""", "Unknown")]
+    [InlineData("""{ "Features": ["git-filter"] }""", "GitFilter:Exports must name an export")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Kind": "GitDir" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "w/.git" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git/" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w//.git" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/./.git" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/x/../.git" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git\n/etc" }] } }""", "GitFilter:Exports:0:Root")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git" }, { "Root": "/w/.git" }] } }""",
+        "GitFilter:Exports:1:Root repeats")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git", "Kind": "7" }] } }""",
+        "GitFilter:Exports:0:Kind")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git", "Kind": "Tree" }] } }""", "Kind")]
+    [InlineData("""{ "GitFilter": { "Exports": { "Root": "/w/.git" } } }""", "GitFilter:Exports must be a list")]
     [InlineData("""{ "GitFilter": { "MaxKeptDescriptors": 0 } }""", "MaxKeptDescriptors")]
     [InlineData("""{ "GitFilter": { "MaxCachedDirectories": 0 } }""", "MaxCachedDirectories")]
     [InlineData("""{ "GitFilter": { "MaxConcurrentRequests": 0 } }""", "MaxConcurrentRequests")]
@@ -262,6 +278,39 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.Zero, options.Watcher.GitFilePatience);
         Assert.Equal(TimeSpan.FromSeconds(2), options.Watcher.MaxLag);
         Assert.Contains(ProxyFeatures.All, feature => feature.Name == "watcher");
+    }
+
+    [Fact]
+    public void BindsTheGitFiltersExports()
+    {
+        using var dir = new TempDir();
+        const string json = """
+            {
+              "Features": ["git-filter"],
+              "GitFilter": {
+                "Exports": [
+                  { "Root": "/work/project/.git" },
+                  { "Root": "/work/project/lib", "Kind": "WorkingTree" }
+                ]
+              }
+            }
+            """;
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Collection(
+            options.GitFilter.Exports,
+            export =>
+            {
+                Assert.Equal("/work/project/.git", export.Root);
+                Assert.Equal(GitFilterExportKind.GitDir, export.Kind);
+            },
+            export =>
+            {
+                Assert.Equal("/work/project/lib", export.Root);
+                Assert.Equal(GitFilterExportKind.WorkingTree, export.Kind);
+            });
+        Assert.Contains(ProxyFeatures.All, feature => feature.Name == "git-filter");
     }
 
     [Theory]

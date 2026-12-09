@@ -1,16 +1,21 @@
 # The proxy container's entrypoint, run by busybox sh as root: checks the
-# settings pen passes in the environment, drops every privilege to the host
-# user, and execs pen-proxy. Any missing or invalid setting stops it before
-# pen-proxy starts.
+# settings pen passes in the environment, mounts the git filter in the target's
+# mount namespace when it runs, drops every privilege to the host user, and
+# execs pen-proxy. Any missing or invalid setting stops it before pen-proxy
+# starts.
 #
 #   PEN_PROXY_USER      the host user, uid:gid (decimal)
 #   PEN_PROXY_FEATURES  the features to run, comma-separated (may be empty)
-#   PEN_PROXY_TARGET    git-filter only: the target's PID in the shared PID
-#                       namespace
+#   PEN_PROXY_TARGET    git-filter only: the PID, in the shared PID namespace,
+#                       of the process whose mount namespace gets the mount
+#                       (the init of the agent's or dind's container)
 #   PEN_PROXY_MOUNT     git-filter only: the absolute path to mount over in
-#                       the target
+#                       the target, the root of an export in proxy.json, which
+#                       pen-proxy serves at the same path here
 #
-# pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG).
+# pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG). For the
+# git filter it also gets PEN_PROXY_FUSE_FD, the descriptor this script opened
+# /dev/fuse on and mounted.
 
 set -euf
 
@@ -79,35 +84,48 @@ old_ifs=$IFS
 IFS=,
 for feature in $PEN_PROXY_FEATURES; do
   case $feature in
-    control | egress) ;;
+    control | egress | watcher) ;;
     git-filter) git_filter=1 ;;
     *) IFS=$old_ifs; fail "PEN_PROXY_FEATURES names an unknown feature" ;;
   esac
 done
 IFS=$old_ifs
 
+# The host user with no supplementary groups, no capabilities in any set, root
+# given none on exec (for rootless Docker, where the host user is root here),
+# and no way to gain privileges again. Split into words where it's used (no
+# word holds a space, and globbing is off).
+drop="--reuid=$uid --regid=$gid --clear-groups"
+drop="$drop --inh-caps=-all --ambient-caps=-all --bounding-set=-all"
+drop="$drop --securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked"
+drop="$drop --no-new-privs"
+
 if [ -n "$git_filter" ]; then
   [ -n "${PEN_PROXY_TARGET:-}" ] || fail "PEN_PROXY_TARGET isn't set, and git-filter needs it"
   case $PEN_PROXY_TARGET in
     '' | *[!0-9]* | 0*) fail "PEN_PROXY_TARGET must be a PID" ;;
   esac
+  [ ${#PEN_PROXY_TARGET} -le 10 ] || fail "PEN_PROXY_TARGET must be a PID"
   case ${PEN_PROXY_MOUNT:-} in
     /*) ;;
     *) fail "PEN_PROXY_MOUNT must be an absolute path, and git-filter needs it" ;;
   esac
-  # MOUNT: opening /dev/fuse, clearing a dead mount and mounting the filter in
-  # the target's mount namespace go here, with the checks that the container's
-  # privileges (rootful or rootless Docker) allow it. This image can't mount
-  # yet, so it refuses rather than run without the filter.
-  fail "git-filter isn't available in this image"
+
+  # Before anything is mounted, pen-proxy checks proxy.json and that the mount
+  # target is one of its exports, with every privilege already dropped. It
+  # logs why it refuses.
+  # shellcheck disable=SC2086 # $drop is split on purpose
+  /bin/setpriv $drop -- /usr/local/bin/pen-proxy check || exit 1
+
+  # A missing /dev/fuse would make the open below create a regular file.
+  [ -c /dev/fuse ] || fail "/dev/fuse isn't a character device: the container needs the device /dev/fuse"
+  exec 3<>/dev/fuse
+  # pen-mount checks descriptor 3 is /dev/fuse, clears a dead filter mount a
+  # previous run left at the mount target, and mounts the filter there, in the
+  # target's mount namespace, never through a symlink. It says why it fails.
+  /usr/local/bin/pen-mount "$PEN_PROXY_TARGET" 3 "$PEN_PROXY_MOUNT" || exit 1
+  export PEN_PROXY_FUSE_FD=3
 fi
 
-# The host user with no supplementary groups, no capabilities in any set, root
-# given none on exec (for rootless Docker, where the host user is root here),
-# and no way to gain privileges again.
-exec /bin/setpriv \
-  --reuid="$uid" --regid="$gid" --clear-groups \
-  --inh-caps=-all --ambient-caps=-all --bounding-set=-all \
-  --securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked \
-  --no-new-privs \
-  -- /usr/local/bin/pen-proxy
+# shellcheck disable=SC2086 # $drop is split on purpose
+exec /bin/setpriv $drop -- /usr/local/bin/pen-proxy
