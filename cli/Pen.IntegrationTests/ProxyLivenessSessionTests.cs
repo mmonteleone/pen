@@ -396,7 +396,8 @@ public sealed class ProxyLivenessSessionTests(
 
         /// <summary>Uses up the agent user's inotify instances from a container of its own (not paused with the
         /// agent), has host Git recreate sub so pen-proxy restarts without one, checks the agent stays paused, then
-        /// frees them.</summary>
+        /// frees them. The helper keeps asking for an instance every few milliseconds, so one that the old pen-proxy
+        /// frees as it exits goes to the helper before the restarted pen-proxy can take it.</summary>
         private void ExhaustInotify()
         {
             var image = FindAgent() is { } agent
@@ -419,13 +420,15 @@ public sealed class ProxyLivenessSessionTests(
                         import ctypes, time
                         libc = ctypes.CDLL(None, use_errno=True)
                         held = []
+                        reported = False
                         while True:
                             fd = libc.inotify_init1(0)
-                            if fd < 0:
-                                break
-                            held.append(fd)
-                        print("held", len(held), ctypes.get_errno(), flush=True)
-                        time.sleep(3600)
+                            if fd >= 0:
+                                held.append(fd)
+                            elif not reported:
+                                print("held", len(held), ctypes.get_errno(), flush=True)
+                                reported = True
+                            time.sleep(0.005)
                         """);
                 if (started.ExitCode != 0 || !Polling.WaitUntil(
                     () => Docker.Run("logs", helper).Output.Contains("held", StringComparison.Ordinal),
