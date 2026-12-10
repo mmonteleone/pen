@@ -61,7 +61,7 @@ internal static class SessionCompose
                 "this session's mounts over the project mount and its services, written by pen");
             writer.WriteStartObject("services");
             WriteAgentService(writer, files.SelectAgentMounts(mounts), readOnlyRoot, dind,
-                ports, files.Plan.FilterRoot);
+                ports, files.Plan.FilterRoots);
             if (files.Plan.GitDirOutsideTree is { } gitDir)
                 WriteProxyService(writer, gitDir);
             if (dind is not null)
@@ -79,8 +79,8 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes the agent service: its root filesystem, dind's settings, where the entrypoint waits for the git filter,
-    /// its dependencies, the mounts and its temp dirs.
+    /// Writes the agent service: its root filesystem, dind's settings, where the entrypoint waits for the git filter
+    /// (<paramref name="filterRoots"/>, none when it doesn't run), its dependencies, the mounts and its temp dirs.
     /// </summary>
     private static void WriteAgentService(
         Utf8JsonWriter writer,
@@ -88,12 +88,12 @@ internal static class SessionCompose
         bool readOnlyRoot,
         DindService? dind,
         PortForward? ports,
-        string? filterRoot)
+        IReadOnlyList<string> filterRoots)
     {
         writer.WriteStartObject("agent");
         if (readOnlyRoot)
             writer.WriteBoolean("read_only", true);
-        if (dind is not null || filterRoot is not null)
+        if (dind is not null || filterRoots.Count > 0)
         {
             writer.WriteStartObject("environment");
             if (dind is not null)
@@ -108,11 +108,12 @@ internal static class SessionCompose
                 // its $ isn't doubled: compose fills in ${PROJECT_DIR}, as it does for compose.yaml's project mount.
                 writer.WriteString("PEN_DOCKER_SHARED", "${PROJECT_DIR}:/tmp:/var/tmp");
             }
-            // The entrypoint waits for the git filter's mount here before the agent runs.
-            if (filterRoot is not null)
+            // The entrypoint waits for the git filter's mount at each of these, a line each, before the agent runs.
+            // None holds a control character.
+            if (filterRoots.Count > 0)
             {
-                writer.WriteString(
-                    ProxyFilePlan.GitFilterVariable, filterRoot.Replace("$", "$$", StringComparison.Ordinal));
+                writer.WriteString(ProxyFilePlan.GitFilterVariable,
+                    string.Join('\n', filterRoots).Replace("$", "$$", StringComparison.Ordinal));
             }
             writer.WriteEndObject();
         }

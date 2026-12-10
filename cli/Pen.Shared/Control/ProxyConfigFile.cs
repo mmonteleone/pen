@@ -34,6 +34,13 @@ internal sealed record ProxyConfigFile(
     /// <summary>The git filter's feature name.</summary>
     public const string GitFilterFeature = "git-filter";
 
+    /// <summary>The kind of export served with the git dir rules.</summary>
+    public const string GitDirKind = "GitDir";
+
+    /// <summary>The kind of export served with the working-tree rule (a submodule's checkout), where nothing may be
+    /// named .git.</summary>
+    public const string WorkingTreeKind = "WorkingTree";
+
     /// <summary>The listen address that means the container's internal network: its one interface with no gateway.
     /// </summary>
     /// <remarks>A session's proxy container is on two networks: the internal one it shares with the agent, which has
@@ -80,13 +87,16 @@ internal sealed record ProxyConfigFile(
     internal sealed record WatcherSettings(string Tree, string? GitDir, IReadOnlyList<string> Kept);
 
     /// <summary>What the git filter serves.</summary>
-    /// <param name="Exports">The directories it serves, each with the git dir rules and mounted at the same path in
-    /// the agent's container.</param>
+    /// <param name="Exports">The directories it serves, each mounted at the same path in the agent's container, in
+    /// the order start.sh mounts them.</param>
     internal sealed record GitFilterSettings(IReadOnlyList<ExportSettings> Exports);
 
     /// <summary>A directory the git filter serves.</summary>
-    /// <param name="Root">The directory, an absolute path in normal form, the same in both containers.</param>
-    internal sealed record ExportSettings(string Root);
+    /// <param name="Root">The directory, an absolute path in normal form with no control character, the same in both
+    /// containers, and neither inside another export nor holding one.</param>
+    /// <param name="Kind">Which rules it's served with: <see cref="GitDirKind"/> or <see cref="WorkingTreeKind"/>.
+    /// </param>
+    internal sealed record ExportSettings(string Root, string Kind = GitDirKind);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

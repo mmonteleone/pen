@@ -776,6 +776,17 @@ internal static partial class Native
         return (uint)(BitConverter.ToUInt64(buffer) & uint.MaxValue);
     }
 
+    [LibraryImport(Libc, EntryPoint = "readlink", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial nint ReadLinkNative(string path, Span<byte> buffer, nuint size);
+
+    /// <summary>Reads the symlink at <paramref name="path"/>, as a check that it can be read.</summary>
+    /// <returns>0 when it can, or the errno <c>readlink</c> failed with.</returns>
+    public static int ReadLinkError(string path)
+    {
+        Span<byte> buffer = stackalloc byte[256];
+        return ReadLinkNative(path, buffer, (nuint)buffer.Length) >= 0 ? 0 : Marshal.GetLastPInvokeError();
+    }
+
     /// <summary>Tells whether the directory at <paramref name="path"/> has Linux's casefold flag, under which the
     /// names in it ignore case (Linux only).</summary>
     /// <returns>Null if it can't be told: nothing but a directory is opened, never through a symlink at the name,

@@ -41,10 +41,11 @@ public class ComposeHardeningTests
     }
 
     [Fact]
-    public void TheProxyMountsTheGitFilterInThePidOneOfTheAgentsContainer_WhereTheCliSaysAndAsItSays()
+    public void TheProxyMountsTheGitFilterInThePidOneOfTheAgentsContainer_AsTheCliSays()
     {
         Assert.Contains("\nPEN_PROXY_TARGET: \"1\"", Proxy["environment"], StringComparison.Ordinal);
-        Assert.Contains("\nPEN_PROXY_MOUNT: ${PEN_PROXY_MOUNT:-}", Proxy["environment"], StringComparison.Ordinal);
+        // Where it mounts comes from proxy.json alone.
+        Assert.DoesNotContain("PEN_PROXY_MOUNT", Proxy["environment"], StringComparison.Ordinal);
         Assert.Contains(
             "\nPEN_PROXY_FEATURES: ${PEN_PROXY_FEATURES:?PEN_PROXY_FEATURES is required}",
             Proxy["environment"],

@@ -381,12 +381,31 @@ internal static partial class Native
         return ReadBounded(handle) is { } bytes ? new(bytes, File.GetUnixFileMode(handle)) : null;
     }
 
+    /// <summary>
+    /// Reads a regular file's exact bytes, never through a symlink at the name, if it holds at most
+    /// <paramref name="maxLength"/> bytes.
+    /// </summary>
+    /// <returns>
+    /// The bytes, or null if it's anything but a regular file (a symlink isn't followed), holds more, or grows past
+    /// its size while read.
+    /// </returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="FileNotFoundException">Nothing is at the path.</exception>
+    public static byte[]? ReadRegularNoFollow(string path, int maxLength)
+    {
+        using var handle = OpenRegular(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        return handle is null ? null : ReadBounded(handle, maxLength);
+    }
+
     /// <summary>Reads all of an open file.</summary>
-    /// <returns>The bytes, or null if it's over <see cref="MaxTextFile"/> or grows past its size while read.</returns>
-    private static byte[]? ReadBounded(SafeFileHandle handle)
+    /// <returns>
+    /// The bytes, or null if it's over <paramref name="maxLength"/> (<see cref="MaxTextFile"/> unless given) or grows
+    /// past its size while read.
+    /// </returns>
+    private static byte[]? ReadBounded(SafeFileHandle handle, int maxLength = MaxTextFile)
     {
         var length = RandomAccess.GetLength(handle);
-        if (length > MaxTextFile)
+        if (length > maxLength)
             return null;
         // One spare byte: filling it means the file grew past what was checked.
         var bytes = new byte[length + 1];

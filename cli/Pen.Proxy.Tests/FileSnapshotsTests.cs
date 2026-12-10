@@ -7,6 +7,7 @@ using Pen.Proxy.Events;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
 using Pen.Shared.Control;
+using Pen.Shared.Git;
 
 namespace Pen.Proxy.Tests;
 

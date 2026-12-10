@@ -37,6 +37,41 @@ public class ProxyFilePlanTests
     }
 
     [Fact]
+    public void AMainCheckoutsSubmodulesAreServedWithTheWorkingTreeRule_AfterItsGitDir()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "update-index", "--add", "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,sub",
+            "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,libs/foo");
+        var project = Project.Resolve(repo, t.Host());
+
+        var plan = ProxyFilePlan.For(project, SubmoduleExports.Plan(repo, project.GitDir));
+
+        string[] roots = [Path.Combine(repo, ".git"), Path.Combine(repo, "libs", "foo"), Path.Combine(repo, "sub")];
+        Assert.Equal(roots, plan.FilterRoots);
+        Assert.Equal(
+            [(roots[0], "GitDir"), (roots[1], "WorkingTree"), (roots[2], "WorkingTree")],
+            plan.ToGitFilterSettings()!.Exports.Select(export => (export.Root, export.Kind)));
+    }
+
+    [Fact]
+    public void ALinkedWorktreeServesNoSubmodules()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "update-index", "--add", "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,sub");
+        Git.Run(repo, "commit", "-q", "-m", "sub");
+        var worktree = Path.Combine(t.Path, "wt");
+        Git.Run(repo, "worktree", "add", "-q", worktree);
+
+        var plan = ProxyFilePlan.For(
+            Project.Resolve(worktree, t.Host()), SubmoduleExports.Plan(repo, Path.Combine(repo, ".git")));
+
+        Assert.Empty(plan.FilterRoots);
+        Assert.Empty(plan.Submodules.Checkouts);
+    }
+
+    [Fact]
     public void ALinkedWorktreesCommonDirIsTheWatchersGitDir_ButIsntServed()
     {
         using var t = new TempDir();
@@ -91,6 +126,42 @@ public class ProxyFilePlanTests
             ["/p/.git", "/p/.git/config", "/p/.git/hooks", "/p/.gitinc", "/p/.github", "/p/.pen"],
             Volumes(services.GetProperty("dind")).Select(volume => volume.Target).Take(6));
         Assert.False(services.TryGetProperty("proxy", out _));
+    }
+
+    [Fact]
+    public void TheAgentGetsTheEmptyDirOverEachSubmodulesCheckout_AndNoDockerBindOfTheDirectoriesOnTheWay()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "update-index", "--add", "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,sub",
+            "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,libs/deep/foo");
+        var project = Project.Resolve(repo, t.Host());
+        var files = new ProxyFileWiring(
+            ProxyFilePlan.For(project, SubmoduleExports.Plan(repo, project.GitDir)), FailClosed);
+        var git = Path.Combine(repo, ".git");
+        Mount[] mounts =
+            [new(git, false), new(Path.Combine(git, "config"), true), new(Path.Combine(repo, ".pen"), true)];
+
+        var services = Services(SessionCompose.GenerateOverride(
+            mounts, readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null, files));
+
+        var agent = services.GetProperty("agent");
+        string[] served = [git, Path.Combine(repo, "libs", "deep", "foo"), Path.Combine(repo, "sub")];
+        Assert.Equal(
+            [
+                (Path.Combine(repo, ".pen"), Path.Combine(repo, ".pen"), true),
+                // pen-mount binds libs and libs/deep over themselves, never following a symlink Docker would.
+                .. served.Select(root => (FailClosed, root, true)),
+            ],
+            Volumes(agent).Where(volume => volume.Source != "tmp" && volume.Source != "var-tmp"));
+        Assert.Equal(
+            string.Join('\n', served), agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
+        Assert.Equal(
+            [git, Path.Combine(git, "config"), Path.Combine(repo, ".pen")],
+            Volumes(services.GetProperty("dind")).Select(volume => volume.Target).Take(3));
+        Assert.DoesNotContain(
+            Volumes(services.GetProperty("dind")), volume => volume.Target!.StartsWith(Path.Combine(repo, "libs"),
+                StringComparison.Ordinal));
     }
 
     [Fact]

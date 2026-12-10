@@ -7,16 +7,16 @@
 #   PEN_PROXY_USER      the host user, uid:gid (decimal)
 #   PEN_PROXY_FEATURES  the features to run, comma-separated (may be empty)
 #   PEN_PROXY_TARGET    git-filter only: the PID, in the shared PID namespace,
-#                       of the process whose mount namespace gets the mount
+#                       of the process whose mount namespace gets the mounts
 #                       (the init of the agent's or dind's container), which
 #                       this waits to have no capability the container lacks
-#   PEN_PROXY_MOUNT     git-filter only: the absolute path to mount over in
-#                       the target, the root of an export in proxy.json, which
-#                       pen-proxy serves at the same path here
 #
-# pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG). For the
-# git filter it also gets PEN_PROXY_FUSE_FD, the descriptor this script opened
-# /dev/fuse on and mounted.
+# pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG), and so
+# does this script, through `pen-proxy check`, for where to mount the git
+# filter: each export's root, which pen-proxy serves at the same path here.
+# pen-proxy also gets PEN_PROXY_FUSE_FDS, a slot for each export in
+# proxy.json's order: the descriptor this script opened /dev/fuse on and
+# mounted it with, or "-" where pen-mount found no directory to mount over.
 
 set -euf
 
@@ -136,16 +136,17 @@ if [ -n "$git_filter" ]; then
     '' | *[!0-9]* | 0*) fail "PEN_PROXY_TARGET must be a PID" ;;
   esac
   [ ${#PEN_PROXY_TARGET} -le 10 ] || fail "PEN_PROXY_TARGET must be a PID"
-  case ${PEN_PROXY_MOUNT:-} in
-    /*) ;;
-    *) fail "PEN_PROXY_MOUNT must be an absolute path, and git-filter needs it" ;;
-  esac
 
-  # Before anything is mounted, pen-proxy checks proxy.json and that the mount
-  # target is one of its exports, with every privilege already dropped. It
-  # logs why it refuses.
+  # Before anything is mounted, pen-proxy checks proxy.json, with every
+  # privilege already dropped, and gives the mount targets on its output: each
+  # export's root, a line each (none holds a control character). When it
+  # refuses, its output is the log line saying why, passed on here.
   # shellcheck disable=SC2086 # $drop is split on purpose
-  /bin/setpriv $drop -- /usr/local/bin/pen-proxy check || exit 1
+  if ! targets=$(/bin/setpriv $drop -- /usr/local/bin/pen-proxy check); then
+    printf '%s\n' "$targets"
+    exit 1
+  fi
+  [ -n "$targets" ] || fail "pen-proxy check gave no export to mount"
 
   # pen-mount opens the target's mount namespace as the target's user, which
   # Linux allows only while the target has no capability this script lacks. A
@@ -161,14 +162,42 @@ if [ -n "$git_filter" ]; then
     waited=$((waited + 1))
   done
 
-  # A missing /dev/fuse would make the open below create a regular file.
+  # A missing /dev/fuse would make the opens below create a regular file.
   [ -c /dev/fuse ] || fail "/dev/fuse isn't a character device: the container needs the device /dev/fuse"
-  exec 3<>/dev/fuse
-  # pen-mount checks descriptor 3 is /dev/fuse, clears a dead filter mount a
-  # previous run left at the mount target, and mounts the filter there, in the
-  # target's mount namespace, never through a symlink. It says why it fails.
-  /usr/local/bin/pen-mount "$PEN_PROXY_TARGET" 3 "$PEN_PROXY_MOUNT" || exit 1
-  export PEN_PROXY_FUSE_FD=3
+  # Each export gets a FUSE connection of its own, on the lowest descriptors
+  # from 3 this shell doesn't hold already, in proxy.json's order, leaving
+  # alone the one busybox sh reads this script through (10), which it would
+  # otherwise move mid-read. pen-mount checks the descriptor is /dev/fuse,
+  # clears a dead filter mount a previous run left at the export's root, makes
+  # a fresh read-only mount there where the host took the old one away, and
+  # mounts the filter on top, in the target's mount namespace, never through a
+  # symlink. It says why it fails. It exits 3, mounting nothing, where no
+  # directory is at the export's root here (the host removed it): that export
+  # is left to the watcher, and pen-proxy fails, so this runs again, once a
+  # directory is there again.
+  fd=3
+  fds=
+  old_ifs=$IFS
+  IFS='
+'
+  for target in $targets; do
+    case $target in
+      /*) ;;
+      *) IFS=$old_ifs; fail "pen-proxy check gave a mount target that isn't an absolute path" ;;
+    esac
+    while [ -e "/proc/$$/fd/$fd" ]; do fd=$((fd + 1)); done
+    eval "exec $fd<>/dev/fuse"
+    if /usr/local/bin/pen-mount "$PEN_PROXY_TARGET" "$fd" "$target"; then
+      fds=${fds:+$fds,}$fd
+      fd=$((fd + 1))
+    else
+      [ $? = 3 ] || exit 1
+      eval "exec $fd>&-"
+      fds=${fds:+$fds,}-
+    fi
+  done
+  IFS=$old_ifs
+  export PEN_PROXY_FUSE_FDS="$fds"
 fi
 
 # shellcheck disable=SC2086 # $drop is split on purpose

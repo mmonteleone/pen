@@ -7,11 +7,11 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pen.Proxy.Events;
-using Pen.Proxy.GitFilter;
 using Pen.Proxy.Health;
 using Pen.Proxy.Platform;
 using Pen.Proxy.Watching;
 using Pen.Shared.Control;
+using Pen.Shared.Git;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;

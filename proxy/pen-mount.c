@@ -14,29 +14,51 @@
 //
 // In order, it:
 //   1. checks FD is /dev/fuse;
-//   2. opens TARGET's mount namespace as TARGET's user (its file system IDs), which needs no CAP_SYS_PTRACE: the
+//   2. opens MOUNT in this container, where pen-proxy serves it, without following any symlink, and exits 3, mounting
+//      nothing, where no directory is there that way (the host removed it, or put something else there): pen-proxy
+//      leaves that export to the watcher, like the rest of the tree, until a directory is there again;
+//   3. opens TARGET's mount namespace as TARGET's user (its file system IDs), which needs no CAP_SYS_PTRACE: the
 //      kernel lets a process open another's namespaces when their user and group IDs match, the other is dumpable,
 //      and its capabilities are no more than the opener's;
-//   3. enters it;
-//   4. opens MOUNT without following any symlink (openat2 with RESOLVE_NO_SYMLINKS), so the agent can't send the
+//   4. enters it;
+//   5. opens MOUNT without following any symlink (openat2 with RESOLVE_NO_SYMLINKS), so the agent can't send the
 //      mount elsewhere; as TARGET's user if root can't: without CAP_DAC_READ_SEARCH, root can't search a directory
 //      on the way that only its owner can (a project of mode 0700, say), and TARGET can reach every one of them;
-//   5. checks MOUNT is a mount's root, and that what's mounted there is the fail-closed mount (read-only) with at
-//      most filter mounts over it: the agent can't mount, but it can rename a directory above MOUNT and make a
-//      plain one in its place, which this refuses rather than mount the filter where the agent chose;
-//   6. clears the dead filter mounts a previous run left on top of MOUNT, each checked dead first (a filter mount
-//      whose server is gone answers ENOTCONN), never the fail-closed mount below them: a filter mount that still
-//      answers has a pen-proxy serving it, so it refuses rather than mount a second;
-//   7. mounts the filter there, nosuid and nodev, through the descriptor from step 4, and checks it's the top mount.
+//   6. checks the nearest directory above MOUNT that's a mount's root (the project's) is the one pen-proxy reaches at
+//      that path in this container, and makes each directory between it and MOUNT a mount's root by binding it over
+//      itself, so the agent can't rename it (EBUSY) and send MOUNT's path elsewhere;
+//   7. where MOUNT isn't a mount's root, mounts a fresh read-only empty directory there, the fail-closed mount;
+//   8. checks MOUNT is a mount's root, and that what's mounted there is the fail-closed mount (read-only) with at
+//      most filter mounts over it;
+//   9. clears the dead filter mounts a previous run left on top of MOUNT, each checked dead first (a filter mount
+//      whose server is gone answers ENOTCONN, or ECONNREFUSED if it never got as far as serving), never the
+//      fail-closed mount below them: a filter mount that still answers has a pen-proxy serving it, so it refuses
+//      rather than mount a second;
+//  10. mounts the filter there, nosuid and nodev, through the descriptor from step 5, and checks it's the top mount
+//      and that each directory from step 6 is still a mount's root, the same one.
+//
+// Session start makes the fail-closed mount, so step 7 finds nothing to do on the first run; step 6 binds the
+// directories between the project and a submodule's checkout then, which no Docker bind does, since Docker would
+// follow a symlink at one on the host. Otherwise steps 6 and 7 are for a session whose host removed or recreated
+// MOUNT or a directory above it: the kernel detaches the target's mounts over a directory that's gone, the
+// fail-closed one and the filter included, and the agent finds whatever is now at the path; the filter's connection
+// ends, and pen-proxy fails so start.sh runs this again, once nothing in the target still holds the old directory.
+// (A rename on the host detaches nothing: it carries the target's mounts along to the new path.) The fresh
+// fail-closed mount keeps fail-closed's promise for what's there: before it the agent already reached that directory
+// directly, and with it the agent reaches only the empty mount, and the filter on top, which serves that same
+// directory with its rules. Every directory steps 6 and 7 mount over must be the one pen-proxy reaches at the same
+// path in this container (the same device and inode), so the filter serves exactly what it covers and a mount never
+// lands outside the tree. What the agent put in that directory while nothing covered it is the watcher's to move
+// aside, as anywhere in the tree.
 //
 // A dead filter mount is replaced in place where the kernel can (MOVE_MOUNT_BENEATH, Linux 6.5): the new mount goes
 // in under the dead one, which is then detached, so the agent sees ENOTCONN and then the filter, never what's below.
 // Elsewhere the dead mount is detached and the new one mounted right after: for that moment the agent sees the
 // fail-closed mount below, an empty read-only directory, which Git takes for no repository.
 //
-// Exits 0 once mounted, and otherwise 1 with "pen-mount: <why>" on stderr. A filter mount whose server is alive but
-// doesn't answer is given STATFS_PATIENCE seconds, after which SIGALRM ends pen-mount (its default action, the only
-// one that cuts a FUSE request's wait short).
+// Exits 0 once mounted, 3 when step 2 finds no directory, and otherwise 1 with "pen-mount: <why>" on stderr. A filter
+// mount whose server is alive but doesn't answer is given STATFS_PATIENCE seconds, after which SIGALRM ends pen-mount
+// (its default action, the only one that cuts a FUSE request's wait short).
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -75,6 +97,7 @@
 
 #define PEN_RESOLVE_NO_MAGICLINKS 0x02
 #define PEN_RESOLVE_NO_SYMLINKS 0x04
+#define PEN_RESOLVE_IN_ROOT 0x10
 
 #define PEN_FSOPEN_CLOEXEC 0x01
 #define PEN_FSMOUNT_CLOEXEC 0x01
@@ -102,6 +125,15 @@
 // More dead mounts than this on one directory means something keeps mounting there.
 #define MAX_DEAD_MOUNTS 16
 
+// The most directories above MOUNT it binds over themselves.
+#define MAX_PARENTS 64
+
+// The source the fresh fail-closed mount shows in the mount table.
+#define CLOSED_SOURCE "pen-git-closed"
+
+// The exit status for an export with no directory to mount over.
+#define EXIT_NO_DIRECTORY 3
+
 // How long a filter mount on top has to answer statfs, in seconds.
 #define STATFS_PATIENCE 10
 
@@ -120,6 +152,9 @@ struct mount_entry {
 };
 
 static const char *mount_path;
+
+// This container's root, held across setns: the paths pen-proxy serves are resolved from it.
+static int proxy_root = -1;
 
 // The target's user and group, which the target's paths are resolved as.
 static unsigned target_uid, target_gid;
@@ -206,8 +241,6 @@ static void become_root(void) {
 
 // Opens the target's mount namespace as the target's user, then turns back to root.
 static int open_target_namespace(const char *pid) {
-  target_uid = read_id(pid, "Uid:");
-  target_gid = read_id(pid, "Gid:");
   char path[64];
   snprintf(path, sizeof path, "/proc/%s/ns/mnt", pid);
 
@@ -227,36 +260,73 @@ static int open_target_namespace(const char *pid) {
   return ns;
 }
 
-// Opens the mount point as a path only, without following a symlink anywhere on the way: as root, or where root may
-// not search a directory on the way, as the target's user. Root goes first: on OrbStack's file sharing, a walk as the
-// target's user was seen to leave the target's read-only mount over a file the host had just replaced detached.
-static int open_mount_point(void) {
+// Opens a directory as a path only, without following a symlink anywhere on the way: from dirfd, AT_FDCWD for the
+// target's paths or proxy_root with PEN_RESOLVE_IN_ROOT for this container's; as root, or where root may not search a
+// directory on the way, as the target's user. Root goes first: on OrbStack's file sharing, a walk as the target's user
+// was seen to leave the target's read-only mount over a file the host had just replaced detached. Returns -1 with
+// errno set when it can't.
+static int open_directory(int dirfd, const char *path, uint64_t resolve) {
   struct open_how how = {
       .flags = O_PATH | O_DIRECTORY | O_CLOEXEC,
-      .resolve = PEN_RESOLVE_NO_SYMLINKS | PEN_RESOLVE_NO_MAGICLINKS,
+      .resolve = PEN_RESOLVE_NO_SYMLINKS | PEN_RESOLVE_NO_MAGICLINKS | resolve,
   };
-  int fd = (int)syscall(SYS_openat2, AT_FDCWD, mount_path, &how, sizeof how);
+  int fd = (int)syscall(SYS_openat2, dirfd, path, &how, sizeof how);
   if (fd < 0 && errno == EACCES) {
     become_target();
-    fd = (int)syscall(SYS_openat2, AT_FDCWD, mount_path, &how, sizeof how);
+    fd = (int)syscall(SYS_openat2, dirfd, path, &how, sizeof how);
     int error = errno;
     become_root();
     errno = error;
   }
+  return fd;
+}
+
+// Opens a directory in the target, dying where it can't.
+static int open_in_target(const char *path) {
+  int fd = open_directory(AT_FDCWD, path, 0);
   if (fd >= 0)
     return fd;
   switch (errno) {
     case ELOOP:
-      die("%s has a symlink on its way in the target; refusing to mount there", mount_path);
+      die("%s has a symlink on its way in the target; refusing to mount there", path);
     case ENOENT:
-      die("%s isn't there in the target", mount_path);
+      die("%s isn't there in the target", path);
     case ENOTDIR:
-      die("%s isn't a directory in the target", mount_path);
+      die("%s isn't a directory in the target", path);
     case ENOSYS:
       die("this kernel has no openat2 (Linux 5.6 or later), which the mount needs");
     default:
-      die("can't open %s in the target: %s", mount_path, strerror(errno));
+      die("can't open %s in the target: %s", path, strerror(errno));
   }
+}
+
+// Opens the mount point in the target.
+static int open_mount_point(void) { return open_in_target(mount_path); }
+
+// Stats the directory pen-proxy reaches at path in this container, without following a symlink: 0, or -1 with errno.
+static int stat_served(const char *path, struct stat *st) {
+  int fd = open_directory(proxy_root, path, PEN_RESOLVE_IN_ROOT);
+  if (fd < 0)
+    return -1;
+  int result = fstat(fd, st);
+  int error = errno;
+  close(fd);
+  errno = error;
+  return result;
+}
+
+// Refuses a directory open in the target that isn't the one pen-proxy reaches at path in this container.
+static void check_served(int fd, const char *path) {
+  struct stat found, served;
+  if (fstat(fd, &found) != 0)
+    die("can't stat %s in the target: %s", path, strerror(errno));
+  if (stat_served(path, &served) != 0)
+    die("can't open %s in pen-proxy's container: %s", path, strerror(errno));
+  if (found.st_dev != served.st_dev || found.st_ino != served.st_ino)
+    die("%s in the target isn't the directory pen-proxy serves at that path (device and inode %u:%u %llu, not "
+        "%u:%u %llu); refusing to mount there",
+        path, major(found.st_dev), minor(found.st_dev), (unsigned long long)found.st_ino, major(served.st_dev),
+        minor(served.st_dev), (unsigned long long)served.st_ino);
 }
 
 static void descriptor_path(char *path, size_t size, int fd) { snprintf(path, size, "/proc/self/fd/%d", fd); }
@@ -330,20 +400,105 @@ static int point_is(const char *escaped, const char *path) {
   return *path == '\0';
 }
 
-// Refuses an open mount point that isn't a mount's root: a plain directory at MOUNT is one the agent made, after
-// moving away the one the fail-closed mount was on.
-static void check_mount_root(int point, const struct mount_entry *top) {
+// Tells whether an open directory in the target is a mount's root.
+static int is_mount_root(int fd, const char *path) {
   struct statx found;
-  if (statx(point, "", AT_EMPTY_PATH, 0, &found) != 0)
-    die("can't stat %s in the target: %s", mount_path, strerror(errno));
-  int is_root = (found.stx_attributes_mask & PEN_STATX_ATTR_MOUNT_ROOT) != 0
-                    ? (found.stx_attributes & PEN_STATX_ATTR_MOUNT_ROOT) != 0
-                    // A kernel that doesn't say (before 5.8): the top mount there must be mounted at MOUNT itself.
-                    : point_is(top->point, mount_path);
-  if (!is_root)
+  if (statx(fd, "", AT_EMPTY_PATH, 0, &found) != 0)
+    die("can't stat %s in the target: %s", path, strerror(errno));
+  if ((found.stx_attributes_mask & PEN_STATX_ATTR_MOUNT_ROOT) != 0)
+    return (found.stx_attributes & PEN_STATX_ATTR_MOUNT_ROOT) != 0;
+  // A kernel that doesn't say (before 5.8): the mount there must be mounted at path itself.
+  static struct mount_entry entry;
+  if (!find_mount(mount_id_of(fd), &entry))
+    die("can't find the mount at %s in the target's mount table", path);
+  return point_is(entry.point, path);
+}
+
+// Refuses an open mount point that isn't a mount's root: the fail-closed mount was made there just before.
+static void check_mount_root(int point) {
+  if (!is_mount_root(point, mount_path))
     die("%s isn't where a file system is mounted in the target (a directory above it was moved?); refusing to "
         "mount there",
         mount_path);
+}
+
+// The directories above MOUNT bind_parents made or found mounts' roots, as lengths of MOUNT's prefixes, outermost
+// first: check_parents checks them again once the filter is mounted.
+static size_t parents[MAX_PARENTS];
+static int parent_count;
+
+// Copies the first length bytes of MOUNT, a directory above it, into path.
+static void prefix_of(char *path, size_t length) {
+  memcpy(path, mount_path, length);
+  path[length] = '\0';
+}
+
+// Binds each directory above MOUNT that isn't a mount's root, up to the nearest one that is, over itself (step 6),
+// recursively, so whatever is mounted inside it stays where it is. Each, and that nearest mount's root but for "/",
+// must be the directory pen-proxy reaches at that path in this container: a target with another directory mounted
+// there isn't the one the filter serves. A directory that's a mount point can't be renamed by the agent (EBUSY).
+static void bind_parents(void) {
+  static char path[PATH_MAX];
+  size_t found[MAX_PARENTS];
+  int count = 0;
+  for (size_t length = strlen(mount_path);;) {
+    while (length > 0 && mount_path[--length] != '/') {
+    }
+    // "/", the root of the target's mount namespace, is a mount's root.
+    if (length == 0)
+      break;
+    prefix_of(path, length);
+    int fd = open_in_target(path);
+    int is_root = is_mount_root(fd, path);
+    if (is_root)
+      check_served(fd, path);
+    close(fd);
+    if (is_root)
+      break;
+    if (count == MAX_PARENTS)
+      die("more than %d directories above %s in the target aren't where a file system is mounted", MAX_PARENTS,
+          mount_path);
+    found[count++] = length;
+  }
+
+  // Outermost first, each opened again by path: a bind moves the paths below it onto the new mount.
+  for (int i = count - 1; i >= 0; i--) {
+    prefix_of(path, found[i]);
+    int fd = open_in_target(path);
+    if (!is_mount_root(fd, path)) {
+      check_served(fd, path);
+      char target[64];
+      descriptor_path(target, sizeof target, fd);
+      if (mount(target, target, NULL, MS_BIND | MS_REC, NULL) != 0)
+        die("can't bind %s over itself in the target: %s", path, strerror(errno));
+      fprintf(stderr, "pen-mount: bound %s over itself in the target\n", path);
+    }
+    close(fd);
+    parents[parent_count++] = found[i];
+  }
+}
+
+// Checks each directory bind_parents made or found a mount's root still is, and is still the one pen-proxy reaches
+// at that path: the agent may have moved one before it was bound, or the host since.
+static void check_parents(void) {
+  static char path[PATH_MAX];
+  for (int i = 0; i < parent_count; i++) {
+    prefix_of(path, parents[i]);
+    int fd = open_in_target(path);
+    if (!is_mount_root(fd, path))
+      die("%s, above %s, isn't where a file system is mounted in the target after mounting", path, mount_path);
+    check_served(fd, path);
+    close(fd);
+  }
+}
+
+// Mounts a fresh fail-closed mount on the open directory (step 7): an empty read-only tmpfs, as session start's is an
+// empty read-only directory.
+static void mount_closed(int point) {
+  char target[64];
+  descriptor_path(target, sizeof target, point);
+  if (mount(CLOSED_SOURCE, target, "tmpfs", MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, "mode=0555") != 0)
+    die("can't mount a fail-closed mount at %s in the target: %s", mount_path, strerror(errno));
 }
 
 // Finds the top mount at the open mount point, and checks the filter belongs there: MOUNT is a mount's root, and the
@@ -351,7 +506,7 @@ static void check_mount_root(int point, const struct mount_entry *top) {
 static void read_target(int point, struct mount_entry *top) {
   if (!find_mount(mount_id_of(point), top))
     die("can't find the mount at %s in the target's mount table", mount_path);
-  check_mount_root(point, top);
+  check_mount_root(point);
   static struct mount_entry entry, below;
   entry = *top;
   for (int depth = 0; entry.is_filter; depth++) {
@@ -377,7 +532,8 @@ static void check_dead(int point) {
   if (result == 0)
     die("a git filter that still answers is mounted at %s: another pen-proxy serves it; refusing to mount a second",
         mount_path);
-  if (error != ENOTCONN)
+  // ECONNREFUSED: the connection failed before it was set up (its server never answered INIT), and never serves.
+  if (error != ENOTCONN && error != ECONNREFUSED)
     die("can't tell whether the git filter mounted at %s is dead: %s", mount_path, strerror(error));
 }
 
@@ -448,14 +604,53 @@ int main(int argc, char **argv) {
     die("MOUNT must be an absolute path");
 
   check_fuse_device((int)fuse_fd);
+  target_uid = read_id(target, "Uid:");
+  target_gid = read_id(target, "Gid:");
+
+  proxy_root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (proxy_root < 0)
+    die("can't open this container's root: %s", strerror(errno));
+  // Held open, never read: once pen-mount has left it, a mount namespace nothing else holds (a shell that ran
+  // pen-mount by exec) is torn down, and the walks from proxy_root would no longer cross its mounts.
+  if (open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC) < 0)
+    die("can't open this container's mount namespace: %s", strerror(errno));
+  struct stat served;
+  if (stat_served(mount_path, &served) != 0) {
+    switch (errno) {
+      case ENOENT:
+      case ENOTDIR:
+      case ELOOP:
+        fprintf(stderr,
+                "pen-mount: %s isn't a directory reached without a symlink in pen-proxy's container; not mounting "
+                "the git filter there\n",
+                mount_path);
+        return EXIT_NO_DIRECTORY;
+      case ENOSYS:
+        die("this kernel has no openat2 (Linux 5.6 or later), which the mount needs");
+      default:
+        die("can't open %s in pen-proxy's container: %s", mount_path, strerror(errno));
+    }
+  }
+
   int ns = open_target_namespace(target);
   if (setns(ns, CLONE_NEWNS) != 0)
     die("can't enter process %s's mount namespace: %s", target, strerror(errno));
   close(ns);
 
-  // Every path from here on is the target's.
+  // Every path from here on is the target's, but for those opened from proxy_root.
   static struct mount_entry top, below;
   int point = open_mount_point();
+  close(point);
+  bind_parents();
+  point = open_mount_point();
+  if (!is_mount_root(point, mount_path)) {
+    // The host took the fail-closed mount away (step 7).
+    check_served(point, mount_path);
+    mount_closed(point);
+    close(point);
+    fprintf(stderr, "pen-mount: mounted a fresh fail-closed mount at %s in the target\n", mount_path);
+    point = open_mount_point();
+  }
   read_target(point, &top);
   for (int dead = 1; top.is_filter; dead++) {
     if (dead > MAX_DEAD_MOUNTS)
@@ -502,5 +697,6 @@ mounted:
   if (!find_mount(mount_id_of(point), &top) || !top.is_filter)
     die("the git filter isn't the top mount at %s after mounting", mount_path);
   close(point);
+  check_parents();
   return 0;
 }

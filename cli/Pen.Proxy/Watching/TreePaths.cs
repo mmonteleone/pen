@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Text;
 using System.Text.Unicode;
-using Pen.Proxy.GitFilter;
+using Pen.Shared.Git;
 
 namespace Pen.Proxy.Watching;
 

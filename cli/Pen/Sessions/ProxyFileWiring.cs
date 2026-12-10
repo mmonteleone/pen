@@ -6,21 +6,32 @@ namespace Pen.Sessions;
 /// <summary>What the proxy watches and serves, as a session's containers are wired for it.</summary>
 /// <param name="Plan">What the proxy watches and serves.</param>
 /// <param name="FailClosedDir">
-/// The empty directory the agent's container mounts read-only over the git dir the git filter serves
+/// The empty directory the agent's container mounts read-only over each directory the git filter serves
 /// (<see cref="SessionDir.FailClosedDir"/>). pen-mount mounts the filter only over a read-only mount there.
 /// </param>
 internal sealed record ProxyFileWiring(ProxyFilePlan Plan, string FailClosedDir)
 {
     /// <summary>
-    /// Selects the agent's mounts: where the git filter serves the git dir, those outside it, and the empty read-only
-    /// directory over it, which hides anything mounted inside it anyway; otherwise <paramref name="mounts"/>.
+    /// Selects the agent's mounts: where the git filter serves the git dir, those outside what it serves and the empty
+    /// read-only directory over each directory it serves, which hides anything mounted inside it anyway; otherwise
+    /// <paramref name="mounts"/>.
     /// </summary>
-    /// <param name="mounts">The mounts over the project mount, as dind gets them.</param>
+    /// <param name="mounts">
+    /// The mounts over the project mount, as dind gets them: none in a submodule's checkout
+    /// (<see cref="SubmoduleExports.RefuseMountsInCheckouts"/>).
+    /// </param>
+    /// <remarks>
+    /// Nothing binds a directory on the way to a submodule's checkout over itself here: Docker would resolve that
+    /// source on the host, following a symlink put there since it was checked. pen-mount binds each in the agent's
+    /// mount namespace before it mounts the filter, without following symlinks, and the entrypoint waits for every
+    /// filter mount before the agent runs.
+    /// </remarks>
     public IReadOnlyList<Mount> SelectAgentMounts(IReadOnlyList<Mount> mounts)
     {
-        if (Plan.FilterRoot is not { } root)
+        if (Plan.FilterRoot is null)
             return mounts;
-        return [.. mounts.Where(mount => !PathChecks.IsInside(root, mount.Path)),
-            new(root, ReadOnly: true, Source: FailClosedDir)];
+        var roots = Plan.FilterRoots;
+        return [.. mounts.Where(mount => !roots.Any(root => PathChecks.IsInside(root, mount.Path))),
+            .. roots.Select(root => new Mount(root, ReadOnly: true, Source: FailClosedDir))];
     }
 }

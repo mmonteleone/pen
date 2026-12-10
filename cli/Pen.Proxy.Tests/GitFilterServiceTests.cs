@@ -11,14 +11,16 @@ using Pen.TestSupport;
 namespace Pen.Proxy.Tests;
 
 /// <summary>The git filter feature in pen-proxy's real host: it serves the mount it's handed, reports ready once the
-/// connection is negotiated, stops pen-proxy cleanly when the connection ends, and fails it when the connection
-/// fails.</summary>
+/// connection is negotiated, stops pen-proxy cleanly when the connection ends with its target, fails it when the
+/// connection ends while the target lives or fails, and fails it once an export start.sh didn't mount is a directory
+/// again.</summary>
 public sealed class GitFilterServiceTests : IDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
 
     private readonly TempDir _dir = new();
     private readonly InMemoryFuseChannel _channel = new();
+    private readonly FakeTarget _target = new();
     private readonly string _gitDir;
     private long _unique;
 
@@ -69,7 +71,23 @@ public sealed class GitFilterServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task AConnectionThatEndsStopsPenProxyCleanly()
+    public async Task AConnectionThatEndsWithItsTargetStopsPenProxyCleanly()
+    {
+        using var host = Build();
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        _target.Gone = true;
+        _channel.Unmount();
+
+        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal((HealthState.Unhealthy, "unmounted"), HealthOf(readiness));
+    }
+
+    [Fact]
+    public async Task AConnectionThatEndsWhileItsTargetLivesIsAnExportLost_WhichFailsPenProxy()
     {
         using var host = Build();
         var running = Program.RunHostAsync(host);
@@ -79,9 +97,51 @@ public sealed class GitFilterServiceTests : IDisposable
 
         _channel.Unmount();
 
-        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
-        var health = readiness.Snapshot().Components.Single(c => c.Component == GitFilterFeature.ComponentName);
-        Assert.Equal((HealthState.Unhealthy, "unmounted"), (health.State, health.Detail));
+        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal((HealthState.Unhealthy, $"lost {_gitDir}"), HealthOf(readiness));
+        Assert.Equal(1, _target.Asked);
+    }
+
+    [Fact]
+    public async Task AnExportStartShDidntMountLeavesTheOthersServed_UntilItsADirectoryAgain()
+    {
+        var lib = Path.Combine(_dir.Path, "repo", "lib");
+        using var host = Build(unmounted: [lib]);
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+        Assert.Equal((HealthState.Ready, $"not mounted: {lib}"), HealthOf(readiness));
+
+        // A file there isn't a directory to mount over, nor is a symlink to one.
+        File.WriteAllText(lib, "");
+        await Task.Delay(500, Cancellation);
+        File.Delete(lib);
+        File.CreateSymbolicLink(lib, _gitDir);
+        await Task.Delay(500, Cancellation);
+        Assert.False(running.IsCompleted);
+        Assert.Equal(0, (await SendAsync(FuseOpcode.Lookup, NodeIds.RootId, FuseTestSession.Names("HEAD"))).Error);
+
+        File.Delete(lib);
+        Directory.CreateDirectory(lib);
+
+        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal((HealthState.Unhealthy, $"to mount {lib}"), HealthOf(readiness));
+        Assert.Equal(0, _target.Asked);
+    }
+
+    [Fact]
+    public async Task WithEveryExportUnmountedItsReadyAtOnce()
+    {
+        var lib = Path.Combine(_dir.Path, "repo", "lib");
+        using var host = Build(mounted: false, unmounted: [lib]);
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+        Directory.CreateDirectory(lib);
+
+        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
     }
 
     [Fact]
@@ -126,22 +186,35 @@ public sealed class GitFilterServiceTests : IDisposable
         Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
     }
 
-    private IHost Build(string? root = null, string kind = "GitDir")
+    /// <summary>Builds the host with the git filter serving <paramref name="root"/> over the in-memory channel, or
+    /// not when <paramref name="mounted"/> is false, and <paramref name="unmounted"/> as exports start.sh didn't
+    /// mount.</summary>
+    private IHost Build(
+        string? root = null, string kind = "GitDir", bool mounted = true, IReadOnlyList<string>? unmounted = null)
     {
         root ??= _gitDir;
+        unmounted ??= [];
+        var exports = string.Join(", ", (mounted ? [$$"""{ "Root": "{{root}}", "Kind": "{{kind}}" }"""] : (string[])[])
+            .Concat(unmounted.Select(path => $$"""{ "Root": "{{path}}", "Kind": "WorkingTree" }""")));
         var json = $$"""
             {
               "Features": ["git-filter"],
-              "GitFilter": { "Exports": [{ "Root": "{{root}}", "Kind": "{{kind}}" }] }
+              "GitFilter": { "Exports": [{{exports}}], "UnmountedPollInterval": "00:00:00.1" }
             }
             """;
         var builder = TestProxyHost.CreateBuilder(_dir, json, GitFilterFeature.Feature);
-        builder.Services.AddSingleton(new FuseMounts([new FuseMount(root, _channel)]));
+        builder.Services.AddSingleton(new FuseMounts(mounted ? [new FuseMount(root, _channel)] : [], unmounted));
+        builder.Services.AddSingleton<IMountTarget>(_target);
         return builder.Build();
     }
 
-    private static HealthState StateOf(Readiness readiness) =>
-        readiness.Snapshot().Components.Single(c => c.Component == GitFilterFeature.ComponentName).State;
+    private static HealthState StateOf(Readiness readiness) => HealthOf(readiness).State;
+
+    private static (HealthState State, string? Detail) HealthOf(Readiness readiness)
+    {
+        var health = readiness.Snapshot().Components.Single(c => c.Component == GitFilterFeature.ComponentName);
+        return (health.State, health.Detail);
+    }
 
     private Task<FuseReply> InitAsync() =>
         SendAsync(FuseOpcode.Init, 0, FuseTestSession.Bytes(new FuseLayout.InitIn
@@ -170,6 +243,20 @@ public sealed class GitFilterServiceTests : IDisposable
         {
             Assert.True(DateTime.UtcNow < deadline, "timed out");
             await Task.Delay(10, Cancellation);
+        }
+    }
+
+    /// <summary>A target the test says is gone or not, counting the times it's asked.</summary>
+    private sealed class FakeTarget : IMountTarget
+    {
+        public bool Gone { get; set; }
+
+        public int Asked { get; private set; }
+
+        public bool IsGone()
+        {
+            Asked++;
+            return Gone;
         }
     }
 }

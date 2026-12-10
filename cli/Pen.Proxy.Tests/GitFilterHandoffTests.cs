@@ -6,71 +6,47 @@ namespace Pen.Proxy.Tests;
 
 public class GitFilterHandoffTests
 {
-    private const string ConfigPath = "/etc/pen-proxy/proxy.json";
-
     [Fact]
-    public void TheMountTargetMustBeTheExportsRoot()
+    public void TheMountTargetsAreEachExportsRoot_ALineEach_InProxyJsonsOrder()
     {
-        var options = Filtering("/w/p/.git");
+        var options = Filtering("/w/p/.git", "/w/p/sub", "/w/p/libs/foo");
 
-        GitFilterHandoff.CheckMount(ConfigPath, options, "/w/p/.git");
-    }
-
-    [Theory]
-    [InlineData("/w/p")]
-    [InlineData("/w/p/.git/")]
-    [InlineData("/w/p/.GIT")]
-    [InlineData("/w/other/.git")]
-    [InlineData("/etc")]
-    public void RefusesAMountTargetOutsideTheExports(string mount)
-    {
-        var options = Filtering("/w/p/.git");
-
-        var error = Assert.Throws<ProxyConfigurationException>(
-            () => GitFilterHandoff.CheckMount(ConfigPath, options, mount));
-
-        Assert.Equal(
-            $"the mount target {mount} isn't one of the exports in {ConfigPath} (GitFilter:Exports)", error.Message);
+        Assert.Equal("/w/p/.git\n/w/p/sub\n/w/p/libs/foo\n", GitFilterHandoff.FormatMountTargets(options));
     }
 
     [Fact]
-    public void RefusesAnExportThatIsntMounted()
+    public void WithoutTheGitFilterThereAreNoMountTargets()
     {
-        var options = Filtering("/w/p/.git", "/w/p/lib");
+        var options = new ProxyOptions
+        {
+            Features = ["control"],
+            GitFilter = new GitFilterOptions { Exports = [new GitFilterExport { Root = "/w/p/.git" }] },
+        };
 
-        var error = Assert.Throws<ProxyConfigurationException>(
-            () => GitFilterHandoff.CheckMount(ConfigPath, options, "/w/p/.git"));
-
-        Assert.Contains("GitFilter:Exports:1", error.Message, StringComparison.Ordinal);
-        Assert.Contains("isn't mounted", error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void TheGitFilterNeedsAMountTarget()
-    {
-        var error = Assert.Throws<ProxyConfigurationException>(
-            () => GitFilterHandoff.CheckMount(ConfigPath, Filtering("/w/p/.git"), null));
-
-        Assert.Contains(GitFilterHandoff.MountVariable, error.Message, StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void AMountTargetWithoutTheGitFilterIsRefused_AndNoneIsFine()
-    {
-        var options = new ProxyOptions { Features = ["control"] };
-
-        GitFilterHandoff.CheckMount(ConfigPath, options, null);
-        var error = Assert.Throws<ProxyConfigurationException>(
-            () => GitFilterHandoff.CheckMount(ConfigPath, options, "/w/p/.git"));
-
-        Assert.Contains("doesn't run git-filter", error.Message, StringComparison.Ordinal);
+        Assert.Equal("", GitFilterHandoff.FormatMountTargets(options));
     }
 
     [Theory]
     [InlineData("3", 3)]
     [InlineData("10", 10)]
     public void ReadsTheDescriptor(string text, int expected) =>
-        Assert.Equal(expected, GitFilterHandoff.ReadDescriptor(Filtering("/w/p/.git"), text));
+        Assert.Equal([expected], GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git"), text));
+
+    [Fact]
+    public void ReadsADescriptorForEachExport_InOrder() =>
+        Assert.Equal(
+            [5, 3, 4],
+            GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git", "/w/p/sub", "/w/p/lib"), "5,3,4"));
+
+    [Fact]
+    public void ReadsAnExportStartShDidntMount_AsNoDescriptor() =>
+        Assert.Equal(
+            [3, null, 4],
+            GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git", "/w/p/sub", "/w/p/lib"), "3,-,4"));
+
+    [Fact]
+    public void EveryExportMayBeUnmounted() =>
+        Assert.Equal([null, null], GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git", "/w/p/sub"), "-,-"));
 
     [Theory]
     [InlineData(null)]
@@ -82,37 +58,76 @@ public class GitFilterHandoffTests
     [InlineData(" 3")]
     [InlineData("3x")]
     [InlineData("99999999999")]
+    [InlineData("3,")]
+    [InlineData(",3")]
+    [InlineData("3 4")]
+    [InlineData("--")]
+    [InlineData("- ")]
     public void RefusesAMissingOrInvalidDescriptor(string? text) =>
         Assert.Throws<ProxyConfigurationException>(
-            () => GitFilterHandoff.ReadDescriptor(Filtering("/w/p/.git"), text));
+            () => GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git"), text));
+
+    [Theory]
+    [InlineData("3", "lists 1 slots for the 2 exports")]
+    [InlineData("3,4,5", "lists 3 slots for the 2 exports")]
+    [InlineData("-", "lists 1 slots for the 2 exports")]
+    [InlineData("3,3", "lists descriptor 3 twice")]
+    public void RefusesDescriptorsThatArentOneForEachExport(string text, string message)
+    {
+        var error = Assert.Throws<ProxyConfigurationException>(
+            () => GitFilterHandoff.ReadDescriptors(Filtering("/w/p/.git", "/w/p/sub"), text));
+
+        Assert.Contains(message, error.Message, StringComparison.Ordinal);
+    }
 
     [Fact]
     public void ADescriptorWithoutTheGitFilterIsRefused_AndNoneIsFine()
     {
         var options = new ProxyOptions { Features = ["egress"] };
 
-        Assert.Null(GitFilterHandoff.ReadDescriptor(options, null));
-        Assert.Throws<ProxyConfigurationException>(() => GitFilterHandoff.ReadDescriptor(options, "3"));
+        Assert.Empty(GitFilterHandoff.ReadDescriptors(options, null));
+        Assert.Throws<ProxyConfigurationException>(() => GitFilterHandoff.ReadDescriptors(options, "3"));
     }
 
     [Fact]
-    public void AnExportRootMustBeADirectoryHere_NotASymlink()
+    public void AnExportRootCanBeServedOnlyAsADirectoryReachedWithNoSymlink()
     {
         using var dir = new TempDir();
-        var real = Directory.CreateDirectory(Path.Combine(dir.Path, "real")).FullName;
+        var real = Directory.CreateDirectory(Path.Combine(dir.Path, "real", "sub")).FullName;
         var link = Path.Combine(dir.Path, "link");
-        File.CreateSymbolicLink(link, real);
+        File.CreateSymbolicLink(link, Path.Combine(dir.Path, "real"));
         var file = Path.Combine(dir.Path, "file");
         File.WriteAllText(file, "");
 
-        GitFilterHandoff.CheckExportRoots(Filtering(real));
-        foreach (var refused in new[] { link, file, Path.Combine(dir.Path, "missing") })
+        Assert.True(GitFilterHandoff.IsServable(real));
+        Assert.True(GitFilterHandoff.IsServable(Path.Combine(dir.Path, "real")));
+        foreach (var refused in new[]
+            { link, Path.Combine(link, "sub"), file, Path.Combine(dir.Path, "missing"), Path.Combine(file, "x") })
         {
-            var error = Assert.Throws<ProxyConfigurationException>(
-                () => GitFilterHandoff.CheckExportRoots(Filtering(refused)));
-            Assert.Contains(refused, error.Message, StringComparison.Ordinal);
+            Assert.False(GitFilterHandoff.IsServable(refused), refused);
         }
     }
+
+    [Theory]
+    [InlineData("1", 1)]
+    [InlineData("4242", 4242)]
+    public void ReadsTheTarget(string text, int expected) =>
+        Assert.Equal(expected, GitFilterHandoff.ReadTarget(Filtering("/w/p/.git"), text));
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("0")]
+    [InlineData("-1")]
+    [InlineData("01")]
+    [InlineData(" 1")]
+    [InlineData("1x")]
+    [InlineData("99999999999")]
+    public void RefusesAMissingOrInvalidTarget(string? text) =>
+        Assert.Throws<ProxyConfigurationException>(() => GitFilterHandoff.ReadTarget(Filtering("/w/p/.git"), text));
+
+    [Fact]
+    public void WithoutTheGitFilterThereIsNoTarget() =>
+        Assert.Null(GitFilterHandoff.ReadTarget(new ProxyOptions { Features = ["egress"] }, "1"));
 
     private static ProxyOptions Filtering(params string[] roots) =>
         new()

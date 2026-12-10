@@ -1,110 +1,135 @@
 using System.Globalization;
+using System.Text;
 using Pen.Proxy.Configuration;
 
 namespace Pen.Proxy.GitFilter;
 
-/// <summary>What start.sh hands pen-proxy for the git filter: the export it mounts (<see cref="MountVariable"/>)
-/// and the descriptor of the FUSE connection it mounted it with (<see cref="DescriptorVariable"/>), in the
-/// environment.</summary>
+/// <summary>What start.sh and pen-proxy pass each other for the git filter: the mount targets <c>pen-proxy check</c>
+/// gives start.sh (<see cref="FormatMountTargets"/>), and, in the environment, the descriptors of the FUSE
+/// connections start.sh mounted them with (<see cref="DescriptorsVariable"/>) and the process it mounted them for
+/// (<see cref="TargetVariable"/>).</summary>
 /// <remarks>
-/// pen sets the mount target for start.sh and writes the exports to proxy.json, so the two must agree: the target is
-/// one export's root, and no export goes unmounted. <c>pen-proxy check</c> checks that before start.sh mounts
-/// anything, and the server again at start.
+/// The targets come from proxy.json alone: start.sh tries each export's root, in proxy.json's order, each over a
+/// connection of its own, and hands pen-proxy a slot for each in that same order: the descriptor it mounted, or
+/// <see cref="NotMounted"/> where pen-mount found no directory to mount over. So every target is an export, and no
+/// export goes unaccounted for.
 /// </remarks>
 internal static class GitFilterHandoff
 {
-    /// <summary>The environment variable naming the mount target, an export's root.</summary>
-    public const string MountVariable = "PEN_PROXY_MOUNT";
+    /// <summary>The environment variable naming the descriptors start.sh opened /dev/fuse on and mounted,
+    /// comma-separated, a slot for each export in proxy.json's order.</summary>
+    public const string DescriptorsVariable = "PEN_PROXY_FUSE_FDS";
 
-    /// <summary>The environment variable naming the descriptor start.sh opened /dev/fuse on.</summary>
-    public const string DescriptorVariable = "PEN_PROXY_FUSE_FD";
+    /// <summary>The environment variable naming the PID whose mount namespace start.sh mounted the exports in.
+    /// </summary>
+    public const string TargetVariable = "PEN_PROXY_TARGET";
 
-    /// <summary>Checks that the mount target is what proxy.json serves: with the git filter, the root of its one
-    /// export; without it, unset.</summary>
-    /// <param name="configPath">proxy.json's path, for messages.</param>
-    /// <param name="options">The options loaded from it.</param>
-    /// <param name="mount">The value of <see cref="MountVariable"/>, or null when it's unset or empty.</param>
-    /// <exception cref="ProxyConfigurationException">They don't agree.</exception>
-    public static void CheckMount(string configPath, ProxyOptions options, string? mount)
+    /// <summary>The slot in <see cref="DescriptorsVariable"/> of an export start.sh didn't mount: pen-mount found no
+    /// directory at its root, reached with no symlink on the way, in pen-proxy's container.</summary>
+    public const string NotMounted = "-";
+
+    /// <summary>Formats the mount targets <c>pen-proxy check</c> gives start.sh: each export's root, a line each, in
+    /// proxy.json's order.</summary>
+    /// <param name="options">The options loaded from proxy.json, whose export roots hold no control character.
+    /// </param>
+    /// <returns>The lines, or empty without the git filter.</returns>
+    public static string FormatMountTargets(ProxyOptions options)
     {
         if (!options.Features.Contains(GitFilterFeature.FeatureName))
-        {
-            if (mount is not null)
-            {
-                throw new ProxyConfigurationException(
-                    $"{MountVariable} is set, but {configPath} doesn't run {GitFilterFeature.FeatureName}");
-            }
-            return;
-        }
-
-        if (mount is null)
-        {
-            throw new ProxyConfigurationException(
-                $"{GitFilterFeature.FeatureName} needs {MountVariable}, the export start.sh mounts");
-        }
-        var exports = options.GitFilter.Exports;
-        if (!exports.Any(export => export.Root == mount))
-        {
-            throw new ProxyConfigurationException(
-                $"the mount target {mount} isn't one of the exports in {configPath} (GitFilter:Exports)");
-        }
-        for (var i = 0; i < exports.Count; i++)
-        {
-            if (exports[i].Root != mount)
-            {
-                throw new ProxyConfigurationException(
-                    $"GitFilter:Exports:{i} in {configPath} ({exports[i].Root}) isn't mounted: start.sh mounts " +
-                    $"{mount} alone");
-            }
-        }
-    }
-
-    /// <summary>Checks that each export's root is a directory here, not a symlink, as the server needs to serve it.
-    /// </summary>
-    /// <param name="options">The options loaded from proxy.json.</param>
-    /// <exception cref="ProxyConfigurationException">One isn't.</exception>
-    public static void CheckExportRoots(ProxyOptions options)
-    {
+            return "";
+        var targets = new StringBuilder();
         foreach (var export in options.GitFilter.Exports)
+            targets.Append(export.Root).Append('\n');
+        return targets.ToString();
+    }
+
+    /// <summary>Tells whether an export's root can be mounted and served: a directory here, reached with no symlink
+    /// on the way or at its end, as pen-mount requires before it mounts.</summary>
+    /// <param name="root">The export's root, an absolute path in normal form.</param>
+    public static bool IsServable(string root)
+    {
+        for (var end = root.IndexOf('/', 1); ; end = root.IndexOf('/', end + 1))
         {
-            var root = new DirectoryInfo(export.Root!);
-            if (!root.Exists || root.LinkTarget is not null)
-            {
-                throw new ProxyConfigurationException(
-                    $"the export {export.Root} isn't a directory in pen-proxy's container (a symlink isn't served)");
-            }
+            var directory = new DirectoryInfo(end < 0 ? root : root[..end]);
+            if (!directory.Exists || directory.LinkTarget is not null)
+                return false;
+            if (end < 0)
+                return true;
         }
     }
 
-    /// <summary>Reads the descriptor start.sh handed over.</summary>
+    /// <summary>Reads the descriptors start.sh handed over.</summary>
     /// <param name="options">The options loaded from proxy.json.</param>
-    /// <param name="text">The value of <see cref="DescriptorVariable"/>, or null when it's unset or empty.</param>
-    /// <returns>The descriptor, or null when the git filter doesn't run.</returns>
-    /// <exception cref="ProxyConfigurationException">It's missing for the git filter, set without it, or isn't a
-    /// descriptor above standard error's.</exception>
-    public static int? ReadDescriptor(ProxyOptions options, string? text)
+    /// <param name="text">The value of <see cref="DescriptorsVariable"/>, or null when it's unset or empty.</param>
+    /// <returns>A slot for each export in proxy.json's order, its descriptor or null where start.sh mounted none;
+    /// none when the git filter doesn't run.</returns>
+    /// <exception cref="ProxyConfigurationException">They're missing for the git filter, set without it, aren't each
+    /// a descriptor above standard error's or <see cref="NotMounted"/>, repeat one, or aren't a slot for each export.
+    /// </exception>
+    public static IReadOnlyList<int?> ReadDescriptors(ProxyOptions options, string? text)
     {
         if (!options.Features.Contains(GitFilterFeature.FeatureName))
         {
             if (text is not null)
             {
                 throw new ProxyConfigurationException(
-                    $"{DescriptorVariable} is set, but pen-proxy doesn't run {GitFilterFeature.FeatureName}");
+                    $"{DescriptorsVariable} is set, but pen-proxy doesn't run {GitFilterFeature.FeatureName}");
             }
-            return null;
+            return [];
         }
 
         if (text is null)
         {
             throw new ProxyConfigurationException(
-                $"{GitFilterFeature.FeatureName} needs {DescriptorVariable}, the descriptor start.sh mounted it with");
+                $"{GitFilterFeature.FeatureName} needs {DescriptorsVariable}, the descriptors start.sh mounted its " +
+                "exports with");
         }
-        if (!int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var descriptor)
-            || descriptor < 3
-            || text != descriptor.ToString(CultureInfo.InvariantCulture))
+        List<int?> descriptors = [];
+        foreach (var part in text.Split(','))
         {
-            throw new ProxyConfigurationException($"{DescriptorVariable} must be a descriptor above 2");
+            if (part == NotMounted)
+            {
+                descriptors.Add(null);
+                continue;
+            }
+            if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out var descriptor)
+                || descriptor < 3
+                || part != descriptor.ToString(CultureInfo.InvariantCulture))
+            {
+                throw new ProxyConfigurationException(
+                    $"{DescriptorsVariable} must list descriptors above 2 or {NotMounted}, comma-separated");
+            }
+            if (descriptors.Contains(descriptor))
+                throw new ProxyConfigurationException($"{DescriptorsVariable} lists descriptor {descriptor} twice");
+            descriptors.Add(descriptor);
         }
-        return descriptor;
+        var exports = options.GitFilter.Exports.Count;
+        if (descriptors.Count != exports)
+        {
+            throw new ProxyConfigurationException(
+                $"{DescriptorsVariable} lists {descriptors.Count} slots for the {exports} exports in proxy.json");
+        }
+        return descriptors;
+    }
+
+    /// <summary>Reads the PID start.sh mounted the exports for.</summary>
+    /// <param name="options">The options loaded from proxy.json.</param>
+    /// <param name="text">The value of <see cref="TargetVariable"/>, or null when it's unset or empty.</param>
+    /// <returns>The PID, or null when the git filter doesn't run.</returns>
+    /// <exception cref="ProxyConfigurationException">The git filter runs, and it's missing or isn't a PID.
+    /// </exception>
+    public static int? ReadTarget(ProxyOptions options, string? text)
+    {
+        if (!options.Features.Contains(GitFilterFeature.FeatureName))
+            return null;
+        if (text is null
+            || !int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var pid)
+            || pid < 1
+            || text != pid.ToString(CultureInfo.InvariantCulture))
+        {
+            throw new ProxyConfigurationException(
+                $"{GitFilterFeature.FeatureName} needs {TargetVariable}, the PID start.sh mounted its exports for");
+        }
+        return pid;
     }
 }

@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
+using Pen.Shared.Git;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;

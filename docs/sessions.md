@@ -103,7 +103,7 @@ If `pen attach` is killed outright (SIGKILL), whatever it started keeps running 
 
 ## Git in the sandbox
 
-Agents can fetch, commit, branch, merge and rebase. Pen mounts Git config and hooks read-only, so set up remotes, hooks and submodules on the host between sessions. That includes commands such as `git remote add` and hook installers. Use [`pen worktree add` and `pen worktree remove`](#worktrees) to manage checkouts while sessions run.
+Agents can fetch, commit, branch, merge and rebase. Pen mounts Git config and hooks read-only, so set up remotes, hooks and submodules on the host between sessions. That includes commands such as `git remote add` and hook installers. Use [`pen worktree add` and `pen worktree remove`](#worktrees) to manage checkouts while sessions run. Pen refuses to start in a repo with a split or sparse index (`core.splitIndex`, `index.sparse`), which it can't read: set both to `false` and run `git status` on the host first.
 
 When all sessions in the repo have ended:
 
@@ -148,7 +148,9 @@ See [Worktrees](worktrees.md) for command options, what is shared, checkout diff
 
 ### Submodules
 
-Initialize submodules on the host with `git submodule update --init --recursive` before starting Pen. Agents can work and commit inside an initialized submodule. If Pen refuses a submodule with its own `.git` directory, run `git submodule absorbgitdirs` on the host. Pen supplies only the selected GitHub owner's token, so private submodules under another owner need their own access.
+Initialize submodules on the host with `git submodule update --init --recursive` before starting Pen. Agents can work and commit inside an initialized submodule, but can't create, change, move or remove anything named `.git` in it, or move it or a directory above it. Pen makes the directory of a submodule that isn't checked out, and refuses one whose checkout is a symlink or a file, and a repo with more than 100 submodules. If Pen refuses a submodule with its own `.git` directory, run `git submodule absorbgitdirs` on the host. Pen supplies only the selected GitHub owner's token, so private submodules under another owner need their own access.
+
+Host Git that removes or replaces a submodule's checkout while a session runs, such as `git submodule deinit` or `update`, or switching to a branch without the submodule, can take that protection away. Pen's proxy then restarts and protects whatever is at the checkout's path again, usually within a second or two, or once the directory is back if the host removed it. It can't restart while something in the sandbox still uses the old directory, such as a shell whose working directory is in it. Until then the agent can reach that directory directly. Pen moves aside a `.git` the agent puts or changes there, but host Git run in that moment could still find it. Host Git that moves a submodule's checkout, such as `git mv`, takes nothing away from the checkout, whose protection moves with it, and the old path is no longer a submodule's, so Pen covers it as it does the rest of the project, by moving aside a `.git` the agent puts there. The sandbox's network and Git are down while the proxy restarts, and restarts in quick succession take longer each time. Keep host Git that touches submodules for after the session where you can.
 
 ## Tools
 

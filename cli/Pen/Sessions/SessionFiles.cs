@@ -221,7 +221,6 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
             ["PEN_PROXY_IMAGE"] = prepared.ProxyImage,
             ["PEN_PROXY_FEATURES"] = string.Join(',', CreateProxyConfig(prepared).Features),
-            ["PEN_PROXY_MOUNT"] = prepared.Files.FilterRoot ?? "",
         };
 
     /// <summary>Makes the session's proxy.json, with the policy it starts with.</summary>
@@ -268,8 +267,10 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
+        prepared.Files.Submodules.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
-        // Empty for as long as the session runs: what the agent sees at the git dir while the filter isn't there.
+        // Empty for as long as the session runs: what the agent sees at each directory the git filter serves while
+        // the filter isn't there.
         if (prepared.Files.FilterRoot is not null)
             Directory.CreateDirectory(session.FailClosedDir, Dir700);
         File.WriteAllText(session.OverrideFile,

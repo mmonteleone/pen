@@ -195,6 +195,6 @@ Pen reports what it hid or replaced when the session starts. These mounts have [
 - A matched symlink can hide its target inside the project. Pen leaves links to outside the project or to missing paths alone. Hide patterns don't traverse symlinked directories. Read startup warnings for hard links, paths that couldn't be listed, and filesystem case or Unicode behavior.
 - The replacement target and source are project-relative paths. Both must be regular files reached without symlinks. The target must be outside `.git/` and `.pen/`. The source must be outside `.git/`, visible under the hide rules, at most 1 MB, and have no other hard links. Pen copies it at session start.
 - Use the inline `replace = { … }` form above, or put a `[replace]` table after all top-level keys. If you have a `.pen/Dockerfile`, a source in `.pen/` is part of the approved build context.
-- A hide or replace mount can't overlap a mount Pen uses to protect Git. Pen allows up to 1,000 hide and replace mounts together. Hide a directory to cover its contents with one mount.
+- A hide or replace mount can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen allows up to 1,000 hide and replace mounts together. Hide a directory to cover its contents with one mount.
 
 </details>

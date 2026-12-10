@@ -1,8 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
-using Pen.Shared.Git;
 using Pen.Shared.Text;
 
-namespace Pen.Proxy.GitFilter;
+namespace Pen.Shared.Git;
 
 /// <summary>A repository's object ID format, which sets the size of each object ID in its index.</summary>
 internal sealed class ObjectFormat
@@ -25,54 +24,32 @@ internal sealed class ObjectFormat
     /// <summary>Gets the size of an object ID in bytes.</summary>
     public int HashSize { get; }
 
-    /// <summary>Reads a git dir's object format from the config file directly in it, as Git does.</summary>
-    /// <param name="files">What reads the config.</param>
-    /// <param name="gitDir">
-    /// A git dir with its own config: a repo's .git, a bare repo, or a submodule's under modules/. Pass a linked
-    /// worktree's common dir, which holds the config.
-    /// </param>
+    /// <summary>Tells a git dir's object format from the bytes of the config file directly in it, as Git does.
+    /// </summary>
+    /// <param name="config">The config file's bytes.</param>
+    /// <param name="path">The config file's path, for messages.</param>
     /// <param name="format">
     /// The format: SHA-1 unless the repo is format version 1 and extensions.objectFormat names another.
     /// </param>
     /// <param name="error">Why the format can't be told.</param>
-    /// <returns>False if the config can't be read or parsed, or sets a value Git refuses.</returns>
+    /// <returns>False if the config can't be parsed, or sets a value Git refuses.</returns>
     /// <remarks>
     /// Git reads the version and the extension from that one file, without following includes, and the last value of
     /// each decides. It refuses a repo where any extension value isn't a format's name exactly. With no
     /// core.repositoryformatversion, Git ignores extensions and the format is SHA-1; version 0 with the extension set
     /// is refused; version 1 honors it; Git refuses later versions. Git also reads other spellings of a number, such
-    /// as 01 or -1, which are refused here rather than followed. A missing config is SHA-1, as it is to Git; a config
-    /// that's a symlink, isn't a regular file, is over <see cref="GitDirFiles.MaxLength"/> or changes while it's read
-    /// is refused.
+    /// as 01 or -1, which are refused here rather than followed. A missing config is SHA-1, as it is to Git, which the
+    /// caller that reads the file decides.
     /// </remarks>
-    public static bool TryRead(
-        IGitDirFiles files,
-        string gitDir,
+    public static bool TryParse(
+        byte[] config,
+        string path,
         [NotNullWhen(true)] out ObjectFormat? format,
         [NotNullWhen(false)] out string? error)
     {
-        var path = Path.Combine(gitDir, "config");
         format = null;
-        var read = files.Read(path, GitDirFiles.MaxLength);
-        switch (read.Status)
-        {
-            case GitDirFileStatus.Missing:
-                format = Sha1;
-                error = null;
-                return true;
-            case GitDirFileStatus.AccessDenied or GitDirFileStatus.Failed:
-                error = $"can't read the git config file {Fields.Escape(path)}";
-                return false;
-        }
-        if (!read.IsRead)
-        {
-            error = $"can't read the git config file {Fields.Escape(path)}: " +
-                "it isn't a regular file of a reasonable size";
-            return false;
-        }
-        var bytes = read.Bytes;
         var source = $"the git config file {Fields.Escape(path)}";
-        if (!GitConfigFile.TryParse(bytes, source, out var entries, out error, out _))
+        if (!GitConfigFile.TryParse(config, source, out var entries, out error, out _))
             return false;
 
         string? version = null;

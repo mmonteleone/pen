@@ -1,7 +1,7 @@
 using System.Buffers;
 using System.Text;
 
-namespace Pen.Proxy.GitFilter;
+namespace Pen.Shared.Git;
 
 /// <summary>Tells whether a file name is one Git treats as .git and refuses to check out.</summary>
 /// <remarks>

@@ -20,8 +20,8 @@ internal static class GitFilterFeature
         new(FeatureName, [ComponentName], static builder => builder.AddGitFilter());
 
     /// <summary>Adds the service that serves the mounts, and the file reads it decides on.</summary>
-    /// <remarks>The mounts (<see cref="Fuse.FuseMounts"/>) are the process's: pen-proxy's <c>Program</c> registers the
-    /// ones start.sh handed over, and a test its own.</remarks>
+    /// <remarks>The mounts (<see cref="Fuse.FuseMounts"/>) and their target (<see cref="IMountTarget"/>) are the
+    /// process's: pen-proxy's <c>Program</c> registers the ones start.sh handed over, and a test its own.</remarks>
     /// <param name="builder">The host builder.</param>
     /// <returns><paramref name="builder"/>.</returns>
     public static IHostApplicationBuilder AddGitFilter(this IHostApplicationBuilder builder)

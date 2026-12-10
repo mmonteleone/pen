@@ -55,11 +55,13 @@ internal static partial class Program
             {
                 var options = await ProxyOptionsLoader.LoadAsync(
                     configPath, TimeProvider.System, CancellationToken.None);
-                GitFilterHandoff.CheckMount(configPath, options, ReadVariable(GitFilterHandoff.MountVariable));
                 if (descriptorLimit is { } limit)
                     DescriptorBudget.Check(configPath, options, limit);
-                mounts = OpenMounts(options, ReadVariable(GitFilterHandoff.DescriptorVariable));
+                var target = GitFilterHandoff.ReadTarget(options, ReadVariable(GitFilterHandoff.TargetVariable));
+                mounts = OpenMounts(options, ReadVariable(GitFilterHandoff.DescriptorsVariable));
                 builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
+                if (target is { } pid)
+                    builder.Services.AddSingleton<IMountTarget>(new ProcessMountTarget(pid));
             }
             catch (ProxyConfigurationException ex)
             {
@@ -78,11 +80,14 @@ internal static partial class Program
         }
     }
 
-    /// <summary>Checks, before start.sh mounts the git filter, what the server would check at start: proxy.json,
-    /// that the mount target start.sh was given is its export, that the export is a directory here, and that the
-    /// settings' descriptors fit under the limit the server will raise its own to.</summary>
+    /// <summary>Checks, before start.sh mounts the git filter, what the server would check at start: proxy.json, and
+    /// that the settings' descriptors fit under the limit the server will raise its own to; then gives start.sh the
+    /// mount targets, each export's root on a line of standard output
+    /// (<see cref="GitFilterHandoff.FormatMountTargets"/>).</summary>
+    /// <remarks>Whether each root is a directory pen-mount can mount over is pen-mount's to tell, as it mounts.
+    /// </remarks>
     /// <remarks>start.sh runs it as the server's user, with every privilege dropped, so nothing is mounted for a
-    /// server that won't start, or at a target proxy.json doesn't export.</remarks>
+    /// server that won't start, and nothing but proxy.json's exports.</remarks>
     /// <returns>0, or 1 when something's wrong, which it logs as the server would.</returns>
     private static async Task<int> RunCheckAsync()
     {
@@ -97,10 +102,10 @@ internal static partial class Program
         {
             var options = await ProxyOptionsLoader.LoadAsync(configPath, TimeProvider.System, CancellationToken.None);
             _ = ProxyHost.SelectFeatures(configPath, options.Features, ProxyFeatures.All);
-            GitFilterHandoff.CheckMount(configPath, options, ReadVariable(GitFilterHandoff.MountVariable));
-            GitFilterHandoff.CheckExportRoots(options);
             if (OperatingSystem.IsLinux())
                 DescriptorBudget.Check(configPath, options, ReadHardOpenFileLimit());
+            await Console.Out.WriteAsync(GitFilterHandoff.FormatMountTargets(options));
+            await Console.Out.FlushAsync();
             return 0;
         }
         catch (ProxyConfigurationException ex)
@@ -119,28 +124,45 @@ internal static partial class Program
     private static string? ReadVariable(string name) =>
         Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
 
-    /// <summary>Opens the FUSE connection start.sh mounted the git filter with, when it runs.</summary>
-    /// <param name="options">The options, already checked against the mount target.</param>
-    /// <param name="descriptor">The value of <see cref="GitFilterHandoff.DescriptorVariable"/>.</param>
-    /// <returns>The connection, over the mount target, or none without the git filter.</returns>
-    /// <exception cref="ProxyConfigurationException">The descriptor is missing or invalid, or isn't /dev/fuse.
+    /// <summary>Opens the FUSE connections start.sh mounted the git filter's exports with, when it runs.</summary>
+    /// <param name="options">The options loaded from proxy.json.</param>
+    /// <param name="descriptors">The value of <see cref="GitFilterHandoff.DescriptorsVariable"/>.</param>
+    /// <returns>The connections, each over its export, and the exports start.sh didn't mount; or none without the
+    /// git filter.</returns>
+    /// <exception cref="ProxyConfigurationException">The descriptors are missing or invalid, or one isn't /dev/fuse.
     /// </exception>
-    [SuppressMessage("Reliability", "CA2000", Justification = "The mounts own the channel, and the caller them")]
-    private static FuseMounts OpenMounts(ProxyOptions options, string? descriptor)
+    [SuppressMessage("Reliability", "CA2000", Justification = "The mounts own the channels, and the caller them")]
+    private static FuseMounts OpenMounts(ProxyOptions options, string? descriptors)
     {
-        if (GitFilterHandoff.ReadDescriptor(options, descriptor) is not { } fd)
-            return FuseMounts.None();
-        var root = options.GitFilter.Exports[0].Root!;
-        FuseDeviceChannel channel;
+        var fds = GitFilterHandoff.ReadDescriptors(options, descriptors);
+        List<FuseMount> mounts = [];
+        List<string> unmounted = [];
         try
         {
-            channel = FuseDeviceChannel.Open(fd);
+            for (var i = 0; i < fds.Count; i++)
+            {
+                var root = options.GitFilter.Exports[i].Root!;
+                if (fds[i] is not { } fd)
+                {
+                    unmounted.Add(root);
+                    continue;
+                }
+                try
+                {
+                    mounts.Add(new FuseMount(root, FuseDeviceChannel.Open(fd)));
+                }
+                catch (IOException ex)
+                {
+                    throw new ProxyConfigurationException($"can't serve the git filter at {root}: {ex.Message}", ex);
+                }
+            }
         }
-        catch (IOException ex)
+        catch
         {
-            throw new ProxyConfigurationException($"can't serve the git filter at {root}: {ex.Message}", ex);
+            new FuseMounts(mounts).Dispose();
+            throw;
         }
-        return new FuseMounts([new FuseMount(root, channel)]);
+        return new FuseMounts(mounts, unmounted);
     }
 
     /// <summary>Runs <paramref name="host"/> until it stops.</summary>

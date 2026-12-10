@@ -27,6 +27,9 @@ internal sealed class MaskPlanner
     /// <summary>The git-protection mounts inside the project (not the project dir itself), by real path.</summary>
     private readonly List<string> _protected;
 
+    /// <summary>The directories in the project the git filter serves, which it's mounted over.</summary>
+    private readonly IReadOnlyCollection<string> _served;
+
     private readonly IReadOnlyList<HidePattern> _hide;
     private readonly IReadOnlyList<FileReplacement> _replace;
 
@@ -59,12 +62,17 @@ internal sealed class MaskPlanner
     /// </param>
     /// <param name="hide">The hide patterns: the user's, then the project's.</param>
     /// <param name="replace">The project's [replace] entries, as <see cref="ConfigParser"/> checked them.</param>
+    /// <param name="servedPaths">
+    /// The directories in the project the git filter serves besides the git dir (submodules' checkouts), each a real
+    /// path: its mount hides any mount made inside it first, so nothing in one can be hidden or replaced.
+    /// </param>
     public MaskPlanner(
         string projectDir,
         string? commonGitDir,
         IReadOnlyCollection<string> protectedPaths,
         IReadOnlyList<HidePattern> hide,
-        IReadOnlyList<FileReplacement> replace)
+        IReadOnlyList<FileReplacement> replace,
+        IReadOnlyCollection<string>? servedPaths = null)
     {
         _projectDir = projectDir;
         _commonGitDir = commonGitDir is null ? null : Native.RealPath(commonGitDir) ?? commonGitDir;
@@ -73,6 +81,7 @@ internal sealed class MaskPlanner
             .Distinct(StringComparer.Ordinal)];
         _hide = hide;
         _replace = replace;
+        _served = servedPaths ?? [];
     }
 
     /// <summary>A directory entry as its listing reports it (no symlink followed).</summary>
@@ -197,24 +206,45 @@ internal sealed class MaskPlanner
         }
     }
 
-    /// <summary>Describes how <paramref name="path"/> overlaps a git-protection mount, for an error.</summary>
+    /// <summary>
+    /// Describes how <paramref name="path"/> overlaps a git-protection mount or a directory the git filter serves, for
+    /// an error.
+    /// </summary>
     /// <returns>The description, starting with the path, or null if it doesn't overlap one.</returns>
     /// <remarks>
     /// Docker can't mount over a mount point it was given already, nor make one inside a read-only mount, so the
-    /// session wouldn't start; and hiding a directory that holds the mount would hide what git's config reads.
+    /// session wouldn't start; hiding a directory that holds the mount would hide what git's config reads; and the git
+    /// filter's mount over a directory hides whatever was mounted inside it, so a hidden file there would show.
     /// </remarks>
     private string? DescribeProtected(string path)
     {
         const string Why = "which pen mounts read-only to protect git's config";
         foreach (var mount in _protected)
         {
-            if (path == mount)
-                return $"{Format(path)}, {Why}";
-            if (PathChecks.IsInside(mount, path))
-                return $"{Format(path)}, which is in {Format(mount)}, {Why}";
-            if (PathChecks.IsInside(path, mount))
-                return $"{Format(path)}, which holds {Format(mount)}, {Why}";
+            if (DescribeOverlap(path, mount, Why) is { } overlap)
+                return overlap;
         }
+        const string ServedWhy = "a submodule's checkout, which pen's git filter serves";
+        foreach (var served in _served)
+        {
+            if (DescribeOverlap(path, served, ServedWhy) is { } overlap)
+                return overlap;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Describes how <paramref name="path"/> overlaps <paramref name="mount"/>, saying <paramref name="why"/> about it.
+    /// </summary>
+    /// <returns>The description, or null if they don't overlap.</returns>
+    private string? DescribeOverlap(string path, string mount, string why)
+    {
+        if (path == mount)
+            return $"{Format(path)}, {why}";
+        if (PathChecks.IsInside(mount, path))
+            return $"{Format(path)}, which is in {Format(mount)}, {why}";
+        if (PathChecks.IsInside(path, mount))
+            return $"{Format(path)}, which holds {Format(mount)}, {why}";
         return null;
     }
 

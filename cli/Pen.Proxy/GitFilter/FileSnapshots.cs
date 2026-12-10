@@ -4,6 +4,7 @@ using Pen.Proxy.Configuration;
 using Pen.Proxy.Events;
 using Pen.Proxy.Platform;
 using Pen.Shared.Control;
+using Pen.Shared.Git;
 
 namespace Pen.Proxy.GitFilter;
 
@@ -591,7 +592,7 @@ internal sealed class FileSnapshots
         if (snapshot.Kind != SnapshotKind.Index)
             return null;
         var gitDir = snapshot.GitDir.Length == 0 ? _root : Path.Join(_root, snapshot.GitDir);
-        return ObjectFormat.TryRead(_files, gitDir, out var format, out _) ? format : null;
+        return GitDirObjectFormat.TryRead(_files, gitDir, out var format, out _) ? format : null;
     }
 
     /// <summary>

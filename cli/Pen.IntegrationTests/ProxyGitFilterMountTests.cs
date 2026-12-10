@@ -4,8 +4,9 @@ using Pen.TestSupport;
 namespace Pen.IntegrationTests;
 
 /// <summary>Pen's proxy image mounting the git filter into another container's mount namespace and serving it: the
-/// descriptor start.sh opens and pen-mount mounts, handed to pen-proxy as the host user with no privileges; a crashed
-/// pen-proxy brought back by Docker and mounted again while the target runs on; and the mounts it refuses.</summary>
+/// descriptors start.sh opens and pen-mount mounts, one for each export, handed to pen-proxy as the host user with no
+/// privileges; a crashed pen-proxy brought back by Docker and mounting every export again while the target runs on;
+/// and the mounts it refuses.</summary>
 /// <remarks>
 /// Each test makes its own target, as a session's agent would be: a container running a readable busybox (so, like
 /// the agent, it's dumpable) as the session's user with no capabilities, its project bound at the same path as on the
@@ -29,7 +30,7 @@ public sealed class ProxyGitFilterMountTests
     {
         using var scene = new Scene();
         scene.StartAgent(scene.Project);
-        scene.StartProxy(scene.GitDir);
+        scene.StartProxy();
         var status = scene.WaitUntilReady();
 
         Assert.Contains("\"dumpable\":false", status, StringComparison.Ordinal);
@@ -90,7 +91,7 @@ public sealed class ProxyGitFilterMountTests
         // Only Linux Docker hosts catch a broken fallback: on macOS (OrbStack) root can search a 0700 shared directory.
         File.SetUnixFileMode(scene.Project, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         scene.StartAgent(scene.Project);
-        scene.StartProxy(scene.GitDir);
+        scene.StartProxy();
         scene.WaitUntilReady();
 
         Assert.Single(scene.FilterMounts());
@@ -103,7 +104,7 @@ public sealed class ProxyGitFilterMountTests
     {
         using var scene = new Scene();
         scene.StartAgent(scene.Project);
-        scene.StartProxy(scene.GitDir, restart: true);
+        scene.StartProxy(restart: true);
         scene.WaitUntilReady();
 
         // What a process in the target sees at the git dir, as fast as it can look: the filter's type, or an error.
@@ -146,19 +147,95 @@ public sealed class ProxyGitFilterMountTests
         Assert.Equal("true", Docker.ReadLines("inspect", "--format", "{{.State.Running}}", scene.Agent).Single());
     }
 
-    [Theory(DisplayName = "pen-proxy check refuses a mount target that isn't the export, before anything is mounted")]
-    [InlineData("")]
-    [InlineData("/objects")]
-    [InlineData("/../.git")]
-    public void RefusesAMountTargetOutsideTheExports(string suffix)
+    [Fact(DisplayName = "start.sh mounts each export over a connection of its own, each served with its own rules")]
+    public void ServesEachExportOverItsOwnConnection()
     {
         using var scene = new Scene();
+        var sub = scene.AddCheckout("sub");
+        var foo = scene.AddCheckout("libs/foo");
+        scene.StartAgent(scene.Project, [scene.GitDir, sub, foo]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (sub, "WorkingTree"), (foo, "WorkingTree")]);
+        scene.WaitUntilReady();
+
+        var mounts = scene.FilterMounts();
+        Assert.True(mounts.Count == 3, $"filter mounts:\n{string.Join('\n', mounts)}");
+        foreach (var root in new[] { scene.GitDir, sub, foo })
+            Assert.Single(mounts, line => line.Contains($" {root} ", StringComparison.Ordinal));
+        var read = scene.InAgent(
+            $"cat {sub}/README {foo}/README {scene.GitDir}/HEAD && stat -f -c %t {sub} {foo} {scene.GitDir}");
+        Assert.Equal(["sub", "libs/foo", "ref: refs/heads/main", FuseType, FuseType, FuseType], read.StdoutLines);
+
+        // The working-tree rule: anything but a .git may be written, and lands on the host as the user's.
+        scene.InAgent($"echo changed > {sub}/README && mkdir {foo}/src && echo x > {foo}/src/x").RequireSuccess();
+        Assert.Equal("changed\n", File.ReadAllText(Path.Combine(sub, "README")));
+        Assert.Equal($"{IntegrationEnvironment.HostUid}", OwnerOf(Path.Combine(foo, "src", "x")));
+        foreach (var command in new[]
+            { $"echo gitdir: /tmp > {sub}/.git", $"mkdir {foo}/src/.GIT", $"mv {sub}/README {sub}/.git" })
+        {
+            var refused = scene.InAgent(command);
+            Assert.True(refused.ExitCode != 0, $"\"{command}\" got through the filter; {refused.Describe()}");
+        }
+        Assert.False(Path.Exists(Path.Combine(sub, ".git")));
+        Assert.False(Path.Exists(Path.Combine(foo, "src", ".GIT")));
+        // The git dir rule still holds for the git dir, which a working tree's would allow.
+        Assert.True(scene.InAgent($"touch {scene.GitDir}/hooks/post-checkout").ExitCode != 0);
+    }
+
+    [Fact(DisplayName = "start.sh mounts a dozen exports, its connections passing the descriptor busybox reads it on")]
+    public void MountsADozenExports()
+    {
+        using var scene = new Scene();
+        var checkouts = Enumerable.Range(0, 11).Select(i => scene.AddCheckout($"libs/sub{i}")).ToList();
+        scene.StartAgent(scene.Project, [scene.GitDir, .. checkouts]);
+        scene.StartProxy(
+            [(scene.GitDir, "GitDir"), .. checkouts.Select(checkout => (checkout, "WorkingTree"))], restart: true);
+        scene.WaitUntilReady();
+
+        var mounts = scene.FilterMounts();
+        Assert.True(mounts.Count == 12, $"filter mounts:\n{string.Join('\n', mounts)}");
+        var read = scene.InAgent(string.Join(" && ", checkouts.Select(checkout => $"cat {checkout}/README")));
+        Assert.Equal(
+            Enumerable.Range(0, 11).Select(i => $"libs/sub{i}"), read.RequireSuccess().StdoutLines);
+        Assert.Equal("0", Docker.Run("inspect", "--format", "{{.RestartCount}}", scene.Proxy).Stdout.Trim());
+    }
+
+    [Fact(DisplayName = "a killed pen-proxy comes back and mounts every export again")]
+    public void ARestartMountsEveryExportAgain()
+    {
+        using var scene = new Scene();
+        var sub = scene.AddCheckout("sub");
+        var foo = scene.AddCheckout("libs/foo");
+        scene.StartAgent(scene.Project, [scene.GitDir, sub, foo]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (sub, "WorkingTree"), (foo, "WorkingTree")], restart: true);
+        scene.WaitUntilReady();
+
+        scene.InAgent($"kill -9 {scene.ProxyPid()}").RequireSuccess();
+        var restarted = Polling.WaitUntil(
+            () => Docker.Run("inspect", "--format", "{{.RestartCount}}", scene.Proxy).Stdout.Trim() is not ("0" or ""),
+            ProxyContainers.StartTimeout);
+        Assert.True(restarted, $"Docker didn't restart the proxy; {Docker.Run("logs", scene.Proxy).Output}");
+        scene.WaitUntilReady();
+
+        var mounts = scene.FilterMounts();
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.True(mounts.Count == 3, $"filter mounts:\n{string.Join('\n', mounts)}\n{logs}");
+        foreach (var root in new[] { scene.GitDir, sub, foo })
+            Assert.Single(mounts, line => line.Contains($" {root} ", StringComparison.Ordinal));
+        var read = scene.InAgent($"cat {sub}/README {foo}/README {scene.GitDir}/HEAD");
+        Assert.Equal(["sub", "libs/foo", "ref: refs/heads/main"], read.RequireSuccess().StdoutLines);
+        Assert.Equal("true", Docker.ReadLines("inspect", "--format", "{{.State.Running}}", scene.Agent).Single());
+    }
+
+    [Fact(DisplayName = "pen-proxy check refuses an export inside another, before anything is mounted")]
+    public void RefusesAnExportInsideAnother()
+    {
+        using var scene = new Scene();
+        var objects = Path.Combine(scene.GitDir, "objects");
         scene.StartAgent(scene.Project);
-        var mount = suffix.Length == 0 ? scene.Project : scene.GitDir + suffix;
-        scene.StartProxy(mount);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (objects, "WorkingTree")]);
 
         var logs = scene.WaitForExit(1);
-        Assert.Contains($"the mount target {mount} isn't one of the exports", logs, StringComparison.Ordinal);
+        Assert.Contains("GitFilter:Exports:1:Root is inside another export", logs, StringComparison.Ordinal);
         Assert.Empty(scene.FilterMounts());
     }
 
@@ -183,41 +260,144 @@ public sealed class ProxyGitFilterMountTests
             File.CreateSymbolicLink(Path.Combine(targetTree, "nested", ".git"), "elsewhere");
         }
         scene.StartAgent(targetTree);
-        scene.StartProxy(export, exportRoot: export);
+        scene.StartProxy([(export, "GitDir")]);
 
         var logs = scene.WaitForExit(1);
         Assert.Contains($"pen-mount: {export} has a symlink on its way in the target", logs, StringComparison.Ordinal);
         Assert.Empty(scene.FilterMounts());
     }
 
-    [Fact(DisplayName = "pen-mount refuses to mount again where a directory above the export was moved and remade")]
-    public void RefusesAMountTargetMovedFromUnderItsMounts()
+    [Fact(DisplayName = "pen-mount refuses a target that has another directory than pen-proxy at the project's path")]
+    public void RefusesATargetWithAnotherProjectAtItsPath()
+    {
+        using var scene = new Scene();
+        // The target's project is another repo, with its own .git under the fail-closed mount, at the same path.
+        var other = Git.Repo(Path.Combine(scene.Root, "other"));
+        scene.StartAgent(other);
+        scene.StartProxy();
+
+        var logs = scene.WaitForExit(1);
+        Assert.Contains(
+            $"pen-mount: {scene.Project} in the target isn't the directory pen-proxy serves at that path",
+            logs, StringComparison.Ordinal);
+        Assert.Empty(scene.FilterMounts());
+        Assert.Equal("", scene.InAgent($"ls -A {scene.GitDir}").RequireSuccess().CapturedStdout);
+    }
+
+    [Fact(DisplayName = "where the host moved a directory above the export and remade it, the filter goes over that")]
+    public void MountsOverAnExportRemadeUnderAMovedDirectory()
     {
         using var scene = new Scene();
         var nested = Git.Repo(Path.Combine(scene.Project, "nested"));
         var export = Path.Combine(nested, ".git");
-        scene.StartAgent(scene.Project, failClosed: export);
-        scene.StartProxy(export, exportRoot: export);
+        scene.StartAgent(scene.Project, [export]);
+        scene.StartProxy([(export, "GitDir")], restart: true);
+        scene.WaitUntilReady();
+        // The target's nested wasn't a mount point; pen-mount bound it over itself, so the agent can't move it.
+        AssertBusy(scene.InAgent($"cd {scene.Project} && mv nested moved"));
+
+        // The host can: a fresh fail-closed mount and the filter go over what's at the export's path now, served
+        // as pen-proxy finds it, and nested is bound over itself again. pen-proxy is killed, as a liveness check
+        // would restart it, where the kernel doesn't take the old mounts away (Linux moves them with nested).
+        Directory.Move(nested, Path.Combine(scene.Project, "moved"));
+        Directory.CreateDirectory(export);
+        var restarts = scene.RestartCount();
+        scene.KillProxy();
+        scene.WaitUntilRemounted(restarts, export);
+
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains($"pen-mount: bound {nested} over itself in the target", logs, StringComparison.Ordinal);
+        Assert.Contains(
+            $"pen-mount: mounted a fresh fail-closed mount at {export} in the target", logs, StringComparison.Ordinal);
+        Assert.Equal("", scene.InAgent($"ls -A {export}").RequireSuccess().CapturedStdout);
+        AssertBusy(scene.InAgent($"cd {scene.Project} && mv nested again"));
+        Assert.True(scene.InAgent($"mkdir {export}/hooks/x").ExitCode != 0, "the git dir's rules don't hold");
+    }
+
+    [Fact(DisplayName = "an export the host removes and remakes gets a fresh fail-closed mount and the filter again")]
+    public void AnExportTheHostRemadeIsMountedAgain()
+    {
+        using var scene = new Scene();
+        var sub = scene.AddCheckout("sub");
+        var foo = scene.AddCheckout("libs/foo");
+        scene.StartAgent(scene.Project, [scene.GitDir, sub, foo]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (sub, "WorkingTree"), (foo, "WorkingTree")], restart: true);
         scene.WaitUntilReady();
 
-        // The agent can't mount, but it can move the plain directory above the export, which takes the fail-closed
-        // mount and the filter with it, and make a plain .git where they were. pen-proxy's check finds a directory
-        // at the export's root, so only pen-mount stands between that directory and the filter.
-        var moved = scene.InAgent($"cd {scene.Project} && mv nested moved && mkdir -p nested/.git");
-        Assert.True(moved.ExitCode == 0, moved.Describe());
-        scene.InAgent($"kill -9 {scene.ProxyPid()}").RequireSuccess();
-        Assert.True(ProxyContainers.WaitForExit(scene.Proxy), Docker.Run("logs", scene.Proxy).Output);
-        Docker.ReadLines("start", scene.Proxy);
+        // The kernel detaches the target's mounts over a directory that's gone, the fail-closed mount and the
+        // filter's. With its connection ended while the target lives, pen-proxy fails, and Docker brings it back to
+        // mount again.
+        var restarts = scene.RestartCount();
+        scene.Remake(sub, restarts);
+        scene.WaitUntilRemounted(restarts, sub);
 
-        var logs = scene.WaitForExit(1);
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains($"lost the git filter's mount at {sub} while its target runs", logs, StringComparison.Ordinal);
         Assert.Contains(
-            $"pen-mount: {export} isn't where a file system is mounted in the target", logs, StringComparison.Ordinal);
+            $"pen-mount: mounted a fresh fail-closed mount at {sub} in the target", logs, StringComparison.Ordinal);
+        Assert.Equal(3, scene.FilterMounts().Count);
+        var read = scene.InAgent($"cat {sub}/README {foo}/README {scene.GitDir}/HEAD");
+        Assert.Equal(["remade", "libs/foo", "ref: refs/heads/main"], read.RequireSuccess().StdoutLines);
+        var refused = scene.InAgent($"echo gitdir: /tmp > {sub}/.git");
+        Assert.True(refused.ExitCode != 0, $"a .git was written in the remade checkout; {refused.Describe()}");
+        Assert.False(Path.Exists(Path.Combine(sub, ".git")));
+        AssertBusy(scene.InAgent($"mv {sub} {sub}2"));
+    }
+
+    [Fact(DisplayName = "an export the host removes is left to the watcher, and mounted again once it's back")]
+    public void AnExportTheHostRemovedIsMountedOnceItsBack()
+    {
+        using var scene = new Scene();
+        var sub = scene.AddCheckout("sub");
+        scene.StartAgent(scene.Project, [scene.GitDir, sub]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (sub, "WorkingTree")], restart: true);
+        scene.WaitUntilReady();
+
+        var restarts = scene.RestartCount();
+        Directory.Delete(sub, recursive: true);
+        var left = Polling.WaitUntil(
+            () =>
+            {
+                _ = scene.InAgent($"stat {sub} > /dev/null 2>&1");
+                return scene.RestartCount() > restarts
+                    && Docker.Run("logs", scene.Proxy).Output.Contains($"not serving {sub}", StringComparison.Ordinal);
+            },
+            ProxyContainers.StartTimeout);
+        Assert.True(left, $"pen-proxy didn't leave {sub} unmounted; {Docker.Run("logs", scene.Proxy).Output}");
+        scene.WaitUntilReady();
+        Assert.Contains(
+            $"pen-mount: {sub} isn't a directory reached without a symlink in pen-proxy's container",
+            Docker.Run("logs", scene.Proxy).Output, StringComparison.Ordinal);
+        Assert.Equal("ref: refs/heads/main", scene.InAgent($"cat {scene.GitDir}/HEAD").RequireSuccess().CapturedStdout);
+
+        restarts = scene.RestartCount();
+        Directory.CreateDirectory(sub);
+        scene.WaitUntilRemounted(restarts, sub);
+        var refused = scene.InAgent($"mkdir {sub}/.git");
+        Assert.True(refused.ExitCode != 0, $"a .git was made in the checkout once it was back; {refused.Describe()}");
+    }
+
+    [Fact(DisplayName = "pen-mount clears a filter mount whose connection never got as far as serving")]
+    public void ClearsAFilterMountThatNeverServed()
+    {
+        using var scene = new Scene();
+        var writable = scene.AddCheckout("writable");
+        // A read-write mount at the second export, which pen-mount refuses to mount over, after it mounted the first.
+        scene.StartAgent(scene.Project, [scene.GitDir], writable: [writable]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (writable, "WorkingTree")]);
+        var logs = scene.WaitForExit(1);
+        Assert.Contains($"what's mounted at {writable} in the target isn't read-only", logs, StringComparison.Ordinal);
+        var never = scene.InAgent($"stat -f -c %t {scene.GitDir} 2>&1");
+        Assert.Single(scene.FilterMounts());
+
+        Docker.RemoveContainers([scene.Proxy]);
+        scene.StartProxy();
+        scene.WaitUntilReady();
+
         var mounts = scene.FilterMounts();
-        Assert.True(
-            mounts.Count == 1 && mounts[0].Contains($" {scene.Project}/moved/.git ", StringComparison.Ordinal),
-            $"filter mounts:\n{string.Join('\n', mounts)}");
-        var seen = scene.InAgent($"ls -A {export}");
-        Assert.Equal("", seen.RequireSuccess().CapturedStdout);
+        Assert.True(mounts.Count == 1, $"the target saw \"{never.Output.Trim()}\" before; filter mounts:\n" +
+            string.Join('\n', mounts));
+        Assert.Equal("ref: refs/heads/main", scene.InAgent($"cat {scene.GitDir}/HEAD").RequireSuccess().CapturedStdout);
     }
 
     [Fact(DisplayName = "pen-mount refuses to mount over a git filter that still answers")]
@@ -225,21 +405,23 @@ public sealed class ProxyGitFilterMountTests
     {
         using var scene = new Scene();
         scene.StartAgent(scene.Project);
-        scene.StartProxy(scene.GitDir);
+        scene.StartProxy();
         scene.WaitUntilReady();
 
         var second = Docker.Run(
         [
             "run", "--rm", .. ProxyContainers.Capabilities, "--cap-add=SYS_ADMIN", "--cap-add=SYS_CHROOT",
             "--device", "/dev/fuse", "--security-opt", "apparmor=unconfined", "--pid", $"container:{scene.Agent}",
-            "--network", "none", "--entrypoint", "/bin/busybox", ProxyContainers.Image,
+            "--network", "none", "--mount", $"type=bind,source={scene.Project},target={scene.Project}",
+            "--entrypoint", "/bin/busybox", ProxyContainers.Image,
             "sh", "-c", $"exec 3<>/dev/fuse; /usr/local/bin/pen-mount 1 3 {scene.GitDir}",
         ]);
 
         Assert.True(second.ExitCode == 1, second.Describe());
-        Assert.Contains(
-            $"pen-mount: a git filter that still answers is mounted at {scene.GitDir}", second.Stderr,
-            StringComparison.Ordinal);
+        Assert.True(
+            second.Stderr.Contains(
+                $"pen-mount: a git filter that still answers is mounted at {scene.GitDir}", StringComparison.Ordinal),
+            second.Describe());
         Assert.Single(scene.FilterMounts());
         var head = scene.InAgent($"cat {scene.GitDir}/HEAD");
         Assert.Equal("ref: refs/heads/main", head.RequireSuccess().CapturedStdout);
@@ -259,7 +441,7 @@ public sealed class ProxyGitFilterMountTests
             File.WriteAllText(fake, "");
             device = ["--mount", $"type=bind,source={fake},target=/dev/fuse"];
         }
-        scene.StartProxy(scene.GitDir, device: device);
+        scene.StartProxy(device: device);
 
         var logs = scene.WaitForExit(UsageExitCode);
         Assert.Contains("pen-proxy start: /dev/fuse isn't a character device", logs, StringComparison.Ordinal);
@@ -285,7 +467,7 @@ public sealed class ProxyGitFilterMountTests
     {
         using var scene = new Scene();
         scene.StartAgent(scene.Project);
-        scene.StartProxy(scene.GitDir, restart: true);
+        scene.StartProxy(restart: true);
         scene.WaitUntilReady();
 
         Docker.RemoveContainers([scene.Agent]);
@@ -294,6 +476,12 @@ public sealed class ProxyGitFilterMountTests
         Thread.Sleep(TimeSpan.FromSeconds(3));
         Assert.Equal("exited", Docker.ReadLines("inspect", "--format", "{{.State.Status}}", scene.Proxy).Single());
     }
+
+    /// <summary>Checks a move in the target failed as a mount point's does.</summary>
+    private static void AssertBusy(CommandResult moved) =>
+        Assert.True(
+            moved.ExitCode != 0 && moved.Output.Contains("busy", StringComparison.OrdinalIgnoreCase),
+            $"the move didn't fail as a mount point's does; {moved.Describe()}");
 
     /// <summary>Tells whether a look at the git dir found the filter gone: its server dead, or a request cut off.
     /// </summary>
@@ -343,35 +531,51 @@ public sealed class ProxyGitFilterMountTests
 
         public string Proxy { get; } = ProxyContainers.CreateName("proxy");
 
-        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and the empty read-only
-        /// directory over <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a directory.
-        /// </summary>
-        public void StartAgent(string tree, string? failClosed = null)
+        /// <summary>Makes a directory in the project, as a submodule's checkout, with a README naming it.</summary>
+        /// <returns>Its path.</returns>
+        public string AddCheckout(string relative)
         {
-            string[] failClosedMount = failClosed is not null || (Directory.Exists(Path.Combine(tree, ".git"))
-                && new DirectoryInfo(Path.Combine(tree, ".git")).LinkTarget is null)
-                ? ["--mount", $"type=bind,source={Empty},target={failClosed ?? GitDir},readonly"]
-                : [];
+            var checkout = Directory.CreateDirectory(Path.Combine(Project, relative)).FullName;
+            File.WriteAllText(Path.Combine(checkout, "README"), relative + "\n");
+            return checkout;
+        }
+
+        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and the empty read-only
+        /// directory over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a
+        /// directory.</summary>
+        public void StartAgent(
+            string tree, IReadOnlyList<string>? failClosed = null, IReadOnlyList<string>? writable = null)
+        {
+            var git = Path.Combine(tree, ".git");
+            IReadOnlyList<string> closed = failClosed
+                ?? (Directory.Exists(git) && new DirectoryInfo(git).LinkTarget is null ? [GitDir] : []);
             Docker.ReadLines(
             [
                 "run", "-d", "--name", Agent, "-u", User, "--cap-drop=ALL", "--security-opt", "no-new-privileges",
                 "--network", "none", "--tmpfs", "/tmp:mode=1777", "-e", "PATH=/agent",
                 "--mount", $"type=bind,source={Bin},target=/agent,readonly",
                 "--mount", $"type=bind,source={tree},target={Project}",
-                .. failClosedMount,
+                .. closed.SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path},readonly" }),
+                .. (writable ?? []).SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path}" }),
                 "--entrypoint", "/agent/busybox", ProxyContainers.Image, "sleep", "3600",
             ]);
         }
 
-        /// <summary>Starts the proxy over the target, with the git filter and the control channel, mounting at
-        /// <paramref name="mount"/> and exporting <paramref name="exportRoot"/> (the git dir unless given).</summary>
+        /// <summary>Starts the proxy over the target, with the git filter and the control channel, serving
+        /// <paramref name="exports"/> (the git dir unless given), each a root and its kind.</summary>
         public void StartProxy(
-            string mount, string? exportRoot = null, bool restart = false, IReadOnlyList<string>? device = null)
+            IReadOnlyList<(string Root, string Kind)>? exports = null,
+            bool restart = false,
+            IReadOnlyList<string>? device = null)
         {
             var config = JsonSerializer.Serialize(new
             {
                 Features = new[] { "control", "git-filter" },
-                GitFilter = new { Exports = new[] { new { Root = exportRoot ?? GitDir } } },
+                GitFilter = new
+                {
+                    Exports = (exports ?? [(GitDir, "GitDir")])
+                        .Select(export => new { export.Root, export.Kind }).ToArray(),
+                },
             });
             var (uid, gid) = (User.Split(':')[0], User.Split(':')[1]);
             ProxyContainers.Start(
@@ -384,7 +588,7 @@ public sealed class ProxyGitFilterMountTests
                     "--restart", restart ? "on-failure" : "no",
                     "--tmpfs", $"/run/pen-proxy:mode=0700,uid={uid},gid={gid}",
                     "--mount", $"type=bind,source={Project},target={Project}",
-                    "-e", "PEN_PROXY_TARGET=1", "-e", $"PEN_PROXY_MOUNT={mount}",
+                    "-e", "PEN_PROXY_TARGET=1",
                 ]);
         }
 
@@ -399,6 +603,55 @@ public sealed class ProxyGitFilterMountTests
                 ProxyContainers.StartTimeout);
             Assert.True(ready, $"pen-proxy didn't get ready; {status.Describe()}\n{Docker.Run("logs", Proxy).Output}");
             return status.Stdout;
+        }
+
+        /// <summary>Removes and remakes a directory from the host, with a README saying so, until the target's
+        /// mounts there are gone and the proxy has failed (Docker restarted it since <paramref name="restarts"/>).
+        /// </summary>
+        /// <remarks>Linux detaches the mounts over a directory as it's removed. OrbStack's file sharing does too, but
+        /// while pen-proxy holds the directory open, only once the host has removed a directory there again.
+        /// Until then the target finds the old directory, under its mounts, at the path, as pen-proxy does.
+        /// </remarks>
+        public void Remake(string directory, int restarts)
+        {
+            for (var round = 0; round < 5 && RestartCount() == restarts; round++)
+            {
+                Directory.Delete(directory, recursive: true);
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(Path.Combine(directory, "README"), "remade\n");
+                Polling.WaitUntil(() => RestartCount() > restarts, TimeSpan.FromSeconds(2));
+            }
+        }
+
+        /// <summary>Kills pen-proxy, if it's running.</summary>
+        public void KillProxy() =>
+            _ = InAgent("for d in /proc/[0-9]*; do " +
+                "if [ \"$(cat $d/comm 2>/dev/null)\" = pen-proxy ]; then kill -9 ${d#/proc/}; fi; done");
+
+        /// <summary>Gets how many times Docker has restarted the proxy.</summary>
+        public int RestartCount() =>
+            int.Parse(Docker.ReadLines("inspect", "--format", "{{.RestartCount}}", Proxy).Single(),
+                System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>Waits for Docker to have restarted the proxy since <paramref name="restarts"/>, for the filter to
+        /// be the top mount at <paramref name="root"/> again and for pen-proxy to be ready, looking the path up in the
+        /// target meanwhile, as a VM's file sharing finds a directory the host removed only then.</summary>
+        public void WaitUntilRemounted(int restarts, string root)
+        {
+            var remounted = Polling.WaitUntil(
+                () =>
+                {
+                    _ = InAgent($"stat {root} > /dev/null 2>&1");
+                    return RestartCount() > restarts
+                        && InAgent($"stat -f -c %t {root}").Stdout.Trim() == FuseType
+                        && FilterMounts().Any(line => line.Contains($" {root} ", StringComparison.Ordinal));
+                },
+                ProxyContainers.StartTimeout);
+            Assert.True(
+                remounted,
+                $"the filter wasn't mounted at {root} again; restarts {RestartCount()}; the target's mounts:\n" +
+                $"{InAgent("cat /proc/self/mountinfo").Stdout}\n{Docker.Run("logs", Proxy).Output}");
+            WaitUntilReady();
         }
 
         /// <summary>Waits for the proxy to exit, and checks its exit code.</summary>

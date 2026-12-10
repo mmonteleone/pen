@@ -33,9 +33,10 @@ internal abstract class ProxyService(string component, Readiness readiness) : Ba
         {
             return;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            Readiness.Report(Component, HealthState.Unhealthy, "failed");
+            var detail = ex is ServiceEndedException ended ? ended.Detail : "failed";
+            Readiness.Report(Component, HealthState.Unhealthy, detail);
             throw;
         }
 

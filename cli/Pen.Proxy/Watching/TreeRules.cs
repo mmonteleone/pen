@@ -2,7 +2,7 @@ using System.Collections.Frozen;
 using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
-using Pen.Proxy.GitFilter;
+using Pen.Shared.Git;
 using Pen.Shared.Text;
 
 namespace Pen.Proxy.Watching;

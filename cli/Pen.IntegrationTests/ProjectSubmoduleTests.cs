@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Pen.IntegrationTests;
 
 /// <summary>Submodules in the project: git works in an initialized one while its repo in .git/modules stays
-/// protected, a repointed checkout .git file is moved aside while the session runs, the git filter refuses a
+/// protected, the git filter refuses repointing the checkout's .git file as it's written, and refuses a
 /// submodule repo the agent tries to make (and a session started alongside finds none), and the old layout with its
 /// own .git dir is refused until absorbgitdirs.</summary>
 public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
@@ -33,15 +33,17 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
     [Fact(DisplayName = "the session printed no warning")]
     public void NoWarning() => IntegrationAssert.LacksGitWarning(fixture.Probes.Session);
 
-    [Fact(DisplayName = "repointing the checkout's .git file has it moved aside while the session runs")]
-    public void RepointedGitFileIsMoved() =>
-        Assert.True(fixture.RepointedMoved, $"moved: {fixture.RepointedMoved}; {fixture.Repointed.Describe()}");
+    [Fact(DisplayName = "repointing the checkout's .git file is refused as it's written, leaving it as it was")]
+    public void RepointingIsRefused() =>
+        Assert.True(
+            fixture.Repointed.OutputLines.Contains("refused") && fixture.GitFileUnchanged,
+            $"unchanged: {fixture.GitFileUnchanged}; {fixture.Repointed.Describe()}");
 
-    [Fact(DisplayName = "with it put back, git in the submodule works on the host")]
-    public void GitWorksWhenPutBack() => IntegrationAssert.Succeeded(fixture.StatusPutBack);
+    [Fact(DisplayName = "...so git in the submodule works on the host")]
+    public void GitWorksAfterRepointing() => IntegrationAssert.Succeeded(fixture.StatusAfterRepointing);
 
-    [Fact(DisplayName = "...and the next session ends without a warning")]
-    public void NextSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.AfterPutBack);
+    [Fact(DisplayName = "...and the session ended without a warning")]
+    public void RepointingSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.Repointed);
 
     [Fact(DisplayName =
         "while that session runs, git in the checkout of a submodule repo its agent tries to make runs nothing")]
@@ -97,13 +99,11 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
 
         internal CommandResult Repointed { get; private set; } = null!;
 
-        /// <summary>Gets whether the checkout's .git file was gone after the session, moved aside by the watcher.
+        /// <summary>Gets whether the checkout's .git file was as before after the session, with nothing moved aside.
         /// </summary>
-        internal bool RepointedMoved { get; private set; }
+        internal bool GitFileUnchanged { get; private set; }
 
-        internal CommandResult StatusPutBack { get; private set; } = null!;
-
-        internal CommandResult AfterPutBack { get; private set; } = null!;
+        internal CommandResult StatusAfterRepointing { get; private set; } = null!;
 
         internal bool FiresWhilePlanting { get; private set; }
 
@@ -180,19 +180,17 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
             ProjectSubject = IntegrationGit.CreateCommand(Project.Dir, "log", "-1", "--format=%s").Run().CapturedStdout;
         }
 
-        /// <summary>Has the sandbox repoint the checkout's .git file, which is the project's own (writable, like any
-        /// file), and wait for the watcher, then puts it back.</summary>
+        /// <summary>Has the sandbox try to repoint the checkout's .git file, which the git filter serves with the
+        /// submodule's checkout, and wait as long as the watcher would take.</summary>
         private void RunRepointed()
         {
             var gitFile = Path.Combine(Checkout, ".git");
-            Repointed = Cli.Run("run", "bash", "-c", """echo "gitdir: /tmp" > libs/x/.git; sleep 2""");
-            RepointedMoved = !File.Exists(gitFile)
-                && Directory.EnumerateFiles(Checkout, ".git.pen-quarantine-*").Any();
-            foreach (var moved in Directory.EnumerateFileSystemEntries(Checkout, ".git.pen-quarantine*"))
-                File.Delete(moved);
-            File.WriteAllText(gitFile, "gitdir: ../../.git/modules/libs/x\n");
-            StatusPutBack = IntegrationGit.CreateCommand(Checkout, "status", "--porcelain").Run();
-            AfterPutBack = Cli.Run("run", "bash", "-c", "true");
+            var before = File.ReadAllText(gitFile);
+            Repointed = Cli.Run("run", "bash", "-c",
+                """if echo "gitdir: /tmp" > libs/x/.git; then echo written; else echo refused; fi; sleep 2""");
+            GitFileUnchanged = File.ReadAllText(gitFile) == before
+                && !Directory.EnumerateFileSystemEntries(Checkout, ".git.pen-quarantine*").Any();
+            StatusAfterRepointing = IntegrationGit.CreateCommand(Checkout, "status", "--porcelain").Run();
         }
 
         /// <summary>Starts a session whose agent tries to make a submodule repo and a second one beside it, ends the

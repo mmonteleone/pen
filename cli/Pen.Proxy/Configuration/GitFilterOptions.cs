@@ -6,8 +6,8 @@ namespace Pen.Proxy.Configuration;
 /// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the exports and each time span.</remarks>
 internal sealed class GitFilterOptions
 {
-    /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/> and <see cref="RacyListingWindow"/> allowed.
-    /// </summary>
+    /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/>, <see cref="RacyListingWindow"/> and
+    /// <see cref="UnmountedPollInterval"/> allowed.</summary>
     public static readonly TimeSpan MaxTimeSpan = TimeSpan.FromMinutes(1);
 
     /// <summary>The shortest <see cref="KeptDescriptorIdleTimeout"/> allowed.</summary>
@@ -24,6 +24,9 @@ internal sealed class GitFilterOptions
     /// the same second as a change can have the change's time and miss it. A shorter window would keep such a listing.
     /// </remarks>
     public static readonly TimeSpan MinRacyListingWindow = TimeSpan.FromSeconds(1);
+
+    /// <summary>The shortest <see cref="UnmountedPollInterval"/> allowed.</summary>
+    public static readonly TimeSpan MinUnmountedPollInterval = TimeSpan.FromMilliseconds(100);
 
     /// <summary>The longest <see cref="SnapshotPatience"/> allowed.</summary>
     /// <remarks>Each lookup that waits for a whole version may wait this long.</remarks>
@@ -88,6 +91,13 @@ internal sealed class GitFilterOptions
     /// mebibyte, or two on a kernel with 64 KiB pages that can't be told the largest).</remarks>
     [Range(1, 256)]
     public int MaxConcurrentRequests { get; set; } = 16;
+
+    /// <summary>Gets or sets how often the git filter looks at the root of each export start.sh didn't mount (no
+    /// directory was there): once one is a directory again, pen-proxy fails, so Docker restarts it and start.sh mounts
+    /// the filter there.</summary>
+    /// <remarks>From <see cref="MinUnmountedPollInterval"/> to <see cref="MaxTimeSpan"/>, which
+    /// <c>ProxyOptionsLoader</c> checks.</remarks>
+    public TimeSpan UnmountedPollInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets or sets how many files an export's FUSE connection keeps open; past it, an open or create fails
     /// with ENFILE.</summary>

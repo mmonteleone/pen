@@ -132,8 +132,7 @@ public class SessionFilesTests
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
             ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
-                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES",
-                "PEN_PROXY_MOUNT"],
+                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -151,7 +150,7 @@ public class SessionFilesTests
                 : null);
         Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
         var gitDir = Path.Combine(t.Path, "repo", ".git");
-        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", $"PEN_PROXY_MOUNT={gitDir}"], env[12..]);
+        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter"], env[12..]);
         // The agent's .git is the empty dir, read-only, until the git filter is mounted over it, and nothing of
         // dind's .git mounts is inside it; dind keeps them.
         Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
@@ -248,7 +247,6 @@ public class SessionFilesTests
         var common = Path.Combine(t.Path, "repo", ".git");
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher", env);
-        Assert.Contains("PEN_PROXY_MOUNT=", env);
         Assert.DoesNotContain("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
         var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
             Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;

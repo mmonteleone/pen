@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Watching;
 using Pen.Shared.Control;
+using Pen.Shared.Git;
 
 namespace Pen.Proxy.Configuration;
 
@@ -290,8 +291,10 @@ internal static class ProxyOptionsLoader
     }
 
     /// <summary>Checks the git filter's exports and time spans.</summary>
-    /// <exception cref="ProxyConfigurationException">An export isn't of its form or repeats another's root, the git
-    /// filter runs with none, or a time span is outside its range.</exception>
+    /// <exception cref="ProxyConfigurationException">An export isn't of its form, repeats another's root or is inside
+    /// another, the git filter runs with none, or a time span is outside its range.</exception>
+    /// <remarks>Each export is mounted over its own fail-closed mount, which a mount of the filter over a directory
+    /// holding it would hide.</remarks>
     private static void CheckGitFilter(string path, ProxyOptions options)
     {
         var gitFilter = options.GitFilter;
@@ -307,6 +310,12 @@ internal static class ProxyOptionsLoader
             }
             if (!roots.Add(root))
                 throw new ProxyConfigurationException($"invalid {path}: GitFilter:Exports:{i}:Root repeats another's");
+            if (gitFilter.Exports.Any(other =>
+                other.Root is { } outer && root.StartsWith(outer + "/", StringComparison.Ordinal)))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Root is inside another export");
+            }
             if (!Enum.IsDefined(export.Kind))
             {
                 throw new ProxyConfigurationException(
@@ -326,6 +335,11 @@ internal static class ProxyOptionsLoader
             GitFilterOptions.MinKeptDescriptorIdleTimeout);
         CheckTimeSpan(
             path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
+        CheckTimeSpan(
+            path,
+            "GitFilter:UnmountedPollInterval",
+            gitFilter.UnmountedPollInterval,
+            GitFilterOptions.MinUnmountedPollInterval);
         CheckTimeSpan(
             path,
             "GitFilter:SnapshotPatience",

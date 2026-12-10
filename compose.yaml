@@ -23,16 +23,15 @@
 #                   PEN_PROXY_IMAGE names it (never anything from .pen/)
 #   PEN_PROXY_FEATURES
 #                   the features pen-proxy runs, as the session's proxy.json lists them
-#   PEN_PROXY_MOUNT the git dir the proxy's git filter serves and mounts over in the
-#                   agent's container; empty when the git filter doesn't run
 #
 # The CLI sets PEN_PROJECT too, the project key (pen-<dir>-<hash>), which
 # nothing here uses.
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
 # overlays on the project mount; where the git filter serves the git dir, the
-# agent's empty read-only mount over it in place of the overlays inside it, and
-# PEN_GIT_FILTER naming it for the entrypoint; for a linked worktree, the
+# agent's empty read-only mount over it and over each submodule's checkout the
+# filter serves too, in place of the overlays inside them, and PEN_GIT_FILTER
+# naming them, a line each, for the entrypoint; for a linked worktree, the
 # proxy's read-only bind of its common git dir; the agent's /tmp and /var/tmp
 # as tmpfs mounts, or in docker sessions as tmpfs-backed volumes that dind
 # mounts too; in docker sessions (--profile docker), dind's container name and
@@ -132,10 +131,14 @@ services:
   # say so.
   #
   # It also watches the project for planted repos and moves them aside, and,
-  # where PEN_PROXY_MOUNT names a git dir, serves that to the agent through the
-  # git filter: start.sh mounts the filter over the empty read-only directory
-  # the agent's container has there, in the agent's mount namespace, so with
-  # no filter the agent finds no repo there, never the real one. The mount's
+  # where proxy.json runs the git filter, serves the git dir and the submodules'
+  # checkouts it exports to the agent: start.sh mounts the filter over each of
+  # the empty read-only directories the agent's container has there, one FUSE
+  # connection each, in the agent's mount namespace, so with no filter the agent
+  # finds no repo there, never the real one. Host Git that removes or replaces
+  # one of those directories, or one above it, takes the agent's mounts there
+  # away; pen-proxy then exits non-zero, and the restart mounts a fresh
+  # read-only directory and the filter over what's there. The mount's
   # target is the agent's PID 1, which once the entrypoint has dropped its
   # privileges runs as PEN_UID:PEN_GID with no capabilities, as pen-mount needs
   # to open its mount namespace without CAP_SYS_PTRACE; start.sh waits for that.
@@ -159,7 +162,6 @@ services:
       PEN_PROXY_USER: ${PEN_UID}:${PEN_GID}
       PEN_PROXY_FEATURES: ${PEN_PROXY_FEATURES:?PEN_PROXY_FEATURES is required}
       PEN_PROXY_TARGET: "1"
-      PEN_PROXY_MOUNT: ${PEN_PROXY_MOUNT:-}
     cap_drop: [ALL]
     cap_add: [SETUID, SETGID, SETPCAP, SYS_ADMIN, SYS_CHROOT]
     devices: [/dev/fuse]
@@ -187,7 +189,7 @@ services:
         source: ./events
         target: /var/log/pen-proxy
       # The project, at the same path as in the agent's container: the tree the
-      # watcher watches, and the git dir the git filter serves.
+      # watcher watches, and the git dir and checkouts the git filter serves.
       - type: bind
         source: ${PROJECT_DIR}
         target: ${PROJECT_DIR}

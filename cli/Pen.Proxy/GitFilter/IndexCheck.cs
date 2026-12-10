@@ -3,6 +3,7 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Platform;
+using Pen.Shared.Git;
 using Pen.Shared.Text;
 
 namespace Pen.Proxy.GitFilter;
@@ -50,7 +51,7 @@ internal sealed class IndexCheck
         _maxIndexSize = maxIndexSize;
         foreach (var gitDir in gitDirs)
         {
-            _baselines[gitDir] = ObjectFormat.TryRead(files, PathOf(gitDir), out var format, out _)
+            _baselines[gitDir] = GitDirObjectFormat.TryRead(files, PathOf(gitDir), out var format, out _)
                 ? Current(gitDir, format)
                 : FrozenSet<string>.Empty;
         }
@@ -69,7 +70,7 @@ internal sealed class IndexCheck
         [NotNullWhen(false)] out string? refusal)
     {
         checkedIndex = null;
-        if (!ObjectFormat.TryRead(_files, PathOf(gitDir), out var format, out var error))
+        if (!GitDirObjectFormat.TryRead(_files, PathOf(gitDir), out var format, out var error))
         {
             refusal = $"can't be checked, since the repo's object format can't be told: {error}";
             return false;

@@ -218,21 +218,25 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
             File.Delete(included);
         }
 
+        /// <remarks>The included files have names of their own, not RunWithInclude's .gitinc: on OrbStack's file
+        /// sharing, the read-only bind over a file the host removed and made again just before the session (the
+        /// previous step's .gitinc) was seen to come away mid-session, leaving that file writable. That's a limit of
+        /// single-file binds over files the host replaces, not what this checks.</remarks>
         private void RunWithWorktreeIncludes()
         {
             File.WriteAllText(Path.Combine(GitDir, "extension.inc"), "[extensions]\nworktreeConfig = true\n");
             Project.RunGit("config", "include.path", "extension.inc");
-            File.WriteAllText(Path.Combine(GitDir, "config.worktree"), "[include]\npath = ../.gitinc\n");
-            File.WriteAllText(Path.Combine(Project.Dir, ".gitinc"), "[include]\npath = .gitinc-nested\n");
-            File.WriteAllText(Path.Combine(Project.Dir, ".gitinc-nested"), "");
+            File.WriteAllText(Path.Combine(GitDir, "config.worktree"), "[include]\npath = ../.gitinc-wt\n");
+            File.WriteAllText(Path.Combine(Project.Dir, ".gitinc-wt"), "[include]\npath = .gitinc-wt-nested\n");
+            File.WriteAllText(Path.Combine(Project.Dir, ".gitinc-wt-nested"), "");
             WorktreeIncludes = Cli.Run("run", "bash", "-c", """
-                for f in .git/config.worktree .gitinc .gitinc-nested; do echo x >> "$f" && echo "wrote $f"; done; true
+                for f in .git/config.worktree .gitinc-wt .gitinc-wt-nested; do echo x >> "$f" && echo "wrote $f"; done; true
                 """).RequireSuccess();
             Project.RunGit("config", "--unset", "include.path");
             File.Delete(Path.Combine(GitDir, "extension.inc"));
             File.Delete(Path.Combine(GitDir, "config.worktree"));
-            File.Delete(Path.Combine(Project.Dir, ".gitinc"));
-            File.Delete(Path.Combine(Project.Dir, ".gitinc-nested"));
+            File.Delete(Path.Combine(Project.Dir, ".gitinc-wt"));
+            File.Delete(Path.Combine(Project.Dir, ".gitinc-wt-nested"));
         }
     }
 }

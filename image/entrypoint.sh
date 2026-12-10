@@ -11,8 +11,8 @@
 #      cleared and the securebits locked so UID 0 never regains any;
 #   2. as agent: copy the home seed into $HOME, merge the seed's mcpServers
 #      into ~/.claude.json, wait for the session's proxy to mount its git
-#      filter where PEN_GIT_FILTER says and to accept a connection, in docker
-#      sessions point ~/.docker/config.json's proxies at it, write
+#      filter at each path PEN_GIT_FILTER lists and to accept a connection, in
+#      docker sessions point ~/.docker/config.json's proxies at it, write
 #      /run/pen/state/ready, then run
 #      "$@" as a child. Once it exits, write /run/pen/state/ending and wait
 #      while attached processes are still running (end_wait), then exit with
@@ -325,20 +325,24 @@ has_git_filter() {
   return 1
 }
 
-# Where PEN_GIT_FILTER names the git dir the session's proxy serves, waits
-# until the deadline $1 (in SECONDS) for its git filter to be mounted there,
-# ending the session if it isn't. Until then the empty read-only directory
-# Pen mounts there first shows, where Git finds no repo. The proxy mounts the
-# filter before it starts serving, so this comes first.
+# Where PEN_GIT_FILTER names the directories the session's proxy serves (the
+# git dir and the submodules' checkouts, a line each), waits until the deadline
+# $1 (in SECONDS) for its git filter to be mounted at each, ending the session
+# if one isn't. Until then the empty read-only directory Pen mounts there first
+# shows, where Git finds no repo. The proxy mounts the filter before it starts
+# serving, so this comes first.
 wait_for_git_filter() {
-  local deadline=$1
+  local deadline=$1 root
   [ -n "${PEN_GIT_FILTER:-}" ] || return 0
-  escape_mount_point "$PEN_GIT_FILTER"
-  until has_git_filter; do
-    [ "$SECONDS" -lt "$deadline" ] \
-      || die "the session's proxy didn't mount its git filter at $PEN_GIT_FILTER within $proxy_wait seconds, so git can't be used there: ending it"
-    sleep 0.1
-  done
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    escape_mount_point "$root"
+    until has_git_filter; do
+      [ "$SECONDS" -lt "$deadline" ] \
+        || die "the session's proxy didn't mount its git filter at $root within $proxy_wait seconds, so git can't be used there: ending it"
+      sleep 0.1
+    done
+  done <<<"$PEN_GIT_FILTER"
 }
 
 # Waits up to ready_wait seconds for the agent phase to write ready, which

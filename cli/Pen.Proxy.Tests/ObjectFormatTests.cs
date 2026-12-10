@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using Pen.Proxy.GitFilter;
+using Pen.Shared.Git;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -8,13 +9,13 @@ public class ObjectFormatTests
 {
     private static ObjectFormat Read(string gitDir)
     {
-        Assert.True(ObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error), error);
+        Assert.True(GitDirObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error), error);
         return format;
     }
 
     private static string Fails(string gitDir)
     {
-        Assert.False(ObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error));
+        Assert.False(GitDirObjectFormat.TryRead(GitFilterTesting.Files, gitDir, out var format, out var error));
         Assert.Null(format);
         return error;
     }

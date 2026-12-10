@@ -48,6 +48,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
         Assert.Equal(256 * 1024 * 1024, options.GitFilter.MaxIndexSize);
         Assert.Equal(TimeSpan.FromMilliseconds(400), options.GitFilter.SnapshotPatience);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.UnmountedPollInterval);
         Assert.Equal(4, options.GitFilter.MaxSupersededVersions);
         Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
         Assert.Equal(16, options.GitFilter.MaxConcurrentRequests);
@@ -68,7 +69,8 @@ public partial class ProxyOptionsLoaderTests
         using var dir = new TempDir();
         var policy = new EgressPolicy([".github.com"], open: true, deny: ["gist.github.com"], ["api.example.com"]);
         var file = ProxyConfigFile.ForSession("/var/log/pen-proxy", policy, revision: 7,
-            new("/home/u/project", "/home/u/project/.git", []), new([new("/home/u/project/.git")]));
+            new("/home/u/project", "/home/u/project/.git", []),
+            new([new("/home/u/project/.git"), new("/home/u/project/lib", ProxyConfigFile.WorkingTreeKind)]));
 
         var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(
             dir, JsonSerializer.Serialize(file, ProxyConfigJson.Default.ProxyConfigFile)));
@@ -78,9 +80,18 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal("/home/u/project", options.Watcher.Tree);
         Assert.Equal("/home/u/project/.git", options.Watcher.GitDir);
         Assert.Empty(options.Watcher.Kept);
-        var export = Assert.Single(options.GitFilter.Exports);
-        Assert.Equal("/home/u/project/.git", export.Root);
-        Assert.Equal(GitFilterExportKind.GitDir, export.Kind);
+        Assert.Collection(
+            options.GitFilter.Exports,
+            export =>
+            {
+                Assert.Equal("/home/u/project/.git", export.Root);
+                Assert.Equal(GitFilterExportKind.GitDir, export.Kind);
+            },
+            export =>
+            {
+                Assert.Equal("/home/u/project/lib", export.Root);
+                Assert.Equal(GitFilterExportKind.WorkingTree, export.Kind);
+            });
         Assert.Equal(ProxyConfigFile.InternalNetwork, options.Egress.ListenAddress);
         Assert.Equal("/var/log/pen-proxy", options.Events.Directory);
         Assert.Equal(7, options.Policy.Revision);
@@ -214,6 +225,10 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git\n/etc" }] } }""", "GitFilter:Exports:0:Root")]
     [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git" }, { "Root": "/w/.git" }] } }""",
         "GitFilter:Exports:1:Root repeats")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/sub" }, { "Root": "/w/sub/inner" }] } }""",
+        "GitFilter:Exports:1:Root is inside another export")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/sub/inner" }, { "Root": "/w/sub" }] } }""",
+        "GitFilter:Exports:0:Root is inside another export")]
     [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git", "Kind": "7" }] } }""",
         "GitFilter:Exports:0:Kind")]
     [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/w/.git", "Kind": "Tree" }] } }""", "Kind")]
@@ -232,6 +247,8 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00.999" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:01:01" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "UnmountedPollInterval": "00:00:00.099" } }""", "GitFilter:UnmountedPollInterval")]
+    [InlineData("""{ "GitFilter": { "UnmountedPollInterval": "00:01:01" } }""", "GitFilter:UnmountedPollInterval")]
     [InlineData("""{ "GitFilter": { "SnapshotPatience": "-00:00:00.001" } }""", "GitFilter:SnapshotPatience")]
     [InlineData("""{ "GitFilter": { "SnapshotPatience": "00:00:05.001" } }""", "GitFilter:SnapshotPatience")]
     [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 0 } }""", "MaxSupersededVersions")]
