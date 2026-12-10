@@ -41,9 +41,16 @@ namespace Pen.Proxy.GitFilter;
 /// tree. Once a directory is there again pen-proxy fails, so start.sh mounts the filter over it. A connection that
 /// fails stops the others and fails the service, and so the process, which Docker restarts.
 /// </para>
+/// <para>
+/// A pinned export (a nested clone's <c>.git</c>) is never mounted again over another directory: pen-mount mounts it
+/// only over the fail-closed mount the session started with, so one it lost stays unmounted, isn't waited for, and is
+/// the watcher's like the rest of the tree, which moves aside whatever <c>.git</c> is there. One that's mounted is
+/// served only while its root is the directory pen-mount mounted over (<see cref="PinnedRoots"/>).
+/// </para>
 /// </remarks>
 internal sealed partial class GitFilterService(
     FuseMounts mounts,
+    PinnedRoots pins,
     IMountTarget target,
     IOptions<ProxyOptions> options,
     IGitDirFiles files,
@@ -63,7 +70,12 @@ internal sealed partial class GitFilterService(
 
         var gitFilter = options.Value.GitFilter;
         foreach (var root in mounts.Unmounted)
-            LogNotMounted(logger, root);
+        {
+            if (IsPinned(root))
+                LogPinnedNotMounted(logger, root);
+            else
+                LogNotMounted(logger, root);
+        }
         List<ExportFileSystem> exports = [];
         try
         {
@@ -234,19 +246,20 @@ internal sealed partial class GitFilterService(
         return null;
     }
 
-    /// <summary>Looks at the root of each export start.sh didn't mount, every
+    /// <summary>Looks at the root of each export start.sh didn't mount but a pinned one, every
     /// <see cref="GitFilterOptions.ExportCheckInterval"/>, until one can be mounted.</summary>
     /// <returns>The first root that can be, or null once <paramref name="stoppingToken"/> is cancelled.</returns>
     private async Task<string?> WaitUntilMountableAsync(CancellationToken stoppingToken)
     {
         try
         {
-            if (mounts.Unmounted.Count == 0)
+            var waiting = mounts.Unmounted.Where(root => !IsPinned(root)).ToList();
+            if (waiting.Count == 0)
                 await Task.Delay(Timeout.InfiniteTimeSpan, time, stoppingToken);
             while (true)
             {
                 await Task.Delay(options.Value.GitFilter.ExportCheckInterval, time, stoppingToken);
-                foreach (var root in mounts.Unmounted)
+                foreach (var root in waiting)
                 {
                     if (GitFilterHandoff.IsServable(root))
                         return root;
@@ -259,13 +272,24 @@ internal sealed partial class GitFilterService(
         }
     }
 
-    /// <summary>Opens the export at <paramref name="root"/> with the rules proxy.json gives it.</summary>
+    /// <summary>Opens the export at <paramref name="root"/> with the rules proxy.json gives it, served only while
+    /// it's the directory pen-mount mounted over when it's pinned.</summary>
+    /// <exception cref="IOException">The export is pinned, and start.sh handed over no pin for it.</exception>
     private ExportFileSystem Open(string root, GitFilterOptions gitFilter)
     {
-        var kind = gitFilter.Exports.Single(export => export.Root == root).Kind;
-        var policy = kind is GitFilterExportKind.WorkingTree ? Policy.ForWorkingTree() : Policy.ForGitDir(files, root);
-        return new ExportFileSystem(root, policy, gitFilter, time, files, events);
+        var export = gitFilter.Exports.Single(export => export.Root == root);
+        var policy = export.Kind is GitFilterExportKind.WorkingTree
+            ? Policy.ForWorkingTree()
+            : Policy.ForGitDir(files, root);
+        var pin = export.Pinned
+            ? pins.Find(root) ?? throw new IOException($"the pinned export {root} has no pin")
+            : (RootPin?)null;
+        return new ExportFileSystem(root, policy, gitFilter, time, files, events, pin);
     }
+
+    /// <summary>Tells whether the export at <paramref name="root"/> is pinned.</summary>
+    private bool IsPinned(string root) =>
+        options.Value.GitFilter.Exports.Any(export => export.Root == root && export.Pinned);
 
     /// <summary>Marks the process non-dumpable, as <c>Program</c> did at start, and checks it is (Linux only).
     /// </summary>
@@ -289,6 +313,11 @@ internal sealed partial class GitFilterService(
     [LoggerMessage(EventId = 92, Level = LogLevel.Warning,
         Message = "not serving {Root}: start.sh found no directory there to mount the git filter over")]
     private static partial void LogNotMounted(ILogger logger, string root);
+
+    [LoggerMessage(EventId = 97, Level = LogLevel.Warning,
+        Message = "not serving {Root}: it isn't the directory the session started with (the host removed, replaced " +
+            "or moved it), so it's never mounted again; the watcher moves aside what's there")]
+    private static partial void LogPinnedNotMounted(ILogger logger, string root);
 
     [LoggerMessage(EventId = 93, Level = LogLevel.Error,
         Message = "lost the git filter's mount at {Root} while its target runs; pen-proxy fails to have it remounted")]

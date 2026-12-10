@@ -377,6 +377,44 @@ public sealed class ProxyGitFilterMountTests
         Assert.True(refused.ExitCode != 0, $"a .git was made in the checkout once it was back; {refused.Describe()}");
     }
 
+    [Fact(DisplayName = "a pinned export the host removes and remakes is never mounted again, and isn't waited for")]
+    public void APinnedExportTheHostRemadeIsNeverMountedAgain()
+    {
+        using var scene = new Scene();
+        var clone = Directory.CreateDirectory(Path.Combine(scene.Project, "vendor", "lib", ".git")).FullName;
+        File.WriteAllText(Path.Combine(clone, "HEAD"), "ref: refs/heads/main\n");
+        scene.StartAgent(scene.Project, [scene.GitDir, clone]);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (clone, "GitDir")], restart: true, pinned: [clone]);
+        scene.WaitUntilReady();
+        Assert.Contains(scene.FilterMounts(), line => line.Contains($" {clone} ", StringComparison.Ordinal));
+        Assert.Equal("ref: refs/heads/main", scene.InAgent($"cat {clone}/HEAD").RequireSuccess().CapturedStdout);
+
+        // The host clones it again: the kernel takes the fail-closed mount and the filter away with the old
+        // directory, pen-proxy fails, and pen-mount --pinned won't mount over the new one.
+        var restarts = scene.RestartCount();
+        scene.Remake(clone, restarts);
+        var left = Polling.WaitUntil(
+            () =>
+            {
+                _ = scene.InAgent($"stat {clone} > /dev/null 2>&1");
+                return Docker.Run("logs", scene.Proxy).Output.Contains(
+                    $"not serving {clone}: it isn't the directory the session started with", StringComparison.Ordinal);
+            },
+            ProxyContainers.StartTimeout);
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.True(left, $"pen-proxy didn't leave {clone} for good; {logs}");
+        Assert.Contains($"pen-mount: {clone} isn't the directory the session started with in the target", logs,
+            StringComparison.Ordinal);
+        scene.WaitUntilReady();
+        Assert.DoesNotContain(scene.FilterMounts(), line => line.Contains($" {clone} ", StringComparison.Ordinal));
+        Assert.Equal("ref: refs/heads/main", scene.InAgent($"cat {scene.GitDir}/HEAD").RequireSuccess().CapturedStdout);
+
+        // Nothing waits for it to come back, so the proxy isn't restarted again.
+        restarts = scene.RestartCount();
+        Thread.Sleep(TimeSpan.FromSeconds(3));
+        Assert.Equal(restarts, scene.RestartCount());
+    }
+
     [Fact(DisplayName = "pen-mount clears a filter mount whose connection never got as far as serving")]
     public void ClearsAFilterMountThatNeverServed()
     {
@@ -562,11 +600,13 @@ public sealed class ProxyGitFilterMountTests
         }
 
         /// <summary>Starts the proxy over the target, with the git filter and the control channel, serving
-        /// <paramref name="exports"/> (the git dir unless given), each a root and its kind.</summary>
+        /// <paramref name="exports"/> (the git dir unless given), each a root and its kind, those in
+        /// <paramref name="pinned"/> pinned.</summary>
         public void StartProxy(
             IReadOnlyList<(string Root, string Kind)>? exports = null,
             bool restart = false,
-            IReadOnlyList<string>? device = null)
+            IReadOnlyList<string>? device = null,
+            IReadOnlyList<string>? pinned = null)
         {
             var config = JsonSerializer.Serialize(new
             {
@@ -574,7 +614,12 @@ public sealed class ProxyGitFilterMountTests
                 GitFilter = new
                 {
                     Exports = (exports ?? [(GitDir, "GitDir")])
-                        .Select(export => new { export.Root, export.Kind }).ToArray(),
+                        .Select(export => new
+                        {
+                            export.Root,
+                            export.Kind,
+                            Pinned = pinned?.Contains(export.Root) ?? false,
+                        }).ToArray(),
                 },
             });
             var (uid, gid) = (User.Split(':')[0], User.Split(':')[1]);

@@ -165,13 +165,14 @@ public class MessageLayoutTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        Git.Run(repo, "init", "-q", "libs/sub");
+        Git.Run(repo, "init", "-q", "--bare", "libs/sub");
 
         var error = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
 
         Assert.Equal(
             $"pen: error: refusing to run in {repo}: it has other git repos inside it, whose config and hooks pen " +
-                "can't protect:\n  libs/sub\n  hint: run pen in each repo instead",
+                "can't protect:\n  libs/sub (a bare repo)\n  hint: pen serves a repo inside the project only as a " +
+                "plain clone (a .git dir, with no submodules of its own): run pen in each repo instead",
             error.Text());
     }
 

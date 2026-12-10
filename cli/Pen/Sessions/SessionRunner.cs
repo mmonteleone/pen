@@ -67,7 +67,11 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
         RepoGuard.WarnIfCaseMayFold(Project, warning => Out.Warning(warning), PathChecks.MayFoldCase);
+        NestedExports.WarnIfIncludesMayFold(Project.Dir, Project.PenDir, prepared.CloneIncludes,
+            warning => Out.Warning(warning), PathChecks.MayFoldCase);
         HooksPath.WarnIfWritable(Project, context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
+        HooksPath.WarnIfWritableInClones(Project, [.. prepared.Files.Nested.GitDirs.Select(gitDir => gitDir.Path)],
+            context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
         foreach (var warning in EgressWarnings.ListForSession(context, catalog, prepared.Tools, prepared.Egress.Deny))
             Out.Warning(warning);
         // The case probe goes in .pen, so it too waits for the signals to be held.

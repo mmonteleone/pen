@@ -32,8 +32,11 @@ namespace Pen.Sessions;
 /// </remarks>
 internal sealed class SubmoduleExports
 {
-    /// <summary>The most submodules a session serves: each export holds descriptors of its own in the proxy.</summary>
-    public const int MaxCheckouts = 100;
+    /// <summary>
+    /// The most submodules a session serves: each export holds descriptors of its own in the proxy, and the main
+    /// checkout's .git is one too (<see cref="ProxyFilePlan.MaxExports"/>).
+    /// </summary>
+    public const int MaxCheckouts = ProxyFilePlan.MaxExports - 1;
 
     /// <summary>The largest index read, as the git filter's own limit.</summary>
     private const int MaxIndexSize = 1 << 28;
@@ -62,9 +65,18 @@ internal sealed class SubmoduleExports
     /// submodule, or more than <see cref="MaxCheckouts"/>; or a checkout or a directory on the way to it is a symlink,
     /// isn't a directory, can't be made, or is reached by another spelling.
     /// </exception>
-    public static SubmoduleExports Plan(string projectDir, string gitDir)
+    public static SubmoduleExports Plan(string projectDir, string gitDir) =>
+        Plan(projectDir, ReadGitlinks(projectDir, gitDir));
+
+    /// <summary>Plans the exports of the submodules at <paramref name="gitlinks"/>, as <see cref="Plan(string,
+    /// string)"/> does once it has read them.</summary>
+    /// <param name="projectDir">The project dir, a real path.</param>
+    /// <param name="gitlinks">The gitlinks in its index (<see cref="ReadGitlinks"/>).</param>
+    /// <returns>The plan, with the checkouts and the directories on the way to them made where missing.</returns>
+    /// <exception cref="PenException">As for <see cref="Plan(string, string)"/>, but for reading the index.
+    /// </exception>
+    public static SubmoduleExports Plan(string projectDir, IReadOnlySet<string> gitlinks)
     {
-        var gitlinks = ReadGitlinks(projectDir, gitDir);
         if (gitlinks.Count == 0)
             return None;
         if (gitlinks.Count > MaxCheckouts)
@@ -155,7 +167,7 @@ internal sealed class SubmoduleExports
                 change = "is a symlink now";
             else if (!now.IsDirectory)
                 change = "is no longer a directory";
-            else if (now.Device != pinned.Device || now.Inode != pinned.Inode)
+            else if (!pinned.IsSame(now))
                 change = "is another directory now";
             else if (Native.RealPath(pinned.Path) == pinned.Path)
                 continue;
@@ -168,8 +180,11 @@ internal sealed class SubmoduleExports
     }
 
     /// <summary>Reads the paths of the gitlinks in the index of <paramref name="gitDir"/>.</summary>
+    /// <param name="projectDir">The project dir, for messages.</param>
+    /// <param name="gitDir">The git dir: the project's own, or a nested clone's.</param>
     /// <returns>The paths, as Git stores them; none when there's no index.</returns>
-    private static IReadOnlySet<string> ReadGitlinks(string projectDir, string gitDir)
+    /// <exception cref="PenException">The index or config can't be read, or the index is split or sparse.</exception>
+    internal static IReadOnlySet<string> ReadGitlinks(string projectDir, string gitDir)
     {
         var index = Path.Combine(gitDir, "index");
         var bytes = ReadGitDirFile(projectDir, index, MaxIndexSize);
@@ -261,7 +276,7 @@ internal sealed class SubmoduleExports
             null => throw Refuse(projectDir, gitlink, $"can't be served: pen can't look at {what}"),
             { IsSymlink: true } => throw Refuse(projectDir, gitlink, $"can't be served: {what} is a symlink"),
             { IsDirectory: false } => throw Refuse(projectDir, gitlink, $"can't be served: {what} isn't a directory"),
-            { } found => new(path, relative, found.Device, found.Inode),
+            { } found => new(path, relative, found.Device, found.Inode, found.BirthTime),
         };
     }
 
@@ -276,4 +291,17 @@ internal sealed class SubmoduleExports
 /// <param name="RelativePath">Its path in the project, /-separated, for messages.</param>
 /// <param name="Device">Its device.</param>
 /// <param name="Inode">Its inode.</param>
-internal sealed record PinnedDir(string Path, string RelativePath, ulong Device, ulong Inode);
+/// <param name="BirthTime">
+/// When it was created (<see cref="FileStatus.BirthTime"/>), or null where the file system doesn't say.
+/// </param>
+internal sealed record PinnedDir(string Path, string RelativePath, ulong Device, ulong Inode, long? BirthTime)
+{
+    /// <summary>Tells whether <paramref name="now"/> is this directory: the same device, inode and birth time.
+    /// </summary>
+    /// <remarks>
+    /// ext4 hands a directory made right after another is removed the removed one's inode, so the birth time tells
+    /// them apart; a pin without one is compared by device and inode alone.
+    /// </remarks>
+    public bool IsSame(FileStatus now) =>
+        now.Device == Device && now.Inode == Inode && now.BirthTime == BirthTime;
+}

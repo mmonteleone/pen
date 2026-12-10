@@ -36,10 +36,11 @@ internal sealed class WatcherOptions
     public string? GitDir { get; set; }
 
     /// <summary>Gets or sets the <c>.git</c> entries the session started with that stay where they are: paths
-    /// relative to <see cref="Tree"/>, with '/' between names, each ending in a spelling of <c>.git</c>.</summary>
-    /// <remarks>An entry is kept by its path alone: the watcher never looks at what's there, so whatever the agent
-    /// puts at that path stays. A kept path is safe only where the session's wiring stops the agent from replacing or
-    /// changing what's there: under a git filter export, or read-only to the agent.</remarks>
+    /// relative to <see cref="Tree"/>, with '/' between names, each ending in a spelling of <c>.git</c>, and each the
+    /// root of a pinned git filter export, which <c>ProxyOptionsLoader</c> checks.</summary>
+    /// <remarks>An entry stays only while it's the directory pen-mount mounted the filter over
+    /// (<c>PinnedRoots</c>, by device and inode): one whose export start.sh didn't mount, or that the host replaced
+    /// since, is moved aside like any other <c>.git</c>.</remarks>
     public IReadOnlyList<string> Kept { get; set; } = [];
 
     /// <summary>Gets or sets how many changes wait to be read before more are dropped; dropping any makes the watcher

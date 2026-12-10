@@ -244,6 +244,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         session.WriteTools(prepared.Tools, prepared.Egress.ToolDomains);
         session.WriteCommand(request.Command);
         session.WriteStarted(clock.GetUtcNow().UtcDateTime);
+        // For the session-end check, which leaves the nested clones the session served where they are.
+        session.WriteServedRepos(prepared.Files.Nested.GitDirs);
         // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
         File.WriteAllText(session.AttachGateFile, "");
         Directory.CreateDirectory(session.AttachDir, Dir700);
@@ -268,10 +270,11 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();
         prepared.Files.Submodules.ThrowIfChanged();
+        prepared.Files.Nested.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         // Empty for as long as the session runs: what the agent sees at each directory the git filter serves while
         // the filter isn't there.
-        if (prepared.Files.FilterRoot is not null)
+        if (prepared.Files.FilterRoots.Count > 0)
             Directory.CreateDirectory(session.FailClosedDir, Dir700);
         File.WriteAllText(session.OverrideFile,
             SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports,

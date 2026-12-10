@@ -34,6 +34,11 @@ internal sealed record ProxyConfigFile(
     /// <summary>The git filter's feature name.</summary>
     public const string GitFilterFeature = "git-filter";
 
+    /// <summary>The most exports pen asks a session's git filter to serve: each holds up to
+    /// <c>GitFilter:MaxOpenFiles</c> and <c>GitFilter:MaxKeptDescriptors</c> descriptors (4,608 by default), and this
+    /// many fit, with everything else pen-proxy holds, under a 512Ki descriptor limit.</summary>
+    public const int MaxExports = 100;
+
     /// <summary>The kind of export served with the git dir rules.</summary>
     public const string GitDirKind = "GitDir";
 
@@ -83,7 +88,8 @@ internal sealed record ProxyConfigFile(
     /// watcher leaves alone along with the <c>.git</c> files pointing into its <c>modules/</c> and
     /// <c>worktrees/</c>; or null outside a repo.</param>
     /// <param name="Kept">The <c>.git</c> entries the session started with that stay, relative to
-    /// <paramref name="Tree"/>: each must be under a git filter export or read-only to the agent.</param>
+    /// <paramref name="Tree"/>: each is the root of a pinned git filter export, and stays only while it's the directory
+    /// pen-mount mounted the filter over.</param>
     internal sealed record WatcherSettings(string Tree, string? GitDir, IReadOnlyList<string> Kept);
 
     /// <summary>What the git filter serves.</summary>
@@ -96,7 +102,9 @@ internal sealed record ProxyConfigFile(
     /// containers, and neither inside another export nor holding one.</param>
     /// <param name="Kind">Which rules it's served with: <see cref="GitDirKind"/> or <see cref="WorkingTreeKind"/>.
     /// </param>
-    internal sealed record ExportSettings(string Root, string Kind = GitDirKind);
+    /// <param name="Pinned">True for a nested clone's <c>.git</c>: served only while it's the directory the session
+    /// started with, never mounted again over another; null (left out) otherwise.</param>
+    internal sealed record ExportSettings(string Root, string Kind = GitDirKind, bool? Pinned = null);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

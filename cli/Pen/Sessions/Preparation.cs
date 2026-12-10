@@ -17,6 +17,9 @@ internal sealed class Preparation
     /// </summary>
     public required IReadOnlyList<Mount> Mounts { get; init; }
 
+    /// <summary>Gets the files the served clones' config includes, among <see cref="Mounts"/>.</summary>
+    public required IReadOnlyList<string> CloneIncludes { get; init; }
+
     /// <summary>Gets what the session's proxy watches and serves of the project.</summary>
     public required ProxyFilePlan Files { get; init; }
 

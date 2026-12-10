@@ -184,6 +184,63 @@ public class ProxyFilePlanTests
     }
 
     [Fact]
+    public void ARepoClonedInAPlainFolder_IsServedPinned_KeptByTheWatcher_AndCoveredInTheAgentsContainer()
+    {
+        using var t = new TempDir();
+        var workspace = t.Sub("workspace");
+        Git.Repo(Path.Combine(workspace, "a"));
+        var nested = NestedExports.Plan(workspace, RepoGuard.CheckAtStart(workspace), new HashSet<string>());
+        var plan = ProxyFilePlan.For(Project.Resolve(workspace, t.Host()), nested: nested);
+        var gitDir = Path.Combine(workspace, "a", ".git");
+
+        var agent = Services(SessionCompose.GenerateOverride([new(Path.Combine(workspace, ".pen"), true)],
+            readOnlyRoot: false, dind: null, ports: null, new(plan, FailClosed))).GetProperty("agent");
+        var json = JsonSerializer.Serialize(
+            ProxyConfigFile.ForSession("/e", new EgressPolicy([], open: false, deny: [], toolDomains: []), 1,
+                plan.ToWatcherSettings(), plan.ToGitFilterSettings()),
+            ProxyConfigJson.Default.ProxyConfigFile);
+
+        Assert.Null(plan.FilterRoot);
+        Assert.Equal([gitDir], plan.FilterRoots);
+        Assert.Equal(["a/.git"], plan.Kept);
+        Assert.Contains((FailClosed, gitDir, true), Volumes(agent));
+        Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
+        Assert.Contains("\"Pinned\": true", json, StringComparison.Ordinal);
+        Assert.Contains("\"Kept\": [\n      \"a/.git\"", json, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARepoClonedInAMainCheckout_IsServedAfterItsGitDirAndSubmodules_AndOnlyItIsPinned()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "update-index", "--add", "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,sub");
+        Git.Repo(Path.Combine(repo, "vendor", "lib"));
+        var project = Project.Resolve(repo, t.Host());
+        var nested = NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo), new HashSet<string>(["sub"]));
+
+        var plan = ProxyFilePlan.For(project, SubmoduleExports.Plan(repo, project.GitDir), nested);
+
+        Assert.Equal(
+            [(Path.Combine(repo, ".git"), "GitDir", null), (Path.Combine(repo, "sub"), "WorkingTree", null),
+                (Path.Combine(repo, "vendor", "lib", ".git"), "GitDir", true)],
+            plan.ToGitFilterSettings()!.Exports.Select(export => (export.Root, export.Kind, export.Pinned)));
+        Assert.Equal(["vendor/lib/.git"], plan.Kept);
+    }
+
+    [Fact]
+    public void MoreExportsThanTheCapAreRefused()
+    {
+        ProxyFilePlan.RequireWithinCap("/p", servesGitDir: true, submodules: 49, nested: 50);
+
+        var error = Assert.Throws<PenException>(
+            () => ProxyFilePlan.RequireWithinCap("/p", servesGitDir: true, submodules: 50, nested: 50));
+
+        Assert.Contains("pen would serve 101 git dirs and submodule checkouts (its .git, 50 submodules, 50 repos " +
+            "cloned inside it), and it serves at most 100", error.Text());
+    }
+
+    [Fact]
     public void TheServedGitDirsPathIsEscapedForCompose()
     {
         var files = new ProxyFileWiring(new("/p$x", "/p$x/.git", "/p$x/.git", []), "/run/s$1/git-closed");

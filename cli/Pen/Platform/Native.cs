@@ -603,6 +603,7 @@ internal static partial class Native
         ulong inode;
         ulong links;
         int mode;
+        long? birthTime;
         if (OperatingSystem.IsMacOS())
         {
             var result = (RuntimeInformation.ProcessArchitecture, path) switch
@@ -615,34 +616,46 @@ internal static partial class Native
             };
             if (result != 0)
                 return null;
-            // st_dev (int32) at 0, st_mode (uint16) at 4, st_nlink (uint16) at 6, st_ino (uint64) at 8.
+            // st_dev (int32) at 0, st_mode (uint16) at 4, st_nlink (uint16) at 6, st_ino (uint64) at 8, and
+            // st_birthtimespec's tv_sec and tv_nsec (int64 each) at 80, which a file system without birth times
+            // leaves 0.
             device = MemoryMarshal.Read<uint>(bytes);
             mode = MemoryMarshal.Read<ushort>(bytes[4..]);
             links = MemoryMarshal.Read<ushort>(bytes[6..]);
             inode = MemoryMarshal.Read<ulong>(bytes[8..]);
+            birthTime = ToNanoseconds(MemoryMarshal.Read<long>(bytes[80..]), MemoryMarshal.Read<long>(bytes[88..]));
+            if (birthTime == 0)
+                birthTime = null;
         }
         else if (OperatingSystem.IsLinux())
         {
-            const uint STATX_TYPE = 0x1, STATX_NLINK = 0x4, STATX_INO = 0x100;
+            const uint STATX_TYPE = 0x1, STATX_NLINK = 0x4, STATX_INO = 0x100, STATX_BTIME = 0x800;
             const int AT_EMPTY_PATH = 0x1000;
             if (path is null)
                 flags |= AT_EMPTY_PATH;
-            if (StatxNative(fd, path ?? "", flags, STATX_TYPE | STATX_NLINK | STATX_INO, buffer) != 0)
+            if (StatxNative(fd, path ?? "", flags, STATX_TYPE | STATX_NLINK | STATX_INO | STATX_BTIME, buffer) != 0)
                 return null;
-            // stx_nlink (uint32) at 16, stx_mode (uint16) at 28, stx_ino (uint64) at 32, stx_dev_major and
-            // stx_dev_minor (uint32) at 136.
+            // stx_mask (uint32) at 0, stx_nlink (uint32) at 16, stx_mode (uint16) at 28, stx_ino (uint64) at 32,
+            // stx_btime's tv_sec (int64) and tv_nsec (uint32) at 80, stx_dev_major and stx_dev_minor (uint32) at 136.
+            // The mask says whether the file system gave a birth time.
             links = MemoryMarshal.Read<uint>(bytes[16..]);
             mode = MemoryMarshal.Read<ushort>(bytes[28..]);
             inode = MemoryMarshal.Read<ulong>(bytes[32..]);
             device = ((ulong)MemoryMarshal.Read<uint>(bytes[136..]) << 32) | MemoryMarshal.Read<uint>(bytes[140..]);
+            birthTime = (MemoryMarshal.Read<uint>(bytes) & STATX_BTIME) != 0
+                ? ToNanoseconds(MemoryMarshal.Read<long>(bytes[80..]), MemoryMarshal.Read<uint>(bytes[88..]))
+                : null;
         }
         else
         {
             return null;
         }
         var type = mode & ModeTypeMask;
-        return new(device, inode, type == ModeDirectory, type == ModeSymlink, links, type == ModeRegular);
+        return new(device, inode, type == ModeDirectory, type == ModeSymlink, links, type == ModeRegular, birthTime);
     }
+
+    /// <summary>Gets a time as nanoseconds since the Unix epoch, from its seconds and nanoseconds.</summary>
+    private static long ToNanoseconds(long seconds, long nanoseconds) => (seconds * 1_000_000_000) + nanoseconds;
 
     /// <summary>The largest symlink target <see cref="ReadLink"/> reads: PATH_MAX on Linux, above macOS's.</summary>
     private const int MaxLinkTarget = 4096;

@@ -1017,7 +1017,7 @@ public class MaskPlannerTests
     [InlineData("sub", "sub", "sub")]
     public void HidingInOrAroundASubmodulesCheckoutTheFilterServes_IsRefused(string pattern, string path, string where)
     {
-        var overlap = $"{where}, a submodule's checkout, which pen's git filter serves";
+        var overlap = $"{where}, a submodule's checkout or a nested repo's .git, which pen's git filter serves";
         using var t = new TempDir();
         Write(t.Path, "sub/key.pem");
         Write(t.Path, "libs/foo/README");

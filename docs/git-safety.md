@@ -13,9 +13,11 @@ For the normal commit, review and signing workflow, see [Git in the sandbox](ses
 
 ## While a session runs
 
-`.git` is untrusted until every session in the repo ends. A session with [attached shells](sessions.md#how-the-session-ends) hasn't ended until they exit, even if its agent has exited or its Pen was killed. Keep host Git out of the main checkout and all linked worktrees. IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
+`.git` is untrusted until every session in the repo ends. A session with [attached shells](sessions.md#how-the-session-ends) hasn't ended until they exit, even if its agent has exited or its Pen was killed. Keep host Git out of the main checkout, all linked worktrees and the [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project). IDE integrations, Git-aware shell prompts and [herdr's ahead/behind count](herdr.md#set-up-herdr) run git too.
 
 Some files can't be protected in advance. For example, a `.git/commondir` file redirects git to another directory's config and hooks. Mounting an empty one would break git, so an agent can create one pointing into the project. The next host `git status` can then run planted code. Pen moves it aside at session end. The [host settings below](#host-precautions) don't prevent this attack.
+
+Config files included from a working tree, such as `include.path = ../conf/shared.gitconfig`, are mounted read-only, but the agent can still replace one that's in a directory below the project directory: it can rename that directory and put another file at the included path. Pen [restores the saved file](#protected-files-and-quarantine) at session end, so only host Git run before then reads the agent's file. This applies to the project's own includes and those of the repos cloned inside it.
 
 `pen sign`, `pen clean` and `pen worktree remove` count a session with attached shells as running. `pen sign` refuses while a session runs in its own directory, but allows one in another worktree. Pen disables hooks, including [hooks named in config](#hooks-named-in-config), and `core.fsmonitor` for its Git calls. An agent in another worktree can still change the commits and other data being signed. Wait for all sessions to end before signing.
 
@@ -43,7 +45,7 @@ Pen warns about two gaps without blocking the session:
 - **Case-insensitive filesystems** (macOS's default). Writing `.git/CONFIG` can change `.git/config` despite its read-only mount. Pen probes the Git directory and warns if names are case-insensitive or the check fails. It restores the file at session end, but host Git would read the changed version until then. Directory mounts (`.git/hooks`, `.pen/`) resisted alternate spellings in integration tests on OrbStack. This hasn't been tested on Docker Desktop.
 - **`core.hooksPath` inside the repo.** Hooks outside `.git/hooks`, such as Husky's `.husky`, are ordinary files the agent can change. Pen follows system, global and repo settings and includes, and warns if the path is writable from the sandbox or can't be resolved. Check those hooks before using host Git. Mounting them read-only wouldn't protect the project files they might call.
 
-The hooks warning covers the main repo only. Submodules can have the same problem without a warning. Nor does Pen warn about [hooks named in config](#hooks-named-in-config): the sandbox can't write the config they're in, but like any hook, their commands can run project files the agent can change. Pen's own git calls disable hooks, including those.
+The hooks warning covers the main repo and the repos cloned inside the project. Submodules can have the same problem without a warning. Nor does Pen warn about [hooks named in config](#hooks-named-in-config): the sandbox can't write the config they're in, but like any hook, their commands can run project files the agent can change. Pen's own git calls disable hooks, including those.
 
 ## At session end
 
@@ -51,7 +53,7 @@ Read the warnings before using host Git. Pen restores protected files, moves kno
 
 ### Protected files and quarantine
 
-Pen saves the individually mounted files at session start: `config`, `config.worktree`, included config files, `commondir` and worktree `.git` files, including submodule equivalents. Each must be a regular file no larger than 1 MB. At session end, changed versions are quarantined and the saved versions restored. This includes host edits such as `git config`, so make those between sessions.
+Pen saves the individually mounted files at session start: `config`, `config.worktree`, included config files, `commondir` and worktree `.git` files, including submodule equivalents and the files the config of a repo cloned inside the project includes from its working tree. Each must be a regular file no larger than 1 MB. At session end, changed versions are quarantined and the saved versions restored. This includes host edits such as `git config`, so make those between sessions.
 
 Pen refuses Git config includes it can't protect, and names the config file and path involved. This applies to includes of any form or condition that:
 
@@ -67,7 +69,7 @@ These comparisons cover single files only. The contents of `hooks` and `.pen/` r
 
 Pen scans the whole Git directory for unexpected repositories: a nested `.git`, or a directory Git would treat as a Git directory outside the repo's own layout, its submodules and their worktree entries. Running Git there could load an agent's config and hooks. A committed symlink can lead you there after a checkout, even if its target didn't exist before.
 
-Nothing in `.git` is skipped, including `objects`, `lfs/objects`, `annex/objects` and quarantine directories. Pen refuses unexpected repos at startup and moves them aside at session end. It also scans quarantined `.git` directories. Every directory is listed once, so large LFS or git-annex stores slow startup and teardown. Tests measured a little over a second per 50,000 directories.
+Nothing in `.git` is skipped, including `objects`, `lfs/objects`, `annex/objects` and quarantine directories. Pen refuses unexpected repos at startup and moves them aside at session end. A plain clone inside the project is expected: Pen serves its `.git` through the proxy, gives it the same scan, and leaves it in place at session end while it's still the directory the session started with (see [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project)). `pen sign` and `pen worktree remove` leave in place the clones a session would serve. They also leave in place a clone a session wouldn't serve as it is now, but refuse until you've dealt with it. It also scans quarantined `.git` directories. Every directory is listed once, so large LFS or git-annex stores slow startup and teardown. Tests measured a little over a second per 50,000 directories.
 
 Project symlinks that lead to directories inside `.git` are refused at startup and **removed**, rather than renamed, at session end. Renaming a symlink wouldn't change where it leads. Pen also rejects links it can't resolve safely, including inaccessible paths and targets that aren't valid UTF-8. It prints an `ln -s` command to recreate a removed link when the target can be represented exactly.
 

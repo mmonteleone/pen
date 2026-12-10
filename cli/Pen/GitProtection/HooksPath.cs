@@ -68,7 +68,48 @@ internal static class HooksPath
     /// Git reads the system config, the global config, the common git dir's config, then config.worktree, and the
     /// environment's GIT_CONFIG_COUNT pairs last. The last value wins, wherever an include puts it in that order.
     /// </remarks>
-    internal static string? FindWarning(Project project, HostEnv host, Func<string, string?> env)
+    internal static string? FindWarning(Project project, HostEnv host, Func<string, string?> env) =>
+        FindWarning(project, host, env, project.Dir);
+
+    /// <summary>
+    /// Warns, as <see cref="WarnIfWritable"/> does for the project's own repo, if core.hooksPath may lead somewhere
+    /// the sandbox can write for one of the repos cloned inside the project that the git filter serves.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="cloneGitDirs">Each clone's .git, a directory inside the project.</param>
+    /// <param name="host">The host, for the user's home and how paths are shown.</param>
+    /// <param name="warn">What gives the warning.</param>
+    /// <param name="env">Reads an environment variable.</param>
+    /// <remarks>
+    /// One warning names the first few clones that have one, with the first of their warnings: a value from the
+    /// user's own config would give them all the same.
+    /// </remarks>
+    public static void WarnIfWritableInClones(
+        Project project,
+        IReadOnlyList<string> cloneGitDirs,
+        HostEnv host,
+        Action<string> warn,
+        Func<string, string?> env)
+    {
+        List<(string Repo, string Warning)> found = [];
+        foreach (var gitDir in cloneGitDirs)
+        {
+            var repoDir = Paths.GetParent(gitDir);
+            var clone = new Project(repoDir, project.Key, gitDir, repoDir);
+            if (FindWarning(clone, host, env, project.Dir) is { } warning)
+                found.Add((PathChecks.FormatPath(project.Dir, repoDir), warning));
+        }
+        if (found.Count == 0)
+            return;
+        var repos = CappedList.Join(found, RepoGuard.MaxListed, item => Out.Field(item.Repo));
+        warn($"in the nested repo{(found.Count == 1 ? "" : "s")} {repos}: {found[0].Warning}");
+    }
+
+    /// <summary>
+    /// Finds the warning for the repo <paramref name="project"/> names, where the sandbox can write all of
+    /// <paramref name="sandbox"/> (the project dir, which holds it).
+    /// </summary>
+    private static string? FindWarning(Project project, HostEnv host, Func<string, string?> env, string sandbox)
     {
         var walk = new Walk(new GitConfigIncludes(host.Home));
         ReadUserConfig(project, host.Home, env, walk);
@@ -78,7 +119,7 @@ internal static class HooksPath
         if (project.CommonGitDir is not { } common)
         {
             ReadEnvironmentConfig(env, walk);
-            return DecideWarning(walk.Found, project, host, null, relativeKnown: true);
+            return DecideWarning(walk.Found, project, host, null, relativeKnown: true, sandbox);
         }
 
         var config = Path.Combine(common, "config");
@@ -88,13 +129,13 @@ internal static class HooksPath
         if (gitDir is null)
         {
             walk.Add(new(null, project.GitDir, "it can't read this worktree's .git file"));
-            return DecideWarning(walk.Found, project, host, null, relativeKnown: false);
+            return DecideWarning(walk.Found, project, host, null, relativeKnown: false, sandbox);
         }
 
         var workTree = ReadWorkTree(project, gitDir, commonEntries, walk);
         ReadEnvironmentConfig(env, walk);
         var top = FindWorkTreeTop(project, gitDir, workTree);
-        return DecideWarning(walk.Found, project, host, top, relativeKnown: top is not null);
+        return DecideWarning(walk.Found, project, host, top, relativeKnown: top is not null, sandbox);
     }
 
     /// <summary>
@@ -218,7 +259,8 @@ internal static class HooksPath
         Project project,
         HostEnv host,
         string? top,
-        bool relativeKnown)
+        bool relativeKnown,
+        string sandbox)
     {
         Candidate? unknown = null;
         foreach (var candidate in Enumerable.Reverse(found))
@@ -228,7 +270,7 @@ internal static class HooksPath
                 unknown ??= candidate;
                 continue;
             }
-            var reach = Locate(value, project, host.Home, top, relativeKnown);
+            var reach = Locate(value, project, host.Home, top, relativeKnown, sandbox);
             if (reach == SandboxReach.Writable)
             {
                 return $"core.hooksPath ({PausedGit.FormatLine(value)}, " +
@@ -262,7 +304,13 @@ internal static class HooksPath
     /// sandbox could create the path, so the prefix is ignored.
     /// </para>
     /// </remarks>
-    private static SandboxReach Locate(string raw, Project project, string home, string? top, bool relativeKnown)
+    private static SandboxReach Locate(
+        string raw,
+        Project project,
+        string home,
+        string? top,
+        bool relativeKnown,
+        string sandbox)
     {
         var written = raw.StartsWith(Optional, StringComparison.Ordinal) ? raw[Optional.Length..] : raw;
         // HostEnv.Home is always absolute (HostEnv.FromProcess refuses anything else), so the rooted check
@@ -270,9 +318,9 @@ internal static class HooksPath
         if (GitConfigFile.ExpandPath(written, home) is not GitConfigFile.ExpandedPath.Expanded { Path: var value })
             return SandboxReach.Unknown;
         if (value.Length == 0)
-            return LocatePath("/", project); // git looks for /pre-commit
+            return LocatePath("/", project, sandbox); // git looks for /pre-commit
         if (Path.IsPathRooted(value))
-            return LocatePath(value, project);
+            return LocatePath(value, project, sandbox);
 
         SandboxReach fromTop;
         if (!relativeKnown)
@@ -280,7 +328,7 @@ internal static class HooksPath
         else if (top is null)
             fromTop = SandboxReach.Elsewhere;
         else
-            fromTop = LocatePath(top + "/" + value, project);
+            fromTop = LocatePath(top + "/" + value, project, sandbox);
         if (fromTop == SandboxReach.Writable || project.CommonGitDir is not { } common)
             return fromTop;
         // .git/hooks, as a work tree path: the read-only one is the one meant.
@@ -290,7 +338,7 @@ internal static class HooksPath
             return fromTop;
         }
 
-        var fromGitDir = LocatePath(common + "/" + value, project);
+        var fromGitDir = LocatePath(common + "/" + value, project, sandbox);
         return fromGitDir == SandboxReach.Elsewhere ? fromTop : fromGitDir;
     }
 
@@ -300,25 +348,28 @@ internal static class HooksPath
     /// since those dirs are mount points, so a symlink there that leads out could become a real directory. The path
     /// as written, any name on the walk and the real path all count.
     /// </remarks>
-    private static SandboxReach LocatePath(string path, Project project)
+    private static SandboxReach LocatePath(string path, Project project, string sandbox)
     {
-        var real = WalkRealPath(path, p => CanBeReplaced(p, project), out var replaceable);
+        var real = WalkRealPath(path, p => CanBeReplaced(p, project, sandbox), out var replaceable);
         if (replaceable)
             return SandboxReach.Writable;
         if (real is null)
             return SandboxReach.Unknown;
         // As written. Differing only by case is a folding file system's same path, which the walk has seen.
         var written = Path.GetFullPath(path);
-        if (!string.Equals(written, real, StringComparison.OrdinalIgnoreCase) && CanBeReplaced(written, project))
+        if (!string.Equals(written, real, StringComparison.OrdinalIgnoreCase)
+            && CanBeReplaced(written, project, sandbox))
+        {
             return SandboxReach.Writable;
-        return CanBeReplaced(real, project) ? SandboxReach.Writable : SandboxReach.Elsewhere;
+        }
+        return CanBeReplaced(real, project, sandbox) ? SandboxReach.Writable : SandboxReach.Elsewhere;
     }
 
     /// <summary>
-    /// Whether the sandbox can change what's at this path: it's below the project dir or git dir, and not in
-    /// .git/hooks, which is mounted read-only.
+    /// Whether the sandbox can change what's at this path: it's below <paramref name="sandbox"/> (the project dir) or
+    /// the repo's git dir, and not in .git/hooks, which is mounted read-only or served by the git filter.
     /// </summary>
-    private static bool CanBeReplaced(string path, Project project)
+    private static bool CanBeReplaced(string path, Project project, string sandbox)
     {
         if (project.CommonGitDir is { } common)
         {
@@ -327,7 +378,7 @@ internal static class HooksPath
             if (PathChecks.IsInside(common, path))
                 return true;
         }
-        return path != project.Dir && PathChecks.IsInside(project.Dir, path);
+        return path != sandbox && PathChecks.IsInside(sandbox, path);
     }
 
     /// <summary>

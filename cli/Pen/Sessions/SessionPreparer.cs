@@ -24,6 +24,9 @@ internal sealed class SessionPreparer(
     RecipeCatalog catalog,
     TimeProvider clock)
 {
+    /// <summary>The repos cloned inside the project that the repo check left to the git filter.</summary>
+    private IReadOnlyList<NestedRepo> _clones = [];
+
     private Project Project => context.Project;
 
     private string RuntimeDir => context.Host.GetRuntimeDir(Project.Key);
@@ -42,13 +45,15 @@ internal sealed class SessionPreparer(
     public Preparation CheckApproveAndBuild(SessionRequest request)
     {
         using (TakeAdminLock())
-            RepoGuard.CheckAtStart(Project.Dir);
+            _clones = RepoGuard.CheckAtStart(Project.Dir);
+        if (request.Docker)
+            NestedExports.RefuseWithDocker(Project.Dir, _clones);
         var flagTools = AddImpliedAgent(request);
         // Tools that can't go together stop the session, whatever's approved.
         var tools = ToolSpec.Merge(catalog, context.User.Tools, context.ProjectConfig.Tools, flagTools);
         // Before anything below uses a setting from .pen/.
         var trust = new TrustGate(context, answers, catalog, clock).RequireForSession(flagTools);
-        var (mounts, files, masks, modules) = Plan();
+        var (mounts, cloneIncludes, files, masks, modules) = Plan();
         var image = EnsureImage(tools);
         // From pen's build or the host's environment, never from .pen/; pulled before compose run, which would
         // otherwise pull it quietly.
@@ -64,6 +69,7 @@ internal sealed class SessionPreparer(
         {
             Tools = tools,
             Mounts = mounts,
+            CloneIncludes = cloneIncludes,
             Files = files,
             Masks = masks,
             Modules = modules,
@@ -79,21 +85,30 @@ internal sealed class SessionPreparer(
     /// Plans the git-protection mounts, what the proxy watches and serves, what's hidden and replaced, and which module
     /// repos the session takes as the submodules' own, holding worktree-admin.lock shared.
     /// </summary>
-    private (IReadOnlyList<Mount> Mounts, ProxyFilePlan Files, MaskPlan Masks, ModuleChoice Modules) Plan()
+    private (IReadOnlyList<Mount> Mounts, IReadOnlyList<string> CloneIncludes, ProxyFilePlan Files, MaskPlan Masks,
+        ModuleChoice Modules) Plan()
     {
         using var adminLock = TakeAdminLock();
-        var mounts = new MountPlanner(Project.Dir, context.Host.Home).EnsureTargetsAndPlan();
-        // The git filter serves a main checkout's .git and its submodules' checkouts.
-        var submodules = Project is { IsRepo: true, IsWorktree: false }
-            ? SubmoduleExports.Plan(Project.Dir, Project.GitDir)
-            : SubmoduleExports.None;
+        // The git filter serves a main checkout's .git and its submodules' checkouts, and the .git of each repo
+        // cloned inside the project; how many is checked, and the clones are, before anything is made for any.
+        var isMainCheckout = Project is { IsRepo: true, IsWorktree: false };
+        var gitlinks = isMainCheckout
+            ? SubmoduleExports.ReadGitlinks(Project.Dir, Project.GitDir)
+            : new HashSet<string>(StringComparer.Ordinal);
+        ProxyFilePlan.RequireWithinCap(Project.Dir, isMainCheckout, gitlinks.Count, _clones.Count);
+        var nested = NestedExports.Plan(Project.Dir, _clones, gitlinks);
+        // The clones' config includes get the project's own protection, outside the .git dirs the filter serves.
+        var planner = new MountPlanner(Project.Dir, context.Host.Home,
+            [.. nested.GitDirs.Select(gitDir => gitDir.Path)]);
+        var mounts = planner.EnsureTargetsAndPlan();
+        var submodules = isMainCheckout ? SubmoduleExports.Plan(Project.Dir, gitlinks) : SubmoduleExports.None;
         submodules.RefuseMountsInCheckouts(Project.Dir, mounts);
-        var files = ProxyFilePlan.For(Project, submodules);
+        var files = ProxyFilePlan.For(Project, submodules, nested);
         // A hide or [replace] that can't be used stops the session here, before anything is made for it.
         var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
             [.. context.User.Hide, .. context.ProjectConfig.Hide],
             context.ProjectConfig.Replacements,
-            servedPaths: [.. submodules.Checkouts.Select(checkout => checkout.Path)])
+            servedPaths: files.ServedInTree)
             .Plan();
         // The mounts protect every module repo; the session-end check takes as the submodules' own only those
         // listed. The open sessions are found just before the module scan.
@@ -101,7 +116,7 @@ internal sealed class SessionPreparer(
             ? ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpen(Project.Key, RuntimeDir), Project.CommonGitDir,
                 Project.Dir)
             : ModuleChoice.None;
-        return (mounts, files, masks, modules);
+        return (mounts, planner.CloneIncludes, files, masks, modules);
     }
 
     /// <summary>Takes worktree-admin.lock shared, refusing the session if it's held exclusive too long.</summary>

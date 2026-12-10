@@ -12,7 +12,7 @@ namespace Pen.Sessions;
 internal sealed record ProxyFileWiring(ProxyFilePlan Plan, string FailClosedDir)
 {
     /// <summary>
-    /// Selects the agent's mounts: where the git filter serves the git dir, those outside what it serves and the empty
+    /// Selects the agent's mounts: where the git filter serves anything, those outside what it serves and the empty
     /// read-only directory over each directory it serves, which hides anything mounted inside it anyway; otherwise
     /// <paramref name="mounts"/>.
     /// </summary>
@@ -21,16 +21,17 @@ internal sealed record ProxyFileWiring(ProxyFilePlan Plan, string FailClosedDir)
     /// (<see cref="SubmoduleExports.RefuseMountsInCheckouts"/>).
     /// </param>
     /// <remarks>
-    /// Nothing binds a directory on the way to a submodule's checkout over itself here: Docker would resolve that
+    /// Nothing binds a directory on the way to a submodule's checkout or a nested clone's .git over itself here: Docker
+    /// would resolve that
     /// source on the host, following a symlink put there since it was checked. pen-mount binds each in the agent's
     /// mount namespace before it mounts the filter, without following symlinks, and the entrypoint waits for every
     /// filter mount before the agent runs.
     /// </remarks>
     public IReadOnlyList<Mount> SelectAgentMounts(IReadOnlyList<Mount> mounts)
     {
-        if (Plan.FilterRoot is null)
-            return mounts;
         var roots = Plan.FilterRoots;
+        if (roots.Count == 0)
+            return mounts;
         return [.. mounts.Where(mount => !roots.Any(root => PathChecks.IsInside(root, mount.Path))),
             .. roots.Select(root => new Mount(root, ReadOnly: true, Source: FailClosedDir))];
     }

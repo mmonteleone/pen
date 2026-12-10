@@ -123,7 +123,7 @@ public class SessionFilesTests
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
             "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
-            "proxy", "seed", "session.env", "session.lock", "session.yaml", "started",
+            "proxy", "seed", "served-repos", "session.env", "session.lock", "session.yaml", "started",
             "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));

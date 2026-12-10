@@ -10,9 +10,14 @@ namespace Pen.Platform;
 /// <param name="IsSymlink">Whether it's a symlink (only when the symlink itself was asked about).</param>
 /// <param name="Links">Its link count: how many directory entries name it (2 or more for a hard-linked file).</param>
 /// <param name="IsRegularFile">Whether it's a regular file: not a directory, symlink, FIFO, socket or device.</param>
+/// <param name="BirthTime">
+/// When it was created, in nanoseconds since the Unix epoch, or null where the file system doesn't say.
+/// </param>
 /// <remarks>
 /// Device and inode name one file however the path to it was spelled: through a symlink, "..", or a macOS firmlink
-/// (/System/Volumes/Data/Users is /Users), which realpath(3) leaves as written.
+/// (/System/Volumes/Data/Users is /Users), which realpath(3) leaves as written. They name it only while it exists:
+/// ext4 gives a directory made just after another is removed the removed one's inode, so a file that must be the same
+/// one later is also told apart by its birth time.
 /// </remarks>
 internal readonly record struct FileStatus(ulong Device, ulong Inode, bool IsDirectory, bool IsSymlink, ulong Links,
-    bool IsRegularFile);
+    bool IsRegularFile, long? BirthTime = null);

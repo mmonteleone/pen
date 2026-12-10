@@ -147,6 +147,47 @@ public sealed class GitFilterServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task APinnedExportStartShDidntMountIsNeverMountedAgain()
+    {
+        var lib = Path.Combine(_dir.Path, "repo", "lib", ".git");
+        using var host = Build(unmounted: [lib], unmountedPinned: true);
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        Directory.CreateDirectory(lib);
+        await Task.Delay(1000, Cancellation);
+
+        Assert.False(running.IsCompleted);
+        Assert.Equal((HealthState.Ready, $"not mounted: {lib}"), HealthOf(readiness));
+        _target.Gone = true;
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
+    }
+
+    [Fact]
+    public async Task APinnedExportIsServedOnlyWhileItsRootIsTheDirectoryItWasMountedOver()
+    {
+        Assert.True(Native.TryStat(_gitDir, out var root));
+        using var host = Build(pin: new RootPin(root.File, root.BirthTime));
+        var running = Program.RunHostAsync(host);
+        Assert.Equal(0, (await InitAsync()).Error);
+        Assert.Equal(0, (await SendAsync(FuseOpcode.Lookup, NodeIds.RootId, FuseTestSession.Names("HEAD"))).Error);
+
+        // The host replaces the clone: the new .git has the same contents, and isn't served.
+        var aside = _gitDir + "-old";
+        Directory.Move(_gitDir, aside);
+        Directory.CreateDirectory(_gitDir);
+        File.Copy(Path.Combine(aside, "HEAD"), Path.Combine(_gitDir, "HEAD"));
+
+        Assert.NotEqual(0, (await SendAsync(FuseOpcode.Lookup, NodeIds.RootId, FuseTestSession.Names("HEAD"))).Error);
+        _target.Gone = true;
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
+    }
+
+    [Fact]
     public async Task AConnectionThatFailsFailsPenProxy()
     {
         using var host = Build();
@@ -291,14 +332,21 @@ public sealed class GitFilterServiceTests : IDisposable
         string kind = "GitDir",
         bool mounted = true,
         IReadOnlyList<string>? unmounted = null,
-        bool table = true)
+        bool table = true,
+        RootPin? pin = null,
+        bool unmountedPinned = false)
     {
         root ??= _gitDir;
         unmounted ??= [];
         if (table)
             _target.Mounts = Table((30, 29, "0:50", root, "tmpfs"), (31, 30, "0:51", root, MountTable.FilterType));
-        var exports = string.Join(", ", (mounted ? [$$"""{ "Root": "{{root}}", "Kind": "{{kind}}" }"""] : (string[])[])
-            .Concat(unmounted.Select(path => $$"""{ "Root": "{{path}}", "Kind": "WorkingTree" }""")));
+        var pinned = pin is null ? "" : """, "Pinned": true""";
+        var unmountedExport = unmountedPinned
+            ? """ "Kind": "GitDir", "Pinned": true """
+            : """ "Kind": "WorkingTree" """;
+        var exports = string.Join(", ",
+            (mounted ? [$$"""{ "Root": "{{root}}", "Kind": "{{kind}}"{{pinned}} }"""] : (string[])[])
+            .Concat(unmounted.Select(path => $$"""{ "Root": "{{path}}", {{unmountedExport}} }""")));
         var json = $$"""
             {
               "Features": ["git-filter"],
@@ -308,6 +356,8 @@ public sealed class GitFilterServiceTests : IDisposable
         var builder = TestProxyHost.CreateBuilder(_dir, json, GitFilterFeature.Feature);
         builder.Services.AddSingleton(new FuseMounts(mounted ? [new FuseMount(root, _channel)] : [], unmounted));
         builder.Services.AddSingleton<IMountTarget>(_target);
+        if (pin is { } id)
+            builder.Services.AddSingleton(new PinnedRoots(new Dictionary<string, RootPin> { [root] = id }));
         return builder.Build();
     }
 

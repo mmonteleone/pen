@@ -63,8 +63,9 @@ internal sealed class MaskPlanner
     /// <param name="hide">The hide patterns: the user's, then the project's.</param>
     /// <param name="replace">The project's [replace] entries, as <see cref="ConfigParser"/> checked them.</param>
     /// <param name="servedPaths">
-    /// The directories in the project the git filter serves besides the git dir (submodules' checkouts), each a real
-    /// path: its mount hides any mount made inside it first, so nothing in one can be hidden or replaced.
+    /// The directories in the project the git filter serves besides the git dir (submodules' checkouts and nested
+    /// clones' .git), each a real path: its mount hides any mount made inside it first, so nothing in one can be
+    /// hidden or replaced.
     /// </param>
     public MaskPlanner(
         string projectDir,
@@ -224,7 +225,7 @@ internal sealed class MaskPlanner
             if (DescribeOverlap(path, mount, Why) is { } overlap)
                 return overlap;
         }
-        const string ServedWhy = "a submodule's checkout, which pen's git filter serves";
+        const string ServedWhy = "a submodule's checkout or a nested repo's .git, which pen's git filter serves";
         foreach (var served in _served)
         {
             if (DescribeOverlap(path, served, ServedWhy) is { } overlap)

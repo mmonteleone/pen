@@ -156,7 +156,8 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         var dir = worktree.IsGone ? project.RepoDir : worktree.Dir;
         var check = worktree.IsGone
             ? GitCheck.RunOnCommonGitDir(project.RepoDir, common)
-            : GitCheck.RunWithoutSession(worktree.Dir, startedWithGit: true, common, modulesAtStart: null);
+            : GitCheck.RunWithoutSession(worktree.Dir, startedWithGit: true, common, modulesAtStart: null,
+                NestedExports.ChooseIn(worktree.Dir, gitDir: null));
         GitCheckReport.Print(dir, check, afterSession: false);
         if (check.Moved.Count > 0 || check.Failure is not null)
             throw new PenException($"{Refusal}: deal with the files above first");

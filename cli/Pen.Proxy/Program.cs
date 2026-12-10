@@ -52,6 +52,7 @@ internal static partial class Program
         try
         {
             HostApplicationBuilder builder;
+            PinnedRoots pins;
             try
             {
                 var options = await ProxyOptionsLoader.LoadAsync(
@@ -59,7 +60,11 @@ internal static partial class Program
                 if (descriptorLimit is { } limit)
                     DescriptorBudget.Check(configPath, options, limit);
                 var target = GitFilterHandoff.ReadTarget(options, ReadVariable(GitFilterHandoff.TargetVariable));
-                mounts = OpenMounts(options, ReadVariable(GitFilterHandoff.DescriptorsVariable));
+                var descriptors = GitFilterHandoff.ReadDescriptors(
+                    options, ReadVariable(GitFilterHandoff.DescriptorsVariable));
+                pins = GitFilterHandoff.ReadPins(
+                    options, descriptors, ReadVariable(GitFilterHandoff.RootIdsVariable));
+                mounts = OpenMounts(options, descriptors);
                 builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
                 if (target is { } pid)
                     builder.Services.AddSingleton<IMountTarget>(new ProcessMountTarget(pid));
@@ -71,6 +76,7 @@ internal static partial class Program
             }
 
             builder.Services.AddSingleton(mounts);
+            builder.Services.AddSingleton(pins);
             using var host = builder.Build();
             return await RunHostAsync(host);
         }
@@ -127,15 +133,13 @@ internal static partial class Program
 
     /// <summary>Opens the FUSE connections start.sh mounted the git filter's exports with, when it runs.</summary>
     /// <param name="options">The options loaded from proxy.json.</param>
-    /// <param name="descriptors">The value of <see cref="GitFilterHandoff.DescriptorsVariable"/>.</param>
+    /// <param name="fds">The descriptors <see cref="GitFilterHandoff.ReadDescriptors"/> read.</param>
     /// <returns>The connections, each over its export, and the exports start.sh didn't mount; or none without the
     /// git filter.</returns>
-    /// <exception cref="ProxyConfigurationException">The descriptors are missing or invalid, or one isn't /dev/fuse.
-    /// </exception>
+    /// <exception cref="ProxyConfigurationException">One isn't /dev/fuse.</exception>
     [SuppressMessage("Reliability", "CA2000", Justification = "The mounts own the channels, and the caller them")]
-    private static FuseMounts OpenMounts(ProxyOptions options, string? descriptors)
+    private static FuseMounts OpenMounts(ProxyOptions options, IReadOnlyList<int?> fds)
     {
-        var fds = GitFilterHandoff.ReadDescriptors(options, descriptors);
         List<FuseMount> mounts = [];
         List<string> unmounted = [];
         try

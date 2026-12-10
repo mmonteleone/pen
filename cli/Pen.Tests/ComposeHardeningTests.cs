@@ -114,7 +114,7 @@ public class ComposeHardeningTests
     {
         Assert.Equal(["agent", "proxy", "dind"], Services.Keys);
         Assert.Equal("${PEN_PROXY_IMAGE:?PEN_PROXY_IMAGE is required}", Proxy["image"]);
-        Assert.Equal("256", Proxy["pids_limit"]);
+        Assert.Equal("512", Proxy["pids_limit"]);
     }
 
     /// <summary>

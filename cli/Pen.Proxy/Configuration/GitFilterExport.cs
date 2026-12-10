@@ -12,4 +12,10 @@ internal sealed class GitFilterExport
 
     /// <summary>Gets or sets which rules the export is served with.</summary>
     public GitFilterExportKind Kind { get; set; } = GitFilterExportKind.GitDir;
+
+    /// <summary>Gets or sets whether the export is pinned: a nested clone's <c>.git</c>, served only while it's the
+    /// directory pen-mount first mounted the filter over (by device and inode), and never mounted again over another.
+    /// The watcher keeps it, as a <c>Watcher:Kept</c> entry, only while it's that directory.</summary>
+    /// <remarks>Only a <see cref="GitFilterExportKind.GitDir"/> export may be pinned.</remarks>
+    public bool Pinned { get; set; }
 }

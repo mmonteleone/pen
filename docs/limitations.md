@@ -32,7 +32,9 @@ Treat `.git` as untrusted until every session in the repo has ended. An agent ca
 - **Attached shells keep a session running** until they exit, even after its agent exits or its Pen is killed, and its container can still write the repo. See [how such a session ends](sessions.md#how-the-session-ends).
 - **Start Pen through a consistent path.** Different paths to the same project, such as a macOS firmlink or Linux bind mount, can produce separate session locks and protection records. See [concurrent sessions and path aliases](git-safety.md#while-a-session-runs).
 
-At session start, Pen warns about Git config mounts on case-insensitive filesystems and hooks stored in writable project directories, such as `.husky/`. Review those hooks before host use. Submodules can have writable hooks without a warning. See [startup checks](git-safety.md#at-session-start).
+At session start, Pen warns about Git config mounts on case-insensitive filesystems and hooks stored in writable project directories, such as `.husky/`, including those of [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project). Review those hooks before host use. Submodules can have writable hooks without a warning. See [startup checks](git-safety.md#at-session-start).
+
+Repos cloned inside the project are served only as they were when the session started. The agent can't move or remove a clone, or a directory above one, while the session runs. Pen moves aside the `.git` of a repo cloned during the session, by the agent or on the host, and of a served repo the host removes and clones again, so Git there finds no repo, or the one around it, until you clone it again after the session.
 
 At session end, Pen stops the agent and its Docker-in-Docker daemon before restoring protected Git files and checking for known hazards. It moves suspicious files aside as `….pen-quarantine` and warns about paused Git operations. Read the warnings and review the agent's work before using host Git, even if the checks passed.
 

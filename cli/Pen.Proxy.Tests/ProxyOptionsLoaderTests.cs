@@ -267,6 +267,13 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Watcher": { "Kept": ["./.git"] } }""", "Watcher:Kept:0")]
     [InlineData("""{ "Watcher": { "Kept": ["a/.git/"] } }""", "Watcher:Kept:0")]
     [InlineData("""{ "Watcher": { "Kept": ["a/.git\u0000"] } }""", "Watcher:Kept:0")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "Kept": ["a/.git"] } }""", "Watcher:Kept:0 must be the root of")]
+    [InlineData(
+        """{ "Watcher": { "Tree": "/t", "Kept": ["a/.git"] }, "GitFilter": { "Exports": [{ "Root": "/t/a/.git" }]}}""",
+        "Watcher:Kept:0 must be the root of a pinned")]
+    [InlineData(
+        """{ "GitFilter": { "Exports": [{ "Root": "/w/t/a", "Kind": "WorkingTree", "Pinned": true }] } }""",
+        "GitFilter:Exports:0:Pinned")]
     [InlineData("""{ "Watcher": { "MaxPendingNotices": 1023 } }""", "MaxPendingNotices")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:00:00.099" } }""", "Watcher:RewatchInterval")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:01:00.001" } }""", "Watcher:RewatchInterval")]
@@ -305,6 +312,12 @@ public partial class ProxyOptionsLoaderTests
                 "RewatchInterval": "00:00:00.250",
                 "GitFilePatience": "00:00:00",
                 "MaxLag": "00:00:02"
+              },
+              "GitFilter": {
+                "Exports": [
+                  { "Root": "/work/project/vendor/lib/.git", "Pinned": true },
+                  { "Root": "/work/project/a/b/.GIT", "Pinned": true }
+                ]
               }
             }
             """;
@@ -331,7 +344,8 @@ public partial class ProxyOptionsLoaderTests
               "GitFilter": {
                 "Exports": [
                   { "Root": "/work/project/.git" },
-                  { "Root": "/work/project/lib", "Kind": "WorkingTree" }
+                  { "Root": "/work/project/lib", "Kind": "WorkingTree" },
+                  { "Root": "/work/project/vendor/x/.git", "Pinned": true }
                 ]
               }
             }
@@ -344,14 +358,38 @@ public partial class ProxyOptionsLoaderTests
             export =>
             {
                 Assert.Equal("/work/project/.git", export.Root);
-                Assert.Equal(GitFilterExportKind.GitDir, export.Kind);
+                Assert.Equal((GitFilterExportKind.GitDir, false), (export.Kind, export.Pinned));
             },
             export =>
             {
                 Assert.Equal("/work/project/lib", export.Root);
-                Assert.Equal(GitFilterExportKind.WorkingTree, export.Kind);
+                Assert.Equal((GitFilterExportKind.WorkingTree, false), (export.Kind, export.Pinned));
+            },
+            export =>
+            {
+                Assert.Equal("/work/project/vendor/x/.git", export.Root);
+                Assert.Equal((GitFilterExportKind.GitDir, true), (export.Kind, export.Pinned));
             });
         Assert.Contains(ProxyFeatures.All, feature => feature.Name == "git-filter");
+    }
+
+    [Theory]
+    [InlineData(ProxyConfigFile.MaxExports, true)]
+    [InlineData(ProxyConfigFile.MaxExports + 1, false)]
+    public void TakesAtMostMaxExports(int count, bool takes)
+    {
+        using var dir = new TempDir();
+        var exports = string.Join(", ", Enumerable.Range(0, count).Select(i => $$"""{ "Root": "/p/r{{i}}/.git" }"""));
+        var path = TestProxyHost.WriteConfig(dir, $$"""{ "GitFilter": { "Exports": [{{exports}}] } }""");
+
+        if (takes)
+        {
+            Assert.Equal(count, ProxyOptionsLoader.Load(path).GitFilter.Exports.Count);
+            return;
+        }
+        var error = Assert.Throws<ProxyConfigurationException>(() => ProxyOptionsLoader.Load(path));
+        Assert.Contains($"GitFilter:Exports must name at most {ProxyConfigFile.MaxExports}", error.Message,
+            StringComparison.Ordinal);
     }
 
     [Theory]

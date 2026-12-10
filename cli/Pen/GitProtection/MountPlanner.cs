@@ -22,11 +22,22 @@ namespace Pen.GitProtection;
 /// checkout's own HEAD and index read-only, since the main checkout isn't visible in the sandbox. The submodule repos
 /// kept in that git dir are protected the same way (<see cref="ProtectModuleRepos"/>).
 /// </para>
+/// <para>
+/// The git filter serves each plain clone inside the project (<paramref name="clones"/>, their .git dirs), so nothing
+/// is mounted in one; what their config includes from outside them gets the same read-only mounts as the project's
+/// own (<see cref="ProtectClone"/>).
+/// </para>
 /// </remarks>
-internal sealed class MountPlanner(string dir, string hostHome)
+internal sealed class MountPlanner(string dir, string hostHome, IReadOnlyList<string>? clones = null)
 {
+    /// <summary>The .git dirs of the clones the git filter serves, where no mount can be made.</summary>
+    private readonly IReadOnlyList<string> _clones = clones ?? [];
+
     /// <summary>The mounts so far, in the order they're planned; a path can be in it more than once.</summary>
     private readonly List<Mount> _mounts = [];
+
+    /// <summary>The files the clones' config includes, as planned, each once.</summary>
+    private readonly List<string> _cloneIncludes = [];
 
     /// <summary>
     /// The config files this run reads, each once however many walks reach it. It lives only as long as the planner,
@@ -49,6 +60,8 @@ internal sealed class MountPlanner(string dir, string hostHome)
             PlanMainCheckout(git);
         else if (File.Exists(git))
             PlanLinkedWorktree(git);
+        foreach (var clone in _clones)
+            ProtectClone(clone);
 
         // .pen/ sets the next session's policy, so the agent must not change or create it.
         var penDir = Path.Combine(dir, ".pen");
@@ -59,6 +72,12 @@ internal sealed class MountPlanner(string dir, string hostHome)
         return [.. _mounts.GroupBy(m => m.Path, StringComparer.Ordinal)
             .Select(g => g.First() with { Verify = g.Any(m => m.Verify) })];
     }
+
+    /// <summary>
+    /// Gets the files the served clones' config includes, each mounted read-only alone, in the order first planned,
+    /// once <see cref="EnsureTargetsAndPlan"/> has run.
+    /// </summary>
+    public IReadOnlyList<string> CloneIncludes => _cloneIncludes;
 
     /// <summary>Plans the mounts for a main checkout, whose .git is <paramref name="git"/>.</summary>
     private void PlanMainCheckout(string git)
@@ -161,6 +180,48 @@ internal sealed class MountPlanner(string dir, string hostHome)
         if (PathChecks.ExistsOrIsLink(commondir))
             _mounts.Add(new(commondir, ReadOnly: true, Verify: true));
         AddWorktreeConfig(common, Path.Combine(entry, "config.worktree"), worktreeConfig);
+    }
+
+    /// <summary>
+    /// Plans the mounts that keep the agent from changing what host git reads as config for a clone inside the
+    /// project, whose .git is <paramref name="gitDir"/>: the files its config, its config.worktree and its worktree
+    /// entries' config.worktree include from the working tree, as for the project's own git dir.
+    /// </summary>
+    /// <remarks>
+    /// The git filter serves the clone's .git: the agent can't write its config, hooks or worktree entries, or create a
+    /// config.worktree there, and nothing can be mounted in it. Its config, config.worktree and hooks dir mustn't be
+    /// symlinks, which would lead host git to files the filter doesn't serve.
+    /// </remarks>
+    private void ProtectClone(string gitDir)
+    {
+        var start = _mounts.Count;
+        var config = Path.Combine(gitDir, "config");
+        RequireNotLink(dir, config);
+        RequireNotLink(dir, Path.Combine(gitDir, "hooks"));
+        AddIncludes(gitDir, config);
+        var worktreeFile = Path.Combine(gitDir, "config.worktree");
+        RequireNotLink(dir, worktreeFile);
+        AddIncludes(gitDir, worktreeFile);
+        var worktrees = Path.Combine(gitDir, "worktrees");
+        if (PathChecks.IsLink(worktrees))
+            throw new PenException($"{FormatPath(worktrees)} is a symlink, which pen doesn't support");
+        IEnumerable<string> entries = Directory.Exists(worktrees)
+            ? Directory.EnumerateDirectories(worktrees).Order(StringComparer.Ordinal)
+            : [];
+        foreach (var entry in entries)
+        {
+            if (PathChecks.IsLink(entry))
+                throw new PenException($"{FormatPath(entry)} is a symlink, which pen doesn't support");
+            var entryFile = Path.Combine(entry, "config.worktree");
+            RequireNotLink(dir, entryFile);
+            AddIncludes(gitDir, entryFile);
+        }
+        // Every mount the walks above planned is an included file's.
+        foreach (var mount in _mounts.Skip(start))
+        {
+            if (!_cloneIncludes.Contains(mount.Path, StringComparer.Ordinal))
+                _cloneIncludes.Add(mount.Path);
+        }
     }
 
     /// <summary>
@@ -448,6 +509,13 @@ internal sealed class MountPlanner(string dir, string hostHome)
     /// </summary>
     private void ProtectIncludedFile(string common, string configFile, string real)
     {
+        // The git filter's mount there would hide this one.
+        if (_clones.FirstOrDefault(clone => PathChecks.IsInside(clone, real)) is { } served)
+        {
+            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, in the nested repo's " +
+                $"{FormatPath(served)}, and pen can't keep it read-only there",
+                hint: "move the included file out of that repo's .git, or remove the include, then try again");
+        }
         if (!File.Exists(real))
             CreateIncludedFile(common, configFile, real);
         RequireNotLink(dir, real);

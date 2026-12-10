@@ -23,6 +23,17 @@ public class ExportFileSystemTests
             new ScriptedGitDirFiles(kind, GitFilterTesting.Files),
             GitFilterTesting.NewEvents());
 
+    /// <summary>Opens a working tree on the host as a pinned export.</summary>
+    private static ExportFileSystem Open(string root, RootPin pin) =>
+        new(
+            root,
+            Policy.ForWorkingTree(),
+            new GitFilterOptions(),
+            TimeProvider.System,
+            GitFilterTesting.Files,
+            GitFilterTesting.NewEvents(),
+            pin);
+
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)
     {
         var found = await fs.LookupAsync(directoryId, name, Caller);
@@ -76,6 +87,23 @@ public class ExportFileSystemTests
 
         Assert.Equal(1UL, root.Id);
         Assert.Equal(FsNodeType.Directory, root.Type);
+    }
+
+    [Fact]
+    public async Task APinnedRootWithItsDeviceAndInodeButAnotherBirthTime_IsStale()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        File.WriteAllText(Path.Combine(root, "HEAD"), "ref: refs/heads/main\n");
+        Assert.True(Native.TryStat(root, out var stat));
+        // Another birth time, or one where the file system records none.
+        var otherBirth = stat.BirthTime is { } born ? born.AddSeconds(1) : DateTime.UnixEpoch;
+        using var pinned = Open(root, new RootPin(stat.File, stat.BirthTime));
+        using var other = Open(root, new RootPin(stat.File, otherBirth));
+
+        Assert.Equal(FsStatus.Ok, await LookupStatusAsync(pinned, NodeIds.RootId, "HEAD"));
+        Assert.Equal(FsStatus.Stale, await LookupStatusAsync(other, NodeIds.RootId, "HEAD"));
+        Assert.Equal(FsStatus.Stale, await GetAttrStatusAsync(other, NodeIds.RootId));
     }
 
     [Fact]

@@ -167,7 +167,9 @@ services:
     devices: [/dev/fuse]
     security_opt: ["no-new-privileges:true", "apparmor=unconfined"]
     read_only: true
-    pids_limit: 256
+    # pen-proxy's threads: one reading each git filter export's connection
+    # (up to 100), and the runtime's own.
+    pids_limit: 512
     ulimits:
       core: 0
     # pen-proxy drains for up to its ShutdownTimeout (5 s), then writes the last

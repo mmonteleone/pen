@@ -87,6 +87,9 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// </summary>
     private const int MaxAttempts = 3;
 
+    /// <summary>For a pinned export, what its root must be to be served; otherwise null.</summary>
+    private readonly RootPin? _pinnedRoot;
+
     /// <summary>Opens an export.</summary>
     /// <param name="root">The export root: an absolute path in normal form, without a trailing separator.</param>
     /// <param name="policy">The rules for changes to the export.</param>
@@ -95,6 +98,8 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// snapshots' patience.</param>
     /// <param name="files">What reads the git dir files decided on by content: snapshots, configs, indexes.</param>
     /// <param name="events">Where the snapshots publish their events.</param>
+    /// <param name="pinnedRoot">For a pinned export, what its root must be: while it's another directory, nothing in
+    /// it is served (<see cref="FsStatus.Stale"/>).</param>
     /// <exception cref="ArgumentException">The root isn't an absolute path in normal form.</exception>
     /// <exception cref="IOException">The root isn't a directory, or is a symlink.</exception>
     /// <remarks>The baseline of each git dir's index is read here (see <see cref="IndexCheck"/>).</remarks>
@@ -104,13 +109,15 @@ internal sealed partial class ExportFileSystem : IDisposable
         GitFilterOptions options,
         TimeProvider time,
         IGitDirFiles files,
-        EventPublisher events)
+        EventPublisher events,
+        RootPin? pinnedRoot = null)
     {
         if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root) != root || Path.GetFileName(root).Length == 0)
             throw new ArgumentException($"the export root {root} isn't an absolute path in normal form", nameof(root));
         if (TypeOf(root) != FsNodeType.Directory)
             throw new IOException($"the export root {root} isn't a directory (a symlink isn't served)");
         Root = root;
+        _pinnedRoot = pinnedRoot;
         Policy = policy;
         FoldsNames = DetectFoldsNames(root);
         Ids = new NodeIds(root, kind: files.KindOf(root));
@@ -856,6 +863,9 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// </returns>
     private FsStatus CheckDirectoriesOnTheWay(string path)
     {
+        // A pinned root that's another directory now is the host's new one, which is never served.
+        if (_pinnedRoot is { } pinned && !(Native.TryStat(Root, out var now) && pinned.Matches(now)))
+            return FsStatus.Stale;
         // Below the root, each separator ends a directory on the way; the last component is the caller's to check.
         var end = Root.Length;
         while (end > 0)

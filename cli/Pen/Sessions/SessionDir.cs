@@ -204,6 +204,16 @@ internal sealed class SessionDir(string projectKey, string path)
     public string ModulesFile => GetPath("modules");
 
     /// <summary>
+    /// Gets the path of the list of the nested clones' .git the session's git filter serves
+    /// (<see cref="NestedExports"/>), each with its device, inode and birth time at the start.
+    /// </summary>
+    /// <remarks>
+    /// Each is the device, the inode and the birth time (nanoseconds since the Unix epoch), each followed by a space,
+    /// then the path, NUL-terminated. The session-end check leaves one that's still that directory where it is.
+    /// </remarks>
+    public string ServedReposFile => GetPath("served-repos");
+
+    /// <summary>
     /// Gets the path of the copies of the protected files, and their manifest (<see cref="ProtectedFiles"/>).
     /// </summary>
     public string ProtectedDir => GetPath("protected");
@@ -280,6 +290,38 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <returns>The repos, or null for a session started by a Pen that didn't record them.</returns>
     public string[]? ReadModules() =>
         File.Exists(ModulesFile) ? File.ReadAllText(ModulesFile).Split('\0')[..^1] : null;
+
+    /// <summary>Writes the nested clones' .git the session serves, as they were pinned at the start.</summary>
+    /// <remarks>Each has a birth time: <see cref="NestedExports.Plan"/> refuses a clone without one.</remarks>
+    public void WriteServedRepos(IEnumerable<PinnedDir> gitDirs) =>
+        File.WriteAllText(ServedReposFile, string.Concat(gitDirs.Select(gitDir =>
+            string.Create(CultureInfo.InvariantCulture,
+                $"{gitDir.Device} {gitDir.Inode} {gitDir.BirthTime} {gitDir.Path}\0"))));
+
+    /// <summary>Reads the nested clones' .git the session served.</summary>
+    /// <returns>
+    /// Each one as pinned at the start, by its path; none for a session that recorded none. An entry that can't be
+    /// read, or has no birth time, is left out, so the session-end check doesn't keep that clone.
+    /// </returns>
+    public IReadOnlyDictionary<string, PinnedDir> ReadServedRepos()
+    {
+        Dictionary<string, PinnedDir> served = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedReposFile))
+            return served;
+        foreach (var entry in File.ReadAllText(ServedReposFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = entry.Split(' ', 4);
+            var invariant = CultureInfo.InvariantCulture;
+            if (parts.Length == 4
+                && ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+                && ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode)
+                && long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birthTime))
+            {
+                served[parts[3]] = new(parts[3], parts[3], device, inode, birthTime);
+            }
+        }
+        return served;
+    }
 
     public void WriteStarted(DateTime utc) =>
         File.WriteAllText(StartedFile, utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));

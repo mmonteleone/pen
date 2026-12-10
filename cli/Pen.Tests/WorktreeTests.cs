@@ -519,7 +519,7 @@ public class WorktreeTests
         Git.Run(repo, "worktree", "add", "-q", Path.Combine(wt, ".claude", "worktrees", "y"));
         RepoGuard.CheckAtStart(wt);
 
-        Git.Run(wt, "init", "-q", "libs/sub");
+        Git.Run(wt, "init", "-q", "--bare", "libs/sub");
         Assert.Contains("libs/sub", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Text());
     }
 

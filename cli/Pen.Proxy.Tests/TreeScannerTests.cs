@@ -1,5 +1,7 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Pen.Proxy.Events;
+using Pen.Proxy.GitFilter;
+using Pen.Proxy.Platform;
 using Pen.Proxy.Watching;
 using Pen.Shared.Control;
 using Pen.TestSupport;
@@ -33,6 +35,54 @@ public sealed class TreeScannerTests : IDisposable
     {
         _published.Dispose();
         _dir.Dispose();
+    }
+
+    [Fact]
+    public void AKeptDirectoryStaysOnlyWhileItsTheOneItWas_ByWhicheverSpellingANoticeNamesIt()
+    {
+        Git.Run(_tree, "init", "-q", "vendor/lib");
+        Git.Run(_tree, "init", "-q", "vendor/other");
+        Assert.True(Native.TryStat(At("vendor/lib/.git"), out var libStat));
+        Assert.True(Native.TryStat(At("vendor/other/.git"), out var otherStat));
+        var lib = libStat.File;
+        using var scanner = NewScanner(new Dictionary<string, RootPin>
+        {
+            ["vendor/lib/.git"] = new(lib, libStat.BirthTime),
+            ["vendor/other/.git"] = new(otherStat.File, otherStat.BirthTime),
+        });
+
+        scanner.ScanAll(Cancellation);
+        scanner.Handle(new TreeNotice(TreeNoticeKind.DotGit, "vendor/lib/.git"u8.ToArray(), 0), Cancellation);
+        // Where the file system ignores case, .GIT is the kept directory itself.
+        if (Native.TryGetFileId(At("vendor/lib/.GIT"), out var alias) && alias == lib)
+            scanner.Handle(new TreeNotice(TreeNoticeKind.DotGit, "vendor/lib/.GIT"u8.ToArray(), 0), Cancellation);
+        Assert.Empty(Moved());
+
+        // The host clones vendor/other again: the new .git isn't the kept one.
+        Git.Run(_dir.Path, "init", "-q", "reclone");
+        Directory.Delete(At("vendor/other"), recursive: true);
+        Directory.Move(Path.Combine(_dir.Path, "reclone"), At("vendor/other"));
+        scanner.Handle(new TreeNotice(TreeNoticeKind.Entry, "vendor/other"u8.ToArray(), 0), Cancellation);
+
+        Assert.Equal(["vendor/other/.git"], Moved());
+        Assert.True(Directory.Exists(At("vendor/lib/.git")));
+    }
+
+    [Fact]
+    public void AKeptDirectoryWithItsDeviceAndInode_ButAnotherBirthTime_IsMoved()
+    {
+        Git.Run(_tree, "init", "-q", "vendor/lib");
+        Assert.True(Native.TryStat(At("vendor/lib/.git"), out var lib));
+        // What ext4 gives a .git made where the kept one was removed: its inode, but not its birth time.
+        var born = lib.BirthTime ?? DateTime.UnixEpoch;
+        using var scanner = NewScanner(new Dictionary<string, RootPin>
+        {
+            ["vendor/lib/.git"] = new(lib.File, born.AddTicks(1)),
+        });
+
+        scanner.ScanAll(Cancellation);
+
+        Assert.Equal(["vendor/lib/.git"], Moved());
     }
 
     [Fact]
@@ -125,14 +175,15 @@ public sealed class TreeScannerTests : IDisposable
 
     private string At(string relative) => Path.Combine(_tree, relative);
 
-    private TreeScanner NewScanner() => new(
-        new TreeRules(_tree, At(".git"), []),
+    private TreeScanner NewScanner(IReadOnlyDictionary<string, RootPin>? kept = null) => new(
+        new TreeRules(_tree, At(".git"), kept?.Keys ?? []),
         TimeSpan.FromSeconds(1),
         QuarantineNames.Random(),
         _events,
         _time,
         NullLogger.Instance,
-        Checkpoint);
+        Checkpoint,
+        kept);
 
     private bool Checkpoint(TimeSpan overdue)
     {

@@ -1,5 +1,6 @@
 using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
+using Pen.Proxy.Platform;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -13,6 +14,83 @@ public class GitFilterHandoffTests
 
         Assert.Equal("/w/p/.git\n/w/p/sub\n/w/p/libs/foo\n", GitFilterHandoff.FormatMountTargets(options));
     }
+
+    [Fact]
+    public void APinnedExportsMountTargetSaysSo()
+    {
+        var options = Filtering("/w/p/.git", "/w/p/vendor/lib/.git");
+        options.GitFilter.Exports[1].Pinned = true;
+
+        Assert.Equal("/w/p/.git\npinned:/w/p/vendor/lib/.git\n", GitFilterHandoff.FormatMountTargets(options));
+    }
+
+    [Fact]
+    public void ThePinsAreTheRootsPenMountMountedThePinnedExportsOver()
+    {
+        var options = Filtering("/w/p/.git", "/w/p/a/.git", "/w/p/b/.git");
+        options.GitFilter.Exports[1].Pinned = true;
+        options.GitFilter.Exports[2].Pinned = true;
+
+        var pins = GitFilterHandoff.ReadPins(options, [3, 4, null], "66306:12:-,66306:4567:1765400000.123456789,-");
+
+        Assert.Null(pins.Find("/w/p/.git"));
+        var born = DateTime.UnixEpoch.AddSeconds(1765400000).AddTicks(1234567);
+        Assert.Equal(new RootPin(new FileId(66306, 4567), born), pins.Find("/w/p/a/.git"));
+        Assert.Null(pins.Find("/w/p/b/.git"));
+    }
+
+    [Fact]
+    public void APinWithoutABirthTime_PinsByDeviceAndInodeAlone()
+    {
+        var options = Filtering("/w/p/a/.git");
+        options.GitFilter.Exports[0].Pinned = true;
+
+        var pin = GitFilterHandoff.ReadPins(options, [3], "1:2:-").Find("/w/p/a/.git");
+
+        Assert.Equal(new RootPin(new FileId(1, 2), null), pin);
+    }
+
+    [Fact]
+    public void APinMatchesTheDirectoryOnlyWithItsBirthTime_WhereItHasOne()
+    {
+        var born = new DateTime(2026, 12, 10, 0, 0, 0, DateTimeKind.Utc);
+        var stat = new FileStat(new FileId(1, 2), 0x1ED, 0, born, born, born, born);
+
+        Assert.True(new RootPin(new FileId(1, 2), born).Matches(stat));
+        // ext4 gives a .git made where another was removed the removed one's inode, but not its birth time.
+        Assert.False(new RootPin(new FileId(1, 2), born).Matches(stat with { BirthTime = born.AddTicks(1) }));
+        Assert.False(new RootPin(new FileId(1, 2), born).Matches(stat with { BirthTime = null }));
+        Assert.False(new RootPin(new FileId(1, 3), born).Matches(stat));
+        Assert.True(new RootPin(new FileId(1, 2), null).Matches(stat with { BirthTime = born.AddTicks(1) }));
+    }
+
+    [Theory]
+    [InlineData(null, "needs PEN_PROXY_ROOT_IDS")]
+    [InlineData("1:2:-", "lists 1 slots for the 2 exports")]
+    [InlineData("1:2:-,-", "names no root for the pinned export /w/p/a/.git")]
+    [InlineData("1:2:-,x:3:-", "must list device:inode:birth")]
+    [InlineData("1:2:-,3", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:3", "must list device:inode:birth")]
+    [InlineData("1:2:-,:3:-", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:-3:-", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:3:4", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:3:4.1000000000", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:3:-4.5", "must list device:inode:birth")]
+    [InlineData("1:2:-,1:3:4.5:6", "must list device:inode:birth")]
+    public void RefusesMissingOrInvalidPins(string? text, string message)
+    {
+        var options = Filtering("/w/p/.git", "/w/p/a/.git");
+        options.GitFilter.Exports[1].Pinned = true;
+
+        var error = Assert.Throws<ProxyConfigurationException>(
+            () => GitFilterHandoff.ReadPins(options, [3, 4], text));
+
+        Assert.Contains(message, error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void WithoutTheGitFilterThereAreNoPins() =>
+        Assert.Null(GitFilterHandoff.ReadPins(new ProxyOptions { Features = ["egress"] }, [], null).Find("/w/p"));
 
     [Fact]
     public void WithoutTheGitFilterThereAreNoMountTargets()

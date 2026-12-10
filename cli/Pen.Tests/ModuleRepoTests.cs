@@ -219,10 +219,10 @@ public class ModuleRepoTests
         Assert.Contains("git submodule absorbgitdirs", msg);
         Assert.DoesNotContain("run pen in each repo instead", msg);
 
-        // With a plain nested repo too, both pieces of advice.
-        Git.Run(super, "init", "-q", "other");
+        // With a bare nested repo too, both pieces of advice.
+        Git.Run(super, "init", "-q", "--bare", "other");
         msg = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(super)).Text();
-        Assert.Contains("\n  other\n", msg);
+        Assert.Contains("\n  other (a bare repo)\n", msg);
         Assert.Contains("git submodule absorbgitdirs", msg);
         Assert.Contains("run pen in each repo instead", msg);
         Directory.Delete(Path.Combine(super, "other"), recursive: true);

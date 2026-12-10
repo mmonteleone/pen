@@ -321,6 +321,16 @@ internal static class ProxyOptionsLoader
                 throw new ProxyConfigurationException(
                     $"invalid {path}: GitFilter:Exports:{i}:Kind must be GitDir or WorkingTree");
             }
+            if (export.Pinned && export.Kind is not GitFilterExportKind.GitDir)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Pinned is only for a GitDir export");
+            }
+        }
+        if (gitFilter.Exports.Count > ProxyConfigFile.MaxExports)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: GitFilter:Exports must name at most {ProxyConfigFile.MaxExports} exports");
         }
         if (gitFilter.Exports.Count == 0 && options.Features.Contains(GitFilterFeature.FeatureName))
         {
@@ -389,6 +399,14 @@ internal static class ProxyOptionsLoader
                     $"invalid {path}: Watcher:Kept:{i} must be a relative path with '/' between names, ending in .git");
             }
         }
+        for (var i = 0; i < watcher.Kept.Count; i++)
+        {
+            if (!IsPinnedExportRoot(options, watcher.Kept[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:Kept:{i} must be the root of a pinned GitFilter export in Watcher:Tree");
+            }
+        }
         CheckTimeSpan(
             path,
             "Watcher:RewatchInterval",
@@ -416,6 +434,16 @@ internal static class ProxyOptionsLoader
             throw new ProxyConfigurationException(
                 $"invalid {path}: Watcher:CanaryDirectory must be outside Watcher:Tree");
         }
+    }
+
+    /// <summary>Tells whether <paramref name="kept"/>, under the watcher's tree, is the root of a pinned export the git
+    /// filter serves: the watcher keeps only what the filter serves in its place.</summary>
+    private static bool IsPinnedExportRoot(ProxyOptions options, string kept)
+    {
+        if (options.Watcher.Tree is not { } tree)
+            return false;
+        var root = Path.Join(Path.TrimEndingDirectorySeparator(tree), kept);
+        return options.GitFilter.Exports.Any(export => export.Pinned && export.Root == root);
     }
 
     /// <summary>Tells whether <paramref name="kept"/> names a .git entry under the tree: names separated by single

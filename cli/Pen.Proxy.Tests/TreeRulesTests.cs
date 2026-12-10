@@ -54,7 +54,6 @@ public class TreeRulesTests
     [InlineData("/work/project/.git")]
     [InlineData("/work/project/.git/objects/ab/cdef")]
     [InlineData("/work/project/.git/modules/sub/.git")]
-    [InlineData("/work/project/vendor/lib/.git")]
     [InlineData("/work/project/vendor/lib/.git/HEAD")]
     [InlineData("/work/project/src/../.git")]
     [InlineData("/work/project/src/./a")]
@@ -70,6 +69,14 @@ public class TreeRulesTests
     {
         Assert.Null(NoticeFor(Rules, $"{Tree}/src/main.c", true));
         Assert.Equal(DotGit("src/.git"), NoticeFor(Rules, $"{Tree}/src/.git", true));
+    }
+
+    [Fact]
+    public void AKeptEntryItselfIsLookedAt_SoTheScannerChecksItsDirectory_ButNothingInIt()
+    {
+        Assert.Equal(DotGit("vendor/lib/.git"), NoticeFor(Rules, $"{Tree}/vendor/lib/.git", false));
+        Assert.Equal(DotGit("vendor/lib/.git"), NoticeFor(Rules, $"{Tree}/vendor/lib/.git", true));
+        Assert.Null(NoticeFor(Rules, $"{Tree}/vendor/lib/.git/config", true));
     }
 
     [Fact]

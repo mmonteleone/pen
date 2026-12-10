@@ -167,7 +167,7 @@ public class SessionPauseTests
     {
         using var t = new TempDir();
         using var f = Create(t);
-        Git.Repo(t.Sub("repo", "sub"));
+        Git.Run(t.Sub("repo", "sub"), "init", "-q", "--bare");
         using var docker = new FakeDocker(t, "exit 0\n");
         var run = new SessionRunner(new ProjectContext(f.Host, f.Project, UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);

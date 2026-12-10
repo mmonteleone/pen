@@ -62,30 +62,57 @@ public class RepoGuardTests
     }
 
     [Fact]
-    public void RefusesNestedRepos_NamingEach()
+    public void RefusesNestedReposButPlainClones_NamingEach()
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(repo, "init", "-q", "libs/sub");
         Git.Run(repo, "init", "-q", "--bare", "sub2");
+        Directory.CreateDirectory(Path.Combine(repo, "linked"));
+        Directory.CreateSymbolicLink(Path.Combine(repo, "linked", ".git"), Path.Combine(repo, "libs", "sub", ".git"));
         var msg = Refusal(repo);
         Assert.Contains("other git repos inside it", msg);
-        Assert.Contains("\n  libs/sub\n", msg);
+        Assert.DoesNotContain("libs/sub", msg);
+        Assert.Contains("\n  linked (a .git symlink)", msg);
         Assert.Contains("\n  sub2 (a bare repo)", msg);
+        Assert.Contains("hint: pen serves a repo inside the project only as a plain clone", msg);
         Assert.Contains("run pen in each repo instead", msg);
     }
 
     [Fact]
-    public void RefusesAFolderOfRepos()
+    public void AGitFileInAPlainClone_IsWordedAsItsSubmoduleOrWorktree()
+    {
+        using var t = new TempDir();
+        var repos = t.Sub("repos");
+        var library = Git.Repo(t.Sub("library"));
+        var a = Git.Repo(Path.Combine(repos, "a"));
+        Git.Run(a, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "libs/sub");
+
+        var msg = Refusal(repos);
+
+        Assert.Contains("\n  a/libs/sub (a .git file in the nested repo a, which pen serves only without submodules or " +
+            "worktrees of its own)", msg);
+        Assert.Contains("run pen in each repo instead", msg);
+    }
+
+    [Fact]
+    public void LeavesAFolderOfPlainClonesToTheGitFilter_AndRefusesOtherRepos()
     {
         using var t = new TempDir();
         var repos = t.Sub("repos");
         Git.Repo(Path.Combine(repos, "a"));
         Git.Repo(Path.Combine(repos, "b"));
+        Git.Run(repos, "init", "-q", "b/deep");
+
+        Assert.Equal(
+            [Path.Combine(repos, "a", ".git"), Path.Combine(repos, "b", ".git"), Path.Combine(repos, "b", "deep", ".git")],
+            RepoGuard.CheckAtStart(repos).Select(repo => repo.Path));
+
+        Git.Run(repos, "init", "-q", "--bare", "c");
         var msg = Refusal(repos);
         Assert.Contains("it contains git repos", msg);
-        Assert.Contains("\n  a\n", msg);
-        Assert.Contains("\n  b\n", msg);
+        Assert.Contains("\n  c (a bare repo)", msg);
+        Assert.DoesNotContain("\n  a\n", msg);
     }
 
     [Fact]
@@ -1048,13 +1075,14 @@ public class RepoGuardTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        for (var i = 0; i <= RepoGuard.MaxListed; i++)
-            Git.Run(repo, "init", "-q", $"sub{i:00}");
+        for (var i = 0; i < RepoGuard.MaxListed; i++)
+            Git.Run(repo, "init", "-q", "--bare", $"sub{i:00}");
+        Git.Run(repo, "init", "-q", $"sub{RepoGuard.MaxListed:00}");
         File.WriteAllText(Path.Combine(repo, ".gitmodules"),
             $"[submodule \"s\"]\n\tpath = sub{RepoGuard.MaxListed:00}\n");
 
         var msg = Refusal(repo);
-        Assert.Contains("\n  sub00\n", msg);
+        Assert.Contains("\n  sub00 (a bare repo)\n", msg);
         Assert.DoesNotContain($"sub{RepoGuard.MaxListed:00}", msg);
         Assert.Contains("… and 1 more", msg);
         Assert.DoesNotContain("absorbgitdirs", msg);

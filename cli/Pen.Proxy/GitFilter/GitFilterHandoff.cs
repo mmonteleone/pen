@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text;
 using Pen.Proxy.Configuration;
+using Pen.Proxy.Platform;
 
 namespace Pen.Proxy.GitFilter;
 
 /// <summary>What start.sh and pen-proxy pass each other for the git filter: the mount targets <c>pen-proxy check</c>
 /// gives start.sh (<see cref="FormatMountTargets"/>), and, in the environment, the descriptors of the FUSE
-/// connections start.sh mounted them with (<see cref="DescriptorsVariable"/>) and the process it mounted them for
+/// connections start.sh mounted them with (<see cref="DescriptorsVariable"/>), the device, inode and birth time of
+/// each root it mounted over (<see cref="RootIdsVariable"/>), and the process it mounted them for
 /// (<see cref="TargetVariable"/>).</summary>
 /// <remarks>
 /// The targets come from proxy.json alone: start.sh tries each export's root, in proxy.json's order, each over a
@@ -20,6 +22,18 @@ internal static class GitFilterHandoff
     /// comma-separated, a slot for each export in proxy.json's order.</summary>
     public const string DescriptorsVariable = "PEN_PROXY_FUSE_FDS";
 
+    /// <summary>The environment variable giving the device, inode and birth time pen-mount found at each export's
+    /// root in this container as it mounted the filter over it, as <c>device:inode:birth</c> (decimal st_dev and
+    /// st_ino, and the birth time as seconds and nanoseconds with a dot between, or <see cref="NotMounted"/> where the
+    /// file system records none), comma-separated, a slot for each export in proxy.json's order,
+    /// <see cref="NotMounted"/> where it mounted none.</summary>
+    public const string RootIdsVariable = "PEN_PROXY_ROOT_IDS";
+
+    /// <summary>What starts a mount target's line for a pinned export (<see cref="FormatMountTargets"/>): start.sh
+    /// runs pen-mount with <c>--pinned</c> for it, which mounts only over the fail-closed mount the session started
+    /// with.</summary>
+    public const string PinnedPrefix = "pinned:";
+
     /// <summary>The environment variable naming the PID whose mount namespace start.sh mounted the exports in.
     /// </summary>
     public const string TargetVariable = "PEN_PROXY_TARGET";
@@ -29,7 +43,7 @@ internal static class GitFilterHandoff
     public const string NotMounted = "-";
 
     /// <summary>Formats the mount targets <c>pen-proxy check</c> gives start.sh: each export's root, a line each, in
-    /// proxy.json's order.</summary>
+    /// proxy.json's order, a pinned export's after <see cref="PinnedPrefix"/>.</summary>
     /// <param name="options">The options loaded from proxy.json, whose export roots hold no control character.
     /// </param>
     /// <returns>The lines, or empty without the git filter.</returns>
@@ -39,7 +53,7 @@ internal static class GitFilterHandoff
             return "";
         var targets = new StringBuilder();
         foreach (var export in options.GitFilter.Exports)
-            targets.Append(export.Root).Append('\n');
+            targets.Append(export.Pinned ? PinnedPrefix : "").Append(export.Root).Append('\n');
         return targets.ToString();
     }
 
@@ -110,6 +124,77 @@ internal static class GitFilterHandoff
                 $"{DescriptorsVariable} lists {descriptors.Count} slots for the {exports} exports in proxy.json");
         }
         return descriptors;
+    }
+
+    /// <summary>Reads the pins of the pinned exports start.sh mounted.</summary>
+    /// <param name="options">The options loaded from proxy.json.</param>
+    /// <param name="descriptors">The descriptors <see cref="ReadDescriptors"/> read, a slot for each export.</param>
+    /// <param name="text">The value of <see cref="RootIdsVariable"/>, or null when it's unset or empty.</param>
+    /// <returns>The pins; none without the git filter.</returns>
+    /// <exception cref="ProxyConfigurationException">The git filter runs and they're missing, aren't each
+    /// <c>device:inode:birth</c> or <see cref="NotMounted"/>, aren't a slot for each export, or name no root where a
+    /// pinned export was mounted.</exception>
+    public static PinnedRoots ReadPins(ProxyOptions options, IReadOnlyList<int?> descriptors, string? text)
+    {
+        if (!options.Features.Contains(GitFilterFeature.FeatureName))
+            return PinnedRoots.None;
+        if (text is null)
+        {
+            throw new ProxyConfigurationException(
+                $"{GitFilterFeature.FeatureName} needs {RootIdsVariable}, the roots start.sh mounted its exports over");
+        }
+        var parts = text.Split(',');
+        var exports = options.GitFilter.Exports;
+        if (parts.Length != exports.Count || descriptors.Count != exports.Count)
+        {
+            throw new ProxyConfigurationException(
+                $"{RootIdsVariable} lists {parts.Length} slots for the {exports.Count} exports in proxy.json");
+        }
+        Dictionary<string, RootPin> pins = new(StringComparer.Ordinal);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            RootPin? id = parts[i] == NotMounted ? null : ParseId(parts[i]);
+            if (!exports[i].Pinned || descriptors[i] is null)
+                continue;
+            pins[exports[i].Root!] = id ?? throw new ProxyConfigurationException(
+                $"{RootIdsVariable} names no root for the pinned export {exports[i].Root}, which start.sh mounted");
+        }
+        return new PinnedRoots(pins);
+
+        static RootPin ParseId(string part)
+        {
+            var fields = part.Split(':');
+            var invariant = CultureInfo.InvariantCulture;
+            if (fields.Length == 3
+                && ulong.TryParse(fields[0], NumberStyles.None, invariant, out var device)
+                && ulong.TryParse(fields[1], NumberStyles.None, invariant, out var inode)
+                && TryParseBirthTime(fields[2], out var birthTime))
+            {
+                return new RootPin(new FileId(device, inode), birthTime);
+            }
+            throw new ProxyConfigurationException(
+                $"{RootIdsVariable} must list device:inode:birth or {NotMounted}, comma-separated");
+        }
+
+        // As Native reads a statx birth time, to the same tick.
+        static bool TryParseBirthTime(string text, out DateTime? birthTime)
+        {
+            birthTime = null;
+            if (text == NotMounted)
+                return true;
+            var dot = text.IndexOf('.', StringComparison.Ordinal);
+            var invariant = CultureInfo.InvariantCulture;
+            if (dot <= 0
+                || !long.TryParse(text.AsSpan(0, dot), NumberStyles.None, invariant, out var seconds)
+                || !uint.TryParse(text.AsSpan(dot + 1), NumberStyles.None, invariant, out var nanoseconds)
+                || nanoseconds >= 1_000_000_000
+                || seconds > (DateTime.MaxValue - DateTime.UnixEpoch).Ticks / TimeSpan.TicksPerSecond)
+            {
+                return false;
+            }
+            birthTime = DateTime.UnixEpoch.AddTicks((seconds * TimeSpan.TicksPerSecond) + (nanoseconds / 100));
+            return true;
+        }
     }
 
     /// <summary>Reads the PID start.sh mounted the exports for.</summary>

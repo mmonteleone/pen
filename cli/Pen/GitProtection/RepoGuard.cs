@@ -21,14 +21,18 @@ internal static class RepoGuard
 
     /// <summary>Refuses a project whose git config and hooks the sandbox can't protect.</summary>
     /// <param name="dir">The project dir, a real path.</param>
+    /// <returns>
+    /// The repos cloned inside the project that the git filter may serve (<see cref="IsServableShape"/>), whose own
+    /// checks are <see cref="Sessions.NestedExports.Plan"/>'s.
+    /// </returns>
     /// <exception cref="PenException">The first problem found, in the order the checks run.</exception>
     /// <remarks>
     /// <para>
     /// Refused: a symlinked .git; a .git file that isn't a validated linked worktree, or a worktree of a bare repo;
     /// a git dir Pen can't list; a commondir in it; module repos it can't read; names that aren't valid UTF-8; a
-    /// directory it can enter but not list; any repo inside the project; a repo anywhere in the git dir where git
-    /// keeps none (<see cref="RepoScan.ScanGitDir"/>); and a symlink in the project, of any name, that leads into the
-    /// git dir, or would once a directory it names is made (<see cref="GitDirLinkCheck"/>).
+    /// directory it can enter but not list; any repo inside the project but a plain clone; a repo anywhere in the git
+    /// dir where git keeps none (<see cref="RepoScan.ScanGitDir"/>); and a symlink in the project, of any name, that
+    /// leads into the git dir, or would once a directory it names is made (<see cref="GitDirLinkCheck"/>).
     /// </para>
     /// <para>
     /// A linked worktree of a non-bare main checkout is accepted when its .git file validates
@@ -38,7 +42,7 @@ internal static class RepoGuard
     /// is refused like any nested repo, with advice to absorb it.
     /// </para>
     /// </remarks>
-    public static void CheckAtStart(string dir)
+    public static IReadOnlyList<NestedRepo> CheckAtStart(string dir)
     {
         var git = Path.Combine(dir, ".git");
         var common = ResolveCheckableGitDir(dir, git);
@@ -52,10 +56,32 @@ internal static class RepoGuard
         var inGitDir = RepoScan.ScanGitDir(common, moduleRepos, tryMakeListable: null);
         RequireDecodableNames(dir, common, modules, scan, inGitDir);
         RequireListable(dir, scan, inGitDir);
-        RequireNoNestedRepos(dir, git, scan.Repos);
+        var clones = scan.Repos.Where(repo => IsServableShape(dir, repo)).ToList();
+        RequireNoNestedRepos(dir, git, [.. scan.Repos.Except(clones)], clones);
         RequireNoGitDirRepos(dir, common, inGitDir.Repos);
         RequireNoGitDirLinks(dir, scan.GitDirLinks, scan.UntracedLinks);
+        return clones;
     }
+
+    /// <summary>
+    /// Tells whether a repo inside the project has the shape of a clone the git filter may serve: a .git directory
+    /// by that name, not a submodule's by any .gitmodules on the way to it, and not inside something Pen quarantined.
+    /// </summary>
+    /// <param name="dir">The project dir.</param>
+    /// <param name="repo">The repo, as <see cref="RepoScan.ScanNested"/> found it.</param>
+    internal static bool IsServableShape(string dir, NestedRepo repo) =>
+        IsCloneShape(dir, repo) && !IsSubmodulePath(dir, repo.RepoDir);
+
+    /// <summary>
+    /// Tells whether a repo inside the project looks like a clone: a .git directory by that name, not inside
+    /// something Pen quarantined.
+    /// </summary>
+    /// <param name="dir">The project dir.</param>
+    /// <param name="repo">The repo, as <see cref="RepoScan.ScanNested"/> found it.</param>
+    internal static bool IsCloneShape(string dir, NestedRepo repo) =>
+        repo.Kind == NestedKind.GitDir
+        && Path.GetFileName(repo.Path) == ".git"
+        && !IsInQuarantine(dir, repo.RepoDir);
 
     /// <summary>Finds the project's common git dir, refusing one Pen can't check.</summary>
     /// <returns>
@@ -159,10 +185,15 @@ internal static class RepoGuard
     }
 
     /// <summary>
-    /// Refuses repos inside the project, whose config and hooks Pen can't protect. The project's .git decides the
-    /// message's wording.
+    /// Refuses the repos inside the project the git filter can't serve, whose config and hooks Pen can't protect. The
+    /// project's .git decides the message's wording.
     /// </summary>
-    private static void RequireNoNestedRepos(string dir, string git, IReadOnlyList<NestedRepo> nested)
+    /// <param name="dir">The project dir.</param>
+    /// <param name="git">Its .git.</param>
+    /// <param name="nested">The repos refused.</param>
+    /// <param name="clones">The plain clones left to the git filter, for the wording of a .git file in one.</param>
+    private static void RequireNoNestedRepos(
+        string dir, string git, IReadOnlyList<NestedRepo> nested, IReadOnlyList<NestedRepo> clones)
     {
         if (nested.Count == 0)
             return;
@@ -178,7 +209,7 @@ internal static class RepoGuard
         {
             var kind = submodules.Contains(repo)
                 ? " (a submodule with its own .git dir)"
-                : NestedRepoWording.DescribeRefused(repo.Kind);
+                : DescribeInClone(dir, repo, clones) ?? NestedRepoWording.DescribeRefused(repo.Kind);
             return PathChecks.FormatPath(dir, repo.RepoDir) + kind;
         });
         List<string> advice = [];
@@ -191,8 +222,28 @@ internal static class RepoGuard
         if (anyQuarantined)
             advice.Add(QuarantineAdvice);
         if (anyOther)
-            advice.Add("run pen in each repo instead");
+        {
+            advice.Add("pen serves a repo inside the project only as a plain clone (a .git dir, with no submodules " +
+                "of its own): run pen in each repo instead");
+        }
         throw CreateListingRefusal(FormatNestedHeading(dir, git), listed, advice);
+    }
+
+    /// <summary>
+    /// Words a .git file inside a plain clone, which is a submodule's checkout or a linked worktree of it, or null for
+    /// any other repo.
+    /// </summary>
+    private static string? DescribeInClone(string dir, NestedRepo repo, IReadOnlyList<NestedRepo> clones)
+    {
+        if (repo.Kind != NestedKind.GitFile)
+            return null;
+        var clone = clones
+            .Where(clone => clone.RepoDir != repo.RepoDir && PathChecks.IsInside(clone.RepoDir, repo.RepoDir))
+            .MaxBy(clone => clone.RepoDir.Length);
+        return clone is null
+            ? null
+            : $" (a .git file in the nested repo {PathChecks.FormatPath(dir, clone.RepoDir)}, which pen serves only " +
+                "without submodules or worktrees of its own)";
     }
 
     /// <summary>Refuses repos in the git dir where git keeps none (<see cref="RepoScan.ScanGitDir"/>).</summary>
@@ -325,7 +376,10 @@ internal static class RepoGuard
     /// directory between it and the checkout (a nested submodule's superproject): one lists it as a
     /// submodule.*.path.
     /// </summary>
-    /// <remarks>Only for the refusal's advice, so a forged entry changes nothing but the wording.</remarks>
+    /// <remarks>
+    /// For the refusal's advice, and to refuse such a repo rather than serve it as a clone: a forged entry only refuses
+    /// a session or changes the wording.
+    /// </remarks>
     internal static bool IsSubmodulePath(string dir, string repoDir) =>
         Paths.EnumerateAncestors(repoDir)
             .TakeWhile(super => PathChecks.IsInside(dir, super))

@@ -3,6 +3,7 @@ using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Events;
+using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
 using Pen.Shared.Control;
 
@@ -74,6 +75,10 @@ internal sealed partial class TreeScanner : IDisposable
     // there yet, with when that was first seen and what was last read.
     private readonly Dictionary<byte[], (long Since, GitFileRead Read)> _waiting = new(TreePaths.Comparer);
 
+    // What pins each kept .git directory (a nested clone's, which the git filter serves), by the directory it's in:
+    // one there is kept, by whichever spelling, only while it's that directory.
+    private readonly Dictionary<byte[], RootPin> _keptByDirectory = new(TreePaths.Comparer);
+
     // The .git files kept for pointing at a directory under modules/ or worktrees/, with what was read.
     private readonly Dictionary<byte[], GitFileRead> _keptFiles = new(TreePaths.Comparer);
 
@@ -109,6 +114,8 @@ internal sealed partial class TreeScanner : IDisposable
     /// <param name="logger">Where moves, failures and permission changes are logged.</param>
     /// <param name="checkpoint">Called every <see cref="TicksPerCheckpoint"/> opens or entries with
     /// <see cref="Overdue"/>; returns whether a notice waits, which ends a step of a round.</param>
+    /// <param name="kept">What pins each <c>.git</c> directory kept, by its path relative to the tree (one of the
+    /// rules' kept entries): one is kept only while it's that directory.</param>
     /// <exception cref="IOException">The tree's root isn't a directory or can't be opened.</exception>
     /// <exception cref="UnauthorizedAccessException">The tree's root can't be read.</exception>
     public TreeScanner(
@@ -118,9 +125,15 @@ internal sealed partial class TreeScanner : IDisposable
         EventPublisher events,
         TimeProvider time,
         ILogger logger,
-        Func<TimeSpan, bool> checkpoint)
+        Func<TimeSpan, bool> checkpoint,
+        IReadOnlyDictionary<string, RootPin>? kept = null)
     {
         _rules = rules;
+        foreach (var (path, keptId) in kept ?? new Dictionary<string, RootPin>())
+        {
+            var slash = path.LastIndexOf('/');
+            _keptByDirectory[TreePaths.FromText(slash < 0 ? "" : path[..slash])] = keptId;
+        }
         _patience = gitFilePatience;
         _names = names;
         _events = events;
@@ -513,8 +526,7 @@ internal sealed partial class TreeScanner : IDisposable
                 continue;
             if (TreePaths.IsDotGit(name))
             {
-                if (!_rules.IsKept(child))
-                    CheckEntry(walk.Current, walk.Path.ToArray(), name);
+                CheckEntry(walk.Current, walk.Path.ToArray(), name);
             }
             else if (type is FileHandleType.Directory or FileHandleType.Unknown)
             {
@@ -647,7 +659,8 @@ internal sealed partial class TreeScanner : IDisposable
     }
 
     /// <summary>Moves the <c>.git</c> named <paramref name="name"/> in <paramref name="parent"/> aside, unless it's
-    /// the git dir, a <c>.git</c> file the rules keep, or one still within its patience.</summary>
+    /// the git dir, a kept directory that's still the one it started as, a <c>.git</c> file the rules keep, or one
+    /// still within its patience.</summary>
     /// <param name="parent">The directory's descriptor.</param>
     /// <param name="directory">The directory, relative to the tree.</param>
     /// <param name="name">The <c>.git</c>'s name.</param>
@@ -656,7 +669,9 @@ internal sealed partial class TreeScanner : IDisposable
         var relative = TreePaths.Join(directory, name);
         var gitFile = GitFile.Other;
         var read = default(GitFileRead);
-        if (!Native.TryStatAt(parent, name, out var entry) || entry.Stat.File == _gitDir)
+        // The git dir and a kept directory stay, by their device and inode (and a kept one's birth time), which a
+        // notification naming either by another spelling (on a file system that ignores case) finds too.
+        if (!Native.TryStatAt(parent, name, out var entry) || entry.Stat.File == _gitDir || IsKept(directory, entry))
             gitFile = GitFile.Gone;
         else if (entry.Type is FileHandleType.RegularFile)
             gitFile = ReadGitFile(parent, directory, name, out read);
@@ -695,6 +710,13 @@ internal sealed partial class TreeScanner : IDisposable
         _waiting.Remove(relative);
         MoveAside(parent, directory, name);
     }
+
+    /// <summary>Tells whether <paramref name="entry"/>, a <c>.git</c> in <paramref name="directory"/>, is the kept
+    /// directory there: the one that was there when the session started.</summary>
+    private bool IsKept(byte[] directory, EntryStat entry) =>
+        entry.Type is FileHandleType.Directory
+        && _keptByDirectory.TryGetValue(directory, out var kept)
+        && kept.Matches(entry.Stat);
 
     /// <summary>Starts the clock for checking <c>.git</c> files again when none is kept or waiting yet.</summary>
     private void StartFileChecks()

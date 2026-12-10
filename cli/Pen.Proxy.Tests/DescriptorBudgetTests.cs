@@ -1,5 +1,6 @@
 using Pen.Proxy.Configuration;
 using Pen.Proxy.GitFilter;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Tests;
 
@@ -52,6 +53,14 @@ public class DescriptorBudgetTests
             $"in {ConfigPath} may hold: GitFilter:MaxOpenFiles and GitFilter:MaxKeptDescriptors for each export",
             error.Message,
             StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheMostExportsPenAsksForFitA512KiLimit_WithEveryOtherFeature()
+    {
+        var roots = Enumerable.Range(0, ProxyConfigFile.MaxExports).Select(i => $"/w/p/r{i}/.git").ToArray();
+
+        DescriptorBudget.Check(ConfigPath, Options(["control", "egress", "git-filter"], roots), 512 * 1024);
     }
 
     [Fact]

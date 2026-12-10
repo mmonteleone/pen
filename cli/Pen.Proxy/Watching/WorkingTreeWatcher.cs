@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Events;
+using Pen.Proxy.GitFilter;
 using Pen.Proxy.Health;
 using Pen.Proxy.Hosting;
 using Pen.Proxy.Platform;
@@ -46,6 +47,7 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
 
     private readonly WatcherOptions _options;
     private readonly TreeRules _rules;
+    private readonly Dictionary<string, RootPin> _kept = new(StringComparer.Ordinal);
     private readonly ITreeNotifier _notifier;
     private readonly QuarantineNames _names;
     private readonly EventPublisher _events;
@@ -59,13 +61,21 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
         EventPublisher events,
         Readiness readiness,
         TimeProvider time,
-        ILogger<WorkingTreeWatcher> logger)
+        ILogger<WorkingTreeWatcher> logger,
+        PinnedRoots pins)
         : base(TreeWatcher.ComponentName, readiness)
     {
         _options = options.Value.Watcher;
         var tree = _options.Tree
             ?? throw new InvalidOperationException("the watcher runs only with Watcher:Tree set");
-        _rules = new TreeRules(tree, _options.GitDir, _options.Kept);
+        // A kept entry stays only while it's the directory the git filter was mounted over: one whose export
+        // start.sh didn't mount is moved aside like any other.
+        foreach (var kept in _options.Kept)
+        {
+            if (pins.Find(Path.Join(Path.TrimEndingDirectorySeparator(tree), kept)) is { } pin)
+                _kept[kept] = pin;
+        }
+        _rules = new TreeRules(tree, _options.GitDir, _kept.Keys);
         _notifier = notifier;
         _names = names;
         _events = events;
@@ -99,7 +109,8 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             _events,
             _time,
             _logger,
-            heartbeat.Checkpoint);
+            heartbeat.Checkpoint,
+            _kept);
         var watch = TryWatch(notices);
         heartbeat.Watching(watch);
         scanner.Watch = watch;

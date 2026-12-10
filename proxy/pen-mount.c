@@ -1,11 +1,12 @@
 // pen-mount: mounts the git filter's FUSE connection over a directory in another process's mount namespace.
 //
-//   pen-mount TARGET FD MOUNT
+//   pen-mount [--pinned] TARGET FD MOUNT
 //
-//   TARGET  a PID in this PID namespace, the init of the container whose mount namespace gets the mount (the
-//           agent's, or dind's)
-//   FD      a descriptor open on /dev/fuse, which pen-proxy serves once start.sh has dropped every privilege
-//   MOUNT   an absolute path in TARGET's mount namespace: the export's root, reached there with no symlink on the way
+//   --pinned  MOUNT is a nested clone's .git: mount only over the fail-closed mount the session started with
+//   TARGET    a PID in this PID namespace, the init of the container whose mount namespace gets the mount (the
+//             agent's, or dind's)
+//   FD        a descriptor open on /dev/fuse, which pen-proxy serves once start.sh has dropped every privilege
+//   MOUNT     an absolute path in TARGET's mount namespace: the export's root, reached there with no symlink on the way
 //
 // start.sh runs it as root with the capabilities the mount takes (SYS_ADMIN, and SYS_CHROOT for setns) before it
 // drops them. The kernel refuses setns into a mount namespace from a multithreaded process, so this step can't be
@@ -56,9 +57,24 @@
 // Elsewhere the dead mount is detached and the new one mounted right after: for that moment the agent sees the
 // fail-closed mount below, an empty read-only directory, which Git takes for no repository.
 //
-// Exits 0 once mounted, 3 when step 2 finds no directory, and otherwise 1 with "pen-mount: <why>" on stderr. A filter
-// mount whose server is alive but doesn't answer is given STATFS_PATIENCE seconds, after which SIGALRM ends pen-mount
-// (its default action, the only one that cuts a FUSE request's wait short).
+// With --pinned (a nested clone's .git), MOUNT must be the directory the session started with, never another the host
+// put at its path. Where MOUNT isn't a mount's root in the target, or isn't there, the kernel took the fail-closed
+// mount there away with the directory it was on, so right after step 4 it exits 3, as step 2 does, mounting and
+// binding nothing, and never makes the fresh fail-closed mount of step 7: a directory the host removed, replaced or
+// moved (or one above it) is never mounted over again, pen-proxy doesn't serve it, and the watcher moves it aside.
+// Docker's own fail-closed mount there at session start, and the parents' binds that carry it along, are what tie
+// MOUNT to the directory the session started with; once mounted, MOUNT must still be the directory pen-proxy reached
+// at that path in step 2, by device, inode and birth time.
+//
+// On success it prints the device, inode and birth time of the directory pen-proxy reached at MOUNT in this container
+// in step 2, read together there, as "<st_dev>:<st_ino>:<seconds>.<nanoseconds>" (decimal), or with "-" for the birth
+// time where the file system records none, and a newline, for pen-proxy to serve and keep only that directory there.
+// The birth time tells the directory from one made in its place once it's removed, which ext4 gives the same inode.
+//
+// Exits 0 once mounted, 3 when step 2 finds no directory (or --pinned finds MOUNT isn't the session's), and otherwise
+// 1 with "pen-mount: <why>" on stderr. A filter mount whose server is alive but doesn't answer is given
+// STATFS_PATIENCE seconds, after which SIGALRM ends pen-mount (its default action, the only one that cuts a FUSE
+// request's wait short).
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -152,6 +168,9 @@ struct mount_entry {
 };
 
 static const char *mount_path;
+
+// Whether MOUNT is pinned (--pinned): mounted only over the fail-closed mount the session started with.
+static int pinned;
 
 // This container's root, held across setns: the paths pen-proxy serves are resolved from it.
 static int proxy_root = -1;
@@ -315,6 +334,59 @@ static int stat_served(const char *path, struct stat *st) {
   return result;
 }
 
+// The kernel's struct statx, the same on every architecture (linux/stat.h): only the birth time is read.
+struct birth_statx {
+  uint32_t mask;
+  uint32_t blksize;
+  uint64_t attributes;
+  uint32_t nlink, uid, gid;
+  uint16_t mode, spare0;
+  uint64_t ino, size, blocks, attributes_mask;
+  struct {
+    int64_t sec;
+    uint32_t nsec;
+    int32_t reserved;
+  } atime, btime, ctime, mtime;
+  uint32_t rdev_major, rdev_minor, dev_major, dev_minor;
+  uint64_t spare[14];
+};
+
+#define BIRTH_MASK 0x800  // STATX_BTIME
+
+// The directory pen-proxy reaches at a path in this container, as identify_served read it.
+struct served_dir {
+  dev_t dev;
+  ino_t ino;
+  // "<seconds>.<nanoseconds>", or "-" where its file system records none.
+  char birth[48];
+};
+
+// Reads the device, inode and birth time of the directory pen-proxy reaches at path in this container, all three
+// through one descriptor, so they're one directory's: 0, or -1 with errno.
+static int identify_served(const char *path, struct served_dir *dir) {
+  int fd = open_directory(proxy_root, path, PEN_RESOLVE_IN_ROOT);
+  if (fd < 0)
+    return -1;
+  struct stat st;
+  struct birth_statx stx;
+  memset(&stx, 0, sizeof stx);
+  long result = fstat(fd, &st);
+  if (result == 0)
+    result = syscall(SYS_statx, fd, "", AT_EMPTY_PATH, BIRTH_MASK, &stx);
+  int error = errno;
+  close(fd);
+  errno = error;
+  if (result != 0)
+    return -1;
+  dir->dev = st.st_dev;
+  dir->ino = st.st_ino;
+  if (stx.mask & BIRTH_MASK)
+    snprintf(dir->birth, sizeof dir->birth, "%lld.%09u", (long long)stx.btime.sec, (unsigned)stx.btime.nsec);
+  else
+    snprintf(dir->birth, sizeof dir->birth, "-");
+  return 0;
+}
+
 // Refuses a directory open in the target that isn't the one pen-proxy reaches at path in this container.
 static void check_served(int fd, const char *path) {
   struct stat found, served;
@@ -412,6 +484,23 @@ static int is_mount_root(int fd, const char *path) {
   if (!find_mount(mount_id_of(fd), &entry))
     die("can't find the mount at %s in the target's mount table", path);
   return point_is(entry.point, path);
+}
+
+// Leaves a pinned MOUNT that isn't the directory the session started with, exiting EXIT_NO_DIRECTORY: one that isn't
+// there in the target, or isn't a mount's root there, as the kernel took the fail-closed mount away with the
+// directory it was on.
+static void check_pinned(void) {
+  int point = open_directory(AT_FDCWD, mount_path, 0);
+  if (point < 0 && errno != ENOENT && errno != ENOTDIR && errno != ELOOP)
+    close(open_mount_point());  // dies saying why
+  if (point < 0 || !is_mount_root(point, mount_path)) {
+    fprintf(stderr,
+            "pen-mount: %s isn't the directory the session started with in the target (the host removed, replaced "
+            "or moved it or a directory above it); not mounting the git filter there\n",
+            mount_path);
+    exit(EXIT_NO_DIRECTORY);
+  }
+  close(point);
 }
 
 // Refuses an open mount point that isn't a mount's root: the fail-closed mount was made there just before.
@@ -591,8 +680,13 @@ static void detach(int point) {
 }
 
 int main(int argc, char **argv) {
+  if (argc == 5 && strcmp(argv[1], "--pinned") == 0) {
+    pinned = 1;
+    argv++;
+    argc--;
+  }
   if (argc != 4)
-    die("usage: pen-mount TARGET FD MOUNT");
+    die("usage: pen-mount [--pinned] TARGET FD MOUNT");
   const char *target = argv[1];
   long fuse_fd = parse_number(argv[2], INT_MAX);
   mount_path = argv[3];
@@ -614,8 +708,8 @@ int main(int argc, char **argv) {
   // pen-mount by exec) is torn down, and the walks from proxy_root would no longer cross its mounts.
   if (open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC) < 0)
     die("can't open this container's mount namespace: %s", strerror(errno));
-  struct stat served;
-  if (stat_served(mount_path, &served) != 0) {
+  static struct served_dir served;
+  if (identify_served(mount_path, &served) != 0) {
     switch (errno) {
       case ENOENT:
       case ENOTDIR:
@@ -639,11 +733,16 @@ int main(int argc, char **argv) {
 
   // Every path from here on is the target's, but for those opened from proxy_root.
   static struct mount_entry top, below;
+  if (pinned)
+    check_pinned();
   int point = open_mount_point();
   close(point);
   bind_parents();
   point = open_mount_point();
   if (!is_mount_root(point, mount_path)) {
+    // A pinned MOUNT was the session's a moment ago: the host has just taken it.
+    if (pinned)
+      check_pinned();
     // The host took the fail-closed mount away (step 7).
     check_served(point, mount_path);
     mount_closed(point);
@@ -698,5 +797,10 @@ mounted:
     die("the git filter isn't the top mount at %s after mounting", mount_path);
   close(point);
   check_parents();
+  static struct served_dir now;
+  if (pinned && (identify_served(mount_path, &now) != 0 || now.dev != served.dev || now.ino != served.ino
+                 || strcmp(now.birth, served.birth) != 0))
+    die("%s in pen-proxy's container changed while the git filter was mounted over it", mount_path);
+  printf("%llu:%llu:%s\n", (unsigned long long)served.dev, (unsigned long long)served.ino, served.birth);
   return 0;
 }

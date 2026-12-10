@@ -68,7 +68,8 @@ internal sealed class SignCommand(HostEnv host, Project project, TimeProvider cl
     private void CheckGitDir()
     {
         var check = GitCheck.RunWithoutSession(project.Dir, startedWithGit: true, project.CommonGitDir,
-            modulesAtStart: null);
+            modulesAtStart: null,
+            NestedExports.ChooseIn(project.Dir, project.IsWorktree ? null : project.GitDir));
         if (check.Moved.Count > 0 || check.Failure is not null)
         {
             GitCheckReport.Print(project.Dir, check, afterSession: false);

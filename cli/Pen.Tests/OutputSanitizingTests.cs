@@ -279,7 +279,7 @@ public class OutputSanitizingTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        Git.Repo(t.Sub("repo", "n" + Esc + "\npen: fine"));
+        Git.Run(t.Sub("repo", "n" + Esc + "\npen: fine"), "init", "-q", "--bare");
         var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
         Assert.Contains("n\\x1b\\npen: fine", m);
         Assert.False(m.Contains(Esc, StringComparison.Ordinal));

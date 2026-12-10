@@ -118,7 +118,7 @@ public class TrustGateTests
     public void ARepoWithANestedRepoIsRefusedBeforeAnythingIsAskedOrReached()
     {
         using var f = new Fixture();
-        Git.Repo(f.T.Sub("repo", "vendor", "inner"));
+        Git.Run(f.T.Sub("repo", "vendor", "inner"), "init", "-q", "--bare");
         var e = Assert.Throws<PenException>(() => f.Run(NoTerminal));
         Assert.Contains("it has other git repos inside it", e.Text());
         Assert.Contains("vendor/inner", e.Text());

@@ -9,8 +9,8 @@ namespace Pen.Proxy.Watching;
 
 /// <summary>Decides, from paths and a <c>.git</c> file's content alone, which entries in a working tree the watcher
 /// moves aside: every <c>.git</c>, in any spelling (<see cref="DotGit"/>), but the repository's git dir, the entries
-/// the session started with, and a <c>.git</c> file pointing into the git dir's <c>modules/</c> or
-/// <c>worktrees/</c>.</summary>
+/// the session started with while each is the directory it started as (which <see cref="TreeScanner"/> checks), and a
+/// <c>.git</c> file pointing into the git dir's <c>modules/</c> or <c>worktrees/</c>.</summary>
 /// <remarks>Paths relative to the tree are the bytes their names are (<see cref="TreePaths"/>), with '/' between
 /// names, no empty name, and no "." or "..".</remarks>
 internal sealed class TreeRules
@@ -65,9 +65,10 @@ internal sealed class TreeRules
     /// <param name="contentChanged">Whether it's about a file's content, not a new entry.</param>
     /// <param name="queued">When the change was queued.</param>
     /// <returns>
-    /// A <see cref="TreeNoticeKind.DotGit"/> notice for the first <c>.git</c> on the path when it may be moved; an
+    /// A <see cref="TreeNoticeKind.DotGit"/> notice for the first <c>.git</c> on the path when it may be moved (a kept
+    /// entry itself included, which is kept only while it's the directory it started as); an
     /// <see cref="TreeNoticeKind.Entry"/> notice for a new entry on a path with no <c>.git</c>, which may be a
-    /// directory to scan; or null when there's nothing to do: the path is the tree itself, in the git dir or a kept
+    /// directory to scan; or null when there's nothing to do: the path is the tree itself, in the git dir or in a kept
     /// entry, or a file's content changed with no <c>.git</c> on its path.
     /// </returns>
     public TreeNotice? NoticeFor(ReadOnlySpan<byte> relative, bool contentChanged, long queued)
@@ -78,7 +79,7 @@ internal sealed class TreeRules
         if (end < 0)
             return contentChanged ? null : new TreeNotice(TreeNoticeKind.Entry, relative.ToArray(), queued);
         var dotGit = relative[..end];
-        return IsInGitDir(dotGit) || IsKept(dotGit)
+        return IsInGitDir(dotGit) || (end < relative.Length && IsKept(dotGit))
             ? null
             : new TreeNotice(TreeNoticeKind.DotGit, dotGit.ToArray(), queued);
     }

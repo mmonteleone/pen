@@ -49,6 +49,12 @@ internal sealed class GitCheck
     /// <summary>Whether the project dir's working tree is scanned for nested repos.</summary>
     private bool _scanTree = true;
 
+    /// <summary>Tells which nested repos stay where they are: the clones a session's git filter served.</summary>
+    private Func<NestedRepo, NestedChoice> _chooseNested = _ => NestedChoice.Move;
+
+    /// <summary>The nested repos left as <see cref="NestedChoice.Leave"/>, which fail the check.</summary>
+    private readonly List<NestedRepo> _leftNested = [];
+
     /// <summary>
     /// The records of the worktree entries pen worktree add made, which vouch for Git's copy of a config.worktree,
     /// at a session's end; null otherwise.
@@ -82,6 +88,11 @@ internal sealed class GitCheck
     /// The submodule repos in that git dir when the session started: any other is quarantined, and the checkouts of
     /// those left are the project's own. Null (pen sign, which doesn't end a session) takes the ones there now.
     /// </param>
+    /// <param name="chooseNested">
+    /// Tells what becomes of each nested repo (<see cref="Sessions.NestedExports.ChooseIn"/>): those a session would
+    /// serve as clones stay, since no session runs in the dir and each that ran there was checked at its end; the
+    /// user's own clones a session wouldn't serve stay too, failing the check. Null moves every one aside.
+    /// </param>
     /// <returns>
     /// The result, with <see cref="CheckResult.ModeChanges"/>, <see cref="CheckResult.Restored"/> and
     /// <see cref="CheckResult.RestoreBlocked"/> empty.
@@ -99,8 +110,9 @@ internal sealed class GitCheck
         string dir,
         bool startedWithGit,
         string? commonGitDir,
-        IReadOnlyCollection<string>? modulesAtStart) =>
-        new GitCheck(dir, mayChangeModes: false)
+        IReadOnlyCollection<string>? modulesAtStart,
+        Func<NestedRepo, NestedChoice>? chooseNested = null) =>
+        new GitCheck(dir, mayChangeModes: false) { _chooseNested = chooseNested ?? (_ => NestedChoice.Move) }
             .Run(session: null, () => new(startedWithGit, commonGitDir), () => modulesAtStart);
 
     /// <summary>
@@ -137,10 +149,29 @@ internal sealed class GitCheck
     /// Never throws: whatever goes wrong here (or in code it reaches), a session must still be torn down, and
     /// retrying wouldn't help.
     /// </para>
+    /// <para>
+    /// The nested clones the session's git filter served stay, each while it's still the directory it was at the
+    /// start: the filter refused every hazardous write to them, and the watcher moved aside one the host replaced.
+    /// </para>
     /// </remarks>
     public static CheckResult RunAtSessionEnd(string dir, SessionDir session) =>
         // A session from a Pen that didn't record its module repos keeps none.
-        new GitCheck(dir, mayChangeModes: true).Run(session, session.ReadGit, () => session.ReadModules() ?? []);
+        new GitCheck(dir, mayChangeModes: true) { _chooseNested = KeepsServed(session.ReadServedRepos()) }
+            .Run(session, session.ReadGit, () => session.ReadModules() ?? []);
+
+    /// <summary>Makes the check that keeps the nested clones a session served, while each is the same directory: the
+    /// same device, inode and birth time (<see cref="PinnedDir.IsSame"/>).</summary>
+    private static Func<NestedRepo, NestedChoice> KeepsServed(IReadOnlyDictionary<string, PinnedDir> served)
+    {
+        if (served.Count == 0)
+            return _ => NestedChoice.Move;
+        return repo => repo.Kind == NestedKind.GitDir
+            && served.TryGetValue(repo.Path, out var pinned)
+            && Native.Stat(repo.Path, follow: false) is { IsDirectory: true, IsSymlink: false } now
+            && pinned.IsSame(now)
+                ? NestedChoice.Keep
+                : NestedChoice.Move;
+    }
 
     /// <summary>Runs the check, first putting back the protected files of the session that's ending, if any.</summary>
     /// <param name="session">The session that's ending, or null when no session's end is being checked.</param>
@@ -199,8 +230,22 @@ internal sealed class GitCheck
         }
         if (_changes.Moved.Any(quarantined => quarantined is Quarantined.Failed))
             failures.Add("a file named above couldn't be moved out of git's way, removed or restored");
+        if (_leftNested.Count > 0)
+            failures.Add(DescribeLeftNested());
         var failure = failures.Count == 0 ? null : string.Join("; ", failures);
         return new() { Moved = [.. _changes.Moved], Failure = failure, Paused = [.. _paused] };
+    }
+
+    /// <summary>Words the failure for the nested repos left where they are, naming the first few.</summary>
+    private string DescribeLeftNested()
+    {
+        var repos = CappedList.Join(_leftNested, RepoGuard.MaxListed,
+            repo => Out.Field(PathChecks.FormatPath(_dir, repo.RepoDir)));
+        return $"pen left the nested repo{(_leftNested.Count == 1 ? "" : "s")} {repos} where " +
+            $"{(_leftNested.Count == 1 ? "it is" : "they are")}: a session wouldn't serve " +
+            $"{(_leftNested.Count == 1 ? "it" : "them")} as a clone now (pen says why when you start one here), so " +
+            "the sandbox may have changed what git on this machine runs there. Inspect them, and fix or move them " +
+            "yourself";
     }
 
     /// <summary>Words the failure for the directories it couldn't list, naming the first few.</summary>
@@ -350,9 +395,31 @@ internal sealed class GitCheck
     /// <param name="known">The module repos whose checkouts in the tree are the project's own.</param>
     private void QuarantineNestedRepos(string git, HashSet<string> known) =>
         QuarantineFound(
-            RepoScan.ScanNested(_dir, git, known, _tryMakeListable),
+            LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable)),
             repo => NestedRepoWording.DescribeQuarantined(repo.Kind),
-            movedAside => RepoScan.ScanNested(_dir, git, known, _tryMakeListable, from: movedAside));
+            movedAside => LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable, from: movedAside)));
+
+    /// <summary>
+    /// Drops from <paramref name="scan"/> the nested repos that stay (<see cref="_chooseNested"/>), noting those
+    /// that fail the check.
+    /// </summary>
+    private NestedScan LeaveKept(NestedScan scan)
+    {
+        List<NestedRepo> moved = [];
+        foreach (var repo in scan.Repos)
+        {
+            switch (_chooseNested(repo))
+            {
+                case NestedChoice.Move:
+                    moved.Add(repo);
+                    break;
+                case NestedChoice.Leave:
+                    _leftNested.Add(repo);
+                    break;
+            }
+        }
+        return scan with { Repos = moved };
+    }
 
     /// <summary>
     /// Quarantines the repos anywhere in the git dir where git keeps none (<see cref="RepoScan.ScanGitDir"/>). The

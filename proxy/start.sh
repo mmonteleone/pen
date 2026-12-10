@@ -16,7 +16,12 @@
 # filter: each export's root, which pen-proxy serves at the same path here.
 # pen-proxy also gets PEN_PROXY_FUSE_FDS, a slot for each export in
 # proxy.json's order: the descriptor this script opened /dev/fuse on and
-# mounted it with, or "-" where pen-mount found no directory to mount over.
+# mounted it with, or "-" where pen-mount found no directory to mount over;
+# and PEN_PROXY_ROOT_IDS, a slot for each export in the same order: the
+# device, inode and birth time pen-mount found at the export's root here as it
+# mounted the filter over it (device:inode:birth), or "-" where it mounted none. A target after
+# "pinned:" (a nested clone's .git) is mounted with pen-mount --pinned, only
+# over the fail-closed mount the session started with.
 
 set -euf
 
@@ -94,6 +99,34 @@ for feature in $PEN_PROXY_FEATURES; do
 done
 IFS=$old_ifs
 
+# Succeeds if $1 is a decimal number.
+is_number() {
+  case $1 in
+    '' | *[!0-9]*) return 1 ;;
+  esac
+}
+
+# Succeeds if $1 is a device, inode and birth time as pen-mount prints them:
+# two decimal numbers, then seconds and nanoseconds with a dot between, or "-",
+# with colons between the three.
+is_root_id() {
+  case $1 in
+    *:*:*:*) return 1 ;;
+    *:*:-) ;;
+    *:*:*.*)
+      case $1 in
+        *.*.*) return 1 ;;
+      esac
+      ;;
+    *) return 1 ;;
+  esac
+  set -- "${1%%:*}" "${1#*:}"
+  set -- "$1" "${2%%:*}" "${2#*:}"
+  is_number "$1" && is_number "$2" || return 1
+  [ "$3" = - ] && return 0
+  is_number "${3%%.*}" && is_number "${3#*.}"
+}
+
 # Succeeds if every capability in the mask $1 is in the mask $2, both as
 # /proc/<pid>/status shows them (hex, one length). A digit at a time, so no
 # number needs more than a few bits.
@@ -139,7 +172,8 @@ if [ -n "$git_filter" ]; then
 
   # Before anything is mounted, pen-proxy checks proxy.json, with every
   # privilege already dropped, and gives the mount targets on its output: each
-  # export's root, a line each (none holds a control character). When it
+  # export's root, a line each (none holds a control character), a pinned
+  # one's after "pinned:". When it
   # refuses, its output is the log line saying why, passed on here.
   # shellcheck disable=SC2086 # $drop is split on purpose
   if ! targets=$(/bin/setpriv $drop -- /usr/local/bin/pen-proxy check); then
@@ -174,30 +208,41 @@ if [ -n "$git_filter" ]; then
   # symlink. It says why it fails. It exits 3, mounting nothing, where no
   # directory is at the export's root here (the host removed it): that export
   # is left to the watcher, and pen-proxy fails, so this runs again, once a
-  # directory is there again.
+  # directory is there again; for a pinned export, it exits 3 too where the
+  # directory isn't the one the session started with, which is never mounted
+  # over again. Once mounted, it prints the root's device, inode and birth time
+# here.
   fd=3
   fds=
+  ids=
   old_ifs=$IFS
   IFS='
 '
   for target in $targets; do
+    pinned=
     case $target in
       /*) ;;
+      pinned:/*) pinned=--pinned target=${target#pinned:} ;;
       *) IFS=$old_ifs; fail "pen-proxy check gave a mount target that isn't an absolute path" ;;
     esac
     while [ -e "/proc/$$/fd/$fd" ]; do fd=$((fd + 1)); done
     eval "exec $fd<>/dev/fuse"
-    if /usr/local/bin/pen-mount "$PEN_PROXY_TARGET" "$fd" "$target"; then
+    # shellcheck disable=SC2086 # $pinned is no word or one, on purpose
+    if id=$(/usr/local/bin/pen-mount $pinned "$PEN_PROXY_TARGET" "$fd" "$target"); then
+      is_root_id "$id" || { IFS=$old_ifs; fail "pen-mount gave no device, inode and birth time for $target"; }
       fds=${fds:+$fds,}$fd
+      ids=${ids:+$ids,}$id
       fd=$((fd + 1))
     else
       [ $? = 3 ] || exit 1
       eval "exec $fd>&-"
       fds=${fds:+$fds,}-
+      ids=${ids:+$ids,}-
     fi
   done
   IFS=$old_ifs
   export PEN_PROXY_FUSE_FDS="$fds"
+  export PEN_PROXY_ROOT_IDS="$ids"
 fi
 
 # shellcheck disable=SC2086 # $drop is split on purpose

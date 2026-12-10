@@ -7,6 +7,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Pen.Proxy.Events;
+using Pen.Proxy.GitFilter;
 using Pen.Proxy.Health;
 using Pen.Proxy.Platform;
 using Pen.Proxy.Watching;
@@ -86,19 +87,37 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     /// <param name="names">Quarantine names to use in place of random ones.</param>
     /// <param name="time">The clock to use in place of the system's.</param>
     /// <param name="gitDir">The git dir, if not the tree's .git.</param>
+    /// <param name="pinned">Kept entries to pin, relative to the tree: each is a pinned export in proxy.json, pinned
+    /// to the directory there now, as start.sh would hand over once pen-mount mounted the filter over it.</param>
+    /// <param name="unmounted">Kept entries that are pinned exports in proxy.json start.sh didn't mount: no pin.
+    /// </param>
     private void Build(
         string watcher = "",
         ITreeNotifier? notifier = null,
         QuarantineNames? names = null,
         TimeProvider? time = null,
-        string? gitDir = null)
+        string? gitDir = null,
+        IReadOnlyList<string>? pinned = null,
+        IReadOnlyList<string>? unmounted = null)
     {
+        pinned ??= [];
+        var exports = string.Join(", ", pinned.Concat(unmounted ?? [])
+            .Select(kept => $$"""{ "Root": "{{At(kept)}}", "Pinned": true }"""));
         var json = $$"""
             { "Features": ["watcher"],
               "Watcher": { {{watcher}} "Tree": "{{_tree}}", "GitDir": "{{gitDir ?? At(".git")}}",
-                "CanaryDirectory": "{{Path.Combine(_dir.Path, "canary")}}" } }
+                "CanaryDirectory": "{{Path.Combine(_dir.Path, "canary")}}" },
+              "GitFilter": { "Exports": [{{exports}}] } }
             """;
         var builder = TestProxyHost.CreateBuilder(_dir, json, time ?? TimeProvider.System, TreeWatcher.Feature);
+        if (pinned.Count > 0)
+        {
+            builder.Services.AddSingleton(new PinnedRoots(pinned.ToDictionary(
+                kept => At(kept),
+                kept => Native.TryStat(At(kept), out var stat)
+                    ? new RootPin(stat.File, stat.BirthTime)
+                    : throw new IOException($"no {kept}"))));
+        }
         builder.Logging.AddProvider(_readinessLog);
         if (notifier is not null)
             builder.Services.AddSingleton(notifier);
@@ -113,9 +132,10 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         ITreeNotifier? notifier = null,
         QuarantineNames? names = null,
         TimeProvider? time = null,
-        string? gitDir = null)
+        string? gitDir = null,
+        IReadOnlyList<string>? pinned = null)
     {
-        Build(watcher, notifier, names, time, gitDir);
+        Build(watcher, notifier, names, time, gitDir, pinned);
         await Host.StartAsync(Cancellation);
         await WaitUntilAsync(() => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready");
     }
@@ -385,7 +405,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Git.Run(_tree, "init", "-q", "vendor/lib");
         Git.Run(_tree, "init", "-q", "vendor/other");
 
-        await StartAsync(""" "Kept": ["vendor/lib/.git"], """);
+        await StartAsync(""" "Kept": ["vendor/lib/.git"], """, pinned: ["vendor/lib/.git"]);
 
         Assert.True(Directory.Exists(At("vendor/lib/.git")));
         Assert.Equal(["vendor/other/.git"], Moves().Select(move => move.Path));
@@ -395,6 +415,48 @@ public sealed class TreeWatcherTests : IAsyncDisposable
             () => Moves().Any(move => move.Path == "vendor/lib/nested/.git"), "moved the repository inside");
         await WaitUntilAsync(() => PlantedDotGits() is ["vendor/lib/.git"], "left only the kept entry");
         Assert.Equal(["vendor/other/.git", "vendor/lib/nested/.git"], Moves().Select(move => move.Path).Distinct());
+    }
+
+    [Fact]
+    public async Task AKeptEntryTheHostReplaces_IsMovedAside_AndSoIsOneTheAgentPlantsAfterIt()
+    {
+        Git.Run(_tree, "init", "-q", "vendor/lib");
+        Git.Run(_tree, "init", "-q", "vendor/next");
+
+        await StartAsync(""" "Kept": ["vendor/lib/.git", "vendor/next/.git"], """,
+            pinned: ["vendor/lib/.git", "vendor/next/.git"]);
+
+        // The host re-clones (made beside the tree, as the watcher would move a .git aside as it's being made): the
+        // new .git is another directory, which the filter never served.
+        Git.Run(_dir.Path, "init", "-q", "relib");
+        Directory.Delete(At("vendor/lib"), recursive: true);
+        Directory.Move(Path.Combine(_dir.Path, "relib"), At("vendor/lib"));
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "vendor/lib/.git"), "moved the new clone's .git");
+
+        // The host removes the other; the agent plants a .git with a config of its own where it was (made beside the
+        // tree and moved in whole, so the watcher can't move it aside half made).
+        var planted = Directory.CreateDirectory(Path.Combine(_dir.Path, "planted", ".git")).FullName;
+        File.WriteAllText(Path.Combine(planted, "config"), "[core]\n\tfsmonitor = touch PWNED\n");
+        Directory.Delete(At("vendor/next"), recursive: true);
+        Directory.Move(Path.Combine(_dir.Path, "planted"), At("vendor/next"));
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "vendor/next/.git"), "moved the planted .git");
+        await WaitUntilAsync(() => PlantedDotGits() is [], "left no .git at either path");
+    }
+
+    [Fact]
+    public async Task AKeptEntryWithNoPin_IsMovedAside()
+    {
+        Git.Run(_tree, "init", "-q", "vendor/lib");
+        Git.Run(_tree, "init", "-q", "vendor/kept");
+
+        // vendor/lib's export wasn't mounted (start.sh handed over no pin for it): it isn't kept.
+        Build(""" "Kept": ["vendor/lib/.git", "vendor/kept/.git"], """, pinned: ["vendor/kept/.git"],
+            unmounted: ["vendor/lib/.git"]);
+        await Host.StartAsync(Cancellation);
+        await WaitUntilAsync(() => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready");
+
+        Assert.Equal(["vendor/lib/.git"], Moves().Select(move => move.Path));
+        Assert.True(Directory.Exists(At("vendor/kept/.git")));
     }
 
     [Fact]

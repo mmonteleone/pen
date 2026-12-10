@@ -3,9 +3,9 @@ using System.Globalization;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>The nested-repo scan over a 100k-file node_modules and obj/ trees: it finds a repo at the bottom, and
-/// quickly. A repo the agent tries to put inside the git dir, with a symlink to it in the project, is refused as it's
-/// made.</summary>
+/// <summary>The nested-repo scan over a 100k-file node_modules and obj/ trees: it finds a bare repo (which Pen doesn't
+/// serve, as it serves a plain clone) at the bottom, and quickly. A repo the agent tries to put inside the git dir,
+/// with a symlink to it in the project, is refused as it's made.</summary>
 /// <remarks>
 /// The planted repo makes pen refuse right after the scan, before any Docker call, so the refusal's time is the
 /// scan's (plus pen's own startup). The repo in the git dir sets core.fsmonitor to a host script that touches a
@@ -77,13 +77,13 @@ public sealed class NestedRepoScanTests(NestedRepoScanTests.Fixture fixture)
             CreateTree("node_modules", 5000, 20);
             CreateTree(Path.Combine("src", "obj"), 500, 10);
             var deep = Path.Combine("node_modules", "pkg4999", "dist", "deep");
-            Project.RunGit("init", "-q", deep);
+            Project.RunGit("init", "-q", "--bare", deep);
 
             var clock = Stopwatch.StartNew();
             Refusal = Cli.Run("run", "true");
             RefusalTime = clock.Elapsed;
 
-            Files.DeleteTree(Path.Combine(Project.Dir, deep, ".git"));
+            Files.DeleteTree(Path.Combine(Project.Dir, deep));
             clock.Restart();
             Cli.Run("run", "true").RequireSuccess();
             SessionTime = clock.Elapsed;

@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Pen.Proxy.GitFilter;
 using Pen.Proxy.Hosting;
 
 namespace Pen.Proxy.Watching;
@@ -29,6 +31,7 @@ internal static class TreeWatcher
         else
             builder.Services.AddSingleton<ITreeNotifier, FileSystemTreeNotifier>();
         builder.Services.AddSingleton(QuarantineNames.Random());
+        builder.Services.TryAddSingleton(PinnedRoots.None);
         builder.Services.AddHostedService<WorkingTreeWatcher>();
         return builder;
     }
