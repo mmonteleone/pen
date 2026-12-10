@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Text;
 using System.Text.Unicode;
@@ -9,8 +10,9 @@ namespace Pen.Proxy.Watching;
 
 /// <summary>Decides, from paths and a <c>.git</c> file's content alone, which entries in a working tree the watcher
 /// moves aside: every <c>.git</c>, in any spelling (<see cref="DotGit"/>), but the repository's git dir, the entries
-/// the session started with while each is the directory it started as (which <see cref="TreeScanner"/> checks), and a
-/// <c>.git</c> file pointing into the git dir's <c>modules/</c> or <c>worktrees/</c>.</summary>
+/// the session started with while each is the directory it started as (which <see cref="TreeScanner"/> checks), the
+/// linked worktrees' <c>.git</c> files the session started with while each holds what it held then, and a <c>.git</c>
+/// file pointing into the git dir's <c>modules/</c> or <c>worktrees/</c>.</summary>
 /// <remarks>Paths relative to the tree are the bytes their names are (<see cref="TreePaths"/>), with '/' between
 /// names, no empty name, and no "." or "..".</remarks>
 internal sealed class TreeRules
@@ -35,13 +37,25 @@ internal sealed class TreeRules
     private readonly string? _modules;
     private readonly string? _worktrees;
     private readonly FrozenSet<string> _kept;
+    private readonly Dictionary<byte[], byte[]> _keptFiles = new(TreePaths.Comparer);
 
     /// <summary>Creates the rules for one tree.</summary>
     /// <param name="tree">The tree's root, an absolute path.</param>
     /// <param name="gitDir">The repository's git dir, an absolute path, or null when the tree isn't in one.</param>
     /// <param name="kept">The <c>.git</c> entries the session started with, relative to the tree.</param>
-    public TreeRules(string tree, string? gitDir, IEnumerable<string> kept)
+    /// <param name="keptFiles">The linked worktrees' <c>.git</c> files the session started with, relative to the tree,
+    /// with what each held then.</param>
+    public TreeRules(
+        string tree,
+        string? gitDir,
+        IEnumerable<string> kept,
+        IEnumerable<KeyValuePair<string, byte[]>>? keptFiles = null)
     {
+        foreach (var (path, content) in keptFiles ?? [])
+        {
+            var slash = path.LastIndexOf('/');
+            _keptFiles[TreePaths.FromText(slash < 0 ? "" : path[..slash])] = content;
+        }
         Tree = Trim(tree);
         _treePrefix = Tree.EndsWith('/') ? Tree : Tree + "/";
         GitDir = gitDir is null ? null : Trim(gitDir);
@@ -101,6 +115,14 @@ internal sealed class TreeRules
     /// all UTF-8.</summary>
     public bool IsKept(ReadOnlySpan<byte> relative) =>
         _kept.Count > 0 && Utf8.IsValid(relative) && _kept.Contains(Encoding.UTF8.GetString(relative));
+
+    /// <summary>Finds what the <c>.git</c> file the session started with in <paramref name="directory"/> held then,
+    /// when it's one of the linked worktrees' it keeps while it holds just that: the only <c>.git</c> file kept there,
+    /// by whichever spelling names it.</summary>
+    /// <param name="directory">The directory, relative to the tree (empty for the tree itself).</param>
+    /// <param name="content">What it held, when the result is true.</param>
+    public bool TryGetKeptFile(byte[] directory, [NotNullWhen(true)] out byte[]? content) =>
+        _keptFiles.TryGetValue(directory, out content);
 
     /// <summary>Finds the directory a <c>.git</c> file points at when it's one host Git's <c>git submodule add</c> or
     /// <c>git worktree add</c> makes: a directory under the git dir's <c>modules/</c>, one directly in its

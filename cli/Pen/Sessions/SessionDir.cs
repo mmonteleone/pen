@@ -214,6 +214,23 @@ internal sealed class SessionDir(string projectKey, string path)
     public string ServedReposFile => GetPath("served-repos");
 
     /// <summary>
+    /// Gets the path of the list of the linked worktrees' .git files the session's watcher keeps by their content
+    /// (<see cref="WorktreeExports"/>), each with what it held at the start.
+    /// </summary>
+    /// <remarks>
+    /// Each is the path, NUL-terminated, then the content, NUL-terminated (neither holds a NUL). The session-end check
+    /// leaves one that still holds just that where it is.
+    /// </remarks>
+    public string ServedWorktreesFile => GetPath("served-worktrees");
+
+    /// <summary>
+    /// Gets the path of the copies of the symlinks linked worktrees' gitdirs go through, a directory for each directory
+    /// holding them, which the agent's container mounts read-only at that directory's path
+    /// (<see cref="WorktreeExports.LinkDirs"/>).
+    /// </summary>
+    public string WorktreeLinksDir => GetPath("worktree-links");
+
+    /// <summary>
     /// Gets the path of the copies of the protected files, and their manifest (<see cref="ProtectedFiles"/>).
     /// </summary>
     public string ProtectedDir => GetPath("protected");
@@ -320,6 +337,24 @@ internal sealed class SessionDir(string projectKey, string path)
                 served[parts[3]] = new(parts[3], parts[3], device, inode, birthTime);
             }
         }
+        return served;
+    }
+
+    /// <summary>Writes the linked worktrees' .git files the session keeps, with what each held at the start.</summary>
+    public void WriteServedWorktrees(IEnumerable<ServedWorktree> worktrees) =>
+        File.WriteAllText(ServedWorktreesFile,
+            string.Concat(worktrees.Select(worktree => $"{worktree.GitFile}\0{worktree.Content}\0")));
+
+    /// <summary>Reads the linked worktrees' .git files the session kept.</summary>
+    /// <returns>What each held at the start, by its path; none for a session that recorded none.</returns>
+    public IReadOnlyDictionary<string, string> ReadServedWorktrees()
+    {
+        Dictionary<string, string> served = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedWorktreesFile))
+            return served;
+        var fields = File.ReadAllText(ServedWorktreesFile).Split('\0');
+        for (var i = 0; i + 1 < fields.Length; i += 2)
+            served[fields[i]] = fields[i + 1];
         return served;
     }
 

@@ -18,4 +18,15 @@ internal sealed class GitFilterExport
     /// The watcher keeps it, as a <c>Watcher:Kept</c> entry, only while it's that directory.</summary>
     /// <remarks>Only a <see cref="GitFilterExportKind.GitDir"/> export may be pinned.</remarks>
     public bool Pinned { get; set; }
+
+    /// <summary>Gets or sets the names of the entries in a <see cref="GitFilterExportKind.GitDir"/> export's
+    /// <c>worktrees/</c> that may change, by the entry rules: those of the session's own linked worktrees. Every other
+    /// entry is read-only.</summary>
+    /// <remarks>Each is one name, not "." or "..", with no control character.</remarks>
+    public IReadOnlyList<string> Worktrees { get; set; } = [];
+
+    /// <summary>Gets or sets whether the main worktree's own state in a <see cref="GitFilterExportKind.GitDir"/>
+    /// export's root may change: false where the export is a linked worktree's common dir, served to a session that
+    /// doesn't have the main worktree.</summary>
+    public bool MainWorktree { get; set; } = true;
 }

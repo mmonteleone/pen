@@ -86,6 +86,46 @@ public sealed class TreeScannerTests : IDisposable
     }
 
     [Fact]
+    public void AKeptGitFileStaysOnlyWhileItHoldsWhatItHeld_WhereverItPoints()
+    {
+        // As a workspace tool makes them: through a symlink outside the tree, which the area rule wouldn't keep.
+        const string Pinned = "gitdir: /links/issue/a\n";
+        Directory.CreateDirectory(At("a"));
+        File.WriteAllText(At("a/.git"), Pinned);
+        Directory.CreateDirectory(At("b"));
+        File.WriteAllText(At("b/.git"), Pinned);
+        PlantKept("c");
+        using var scanner = NewScanner(keptFiles: new Dictionary<string, byte[]>
+        {
+            ["a/.git"] = System.Text.Encoding.UTF8.GetBytes(Pinned),
+            ["b/.git"] = System.Text.Encoding.UTF8.GetBytes(Pinned),
+            ["c/.git"] = System.Text.Encoding.UTF8.GetBytes(Pinned),
+        });
+
+        scanner.ScanAll(Cancellation);
+        // c's points into the git dir's modules/, but isn't what it held at the start.
+        Assert.Equal(["c/.git"], Moved());
+
+        // Rewritten with no notification naming it, to point where the area rule would keep it.
+        File.WriteAllText(At("a/.git"), $"gitdir: {At(".git/modules/sub")}\n");
+        _time.Advance(TreeScanner.RetryInterval);
+        scanner.RecheckDue(Cancellation);
+        Assert.Equal(["c/.git", "a/.git"], Moved());
+
+        // Another spelling of its name with other content, as a write through .GIT on a host that ignores case makes
+        // on one that doesn't.
+        File.WriteAllText(At("b/.GIT"), "gitdir: /elsewhere\n");
+        var folds = File.ReadAllText(At("b/.git")) != Pinned;
+        scanner.Handle(new TreeNotice(TreeNoticeKind.DotGit, "b/.GIT"u8.ToArray(), 0), Cancellation);
+        Assert.Contains("b/.GIT", Moved());
+        // Where the names fold, that was the kept file itself, rewritten, and it's gone; elsewhere it stays.
+        if (folds)
+            Assert.False(File.Exists(At("b/.git")));
+        else
+            Assert.Equal(Pinned, File.ReadAllText(At("b/.git")));
+    }
+
+    [Fact]
     public void EndsAStepOfARoundOnceANoticeWaits_AndGoesOnWhereItEnded()
     {
         for (var i = 0; i < 200; i++)
@@ -175,8 +215,10 @@ public sealed class TreeScannerTests : IDisposable
 
     private string At(string relative) => Path.Combine(_tree, relative);
 
-    private TreeScanner NewScanner(IReadOnlyDictionary<string, RootPin>? kept = null) => new(
-        new TreeRules(_tree, At(".git"), kept?.Keys ?? []),
+    private TreeScanner NewScanner(
+        IReadOnlyDictionary<string, RootPin>? kept = null,
+        IReadOnlyDictionary<string, byte[]>? keptFiles = null) => new(
+        new TreeRules(_tree, At(".git"), kept?.Keys ?? [], keptFiles),
         TimeSpan.FromSeconds(1),
         QuarantineNames.Random(),
         _events,

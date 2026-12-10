@@ -100,6 +100,13 @@ internal sealed class GitDirFiles : IGitDirFiles
         List<string> found = [];
         Stack<(string Dir, string Relative)> pending = [];
         pending.Push((Path.Combine(gitDir, "modules"), "modules"));
+        // A linked worktree's own submodules are under its entry's modules/.
+        var worktrees = Path.Combine(gitDir, "worktrees");
+        if (Directory.Exists(worktrees) && !IsSymlink(worktrees))
+        {
+            foreach (var entry in new DirectoryInfo(worktrees).EnumerateDirectories("*", options))
+                pending.Push((Path.Combine(entry.FullName, "modules"), $"worktrees/{entry.Name}/modules"));
+        }
         while (pending.TryPop(out var next))
         {
             if (!Directory.Exists(next.Dir) || IsSymlink(next.Dir))

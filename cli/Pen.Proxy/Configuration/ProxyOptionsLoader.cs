@@ -326,6 +326,20 @@ internal static class ProxyOptionsLoader
                 throw new ProxyConfigurationException(
                     $"invalid {path}: GitFilter:Exports:{i}:Pinned is only for a GitDir export");
             }
+            if ((export.Worktrees.Count > 0 || !export.MainWorktree) && export.Kind is not GitFilterExportKind.GitDir)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Worktrees and MainWorktree are only for a GitDir export");
+            }
+            for (var j = 0; j < export.Worktrees.Count; j++)
+            {
+                if (export.Worktrees[j] is not { } name || !IsEntryName(name))
+                {
+                    throw new ProxyConfigurationException(
+                        $"invalid {path}: GitFilter:Exports:{i}:Worktrees:{j} must be one name, not . or .., with no " +
+                        "control character");
+                }
+            }
         }
         if (gitFilter.Exports.Count > ProxyConfigFile.MaxExports)
         {
@@ -368,6 +382,11 @@ internal static class ProxyOptionsLoader
         && !root.EndsWith('/')
         && !root.Any(char.IsControl);
 
+    /// <summary>Tells whether <paramref name="name"/> can name an entry in a git dir's worktrees/: one name, not "." or
+    /// "..", with no control character.</summary>
+    private static bool IsEntryName(string name) =>
+        name is not ("" or "." or "..") && !name.Contains('/', StringComparison.Ordinal) && !name.Any(char.IsControl);
+
     /// <summary>Checks the watcher's paths and time spans, and that it has a tree when it runs.</summary>
     /// <exception cref="ProxyConfigurationException">A path isn't of its form, a time span is outside its range, or
     /// the watcher runs without a tree.</exception>
@@ -397,6 +416,31 @@ internal static class ProxyOptionsLoader
             {
                 throw new ProxyConfigurationException(
                     $"invalid {path}: Watcher:Kept:{i} must be a relative path with '/' between names, ending in .git");
+            }
+        }
+        HashSet<string> keptFileDirectories = new(StringComparer.Ordinal);
+        for (var i = 0; i < watcher.KeptFiles.Count; i++)
+        {
+            var kept = watcher.KeptFiles[i];
+            if (kept.Path is not { } keptPath || !IsKeptPath(keptPath))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Path must be a relative path with '/' between names, " +
+                    "ending in .git");
+            }
+            var slash = keptPath.LastIndexOf('/');
+            if (!keptFileDirectories.Add(slash < 0 ? "" : keptPath[..slash]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Path is in the same directory as another's");
+            }
+            if (kept.Content is not { Length: > 0 } content
+                || content.Contains('\0', StringComparison.Ordinal)
+                || Encoding.UTF8.GetByteCount(content) > TreeRules.MaxGitFileBytes)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Content must be text of 1 to {TreeRules.MaxGitFileBytes} " +
+                    "bytes with no NUL");
             }
         }
         for (var i = 0; i < watcher.Kept.Count; i++)

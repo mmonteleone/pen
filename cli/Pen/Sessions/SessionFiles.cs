@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using Pen.Configuration;
 using Pen.GitProtection;
@@ -246,6 +247,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         session.WriteStarted(clock.GetUtcNow().UtcDateTime);
         // For the session-end check, which leaves the nested clones the session served where they are.
         session.WriteServedRepos(prepared.Files.Nested.GitDirs);
+        // And the linked worktrees' .git files, which it leaves while each holds what it held at the start.
+        session.WriteServedWorktrees(prepared.Files.Worktrees.Worktrees);
         // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
         File.WriteAllText(session.AttachGateFile, "");
         Directory.CreateDirectory(session.AttachDir, Dir700);
@@ -253,8 +256,38 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
+    /// Copies the symlinks linked worktrees' gitdirs go through into the session's dir, a directory for each directory
+    /// holding them, for the agent's container to mount read-only where those are.
+    /// </summary>
+    /// <returns>The agent's mounts of the copies.</returns>
+    /// <remarks>
+    /// The agent finds the symlinks its Git follows, but never the host's directory, which may hold others, and can't
+    /// change what host Git follows. Each symlink leads to its worktree's entry, which the git filter serves.
+    /// </remarks>
+    private static List<Mount> WriteWorktreeLinks(SessionDir session, IReadOnlyList<WorktreeLinkDir> linkDirs)
+    {
+        if (linkDirs.Count == 0)
+            return [];
+        Directory.CreateDirectory(session.WorktreeLinksDir, Dir700);
+        List<Mount> mounts = [];
+        for (var i = 0; i < linkDirs.Count; i++)
+        {
+            var copy = Path.Combine(session.WorktreeLinksDir, i.ToString(CultureInfo.InvariantCulture));
+            // Searchable by the agent, which may not be the host user's ID in its container.
+            Directory.CreateDirectory(copy, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                | UnixFileMode.GroupRead | UnixFileMode.GroupExecute | UnixFileMode.OtherRead
+                | UnixFileMode.OtherExecute);
+            foreach (var link in linkDirs[i].Links)
+                File.CreateSymbolicLink(Path.Combine(copy, link.Name), link.Target);
+            mounts.Add(new(linkDirs[i].Path, ReadOnly: true, Source: copy));
+        }
+        return mounts;
+    }
+
+    /// <summary>
     /// Writes the stack's files: proxy.json, the mask files, the empty dir over the git dir the git filter serves, the
-    /// override, the proxy's events dir and compose.yaml.
+    /// copies of the symlinks linked worktrees' gitdirs go through, the override, the proxy's events dir and
+    /// compose.yaml.
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
@@ -271,14 +304,16 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         prepared.Masks.ThrowIfChanged();
         prepared.Files.Submodules.ThrowIfChanged();
         prepared.Files.Nested.ThrowIfChanged();
+        prepared.Files.Worktrees.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         // Empty for as long as the session runs: what the agent sees at each directory the git filter serves while
         // the filter isn't there.
         if (prepared.Files.FilterRoots.Count > 0)
             Directory.CreateDirectory(session.FailClosedDir, Dir700);
+        var links = WriteWorktreeLinks(session, prepared.Files.Worktrees.LinkDirs);
         File.WriteAllText(session.OverrideFile,
             SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports,
-                new(prepared.Files, session.FailClosedDir)));
+                new(prepared.Files, session.FailClosedDir, links)));
         // Last before compose.yaml: it outlives the session, so a start that fails before here leaves nothing.
         Directory.CreateDirectory(session.EventsDir, Dir700);
         // compose.yaml goes last: its presence is what marks a session as open.

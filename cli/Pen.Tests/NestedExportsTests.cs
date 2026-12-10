@@ -16,7 +16,7 @@ public class NestedExportsTests
 
     /// <summary>Runs the start's repo check and plans the clones it leaves to the filter.</summary>
     private static NestedExports Plan(string dir, IReadOnlySet<string>? gitlinks = null) =>
-        NestedExports.Plan(dir, RepoGuard.CheckAtStart(dir), gitlinks ?? NoGitlinks);
+        NestedExports.Plan(dir, RepoGuard.CheckAtStart(dir).Clones, gitlinks ?? NoGitlinks);
 
     private static string Refusal(string dir, IReadOnlySet<string>? gitlinks = null) =>
         Assert.Throws<PenException>(() => Plan(dir, gitlinks)).Text();
@@ -138,11 +138,11 @@ public class NestedExportsTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo));
+        NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo).Clones);
         Git.Repo(Path.Combine(repo, "vendor", "lib"));
 
         var message = Assert.Throws<PenException>(
-            () => NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo))).Text();
+            () => NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo).Clones)).Text();
 
         Assert.Contains("with Docker-in-Docker: pen can't protect the repos cloned inside it", message);
         Assert.Contains("\n  vendor/lib\n", message);

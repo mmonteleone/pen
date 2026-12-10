@@ -181,16 +181,20 @@ internal sealed class SubmoduleExports
 
     /// <summary>Reads the paths of the gitlinks in the index of <paramref name="gitDir"/>.</summary>
     /// <param name="projectDir">The project dir, for messages.</param>
-    /// <param name="gitDir">The git dir: the project's own, or a nested clone's.</param>
+    /// <param name="gitDir">The git dir: the project's own, a nested clone's, or a linked worktree's entry.</param>
+    /// <param name="configDir">
+    /// The git dir whose config gives the object format: a linked worktree's common dir for its entry, which has no
+    /// config of its own; null for <paramref name="gitDir"/> itself.
+    /// </param>
     /// <returns>The paths, as Git stores them; none when there's no index.</returns>
     /// <exception cref="PenException">The index or config can't be read, or the index is split or sparse.</exception>
-    internal static IReadOnlySet<string> ReadGitlinks(string projectDir, string gitDir)
+    internal static IReadOnlySet<string> ReadGitlinks(string projectDir, string gitDir, string? configDir = null)
     {
         var index = Path.Combine(gitDir, "index");
         var bytes = ReadGitDirFile(projectDir, index, MaxIndexSize);
         if (bytes is null)
             return new HashSet<string>();
-        var config = Path.Combine(gitDir, "config");
+        var config = Path.Combine(configDir ?? gitDir, "config");
         var format = ObjectFormat.Sha1;
         if (ReadGitDirFile(projectDir, config, maxLength: 1024 * 1024) is { } configBytes
             && !ObjectFormat.TryParse(configBytes, config, out format, out var formatError))

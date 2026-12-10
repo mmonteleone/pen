@@ -123,6 +123,107 @@ internal static class RepoScan
         }
     }
 
+    /// <summary>
+    /// Validates the linked worktree whose .git file is <paramref name="gitFile"/>, in the project
+    /// <paramref name="projectDir"/>, as <see cref="ResolveWorktree"/> does, but taking a gitdir reached through one
+    /// symlink outside the project too, as workspace tools make to keep the .git file's path stable.
+    /// </summary>
+    /// <param name="gitFile">The .git file.</param>
+    /// <param name="projectDir">The project dir, a real path: no symlink on the way may be in it.</param>
+    /// <returns>
+    /// The worktree, or null unless it has the layout <see cref="ResolveWorktree"/> takes, or this one: the file says
+    /// "gitdir: &lt;link&gt;", where &lt;link&gt; is a symlink, in a real directory outside the project that doesn't
+    /// hold the project either, whose target is the real path of &lt;common&gt;/worktrees/&lt;name&gt;, an entry whose
+    /// commondir is "../.." and whose gitdir file points back to this .git file.
+    /// </returns>
+    /// <remarks>
+    /// The agent can't reach a symlink outside the project, so it can't repoint one; inside it could, and host Git
+    /// would follow it to a git dir the agent made. Only one symlink, at the path's end: a symlink on the way to it,
+    /// or in its target, would be another the agent might reach, and so would one a ".." after a name goes back up
+    /// from, so neither the gitdir nor the target has one. This reads the files directly and never runs git.
+    /// </remarks>
+    internal static LinkedWorktree? ResolveLinkedWorktree(string gitFile, string projectDir)
+    {
+        try
+        {
+            if (PathChecks.IsLink(gitFile))
+                return null;
+            var content = ReadPathText(gitFile);
+            var gitdir = ReadPathFile(gitFile, "gitdir: ");
+            if (content is null || gitdir is null || HasDotAfterName(gitdir))
+                return null;
+            if (!Path.IsPathRooted(gitdir))
+                gitdir = Path.Combine(Paths.GetParent(gitFile), gitdir);
+            var written = Path.GetFullPath(gitdir).TrimEnd('/');
+            var entry = Native.RealPath(gitdir);
+            if (entry is null || written.Length == 0)
+                return null;
+            string? link = null;
+            if (entry != written && !IsOneLinkOutside(written, entry, projectDir))
+                return null;
+            if (entry != written)
+                link = written;
+            var worktrees = Path.GetDirectoryName(entry);
+            if (worktrees is null || Path.GetFileName(worktrees) != "worktrees")
+                return null;
+            var common = Path.GetDirectoryName(worktrees);
+            if (common is null || common == "/")
+                return null;
+            if (ReadPathFile(Path.Combine(entry, "commondir"), "") != "../..")
+                return null;
+            return PointsBackTo(entry, gitFile) ? new(gitFile, entry, common, link, content) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="link"/>, a full path with no "." or "..", is a symlink in a real directory outside
+    /// <paramref name="projectDir"/> that doesn't hold it either, whose target, as written, is
+    /// <paramref name="entry"/>.
+    /// </summary>
+    private static bool IsOneLinkOutside(string link, string entry, string projectDir)
+    {
+        var linkDir = Path.GetDirectoryName(link);
+        if (linkDir is null || linkDir == "/" || Native.RealPath(linkDir) != linkDir)
+            return false;
+        if (PathChecks.IsInside(projectDir, linkDir) || PathChecks.IsInside(linkDir, projectDir))
+            return false;
+        if (!PathChecks.IsLink(link) || Native.ReadLink(link) is not { } bytes
+            || StrictUtf8.DecodeOrNull(bytes) is not { Length: > 0 } target
+            || HasDotAfterName(target))
+        {
+            return false;
+        }
+        var resolved = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(linkDir, target));
+        return resolved.TrimEnd('/') == entry;
+    }
+
+    /// <summary>
+    /// Whether a path as written has a "." or ".." after another name, or any in an absolute path. Such a path is
+    /// compared with its real path as text, which can pass while it goes through a symlink and back up: one the agent
+    /// could repoint later. A relative path's leading ".." names only parents of a real directory.
+    /// </summary>
+    private static bool HasDotAfterName(string path)
+    {
+        var named = Path.IsPathRooted(path);
+        foreach (var name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name is "." or "..")
+            {
+                if (named)
+                    return true;
+            }
+            else
+            {
+                named = true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Whether the worktree entry's gitdir file names <paramref name="gitFile"/>.</summary>
     private static bool PointsBackTo(string entry, string gitFile)
     {
@@ -812,6 +913,21 @@ internal static class RepoScan
             }
         }
     }
+}
+
+/// <summary>A linked worktree as <see cref="RepoScan.ResolveLinkedWorktree"/> validated it.</summary>
+/// <param name="GitFile">Its .git file.</param>
+/// <param name="Entry">Its entry, &lt;common&gt;/worktrees/&lt;name&gt;, by its real path.</param>
+/// <param name="CommonDir">Its common git dir, the main checkout's .git (or a bare repo).</param>
+/// <param name="Link">The symlink outside the project its .git file's gitdir goes through, or null for none.</param>
+/// <param name="Content">The .git file's content, exactly.</param>
+internal sealed record LinkedWorktree(string GitFile, string Entry, string CommonDir, string? Link, string Content)
+{
+    /// <summary>Gets the worktree's directory.</summary>
+    public string Dir => Paths.GetParent(GitFile);
+
+    /// <summary>Gets the entry's name in its common dir's worktrees/.</summary>
+    public string EntryName => System.IO.Path.GetFileName(Entry);
 }
 
 /// <summary>What the walk of a project's tree, or of its git dir, found.</summary>

@@ -43,8 +43,9 @@ internal interface IGitDirFiles
     /// <returns>Each one's path relative to <paramref name="gitDir"/>, with '/' between names, in no order.</returns>
     /// <remarks>
     /// A submodule's git dir is a directory under modules/ holding HEAD and objects/, its name may hold '/', and its
-    /// own submodules' git dirs are under its modules/. Like Git, it looks for none elsewhere inside one. It doesn't
-    /// walk into symlinked directories, and skips one it can't read.
+    /// own submodules' git dirs are under its modules/; a linked worktree's submodules' git dirs are under its entry's
+    /// modules/ (worktrees/&lt;name&gt;/modules/). Like Git, it looks for none elsewhere inside one. It doesn't walk
+    /// into symlinked directories, and skips one it can't read.
     /// </remarks>
     public IReadOnlyList<string> FindSubmoduleGitDirs(string gitDir);
 }

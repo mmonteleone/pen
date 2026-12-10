@@ -32,7 +32,7 @@ public class ProxyFilePlanTests
         Assert.Equal(Path.Combine(repo, ".git"), plan.GitDir);
         Assert.Equal(Path.Combine(repo, ".git"), plan.FilterRoot);
         Assert.Empty(plan.Kept);
-        Assert.Null(plan.GitDirOutsideTree);
+        Assert.Empty(plan.ProxyMounts);
         Assert.Equal(Path.Combine(repo, ".git"), Assert.Single(plan.ToGitFilterSettings()!.Exports).Root);
     }
 
@@ -72,7 +72,35 @@ public class ProxyFilePlanTests
     }
 
     [Fact]
-    public void ALinkedWorktreesCommonDirIsTheWatchersGitDir_ButIsntServed()
+    public void ALinkedWorktreesCommonDirIsServedReadWrite_WithOnlyItsEntryWritable_AndItsGitFileKeptAsItIs()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var worktree = Path.Combine(t.Path, "wt");
+        Git.Run(repo, "worktree", "add", "-q", worktree);
+        var project = Project.Resolve(worktree, t.Host());
+        var own = RepoScan.ResolveLinkedWorktree(project.GitDir, project.Dir);
+
+        var plan = ProxyFilePlan.For(project,
+            worktrees: WorktreeExports.Plan(worktree, own, [], new HashSet<string>()));
+
+        var common = Path.Combine(repo, ".git");
+        Assert.Equal(worktree, plan.Tree);
+        Assert.Equal(common, plan.GitDir);
+        Assert.Null(plan.FilterRoot);
+        Assert.Equal([common], plan.FilterRoots);
+        Assert.Empty(plan.ServedInTree);
+        var export = Assert.Single(plan.ToGitFilterSettings()!.Exports);
+        Assert.Equal((common, ProxyConfigFile.GitDirKind, true, false), (export.Root, export.Kind, export.Pinned,
+            export.MainWorktree));
+        Assert.Equal(["wt"], export.Worktrees);
+        Assert.Equal([new Mount(common, ReadOnly: false)], plan.ProxyMounts);
+        var kept = Assert.Single(plan.ToWatcherSettings().KeptFiles!);
+        Assert.Equal(new ProxyConfigFile.KeptFileSettings(".git", File.ReadAllText(project.GitDir)), kept);
+    }
+
+    [Fact]
+    public void ALinkedWorktreesCommonDirIsTheWatchersGitDir_BoundReadOnly_WhenNothingServesIt()
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
@@ -81,11 +109,8 @@ public class ProxyFilePlanTests
 
         var plan = ProxyFilePlan.For(Project.Resolve(worktree, t.Host()));
 
-        Assert.Equal(worktree, plan.Tree);
-        Assert.Equal(Path.Combine(repo, ".git"), plan.GitDir);
-        Assert.Null(plan.FilterRoot);
         Assert.Null(plan.ToGitFilterSettings());
-        Assert.Equal(Path.Combine(repo, ".git"), plan.GitDirOutsideTree);
+        Assert.Equal([new Mount(Path.Combine(repo, ".git"), ReadOnly: true)], plan.ProxyMounts);
     }
 
     [Fact]
@@ -98,7 +123,7 @@ public class ProxyFilePlanTests
 
         Assert.Equal(new ProxyConfigFile.WatcherSettings(dir, null, plan.Kept), plan.ToWatcherSettings());
         Assert.Null(plan.FilterRoot);
-        Assert.Null(plan.GitDirOutsideTree);
+        Assert.Empty(plan.ProxyMounts);
     }
 
     [Fact]
@@ -189,7 +214,7 @@ public class ProxyFilePlanTests
         using var t = new TempDir();
         var workspace = t.Sub("workspace");
         Git.Repo(Path.Combine(workspace, "a"));
-        var nested = NestedExports.Plan(workspace, RepoGuard.CheckAtStart(workspace), new HashSet<string>());
+        var nested = NestedExports.Plan(workspace, RepoGuard.CheckAtStart(workspace).Clones, new HashSet<string>());
         var plan = ProxyFilePlan.For(Project.Resolve(workspace, t.Host()), nested: nested);
         var gitDir = Path.Combine(workspace, "a", ".git");
 
@@ -217,7 +242,7 @@ public class ProxyFilePlanTests
         Git.Run(repo, "update-index", "--add", "--cacheinfo", "160000,0123456789abcdef0123456789abcdef01234567,sub");
         Git.Repo(Path.Combine(repo, "vendor", "lib"));
         var project = Project.Resolve(repo, t.Host());
-        var nested = NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo), new HashSet<string>(["sub"]));
+        var nested = NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo).Clones, new HashSet<string>(["sub"]));
 
         var plan = ProxyFilePlan.For(project, SubmoduleExports.Plan(repo, project.GitDir), nested);
 

@@ -90,7 +90,19 @@ internal sealed record ProxyConfigFile(
     /// <param name="Kept">The <c>.git</c> entries the session started with that stay, relative to
     /// <paramref name="Tree"/>: each is the root of a pinned git filter export, and stays only while it's the directory
     /// pen-mount mounted the filter over.</param>
-    internal sealed record WatcherSettings(string Tree, string? GitDir, IReadOnlyList<string> Kept);
+    /// <param name="KeptFiles">The linked worktrees' <c>.git</c> files the session started with that stay while each
+    /// holds just what it held then, relative to <paramref name="Tree"/>; null (left out) when there are none.</param>
+    internal sealed record WatcherSettings(
+        string Tree,
+        string? GitDir,
+        IReadOnlyList<string> Kept,
+        IReadOnlyList<KeptFileSettings>? KeptFiles = null);
+
+    /// <summary>A linked worktree's <c>.git</c> file the watcher keeps while it holds just what it held at the start.
+    /// </summary>
+    /// <param name="Path">Its path relative to the watcher's tree.</param>
+    /// <param name="Content">What it held: UTF-8 text with no NUL.</param>
+    internal sealed record KeptFileSettings(string Path, string Content);
 
     /// <summary>What the git filter serves.</summary>
     /// <param name="Exports">The directories it serves, each mounted at the same path in the agent's container, in
@@ -104,7 +116,16 @@ internal sealed record ProxyConfigFile(
     /// </param>
     /// <param name="Pinned">True for a nested clone's <c>.git</c>: served only while it's the directory the session
     /// started with, never mounted again over another; null (left out) otherwise.</param>
-    internal sealed record ExportSettings(string Root, string Kind = GitDirKind, bool? Pinned = null);
+    /// <param name="Worktrees">For a git dir, the names of the entries in its <c>worktrees/</c> that may change, by
+    /// the entry rules: the session's own linked worktrees'. Null (left out) for none.</param>
+    /// <param name="MainWorktree">False where the git dir is a linked worktree's common dir served without its main
+    /// worktree, whose own state is then read-only; null (left out) otherwise.</param>
+    internal sealed record ExportSettings(
+        string Root,
+        string Kind = GitDirKind,
+        bool? Pinned = null,
+        IReadOnlyList<string>? Worktrees = null,
+        bool? MainWorktree = null);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

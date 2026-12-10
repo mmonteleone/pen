@@ -156,21 +156,30 @@ internal sealed class GitCheck
     /// </remarks>
     public static CheckResult RunAtSessionEnd(string dir, SessionDir session) =>
         // A session from a Pen that didn't record its module repos keeps none.
-        new GitCheck(dir, mayChangeModes: true) { _chooseNested = KeepsServed(session.ReadServedRepos()) }
+        new GitCheck(dir, mayChangeModes: true)
+        {
+            _chooseNested = KeepsServed(session.ReadServedRepos(), session.ReadServedWorktrees()),
+        }
             .Run(session, session.ReadGit, () => session.ReadModules() ?? []);
 
     /// <summary>Makes the check that keeps the nested clones a session served, while each is the same directory: the
-    /// same device, inode and birth time (<see cref="PinnedDir.IsSame"/>).</summary>
-    private static Func<NestedRepo, NestedChoice> KeepsServed(IReadOnlyDictionary<string, PinnedDir> served)
+    /// same device, inode and birth time (<see cref="PinnedDir.IsSame"/>); and the linked worktrees' .git files it
+    /// kept, while each holds just what it held at the start.</summary>
+    private static Func<NestedRepo, NestedChoice> KeepsServed(
+        IReadOnlyDictionary<string, PinnedDir> served,
+        IReadOnlyDictionary<string, string> worktrees)
     {
-        if (served.Count == 0)
+        if (served.Count == 0 && worktrees.Count == 0)
             return _ => NestedChoice.Move;
-        return repo => repo.Kind == NestedKind.GitDir
-            && served.TryGetValue(repo.Path, out var pinned)
-            && Native.Stat(repo.Path, follow: false) is { IsDirectory: true, IsSymlink: false } now
-            && pinned.IsSame(now)
-                ? NestedChoice.Keep
-                : NestedChoice.Move;
+        return repo => repo.Kind switch
+        {
+            NestedKind.GitDir when served.TryGetValue(repo.Path, out var pinned)
+                && Native.Stat(repo.Path, follow: false) is { IsDirectory: true, IsSymlink: false } now
+                && pinned.IsSame(now) => NestedChoice.Keep,
+            NestedKind.GitFile when worktrees.TryGetValue(repo.Path, out var content)
+                && !PathChecks.IsLink(repo.Path) && RepoScan.ReadPathText(repo.Path) == content => NestedChoice.Keep,
+            _ => NestedChoice.Move,
+        };
     }
 
     /// <summary>Runs the check, first putting back the protected files of the session that's ending, if any.</summary>

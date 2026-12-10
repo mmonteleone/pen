@@ -27,7 +27,10 @@
 //      on the way that only its owner can (a project of mode 0700, say), and TARGET can reach every one of them;
 //   6. checks the nearest directory above MOUNT that's a mount's root (the project's) is the one pen-proxy reaches at
 //      that path in this container, and makes each directory between it and MOUNT a mount's root by binding it over
-//      itself, so the agent can't rename it (EBUSY) and send MOUNT's path elsewhere;
+//      itself, so the agent can't rename it (EBUSY) and send MOUNT's path elsewhere; or, where no directory above
+//      MOUNT is a mount's root but "/" (a linked worktree's common dir outside the project, whose fail-closed mount
+//      Docker made on the target's root file system), checks "/" and each directory on the way are root's with no
+//      group or other write, on a read-only root file system where the target is root (the root-fs rule below);
 //   7. where MOUNT isn't a mount's root, mounts a fresh read-only empty directory there, the fail-closed mount;
 //   8. checks MOUNT is a mount's root, and that what's mounted there is the fail-closed mount (read-only) with at
 //      most filter mounts over it;
@@ -56,6 +59,15 @@
 // in under the dead one, which is then detached, so the agent sees ENOTCONN and then the filter, never what's below.
 // Elsewhere the dead mount is detached and the new one mounted right after: for that moment the agent sees the
 // fail-closed mount below, an empty read-only directory, which Git takes for no repository.
+//
+// The root-fs rule. A linked worktree's common dir outside the project is served at its own path, where Docker made
+// the target's fail-closed mount and, on the target's root file system, the directories on the way to it. Those
+// directories hold nothing of the host's and aren't the ones pen-proxy reaches at their paths (its own root file
+// system's), so they can't be checked as served or bound over themselves; nothing the agent does to them changes a
+// host file or what pen-proxy serves, since the common dir is reachable in the target only through the mounts at
+// MOUNT. They must still keep MOUNT's path where the agent's Git looks: the agent, which runs with no capabilities,
+// can't rename or replace a directory owned by root with no group or other write, unless it's root itself (under
+// rootless Docker), when the root file system must be read-only. Anything else there refuses the mount.
 //
 // With --pinned (a nested clone's .git), MOUNT must be the directory the session started with, never another the host
 // put at its path. Where MOUNT isn't a mount's root in the target, or isn't there, the kernel took the fail-closed
@@ -522,10 +534,53 @@ static void prefix_of(char *path, size_t length) {
   path[length] = '\0';
 }
 
+// Whether the directories above MOUNT are on the target's root file system, under the root-fs rule.
+static int on_root_fs;
+
+// Checks "/" and each directory above MOUNT, all on the target's root file system, under the root-fs rule: each is
+// root's, with no group or other write, and where the target is root, the root file system is read-only.
+static void check_root_fs(void) {
+  static char path[PATH_MAX];
+  static struct mount_entry root_mount;
+  int root = open_in_target("/");
+  int root_mount_id = mount_id_of(root);
+  if (!find_mount(root_mount_id, &root_mount))
+    die("can't find the target's root file system in its mount table");
+  if (target_uid == 0 && !root_mount.read_only)
+    die("the target runs as root on a writable root file system, where it could rename the directories above %s; "
+        "refusing to mount there",
+        mount_path);
+  close(root);
+  for (size_t length = 0;;) {
+    if (length == 0) {
+      snprintf(path, sizeof path, "/");
+    } else {
+      prefix_of(path, length);
+    }
+    int fd = open_in_target(path);
+    struct stat st;
+    if (fstat(fd, &st) != 0)
+      die("can't stat %s in the target: %s", path, strerror(errno));
+    if (mount_id_of(fd) != root_mount_id)
+      die("%s, above %s, isn't on the target's root file system; refusing to mount there", path, mount_path);
+    if (st.st_uid != 0 || (st.st_mode & (S_IWGRP | S_IWOTH)) != 0)
+      die("%s, above %s on the target's root file system, isn't root's with no group or other write, so the agent "
+          "could rename it; refusing to mount there",
+          path, mount_path);
+    close(fd);
+    const char *next = strchr(mount_path + length + 1, '/');
+    if (next == NULL)
+      break;
+    length = (size_t)(next - mount_path);
+  }
+}
+
 // Binds each directory above MOUNT that isn't a mount's root, up to the nearest one that is, over itself (step 6),
 // recursively, so whatever is mounted inside it stays where it is. Each, and that nearest mount's root but for "/",
 // must be the directory pen-proxy reaches at that path in this container: a target with another directory mounted
 // there isn't the one the filter serves. A directory that's a mount point can't be renamed by the agent (EBUSY).
+// Where the nearest is "/", the directories above MOUNT are on the target's root file system, and go by the root-fs
+// rule instead (check_root_fs), bound over nothing.
 static void bind_parents(void) {
   static char path[PATH_MAX];
   size_t found[MAX_PARENTS];
@@ -534,8 +589,11 @@ static void bind_parents(void) {
     while (length > 0 && mount_path[--length] != '/') {
     }
     // "/", the root of the target's mount namespace, is a mount's root.
-    if (length == 0)
-      break;
+    if (length == 0) {
+      on_root_fs = 1;
+      check_root_fs();
+      return;
+    }
     prefix_of(path, length);
     int fd = open_in_target(path);
     int is_root = is_mount_root(fd, path);
@@ -571,6 +629,8 @@ static void bind_parents(void) {
 // at that path: the agent may have moved one before it was bound, or the host since.
 static void check_parents(void) {
   static char path[PATH_MAX];
+  if (on_root_fs)
+    check_root_fs();
   for (int i = 0; i < parent_count; i++) {
     prefix_of(path, parents[i]);
     int fd = open_in_target(path);

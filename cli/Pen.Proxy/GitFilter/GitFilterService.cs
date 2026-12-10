@@ -280,7 +280,7 @@ internal sealed partial class GitFilterService(
         var export = gitFilter.Exports.Single(export => export.Root == root);
         var policy = export.Kind is GitFilterExportKind.WorkingTree
             ? Policy.ForWorkingTree()
-            : Policy.ForGitDir(files, root);
+            : Policy.ForGitDir(files, root, export.Worktrees, export.MainWorktree);
         var pin = export.Pinned
             ? pins.Find(root) ?? throw new IOException($"the pinned export {root} has no pin")
             : (RootPin?)null;

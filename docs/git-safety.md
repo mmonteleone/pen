@@ -63,7 +63,7 @@ Pen refuses Git config includes it can't protect, and names the config file and 
 
 A `..` out of the including file's own directory or an ancestor, such as `../.gitconfig` in `.git/config`, is allowed.
 
-These comparisons cover single files only. The contents of `hooks` and `.pen/` rely on directory mounts and aren't compared. A linked worktree also mounts the main checkout's `HEAD` and `index` read-only. Pen doesn't save or compare these because they can change legitimately.
+These comparisons cover single files only. The contents of `hooks` and `.pen/` rely on directory mounts and aren't compared. In a linked worktree, Pen's proxy keeps the main checkout's `HEAD` and `index` read-only to the agent (with Docker-in-Docker, a read-only mount does so for its containers). Pen doesn't save or compare these because they can change legitimately. The `.git` files of [linked worktrees of repos outside the project](sessions.md#linked-worktrees-of-repos-outside-the-project) aren't restored: host Git removes them with their worktrees. Pen leaves each where it is at session end only while it holds what it held at the start, and moves it aside otherwise.
 
 ### Nested repositories and symlinks
 

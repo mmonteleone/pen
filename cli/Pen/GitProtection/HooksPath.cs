@@ -106,6 +106,40 @@ internal static class HooksPath
     }
 
     /// <summary>
+    /// Warns, as <see cref="WarnIfWritable"/> does for the project's own repo, if core.hooksPath may lead somewhere
+    /// the sandbox can write for one of the linked worktrees inside the project, of repos outside it, whose common dirs
+    /// the git filter serves.
+    /// </summary>
+    /// <param name="project">The project.</param>
+    /// <param name="worktrees">Each worktree's directory, inside the project, and its common dir.</param>
+    /// <param name="host">The host, for the user's home and how paths are shown.</param>
+    /// <param name="warn">What gives the warning.</param>
+    /// <param name="env">Reads an environment variable.</param>
+    /// <remarks>
+    /// A relative value is taken from each worktree's own directory, which the sandbox can write. One warning names the
+    /// first few worktrees that have one, with the first of their warnings.
+    /// </remarks>
+    public static void WarnIfWritableInWorktrees(
+        Project project,
+        IReadOnlyList<(string Dir, string CommonDir)> worktrees,
+        HostEnv host,
+        Action<string> warn,
+        Func<string, string?> env)
+    {
+        List<(string Worktree, string Warning)> found = [];
+        foreach (var (dir, common) in worktrees)
+        {
+            var worktree = new Project(dir, project.Key, common, Paths.GetParent(common));
+            if (FindWarning(worktree, host, env, project.Dir) is { } warning)
+                found.Add((PathChecks.FormatPath(project.Dir, dir), warning));
+        }
+        if (found.Count == 0)
+            return;
+        var names = CappedList.Join(found, RepoGuard.MaxListed, item => Out.Field(item.Worktree));
+        warn($"in the linked worktree{(found.Count == 1 ? "" : "s")} {names}: {found[0].Warning}");
+    }
+
+    /// <summary>
     /// Finds the warning for the repo <paramref name="project"/> names, where the sandbox can write all of
     /// <paramref name="sandbox"/> (the project dir, which holds it).
     /// </summary>

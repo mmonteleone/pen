@@ -51,7 +51,7 @@ internal sealed class IndexCheck
         _maxIndexSize = maxIndexSize;
         foreach (var gitDir in gitDirs)
         {
-            _baselines[gitDir] = GitDirObjectFormat.TryRead(files, PathOf(gitDir), out var format, out _)
+            _baselines[gitDir] = GitDirObjectFormat.TryRead(files, ConfigDirOf(gitDir), out var format, out _)
                 ? Current(gitDir, format)
                 : FrozenSet<string>.Empty;
         }
@@ -70,7 +70,7 @@ internal sealed class IndexCheck
         [NotNullWhen(false)] out string? refusal)
     {
         checkedIndex = null;
-        if (!GitDirObjectFormat.TryRead(_files, PathOf(gitDir), out var format, out var error))
+        if (!GitDirObjectFormat.TryRead(_files, ConfigDirOf(gitDir), out var format, out var error))
         {
             refusal = $"can't be checked, since the repo's object format can't be told: {error}";
             return false;
@@ -138,6 +138,10 @@ internal sealed class IndexCheck
     }
 
     private string PathOf(string gitDir) => gitDir.Length == 0 ? _root : Path.Join(_root, gitDir);
+
+    /// <summary>Gets the git dir whose config gives a git dir's object format (<see cref="Policy.ConfigDirOf"/>).
+    /// </summary>
+    private string ConfigDirOf(string gitDir) => PathOf(Policy.ConfigDirOf(gitDir));
 
     /// <summary>The gitlinks read from one version of a git dir's index.</summary>
     private sealed record KnownIndex(IndexKey Key, ObjectFormat Format, IReadOnlySet<string> Gitlinks);

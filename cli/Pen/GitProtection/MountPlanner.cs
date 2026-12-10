@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Sessions;
 using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
@@ -25,13 +26,25 @@ namespace Pen.GitProtection;
 /// <para>
 /// The git filter serves each plain clone inside the project (<paramref name="clones"/>, their .git dirs), so nothing
 /// is mounted in one; what their config includes from outside them gets the same read-only mounts as the project's
-/// own (<see cref="ProtectClone"/>).
+/// own (<see cref="ProtectClone"/>). It serves the common dir of each linked worktree inside the project of a repo
+/// outside it (<paramref name="worktrees"/>) too: each worktree's .git file is mounted read-only, and what the common
+/// dir's config includes gets the same protection as a clone's.
 /// </para>
 /// </remarks>
-internal sealed class MountPlanner(string dir, string hostHome, IReadOnlyList<string>? clones = null)
+internal sealed class MountPlanner(
+    string dir,
+    string hostHome,
+    IReadOnlyList<string>? clones = null,
+    IReadOnlyList<ServedWorktree>? worktrees = null)
 {
     /// <summary>The .git dirs of the clones the git filter serves, where no mount can be made.</summary>
     private readonly IReadOnlyList<string> _clones = clones ?? [];
+
+    /// <summary>The linked worktrees inside the project whose common dirs outside it the git filter serves.</summary>
+    private readonly IReadOnlyList<ServedWorktree> _worktrees = worktrees ?? [];
+
+    /// <summary>The git dirs the filter serves where no mount can be made: the clones' and the common dirs.</summary>
+    private IEnumerable<string> Served => _clones.Concat(_worktrees.Select(worktree => worktree.CommonDir));
 
     /// <summary>The mounts so far, in the order they're planned; a path can be in it more than once.</summary>
     private readonly List<Mount> _mounts = [];
@@ -62,6 +75,15 @@ internal sealed class MountPlanner(string dir, string hostHome, IReadOnlyList<st
             PlanLinkedWorktree(git);
         foreach (var clone in _clones)
             ProtectClone(clone);
+        foreach (var worktree in _worktrees)
+        {
+            // The .git file names the git dir, so the agent must not repoint it. Not verified: host Git removes it
+            // with its worktree, and the watcher moves it aside if it changes.
+            RequireNotLink(dir, worktree.GitFile);
+            _mounts.Add(new(worktree.GitFile, ReadOnly: true));
+        }
+        foreach (var common in _worktrees.Select(worktree => worktree.CommonDir).Distinct(StringComparer.Ordinal))
+            ProtectClone(common);
 
         // .pen/ sets the next session's policy, so the agent must not change or create it.
         var penDir = Path.Combine(dir, ".pen");
@@ -89,7 +111,7 @@ internal sealed class MountPlanner(string dir, string hostHome, IReadOnlyList<st
     /// <summary>Plans the mounts for a linked worktree, whose .git file is <paramref name="git"/>.</summary>
     private void PlanLinkedWorktree(string git)
     {
-        var common = RepoScan.ResolveWorktree(git)
+        var common = RepoScan.ResolveLinkedWorktree(git, dir)?.CommonDir
             ?? throw new PenException(".git is a file that isn't a valid linked worktree");
         ProtectGitDir(common, common);
         foreach (var name in new[] { "HEAD", "index" })
@@ -510,10 +532,13 @@ internal sealed class MountPlanner(string dir, string hostHome, IReadOnlyList<st
     private void ProtectIncludedFile(string common, string configFile, string real)
     {
         // The git filter's mount there would hide this one.
-        if (_clones.FirstOrDefault(clone => PathChecks.IsInside(clone, real)) is { } served)
+        if (Served.FirstOrDefault(gitDir => PathChecks.IsInside(gitDir, real)) is { } served)
         {
-            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, in the nested repo's " +
-                $"{FormatPath(served)}, and pen can't keep it read-only there",
+            var where = _clones.Contains(served, StringComparer.Ordinal)
+                ? $"the nested repo's {FormatPath(served)}"
+                : $"the git dir {FormatPath(served)} of a linked worktree's repo";
+            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, in {where}, and pen " +
+                "can't keep it read-only there",
                 hint: "move the included file out of that repo's .git, or remove the include, then try again");
         }
         if (!File.Exists(real))

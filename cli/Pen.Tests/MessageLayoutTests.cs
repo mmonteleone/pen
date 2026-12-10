@@ -172,7 +172,8 @@ public class MessageLayoutTests
         Assert.Equal(
             $"pen: error: refusing to run in {repo}: it has other git repos inside it, whose config and hooks pen " +
                 "can't protect:\n  libs/sub (a bare repo)\n  hint: pen serves a repo inside the project only as a " +
-                "plain clone (a .git dir, with no submodules of its own): run pen in each repo instead",
+                "plain clone (a .git dir, with no submodules of its own) or a linked worktree of a repo outside the project: " +
+                "run pen in each repo instead",
             error.Text());
     }
 

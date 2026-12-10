@@ -29,10 +29,13 @@
 #
 # The CLI also writes a per-session override (session.yaml): the read-only
 # overlays on the project mount; where the git filter serves the git dir, the
-# agent's empty read-only mount over it and over each submodule's checkout the
-# filter serves too, in place of the overlays inside them, and PEN_GIT_FILTER
-# naming them, a line each, for the entrypoint; for a linked worktree, the
-# proxy's read-only bind of its common git dir; the agent's /tmp and /var/tmp
+# agent's empty read-only mount over it and over each submodule's checkout,
+# nested clone's .git and linked worktree's common git dir outside the project
+# the filter serves too, in place of the overlays inside them, and
+# PEN_GIT_FILTER naming them, a line each, for the entrypoint; the proxy's
+# read-write bind of each such common git dir (or, unserved, a read-only one);
+# the agent's read-only copies of the symlinks linked worktrees' .git files go
+# through, where the directories holding them are; the agent's /tmp and /var/tmp
 # as tmpfs mounts, or in docker sessions as tmpfs-backed volumes that dind
 # mounts too; in docker sessions (--profile docker), dind's container name and
 # its alias dind-<hash of the session's dir>, and the agent's DOCKER_HOST

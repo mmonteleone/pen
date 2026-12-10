@@ -43,6 +43,13 @@ internal sealed class WatcherOptions
     /// since, is moved aside like any other <c>.git</c>.</remarks>
     public IReadOnlyList<string> Kept { get; set; } = [];
 
+    /// <summary>Gets or sets the linked worktrees' <c>.git</c> files the session started with that stay where they
+    /// are while each holds exactly what it held then: <c>ProxyOptionsLoader</c> checks each path as it does
+    /// <see cref="Kept"/>'s, one per directory, and its content.</summary>
+    /// <remarks>Each is kept by its content, never by where it points, and one that changes, by whichever spelling of
+    /// its name, is moved aside like any other <c>.git</c>.</remarks>
+    public IReadOnlyList<KeptGitFile> KeptFiles { get; set; } = [];
+
     /// <summary>Gets or sets how many changes wait to be read before more are dropped; dropping any makes the watcher
     /// scan the whole tree.</summary>
     /// <remarks>Each change has room for 32 bytes of names; the queue grows to that as it fills.</remarks>
@@ -74,4 +81,16 @@ internal sealed class WatcherOptions
     /// <c>ProxyOptionsLoader</c> checks, made if it isn't there.</summary>
     /// <remarks>Only pen-proxy may write there: anyone else could make a canary come back early.</remarks>
     public string CanaryDirectory { get; set; } = DefaultCanaryDirectory;
+}
+
+/// <summary>A linked worktree's <c>.git</c> file the session started with, kept while it holds just what it held then.
+/// </summary>
+internal sealed class KeptGitFile
+{
+    /// <summary>Gets or sets its path relative to <see cref="WatcherOptions.Tree"/>, ending in <c>.git</c>.</summary>
+    public string? Path { get; set; }
+
+    /// <summary>Gets or sets what it held: UTF-8 text with no NUL, at most <c>TreeRules.MaxGitFileBytes</c> bytes.
+    /// </summary>
+    public string? Content { get; set; }
 }

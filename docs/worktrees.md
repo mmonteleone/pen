@@ -21,6 +21,7 @@ Removal keeps the branch, but deletes the checkout, including ignored files, and
 
 - [Why Pen has worktree commands](#why-pen-has-worktree-commands)
 - [What worktrees share](#what-worktrees-share)
+- [Sessions in a linked worktree](#sessions-in-a-linked-worktree)
 - [Create a worktree](#create-a-worktree)
 - [List worktrees](#list-worktrees)
 - [Remove a worktree](#remove-a-worktree)
@@ -30,7 +31,7 @@ Removal keeps the branch, but deletes the checkout, including ignored files, and
 
 A linked worktree is plain Git, and `git worktree add` and `remove` work fine between sessions. Pen adds its own commands because those two Git commands are unsafe while an agent runs, and because Pen keeps per-checkout data that Git doesn't know about.
 
-**Git trusts files an agent can write.** Agents can edit `.git`, so config, hooks, filter drivers and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. Agents can also create new entries in `.git/worktrees`, and on a case-insensitive filesystem change `.git/config` through `.git/CONFIG`. This is why Pen asks you to keep host Git out of the repo while sessions run. See [what Pen protects](limitations.md#git-during-and-after-a-session).
+**Git trusts files an agent can write.** Agents can edit `.git`, so config, hooks, filter drivers and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. On a case-insensitive filesystem they can also change `.git/config` through `.git/CONFIG`. This is why Pen asks you to keep host Git out of the repo while sessions run. See [what Pen protects](limitations.md#git-during-and-after-a-session).
 
 Worktrees are the exception because you need to create and remove them while agents work. To make that safe, `pen worktree add` and `remove` do what plain Git can't:
 
@@ -57,6 +58,12 @@ Pen also manages what Git doesn't track. Each checkout has its own Docker-in-Doc
 | Docker-in-Docker daemon, images and volumes | Separate per checkout, with one `--docker` session at a time in each |
 
 Worktrees keep edits apart, but shared Git data and the sandbox home let agents affect each other's state. Worktrees of bare repos are unsupported. Always use the same path to start Pen in a repo. [Path aliases can produce separate session records](git-safety.md#while-a-session-runs).
+
+## Sessions in a linked worktree
+
+Pen's proxy serves the repo's `.git` to a session in a linked worktree, as it does a main checkout's, at the path where it is. The agent can commit, branch, tag, rebase, stash and bisect, changing what all worktrees share (objects, branches and tags) and its own worktree's state. The main checkout's `HEAD`, index and other state, every other worktree's entry, and the repo's config and hooks are read-only to it. The worktree's `.git` file is read-only too, and Pen moves it aside if it changes during the session. The agent can't add, lock, move, repair, remove or prune worktrees: run those on the host. In a main checkout, the agent can likewise change only the entries of the worktrees inside it.
+
+A worktree you add on the host while a session runs in another checkout of the repo is read-only to that session's agent until its next session. A `.git` file whose path goes through a symlink outside the project, as some workspace scripts write, works too. See [linked worktrees of repos outside the project](sessions.md#linked-worktrees-of-repos-outside-the-project) for a folder of worktrees of several repos, and [limitations](limitations.md#git-during-and-after-a-session) for what the agent can't do there.
 
 ## Create a worktree
 
@@ -95,7 +102,7 @@ This works from the main checkout or any worktree. It never runs Git, so you can
 
 The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session left by a killed Pen, which `pen ps` doesn't list either. If a Pen was killed there, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
 
-Entries made after an agent's session started are writable by that agent. Treat the paths and branches shown as untrusted.
+An agent can't make or change worktree entries, but it can move branches, so treat the branches shown as untrusted.
 
 <details>
 <summary>Output limits and scripting</summary>

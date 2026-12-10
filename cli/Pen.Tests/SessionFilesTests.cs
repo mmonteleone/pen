@@ -123,7 +123,7 @@ public class SessionFilesTests
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
             "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
-            "proxy", "seed", "served-repos", "session.env", "session.lock", "session.yaml", "started",
+            "proxy", "seed", "served-repos", "served-worktrees", "session.env", "session.lock", "session.yaml", "started",
             "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
@@ -223,7 +223,7 @@ public class SessionFilesTests
     /// container, and doesn't run the git filter: the agent keeps the common dir's mounts.
     /// </summary>
     [Fact]
-    public void ALinkedWorktreesProxyWatchesItsTree_WithoutTheGitFilter()
+    public void ALinkedWorktreesCommonDirIsServed_BoundReadWriteInTheProxy_WithTheAgentsFailClosedMountThere()
     {
         using var t = new TempDir();
         var seen = t.Sub("seen");
@@ -234,6 +234,7 @@ public class SessionFilesTests
                 cat "$d/session.env" > '{{seen}}/env'
                 cat "$d/session.yaml" > '{{seen}}/override'
                 cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
+                cat "$d/served-worktrees" > '{{seen}}/served'
               done
               ;;
             esac
@@ -245,25 +246,36 @@ public class SessionFilesTests
 
         Assert.Null(started.Error);
         var common = Path.Combine(t.Path, "repo", ".git");
+        var gitFile = Path.Combine(t.Path, "wt", ".git");
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
-        Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher", env);
-        Assert.DoesNotContain("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
+        Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher,git-filter", env);
+        Assert.Contains("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
+        Assert.Equal($"{gitFile}\0{File.ReadAllText(gitFile)}\0", File.ReadAllText(Path.Combine(seen, "served")));
         var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
             Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
-        Assert.Equal(["control", "egress", "watcher"], proxy.Features);
-        Assert.Null(proxy.GitFilter);
+        var export = Assert.Single(proxy.GitFilter!.Exports);
+        Assert.Equal((common, true, false), (export.Root, export.Pinned, export.MainWorktree));
+        Assert.Equal(["wt"], export.Worktrees);
         Assert.Equal(Path.Combine(t.Path, "wt"), proxy.Watcher!.Tree);
         Assert.Equal(common, proxy.Watcher.GitDir);
+        Assert.Equal(".git", Assert.Single(proxy.Watcher.KeptFiles!).Path);
         var services = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
             .GetProperty("services");
         var proxyMount = Assert.Single(services.GetProperty("proxy").GetProperty("volumes").EnumerateArray());
         Assert.Equal(common, proxyMount.GetProperty("source").GetString());
         Assert.Equal(common, proxyMount.GetProperty("target").GetString());
-        Assert.True(proxyMount.GetProperty("read_only").GetBoolean());
+        Assert.False(proxyMount.GetProperty("read_only").GetBoolean());
         var agent = services.GetProperty("agent");
-        Assert.False(agent.TryGetProperty("environment", out _));
+        Assert.Equal(common, agent.GetProperty("environment").GetProperty(ProxyFilePlan.GitFilterVariable)
+            .GetString());
+        var atCommon = Assert.Single(agent.GetProperty("volumes").EnumerateArray(),
+            volume => volume.GetProperty("target").GetString() == common);
+        Assert.True(atCommon.GetProperty("read_only").GetBoolean());
+        Assert.EndsWith("/git-closed", atCommon.GetProperty("source").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(agent.GetProperty("volumes").EnumerateArray(), volume =>
+            volume.GetProperty("target").GetString()!.StartsWith(common + "/", StringComparison.Ordinal));
         Assert.Contains(agent.GetProperty("volumes").EnumerateArray(), volume =>
-            volume.GetProperty("target").GetString() == common && !volume.GetProperty("read_only").GetBoolean());
+            volume.GetProperty("target").GetString() == gitFile && volume.GetProperty("read_only").GetBoolean());
     }
 
     /// <summary>

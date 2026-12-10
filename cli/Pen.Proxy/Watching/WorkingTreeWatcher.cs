@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Pen.Proxy.Configuration;
@@ -75,7 +76,8 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             if (pins.Find(Path.Join(Path.TrimEndingDirectorySeparator(tree), kept)) is { } pin)
                 _kept[kept] = pin;
         }
-        _rules = new TreeRules(tree, _options.GitDir, _kept.Keys);
+        _rules = new TreeRules(tree, _options.GitDir, _kept.Keys, _options.KeptFiles.Select(kept =>
+            KeyValuePair.Create(kept.Path!, Encoding.UTF8.GetBytes(kept.Content!))));
         _notifier = notifier;
         _names = names;
         _events = events;

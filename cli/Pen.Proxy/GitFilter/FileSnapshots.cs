@@ -591,7 +591,9 @@ internal sealed class FileSnapshots
     {
         if (snapshot.Kind != SnapshotKind.Index)
             return null;
-        var gitDir = snapshot.GitDir.Length == 0 ? _root : Path.Join(_root, snapshot.GitDir);
+        // A linked worktree's entry takes its object format from its common dir's config.
+        var configDir = Policy.ConfigDirOf(snapshot.GitDir);
+        var gitDir = configDir.Length == 0 ? _root : Path.Join(_root, configDir);
         return GitDirObjectFormat.TryRead(_files, gitDir, out var format, out _) ? format : null;
     }
 

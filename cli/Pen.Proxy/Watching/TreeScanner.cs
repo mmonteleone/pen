@@ -673,6 +673,8 @@ internal sealed partial class TreeScanner : IDisposable
         // notification naming either by another spelling (on a file system that ignores case) finds too.
         if (!Native.TryStatAt(parent, name, out var entry) || entry.Stat.File == _gitDir || IsKept(directory, entry))
             gitFile = GitFile.Gone;
+        else if (_rules.TryGetKeptFile(directory, out var pinned))
+            gitFile = ReadPinnedGitFile(parent, name, pinned, out read);
         else if (entry.Type is FileHandleType.RegularFile)
             gitFile = ReadGitFile(parent, directory, name, out read);
 
@@ -752,6 +754,40 @@ internal sealed partial class TreeScanner : IDisposable
             return _rules.KeptGitFileTarget(read.Content, directory) is { } target
                 ? Follow(parent, target)
                 : GitFile.Other;
+        }
+        catch (FileNotFoundException)
+        {
+            return GitFile.Gone;
+        }
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or (IOException and not TooManyOpenFilesException))
+        {
+            return GitFile.Other;
+        }
+    }
+
+    /// <summary>Reads the <c>.git</c> named <paramref name="name"/> in <paramref name="parent"/>, where the session
+    /// started with a linked worktree's <c>.git</c> file holding <paramref name="pinned"/>: kept only while it's a
+    /// regular file with one name holding just that, never by where it points.</summary>
+    /// <param name="parent">The directory's descriptor.</param>
+    /// <param name="name">The <c>.git</c>'s name.</param>
+    /// <param name="pinned">What the file held at the start.</param>
+    /// <param name="read">What it held, when it's read.</param>
+    /// <remarks>The agent's container has it read-only, but on a file system that ignores case another spelling of
+    /// its name writes through, and the host's Git reads what's there. Host Git rewrites it only to move or repair the
+    /// worktree, which a session that serves it doesn't expect either.</remarks>
+    private GitFile ReadPinnedGitFile(SafeFileHandle parent, byte[] name, byte[] pinned, out GitFileRead read)
+    {
+        read = default;
+        try
+        {
+            using var file = Native.OpenRegularAt(parent, name);
+            if (file is null || Native.LinkCount(file) > 1)
+                return GitFile.Other;
+            var stat = Native.StatOf(file);
+            var length = ReadContent(file);
+            read = new GitFileRead(stat, _content[..length]);
+            return _content.AsSpan(0, length).SequenceEqual(pinned) ? GitFile.Kept : GitFile.Other;
         }
         catch (FileNotFoundException)
         {

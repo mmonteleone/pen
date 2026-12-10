@@ -24,8 +24,11 @@ internal sealed class SessionPreparer(
     RecipeCatalog catalog,
     TimeProvider clock)
 {
-    /// <summary>The repos cloned inside the project that the repo check left to the git filter.</summary>
-    private IReadOnlyList<NestedRepo> _clones = [];
+    /// <summary>
+    /// The repos cloned inside the project, and the linked worktrees inside it of repos outside it, that the repo check
+    /// left to the git filter.
+    /// </summary>
+    private StartCheck _start = StartCheck.None;
 
     private Project Project => context.Project;
 
@@ -45,9 +48,12 @@ internal sealed class SessionPreparer(
     public Preparation CheckApproveAndBuild(SessionRequest request)
     {
         using (TakeAdminLock())
-            _clones = RepoGuard.CheckAtStart(Project.Dir);
+            _start = RepoGuard.CheckAtStart(Project.Dir);
         if (request.Docker)
-            NestedExports.RefuseWithDocker(Project.Dir, _clones);
+        {
+            NestedExports.RefuseWithDocker(Project.Dir, _start.Clones);
+            WorktreeExports.RefuseWithDocker(Project.Dir, _start.Worktrees);
+        }
         var flagTools = AddImpliedAgent(request);
         // Tools that can't go together stop the session, whatever's approved.
         var tools = ToolSpec.Merge(catalog, context.User.Tools, context.ProjectConfig.Tools, flagTools);
@@ -89,21 +95,31 @@ internal sealed class SessionPreparer(
         ModuleChoice Modules) Plan()
     {
         using var adminLock = TakeAdminLock();
-        // The git filter serves a main checkout's .git and its submodules' checkouts, and the .git of each repo
-        // cloned inside the project; how many is checked, and the clones are, before anything is made for any.
+        // The git filter serves a main checkout's .git, or a linked worktree's common dir, and the submodules'
+        // checkouts in the index of each worktree it serves in the project; the .git of each repo cloned inside the
+        // project; and the common dir of each linked worktree inside it of a repo outside it. How many is checked,
+        // and the clones and worktrees are, before anything is made for any.
         var isMainCheckout = Project is { IsRepo: true, IsWorktree: false };
-        var gitlinks = isMainCheckout
-            ? SubmoduleExports.ReadGitlinks(Project.Dir, Project.GitDir)
-            : new HashSet<string>(StringComparer.Ordinal);
-        ProxyFilePlan.RequireWithinCap(Project.Dir, isMainCheckout, gitlinks.Count, _clones.Count);
-        var nested = NestedExports.Plan(Project.Dir, _clones, gitlinks);
-        // The clones' config includes get the project's own protection, outside the .git dirs the filter serves.
+        var own = Project.IsWorktree ? RepoScan.ResolveLinkedWorktree(Project.GitDir, Project.Dir) : null;
+        var entries = isMainCheckout ? ProxyFilePlan.FindEntriesInside(Project.Dir, Project.GitDir) : [];
+        var gitlinks = ReadGitlinks(isMainCheckout, own, entries);
+        ProxyFilePlan.RequireWithinCap(Project.Dir, isMainCheckout, gitlinks.Count, _start.Clones.Count,
+            _start.Worktrees.Select(worktree => worktree.CommonDir).Append(own?.CommonDir).OfType<string>()
+                .Distinct(StringComparer.Ordinal).Count());
+        var nested = NestedExports.Plan(Project.Dir, _start.Clones, gitlinks);
+        var worktrees = WorktreeExports.Plan(Project.Dir, own, _start.Worktrees, gitlinks);
+        worktrees.RefuseInContainerDirs(Project.Dir);
+        // The clones' config includes, and the common dirs', get the project's own protection, outside the git dirs
+        // the filter serves.
         var planner = new MountPlanner(Project.Dir, context.Host.Home,
-            [.. nested.GitDirs.Select(gitDir => gitDir.Path)]);
+            [.. nested.GitDirs.Select(gitDir => gitDir.Path)],
+            [.. worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")]);
         var mounts = planner.EnsureTargetsAndPlan();
-        var submodules = isMainCheckout ? SubmoduleExports.Plan(Project.Dir, gitlinks) : SubmoduleExports.None;
+        var submodules = isMainCheckout || own is not null
+            ? SubmoduleExports.Plan(Project.Dir, gitlinks)
+            : SubmoduleExports.None;
         submodules.RefuseMountsInCheckouts(Project.Dir, mounts);
-        var files = ProxyFilePlan.For(Project, submodules, nested);
+        var files = ProxyFilePlan.For(Project, submodules, nested, worktrees, [.. entries.Select(entry => entry.Name)]);
         // A hide or [replace] that can't be used stops the session here, before anything is made for it.
         var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
             [.. context.User.Hide, .. context.ProjectConfig.Hide],
@@ -117,6 +133,30 @@ internal sealed class SessionPreparer(
                 Project.Dir)
             : ModuleChoice.None;
         return (mounts, planner.CloneIncludes, files, masks, modules);
+    }
+
+    /// <summary>
+    /// Reads the gitlinks the git filter serves checkouts for: in a main checkout's index and the indexes of its linked
+    /// worktrees inside the project (<paramref name="entries"/>), each relative to the project; or in the index of the
+    /// linked worktree the project is (<paramref name="own"/>). None elsewhere.
+    /// </summary>
+    private IReadOnlySet<string> ReadGitlinks(
+        bool isMainCheckout, LinkedWorktree? own, IReadOnlyList<(string Name, string Dir)> entries)
+    {
+        if (own is not null)
+            return SubmoduleExports.ReadGitlinks(Project.Dir, own.Entry, own.CommonDir);
+        HashSet<string> gitlinks = new(StringComparer.Ordinal);
+        if (!isMainCheckout)
+            return gitlinks;
+        gitlinks.UnionWith(SubmoduleExports.ReadGitlinks(Project.Dir, Project.GitDir));
+        foreach (var (name, dir) in entries)
+        {
+            var entry = Path.Combine(Project.GitDir, "worktrees", name);
+            var at = Path.GetRelativePath(Project.Dir, dir);
+            foreach (var gitlink in SubmoduleExports.ReadGitlinks(Project.Dir, entry, Project.GitDir))
+                gitlinks.Add($"{at}/{gitlink}");
+        }
+        return gitlinks;
     }
 
     /// <summary>Takes worktree-admin.lock shared, refusing the session if it's held exclusive too long.</summary>

@@ -57,7 +57,7 @@ internal sealed record Project(string Dir, string Key, string? CommonGitDir, str
     /// </summary>
     /// <returns>
     /// The dir's .git directory and the dir itself; for a linked worktree, its validated common dir
-    /// (<see cref="RepoScan.ResolveWorktree"/>) and main checkout; otherwise no git dir and the dir itself.
+    /// (<see cref="RepoScan.ResolveLinkedWorktree"/>) and main checkout; otherwise no git dir and the dir itself.
     /// </returns>
     internal static (string? CommonGitDir, string RepoDir) FindRepo(string dir)
     {
@@ -66,7 +66,7 @@ internal sealed record Project(string Dir, string Key, string? CommonGitDir, str
             return (git, dir);
         if (!File.Exists(git))
             return (null, dir);
-        var common = RepoScan.ResolveWorktree(git);
+        var common = RepoScan.ResolveLinkedWorktree(git, dir)?.CommonDir;
         if (common is null)
             return (null, dir);
         // A bare repo's worktree has no main checkout; the dir stands in for it.

@@ -267,6 +267,63 @@ public sealed class ProxyGitFilterMountTests
         Assert.Empty(scene.FilterMounts());
     }
 
+    /// <summary>
+    /// A linked worktree's common dir outside the project is served at its own path, on the target's root file
+    /// system, where no directory above it is one pen-proxy reaches: the root-fs rule takes the directories on the
+    /// way only while the target can't rename them.
+    /// </summary>
+    [Theory(DisplayName = "pen-mount serves a git dir outside the project through root's directories on the " +
+        "target's root file system, and not through a mount of the target's own, for a root target, or through a " +
+        "directory the target could rename")]
+    [InlineData("served")]
+    [InlineData("tmp")]
+    [InlineData("root")]
+    [InlineData("world-writable")]
+    [InlineData("agent-owned")]
+    public void ServesAGitDirOutsideTheProject_ByTheRootFsRule(string shape)
+    {
+        using var scene = new Scene();
+        var outside = Git.Repo(Path.Combine(scene.Root, "outside"));
+        // Docker makes the directories on the way to the mount on the target's root file system, root's with mode
+        // 0755; or, under the target's own /tmp, on that tmpfs.
+        var parent = shape == "tmp" ? "/tmp" : "/srv";
+        var above = $"{parent}/pen-it-{Guid.NewGuid():N}"[..(parent.Length + 20)];
+        var export = above + "/.git";
+        // As a session's agent has: read-only where it runs as root, under rootless Docker. The shapes that change
+        // the directory above the export need a writable root file system, which a target that isn't root may have.
+        var changesAbove = shape is "world-writable" or "agent-owned";
+        scene.StartAgent(scene.Project, user: shape == "root" ? "0:0" : null, ownTmp: shape == "tmp",
+            closed: [scene.GitDir, export], readOnlyRoot: shape != "root" && !changesAbove);
+        if (changesAbove)
+        {
+            string[] change = shape == "agent-owned" ? ["chown", User, above] : ["chmod", "0777", above];
+            Docker.Run(["exec", "--privileged", "-u", "0", scene.Agent, "/agent/busybox", .. change])
+                .RequireSuccess();
+        }
+        scene.StartProxy([(scene.GitDir, "GitDir"), (export, "GitDir")], pinned: [export],
+            binds: [(Path.Combine(outside, ".git"), export)]);
+
+        if (shape == "served")
+        {
+            scene.WaitUntilReady();
+            var head = scene.InAgent($"cat {export}/HEAD && stat -f -c %t {export}/HEAD");
+            Assert.True(head.ExitCode == 0, head.Describe());
+            Assert.Equal(["ref: refs/heads/main", FuseType], head.StdoutLines);
+            Assert.Equal(2, scene.FilterMounts().Count);
+            return;
+        }
+        var logs = scene.WaitForExit(1);
+        var refusal = shape switch
+        {
+            "root" => "the target runs as root on a writable root file system",
+            "tmp" => "pen-mount: /tmp in the target isn't the directory pen-proxy serves at that path",
+            _ => $"pen-mount: {above}, above {export} on the target's root file system, isn't root's with no group "
+                + "or other write",
+        };
+        Assert.Contains(refusal, logs, StringComparison.Ordinal);
+        Assert.DoesNotContain(scene.FilterMounts(), line => line.Contains($" {export} ", StringComparison.Ordinal));
+    }
+
     [Fact(DisplayName = "pen-mount refuses a target that has another directory than pen-proxy at the project's path")]
     public void RefusesATargetWithAnotherProjectAtItsPath()
     {
@@ -580,17 +637,28 @@ public sealed class ProxyGitFilterMountTests
 
         /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and the empty read-only
         /// directory over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a
-        /// directory.</summary>
+        /// directory. The target runs as <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c>
+        /// is false, gets the fail-closed mounts in <c>closed</c>, if given, in place of those, and has a read-only
+        /// root file system with <c>readOnlyRoot</c>.</summary>
         public void StartAgent(
-            string tree, IReadOnlyList<string>? failClosed = null, IReadOnlyList<string>? writable = null)
+            string tree,
+            IReadOnlyList<string>? failClosed = null,
+            IReadOnlyList<string>? writable = null,
+            string? user = null,
+            bool ownTmp = true,
+            IReadOnlyList<string>? closed = null,
+            bool readOnlyRoot = false)
         {
             var git = Path.Combine(tree, ".git");
-            IReadOnlyList<string> closed = failClosed
+            closed ??= failClosed
                 ?? (Directory.Exists(git) && new DirectoryInfo(git).LinkTarget is null ? [GitDir] : []);
             Docker.ReadLines(
             [
-                "run", "-d", "--name", Agent, "-u", User, "--cap-drop=ALL", "--security-opt", "no-new-privileges",
-                "--network", "none", "--tmpfs", "/tmp:mode=1777", "-e", "PATH=/agent",
+                "run", "-d", "--name", Agent, "-u", user ?? User, "--cap-drop=ALL", "--security-opt",
+                "no-new-privileges", "--network", "none",
+                .. ownTmp ? ["--tmpfs", "/tmp:mode=1777"] : Array.Empty<string>(),
+                .. readOnlyRoot ? ["--read-only"] : Array.Empty<string>(),
+                "-e", "PATH=/agent",
                 "--mount", $"type=bind,source={Bin},target=/agent,readonly",
                 "--mount", $"type=bind,source={tree},target={Project}",
                 .. closed.SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path},readonly" }),
@@ -601,12 +669,14 @@ public sealed class ProxyGitFilterMountTests
 
         /// <summary>Starts the proxy over the target, with the git filter and the control channel, serving
         /// <paramref name="exports"/> (the git dir unless given), each a root and its kind, those in
-        /// <paramref name="pinned"/> pinned.</summary>
+        /// <paramref name="pinned"/> pinned. Its container also binds each of <c>binds</c>, a host directory,
+        /// read-write at its target.</summary>
         public void StartProxy(
             IReadOnlyList<(string Root, string Kind)>? exports = null,
             bool restart = false,
             IReadOnlyList<string>? device = null,
-            IReadOnlyList<string>? pinned = null)
+            IReadOnlyList<string>? pinned = null,
+            IReadOnlyList<(string Source, string Target)>? binds = null)
         {
             var config = JsonSerializer.Serialize(new
             {
@@ -633,6 +703,8 @@ public sealed class ProxyGitFilterMountTests
                     "--restart", restart ? "on-failure" : "no",
                     "--tmpfs", $"/run/pen-proxy:mode=0700,uid={uid},gid={gid}",
                     "--mount", $"type=bind,source={Project},target={Project}",
+                    .. (binds ?? []).SelectMany(bind => new[]
+                        { "--mount", $"type=bind,source={bind.Source},target={bind.Target}" }),
                     "-e", "PEN_PROXY_TARGET=1",
                 ]);
         }

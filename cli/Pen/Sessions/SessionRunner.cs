@@ -72,6 +72,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         HooksPath.WarnIfWritable(Project, context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
         HooksPath.WarnIfWritableInClones(Project, [.. prepared.Files.Nested.GitDirs.Select(gitDir => gitDir.Path)],
             context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
+        HooksPath.WarnIfWritableInWorktrees(Project, [.. prepared.Files.Worktrees.Worktrees
+                .Where(worktree => worktree.RelativeGitFile != ".git")
+                .Select(worktree => (Paths.GetParent(worktree.GitFile), worktree.CommonDir))],
+            context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
         foreach (var warning in EgressWarnings.ListForSession(context, catalog, prepared.Tools, prepared.Egress.Deny))
             Out.Warning(warning);
         // The case probe goes in .pen, so it too waits for the signals to be held.

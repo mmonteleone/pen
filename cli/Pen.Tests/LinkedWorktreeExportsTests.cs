@@ -1,0 +1,395 @@
+using System.Text.Json;
+using Pen.Shared.Control;
+
+namespace Pen.Tests;
+
+/// <summary>
+/// Linked worktrees whose common dirs are outside the project: the project itself, or a folder of them as workspace
+/// tools make (each .git file's gitdir through a symlink outside the project), validated, planned as git filter exports
+/// of their common dirs, and wired for the proxy and the agent.
+/// </summary>
+public class LinkedWorktreeExportsTests
+{
+    private static readonly HashSet<string> NoGitlinks = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Makes main/&lt;repo&gt; for each of <paramref name="repos"/> and a worktree of each in
+    /// ws/issue/&lt;repo&gt;, its .git file pointing through a symlink in ws/.gitdirs/issue/, as a workspace tool
+    /// makes them.
+    /// </summary>
+    /// <returns>The folder of worktrees, the main repos' dir and the symlinks' dir.</returns>
+    private static (string Ws, string Main, string Links) Workspace(TempDir t, params string[] repos)
+    {
+        var main = t.Sub("main");
+        var ws = t.Sub("ws", "issue");
+        var links = t.Sub("ws", ".gitdirs", "issue");
+        foreach (var repo in repos)
+            AddLinked(Path.Combine(main, repo), ws, links, repo);
+        return (ws, main, links);
+    }
+
+    /// <summary>Adds a worktree of <paramref name="repo"/> at ws/<paramref name="name"/> with its gitdir through a
+    /// symlink in <paramref name="links"/>, making the repo if it isn't there.</summary>
+    private static string AddLinked(string repo, string ws, string links, string name)
+    {
+        if (!Directory.Exists(repo))
+            Git.Repo(repo);
+        var worktree = Path.Combine(ws, name);
+        Git.Run(repo, "worktree", "add", "-q", "--detach", worktree);
+        var gitFile = Path.Combine(worktree, ".git");
+        var entry = RepoScan.ReadWorktreeEntry(gitFile)!;
+        File.CreateSymbolicLink(Path.Combine(links, name), entry);
+        File.WriteAllText(gitFile, $"gitdir: {Path.Combine(links, name)}\n");
+        return worktree;
+    }
+
+    [Fact]
+    public void AGitdirThroughOneSymlinkOutsideTheProject_Resolves_NamingTheSymlink()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a");
+        var gitFile = Path.Combine(ws, "a", ".git");
+
+        var worktree = RepoScan.ResolveLinkedWorktree(gitFile, Path.Combine(ws, "a"));
+
+        Assert.NotNull(worktree);
+        Assert.Equal(Path.Combine(main, "a", ".git"), worktree.CommonDir);
+        Assert.Equal(Path.Combine(main, "a", ".git", "worktrees", "a"), worktree.Entry);
+        Assert.Equal(Path.Combine(links, "a"), worktree.Link);
+        Assert.Equal(File.ReadAllText(gitFile), worktree.Content);
+        Assert.Equal("a", worktree.EntryName);
+        // The project check takes it, and keys it by its main checkout.
+        var project = Project.Resolve(Path.Combine(ws, "a"), t.Host());
+        Assert.Equal(Path.Combine(main, "a", ".git"), project.CommonGitDir);
+        Assert.Equal(Project.ComputeKey(Path.Combine(main, "a")), project.Key);
+        Assert.True(project.IsWorktree);
+        // The strict check of the project's own repo's worktrees doesn't.
+        Assert.Null(RepoScan.ResolveWorktree(gitFile));
+    }
+
+    [Fact]
+    public void APlainLinkedWorktreeResolves_WithNoSymlink()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var wt = Path.Combine(t.Path, "wt");
+        Git.Run(repo, "worktree", "add", "-q", wt);
+
+        var worktree = RepoScan.ResolveLinkedWorktree(Path.Combine(wt, ".git"), wt);
+
+        Assert.NotNull(worktree);
+        Assert.Null(worktree.Link);
+        Assert.Equal(Path.Combine(repo, ".git"), worktree.CommonDir);
+    }
+
+    [Fact]
+    public void ASymlinkTheAgentCouldRepoint_OrMoreThanOne_IsRefused()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a", "b", "c", "d");
+        var entryOf = (string name) => Path.Combine(main, name, ".git", "worktrees", name);
+        // a: the symlink is inside the project.
+        File.CreateSymbolicLink(Path.Combine(ws, "a", "link"), entryOf("a"));
+        File.WriteAllText(Path.Combine(ws, "a", ".git"), $"gitdir: {Path.Combine(ws, "a", "link")}\n");
+        // b: a symlink to the symlink.
+        File.CreateSymbolicLink(Path.Combine(links, "b2"), Path.Combine(links, "b"));
+        File.WriteAllText(Path.Combine(ws, "b", ".git"), $"gitdir: {Path.Combine(links, "b2")}\n");
+        // c: the directory holding the symlink is reached through another.
+        Directory.CreateSymbolicLink(Path.Combine(t.Path, "ws", "linked"), links);
+        File.WriteAllText(Path.Combine(ws, "c", ".git"), $"gitdir: {Path.Combine(t.Path, "ws", "linked", "c")}\n");
+        // d: its entry's gitdir file doesn't lead back.
+        File.WriteAllText(Path.Combine(entryOf("d"), "gitdir"), Path.Combine(t.Path, "elsewhere", ".git") + "\n");
+
+        foreach (var name in new[] { "a", "b", "c", "d" })
+            Assert.Null(RepoScan.ResolveLinkedWorktree(Path.Combine(ws, name, ".git"), ws));
+        // The symlink's directory may not hold the project either.
+        Assert.Null(RepoScan.ResolveLinkedWorktree(Path.Combine(ws, "a", ".git"), Path.Combine(ws, "a")));
+    }
+
+    [Fact]
+    public void ADotDotAfterANameInTheGitdirOrTheLinksTarget_IsRefused()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a", "b", "c");
+        var entryOf = (string name) => Path.Combine(main, name, ".git", "worktrees", name);
+        // Through a symlink in the project, s, whose target the agent could change after the check: the path's real
+        // path and its text with ".." taken as text name the same entry.
+        string ThroughProjectLink(string name)
+        {
+            Directory.CreateDirectory(Path.Combine(ws, name, "x"));
+            Directory.CreateSymbolicLink(Path.Combine(ws, name, "s"), Path.Combine(ws, name, "x"));
+            return Path.Combine(ws, name, "s", "..", "..", "..", "..", "main", name, ".git", "worktrees", name);
+        }
+        // a: in the .git file's gitdir.
+        File.WriteAllText(Path.Combine(ws, "a", ".git"), $"gitdir: {ThroughProjectLink("a")}\n");
+        // b: in the target of the symlink outside the project.
+        File.Delete(Path.Combine(links, "b"));
+        File.CreateSymbolicLink(Path.Combine(links, "b"), ThroughProjectLink("b"));
+        // c: a "." after a name.
+        var dotted = Path.Combine(main, "c", ".git", ".", "worktrees", "c");
+        File.WriteAllText(Path.Combine(ws, "c", ".git"), $"gitdir: {dotted}\n");
+
+        foreach (var name in new[] { "a", "b", "c" })
+        {
+            Assert.Equal(entryOf(name), Native.RealPath(ReadGitdir(Path.Combine(ws, name, ".git"))));
+            Assert.Null(RepoScan.ResolveLinkedWorktree(Path.Combine(ws, name, ".git"), ws));
+        }
+        // A relative gitdir may start with "..": the .git file's own directory is real.
+        var relative = Path.GetRelativePath(Path.Combine(ws, "c"), entryOf("c"));
+        Assert.StartsWith("..", relative);
+        File.WriteAllText(Path.Combine(ws, "c", ".git"), $"gitdir: {relative}\n");
+        Assert.NotNull(RepoScan.ResolveLinkedWorktree(Path.Combine(ws, "c", ".git"), ws));
+    }
+
+    private static string ReadGitdir(string gitFile)
+    {
+        var gitdir = File.ReadAllText(gitFile)["gitdir: ".Length..].TrimEnd('\n');
+        return Path.IsPathRooted(gitdir) ? gitdir : Path.Combine(Path.GetDirectoryName(gitFile)!, gitdir);
+    }
+
+    [Fact]
+    public void AFolderOfLinkedWorktreesOfReposOutsideIt_IsLeftToTheFilter_AndOtherGitFilesAreRefused()
+    {
+        using var t = new TempDir();
+        var (ws, _, _) = Workspace(t, "a", "b");
+        Git.Repo(Path.Combine(ws, "clone"));
+
+        var start = RepoGuard.CheckAtStart(ws);
+
+        Assert.Equal([Path.Combine(ws, "a", ".git"), Path.Combine(ws, "b", ".git")],
+            start.Worktrees.Select(worktree => worktree.GitFile));
+        Assert.Equal([Path.Combine(ws, "clone", ".git")], start.Clones.Select(clone => clone.Path));
+
+        // A worktree of a clone inside the project, whose common dir is inside it, isn't served.
+        Git.Run(Path.Combine(ws, "clone"), "worktree", "add", "-q", "--detach", Path.Combine(ws, "inner"));
+        var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(ws)).Text();
+        Assert.Contains("inner", message);
+        Assert.Contains("or a linked worktree of a repo outside the project", message);
+    }
+
+    [Fact]
+    public void AWorktreeOfABareRepoOutside_IsRefused()
+    {
+        using var t = new TempDir();
+        var source = Git.Repo(t.Sub("source"));
+        var bare = Path.Combine(t.Path, "bare.git");
+        Git.Run(t.Path, "clone", "-q", "--bare", source, bare);
+        var ws = t.Sub("ws");
+        Git.Run(bare, "worktree", "add", "-q", "--detach", Path.Combine(ws, "a"));
+
+        Assert.Contains("a (a .git file", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(ws)).Text());
+    }
+
+    [Fact]
+    public void PlansACommonDirOnceForItsWorktrees_AndTheSymlinksTheirGitFilesGoThrough()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a", "b");
+        AddLinked(Path.Combine(main, "a"), ws, links, "a-2");
+        var start = RepoGuard.CheckAtStart(ws);
+
+        var plan = WorktreeExports.Plan(ws, own: null, start.Worktrees, NoGitlinks);
+
+        Assert.Equal(["a-2/.git", "a/.git", "b/.git"], plan.Worktrees.Select(worktree => worktree.RelativeGitFile));
+        Assert.Collection(plan.CommonDirs,
+            common =>
+            {
+                Assert.Equal(Path.Combine(main, "a", ".git"), common.Dir.Path);
+                Assert.Equal(["a", "a-2"], common.Entries);
+            },
+            common =>
+            {
+                Assert.Equal(Path.Combine(main, "b", ".git"), common.Dir.Path);
+                Assert.Equal(["b"], common.Entries);
+            });
+        var linkDir = Assert.Single(plan.LinkDirs);
+        Assert.Equal(links, linkDir.Path);
+        Assert.Equal(
+            [("a", Path.Combine(main, "a", ".git", "worktrees", "a")),
+                ("a-2", Path.Combine(main, "a", ".git", "worktrees", "a-2")),
+                ("b", Path.Combine(main, "b", ".git", "worktrees", "b"))],
+            linkDir.Links.Select(link => (link.Name, link.Target)));
+        plan.ThrowIfChanged();
+    }
+
+    [Fact]
+    public void RefusesAWorktreeWithSubmodulesInAFolder_AndOneInsideASubmodulesCheckout()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        var library = Git.Repo(t.Sub("lib"));
+        Git.Run(Path.Combine(ws, "a"), "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "sub");
+        // Checked out, its .git file leads to a repo the start doesn't take for one of the project's.
+        Assert.Contains("a/sub (a .git file", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(ws)).Text());
+
+        Git.Run(Path.Combine(ws, "a"), "submodule", "deinit", "-q", "-f", "sub");
+        var start = RepoGuard.CheckAtStart(ws);
+        var message = Assert.Throws<PenException>(
+            () => WorktreeExports.Plan(ws, own: null, start.Worktrees, NoGitlinks)).Text();
+        Assert.Contains("the linked worktree a has submodules", message);
+
+        Git.Run(Path.Combine(ws, "a"), "rm", "-q", "-f", "sub");
+        Directory.Delete(Path.Combine(main, "a", ".git", "worktrees", "a", "modules"), recursive: true);
+        Assert.Contains("inside the submodule a's checkout", Assert.Throws<PenException>(
+            () => WorktreeExports.Plan(ws, own: null, start.Worktrees, new HashSet<string>(["a"]))).Text());
+    }
+
+    [Fact]
+    public void RefusesToStartWhenAGitFileChangedSinceThePlan()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        var plan = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+
+        var entry = Path.Combine(main, "a", ".git", "worktrees", "a");
+        File.WriteAllText(Path.Combine(ws, "a", ".git"), $"gitdir: {entry}\n");
+
+        Assert.Contains("a/.git, the .git file of a linked worktree this session serves, changed",
+            Assert.Throws<PenException>(plan.ThrowIfChanged).Text());
+    }
+
+    [Fact]
+    public void AFolderOfWorktreesIsServedByItsCommonDirs_WithTheirGitFilesKeptAsTheyAre()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a", "b");
+        var project = Project.Resolve(ws, t.Host());
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+
+        var plan = ProxyFilePlan.For(project, worktrees: worktrees);
+
+        string[] commons = [Path.Combine(main, "a", ".git"), Path.Combine(main, "b", ".git")];
+        Assert.Null(plan.FilterRoot);
+        Assert.Equal(commons, plan.FilterRoots);
+        Assert.Empty(plan.ServedInTree);
+        Assert.Equal(commons.Select(common => new Mount(common, ReadOnly: false)), plan.ProxyMounts);
+        Assert.All(plan.ToGitFilterSettings()!.Exports, export =>
+            Assert.Equal((true, false), (export.Pinned, export.MainWorktree)));
+        Assert.Equal([["a"], ["b"]], plan.ToGitFilterSettings()!.Exports.Select(export => export.Worktrees));
+        Assert.Equal(
+            [new ProxyConfigFile.KeptFileSettings("a/.git", $"gitdir: {links}/a\n"),
+                new ProxyConfigFile.KeptFileSettings("b/.git", $"gitdir: {links}/b\n")],
+            plan.ToWatcherSettings().KeptFiles);
+        // As proxy.json has them.
+        var json = JsonSerializer.Serialize(plan.ToGitFilterSettings()!, ProxyConfigJson.Default.GitFilterSettings);
+        Assert.Contains("\"MainWorktree\": false", json);
+        Assert.DoesNotContain("\"Worktrees\": null", json);
+    }
+
+    [Fact]
+    public void TheAgentGetsTheFailClosedMountAtEachCommonDir_AndTheCopiedSymlinks_WhileTheProxyBindsThemReadWrite()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var plan = ProxyFilePlan.For(Project.Resolve(ws, t.Host()), worktrees: worktrees);
+        var gitFile = Path.Combine(ws, "a", ".git");
+        var common = Path.Combine(main, "a", ".git");
+        var planner = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees]);
+        var mounts = planner.EnsureTargetsAndPlan();
+        Assert.Contains(new Mount(gitFile, ReadOnly: true), mounts);
+
+        var wiring = new ProxyFileWiring(
+            plan, "/run/s1/git-closed", [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
+        var agent = wiring.SelectAgentMounts(mounts);
+        var yaml = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false, dind: null, ports: null, wiring);
+
+        Assert.Contains(new Mount(common, ReadOnly: true, Source: "/run/s1/git-closed"), agent);
+        Assert.Contains(new Mount(links, ReadOnly: true, Source: "/run/s1/l/0"), agent);
+        Assert.Contains(new Mount(gitFile, ReadOnly: true), agent);
+        using var document = JsonDocument.Parse(yaml);
+        var proxy = document.RootElement.GetProperty("services").GetProperty("proxy").GetProperty("volumes");
+        var bind = Assert.Single(proxy.EnumerateArray());
+        Assert.Equal((common, common, false), (bind.GetProperty("source").GetString(), bind.GetProperty("target")
+            .GetString(), bind.GetProperty("read_only").GetBoolean()));
+        var filter = document.RootElement.GetProperty("services").GetProperty("agent").GetProperty("environment")
+            .GetProperty(ProxyFilePlan.GitFilterVariable).GetString();
+        Assert.Equal(common, filter);
+    }
+
+    [Fact]
+    public void ACommonDirsIncludeIntoTheProjectIsReadOnly_AndOneInsideTheCommonDirIsRefused()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        File.WriteAllText(Path.Combine(ws, "shared.cfg"), "[alias]\n\tst = status\n");
+        Git.Run(Path.Combine(main, "a"), "config", "include.path", Path.Combine(ws, "shared.cfg"));
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+
+        var mounts = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan();
+        Assert.Contains(new Mount(Path.Combine(ws, "shared.cfg"), ReadOnly: true, Verify: true), mounts);
+
+        File.WriteAllText(Path.Combine(main, "a", ".git", "extra.cfg"), "");
+        Git.Run(Path.Combine(main, "a"), "config", "--add", "include.path", "extra.cfg");
+        var message = Assert.Throws<PenException>(
+            () => new MountPlanner(ws, t.Sub("home2"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan()).Text();
+        Assert.Contains("of a linked worktree's repo, and pen can't keep it read-only there", message);
+    }
+
+    [Fact]
+    public void ARepos_HooksPathInsideItsWorktree_Warns_NamingTheWorktree()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a", "b");
+        File.AppendAllText(Path.Combine(main, "b", ".git", "config"), "[core]\n\thooksPath = .husky\n");
+        var project = Project.Resolve(ws, t.Host(t.Sub("home")));
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        List<string> warnings = [];
+
+        HooksPath.WarnIfWritableInWorktrees(project,
+            [.. worktrees.Worktrees.Select(worktree => (Path.GetDirectoryName(worktree.GitFile)!, worktree.CommonDir))],
+            t.Host(t.Sub("home")), warnings.Add, name => name == "GIT_CONFIG_NOSYSTEM" ? "1" : null);
+
+        var warning = Assert.Single(warnings);
+        Assert.StartsWith("in the linked worktree b: ", warning);
+        Assert.Contains("core.hooksPath", warning);
+    }
+
+    [Theory]
+    [InlineData("/tmp/r/.git", "/tmp")]
+    [InlineData("/var/tmp/r/.git", "/var/tmp")]
+    [InlineData("/home/agent/r/.git", "/home/agent")]
+    [InlineData("/run/user/1000/r/.git", "/run")]
+    [InlineData("/home/user/r/.git", null)]
+    [InlineData("/private/tmp/r/.git", null)]
+    [InlineData("/tmpdir/r/.git", null)]
+    public void FindsACommonDirUnderADirectoryTheContainerHasOfItsOwn(string path, string? expected) =>
+        Assert.Equal(expected, WorktreeExports.FindContainerDir(path));
+
+    [Fact]
+    public void AMainCheckoutsEntriesOfWorktreesInsideIt_AreFound_AndNoOthers()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "worktree", "add", "-q", ".claude/worktrees/in");
+        Git.Run(repo, "worktree", "add", "-q", Path.Combine(t.Path, "out"));
+        Git.Run(repo, "worktree", "add", "-q", ".claude/worktrees/gone");
+        Directory.Delete(Path.Combine(repo, ".claude", "worktrees", "gone"), recursive: true);
+        var project = Project.Resolve(repo, t.Host());
+
+        var entries = ProxyFilePlan.FindEntriesInside(repo, project.GitDir);
+
+        Assert.Equal([("in", Path.Combine(repo, ".claude", "worktrees", "in"))], entries);
+        var plan = ProxyFilePlan.For(project, entries: [.. entries.Select(entry => entry.Name)]);
+        Assert.Equal(["in"], Assert.Single(plan.ToGitFilterSettings()!.Exports).Worktrees);
+    }
+
+    [Fact]
+    public void TheEndCheckLeavesAServedWorktreesGitFile_OnlyWhileItHoldsWhatItHeld()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a", "b");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var session = new SessionDir("pen-ws-00000000", t.Sub("runtime", "sessions", "s1"));
+        session.WriteServedWorktrees(worktrees.Worktrees);
+        Assert.Equal(2, session.ReadServedWorktrees().Count);
+        var entry = Path.Combine(main, "b", ".git", "worktrees", "b");
+        File.WriteAllText(Path.Combine(ws, "b", ".git"), $"gitdir: {entry}\n");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        Assert.True(File.Exists(Path.Combine(ws, "a", ".git")));
+        Assert.False(File.Exists(Path.Combine(ws, "b", ".git")));
+        Assert.Null(result.Failure);
+    }
+}

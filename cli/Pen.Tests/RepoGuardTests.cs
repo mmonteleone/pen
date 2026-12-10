@@ -3,7 +3,7 @@ namespace Pen.Tests;
 public class RepoGuardTests
 {
     private static string Refusal(string dir) =>
-        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir)).Text();
+        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir).Clones).Text();
 
     [Fact]
     public void APlainRepoAndAPlainDirectoryStart()
@@ -106,7 +106,7 @@ public class RepoGuardTests
 
         Assert.Equal(
             [Path.Combine(repos, "a", ".git"), Path.Combine(repos, "b", ".git"), Path.Combine(repos, "b", "deep", ".git")],
-            RepoGuard.CheckAtStart(repos).Select(repo => repo.Path));
+            RepoGuard.CheckAtStart(repos).Clones.Select(repo => repo.Path));
 
         Git.Run(repos, "init", "-q", "--bare", "c");
         var msg = Refusal(repos);
@@ -260,12 +260,16 @@ public class RepoGuardTests
     }
 
     [Fact]
-    public void A_WorktreeOfAnotherRepoIsNested()
+    public void A_WorktreeOfAnotherRepoOutsideIsLeftToTheFilter_ButNotOneWhoseEntryDoesntLeadBack()
     {
         using var t = new TempDir();
         var other = Git.Repo(t.Sub("other"));
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(other, "worktree", "add", "-q", Path.Combine(repo, "wt"));
+        Assert.Equal([Path.Combine(repo, "wt", ".git")],
+            RepoGuard.CheckAtStart(repo).Worktrees.Select(worktree => worktree.GitFile));
+
+        File.WriteAllText(Path.Combine(other, ".git", "worktrees", "wt", "gitdir"), "/elsewhere/.git\n");
         Assert.Contains("wt (a .git file", Refusal(repo));
     }
 

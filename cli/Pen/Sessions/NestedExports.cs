@@ -66,7 +66,8 @@ internal sealed class NestedExports
     /// <summary>
     /// Makes the choice of what becomes of each nested repo in a check of the tree that runs with no session in it:
     /// one the git filter would serve now stays, as does any other .git dir by that name (the user's own clone,
-    /// most likely), which fails the check rather than be moved aside; anything else is moved aside.
+    /// most likely), which fails the check rather than be moved aside, and a linked worktree's .git file that leads to
+    /// a repo outside the project (<see cref="RepoGuard.IsOutsideWorktree"/>); anything else is moved aside.
     /// </summary>
     /// <param name="projectDir">The project dir, a real path.</param>
     /// <param name="gitDir">Its own .git when it's a main checkout, whose index lists the submodules; otherwise null.
@@ -89,6 +90,13 @@ internal sealed class NestedExports
         }
         return repo =>
         {
+            // A linked worktree of a repo outside the project, which a session would serve, is the host's.
+            if (repo.Kind == NestedKind.GitFile)
+            {
+                return RepoGuard.IsOutsideWorktree(projectDir, repo, []) is null
+                    ? NestedChoice.Move
+                    : NestedChoice.Keep;
+            }
             if (!RepoGuard.IsCloneShape(projectDir, repo))
                 return NestedChoice.Move;
             if (gitlinks is null || !RepoGuard.IsServableShape(projectDir, repo))

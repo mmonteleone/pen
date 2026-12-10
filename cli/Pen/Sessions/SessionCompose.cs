@@ -62,8 +62,8 @@ internal static class SessionCompose
             writer.WriteStartObject("services");
             WriteAgentService(writer, files.SelectAgentMounts(mounts), readOnlyRoot, dind,
                 ports, files.Plan.FilterRoots);
-            if (files.Plan.GitDirOutsideTree is { } gitDir)
-                WriteProxyService(writer, gitDir);
+            if (files.Plan.ProxyMounts is { Count: > 0 } proxyMounts)
+                WriteProxyService(writer, proxyMounts);
             if (dind is not null)
                 WriteDindService(writer, mounts, dind);
             if (ports is not null)
@@ -164,13 +164,14 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes the proxy service's bind of the git dir outside the project, read-only at the same path: the watcher
-    /// follows the .git file of the linked worktree the project is into it.
+    /// Writes the proxy service's binds outside the project (<see cref="ProxyFilePlan.ProxyMounts"/>), each at the same
+    /// path: the common dirs of linked worktrees the git filter serves, read-write, or the git dir the watcher follows
+    /// a linked worktree's .git file into, read-only.
     /// </summary>
-    private static void WriteProxyService(Utf8JsonWriter writer, string gitDir)
+    private static void WriteProxyService(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts)
     {
         writer.WriteStartObject("proxy");
-        WriteMounts(writer, [new(gitDir, ReadOnly: true)], sharedTemp: false);
+        WriteMounts(writer, mounts, sharedTemp: false);
         writer.WriteEndObject();
     }
 

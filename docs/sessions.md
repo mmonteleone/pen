@@ -168,7 +168,7 @@ Pen serves only plain clones: a `.git` directory, outside every submodule's chec
 
 - a clone with submodules of its own, or one of its linked worktrees inside it: run Pen in that clone instead;
 - a repo inside a submodule's checkout, or a submodule with its own `.git` directory: run `git submodule absorbgitdirs` on the host for the latter;
-- a `.git` symlink, a `.git` file that isn't one of the project's own worktrees or submodules, or a bare repo;
+- a `.git` symlink, a `.git` file that isn't one of the project's own worktrees or submodules or a [linked worktree of a repo outside the project](#linked-worktrees-of-repos-outside-the-project), or a bare repo;
 - a clone whose `.git` has a `commondir`, a repo inside it, a split or sparse index, or a `config`, `config.worktree`, `hooks`, `worktrees` directory or worktree entry that's a symlink;
 - a clone on a filesystem that doesn't record when a directory was made (most do), since Pen pins each clone's `.git` by its device, inode and creation time to tell it from another made in its place.
 
@@ -177,6 +177,16 @@ Pen refuses [Docker-in-Docker](#docker-in-docker) in a project with clones insid
 A repo cloned while a session runs, including by the agent's own `git clone`, isn't served: Pen moves its `.git` aside, as it does any `.git` the agent makes. So does host Git that removes and clones a served repo again while a session runs: Pen moves the new clone's `.git` aside and never serves it, since the agent could have reached it before Pen noticed, and [pauses the agent](#when-pen-pauses-the-agent) while its proxy restarts. The session-end check moves it aside too, even when the filesystem gave the new `.git` the removed one's inode, as ext4 does. Clone, remove or re-clone nested repos between sessions.
 
 `pen sign` and `pen worktree remove` leave in place the clones a session would serve. A clone a session wouldn't serve as it is now, because a `.gitmodules` entry or gitlink names it, say, which the agent can write, stays where it is too, but they refuse until you've looked at it: start a session to see why it isn't served, then fix it or move it yourself.
+
+### Linked worktrees of repos outside the project
+
+Pen can start in a linked worktree, and in a plain folder of linked worktrees of repos outside it, such as a workspace a script makes for an issue with `git worktree add` in a few dozen repos. Each worktree's `.git` file may point at its entry in the repo's `.git/worktrees/` directly, or through one symlink in a directory outside the project, as such scripts do to keep the path stable. The proxy serves each repo's `.git` at its own path, so agents can work and commit in each worktree: branches, tags, objects, and the worktree's own `HEAD`, index, stash, rebase and bisect state. They can't change the repo's config or hooks, the main checkout's `HEAD`, index or other state, other worktrees' entries, the worktree's `.git` file or what ties its entry to it (`commondir`, `gitdir`, `locked`, `config.worktree`), or add, lock, move, repair, remove or prune worktrees. The agent finds the symlinks a `.git` file goes through as read-only copies Pen makes, never the directory on the host. Pen warns about a repo's `core.hooksPath` inside one of its worktrees, as it does about the project's own, and protects the files a repo's config includes from the project as it does a clone's. Pen serves up to 100 git dirs and submodule checkouts together, counting each repo once however many of its worktrees are in the folder.
+
+The refs an agent can move include each repo's shared branches and remote-tracking refs, and its `rr-cache` (the conflict resolutions `git rerere` reuses) is shared too. A branch or ref you check out on the host, such as a script checking out `origin/<default>` in each repo, may have been moved by an agent, so review what it points at as you would any agent's work.
+
+Host Git can add and remove worktrees of those repos while sessions run, as such scripts do, and sessions in the repos and in their worktrees can run at once. A worktree removed on the host while a session serves it is gone for the agent's Git too. See [limitations](limitations.md#git-during-and-after-a-session) for worktrees added during a session and other gaps.
+
+Pen refuses to start in a folder with a worktree whose `.git` file goes through a symlink inside the project, more than one symlink, a `.` or `..` after another name in its path or the symlink's target, or one in a directory that holds the project; a worktree of a bare repo; one with submodules, unless the project is that worktree; a repo whose `.git` is under a directory the sandbox has of its own, such as `/tmp` or `/var/tmp` on Linux; and, as for clones, a repo whose `.git` has a `commondir` or a repo inside it. It refuses [Docker-in-Docker](#docker-in-docker) in a folder of linked worktrees.
 
 ## Tools
 

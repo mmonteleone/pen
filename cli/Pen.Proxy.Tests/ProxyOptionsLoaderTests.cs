@@ -274,6 +274,34 @@ public partial class ProxyOptionsLoaderTests
     [InlineData(
         """{ "GitFilter": { "Exports": [{ "Root": "/w/t/a", "Kind": "WorkingTree", "Pinned": true }] } }""",
         "GitFilter:Exports:0:Pinned")]
+    [InlineData(
+        """{ "GitFilter": { "Exports": [{ "Root": "/w/t/a", "Kind": "WorkingTree", "Worktrees": ["x"] }] } }""",
+        "GitFilter:Exports:0:Worktrees and MainWorktree")]
+    [InlineData(
+        """{ "GitFilter": { "Exports": [{ "Root": "/w/t/a", "Kind": "WorkingTree", "MainWorktree": false }] } }""",
+        "GitFilter:Exports:0:Worktrees and MainWorktree")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/r/.git", "Worktrees": ["a/b"] }] } }""",
+        "GitFilter:Exports:0:Worktrees:0")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/r/.git", "Worktrees": ["a", ".."] }] } }""",
+        "GitFilter:Exports:0:Worktrees:1")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/r/.git", "Worktrees": [""] }] } }""",
+        "GitFilter:Exports:0:Worktrees:0")]
+    [InlineData("""{ "GitFilter": { "Exports": [{ "Root": "/r/.git", "Worktrees": ["a\nb"] }] } }""",
+        "GitFilter:Exports:0:Worktrees:0")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Path": "a/b", "Content": "gitdir: /x" }] } }""",
+        "Watcher:KeptFiles:0:Path")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Path": "/a/.git", "Content": "gitdir: /x" }] } }""",
+        "Watcher:KeptFiles:0:Path")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Content": "gitdir: /x" }] } }""", "Watcher:KeptFiles:0:Path")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Path": "a/.git" }] } }""", "Watcher:KeptFiles:0:Content")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Path": "a/.git", "Content": "" }] } }""",
+        "Watcher:KeptFiles:0:Content")]
+    [InlineData("""{ "Watcher": { "KeptFiles": [{ "Path": "a/.git", "Content": "x\u0000" }] } }""",
+        "Watcher:KeptFiles:0:Content")]
+    [InlineData(
+        """{ "Watcher": { "KeptFiles": [{ "Path": "a/.git", "Content": "x" }, """ +
+            """{ "Path": "a/.GIT", "Content": "y" }] }}""",
+        "Watcher:KeptFiles:1:Path is in the same directory")]
     [InlineData("""{ "Watcher": { "MaxPendingNotices": 1023 } }""", "MaxPendingNotices")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:00:00.099" } }""", "Watcher:RewatchInterval")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:01:00.001" } }""", "Watcher:RewatchInterval")]
@@ -335,6 +363,38 @@ public partial class ProxyOptionsLoaderTests
     }
 
     [Fact]
+    public void BindsTheWorktreeSettings()
+    {
+        using var dir = new TempDir();
+        const string json = """
+            {
+              "Features": ["watcher", "git-filter"],
+              "Watcher": {
+                "Tree": "/work/ws",
+                "KeptFiles": [
+                  { "Path": ".git", "Content": "gitdir: /work/main/.git/worktrees/ws\n" },
+                  { "Path": "a/.git", "Content": "gitdir: /work/links/a\n" }
+                ]
+              },
+              "GitFilter": {
+                "Exports": [
+                  { "Root": "/work/main/.git", "Pinned": true, "Worktrees": ["ws", "a"], "MainWorktree": false }
+                ]
+              }
+            }
+            """;
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal([(".git", "gitdir: /work/main/.git/worktrees/ws\n"), ("a/.git", "gitdir: /work/links/a\n")],
+            options.Watcher.KeptFiles.Select(kept => (kept.Path, kept.Content)));
+        var export = Assert.Single(options.GitFilter.Exports);
+        Assert.Equal(["ws", "a"], export.Worktrees);
+        Assert.False(export.MainWorktree);
+        Assert.True(export.Pinned);
+    }
+
+    [Fact]
     public void BindsTheGitFiltersExports()
     {
         using var dir = new TempDir();
@@ -359,6 +419,8 @@ public partial class ProxyOptionsLoaderTests
             {
                 Assert.Equal("/work/project/.git", export.Root);
                 Assert.Equal((GitFilterExportKind.GitDir, false), (export.Kind, export.Pinned));
+                Assert.Empty(export.Worktrees);
+                Assert.True(export.MainWorktree);
             },
             export =>
             {
