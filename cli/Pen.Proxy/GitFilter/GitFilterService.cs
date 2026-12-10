@@ -8,6 +8,7 @@ using Pen.Proxy.GitFilter.Fuse;
 using Pen.Proxy.Health;
 using Pen.Proxy.Hosting;
 using Pen.Proxy.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.GitFilter;
 
@@ -27,11 +28,13 @@ namespace Pen.Proxy.GitFilter;
 /// that's gone, the fail-closed one included, and the agent finds whatever is now at that path. A connection ends
 /// only once its mounts are detached and nothing in the agent still holds the directory (a working directory or a
 /// descriptor in it). So unless the target is plainly gone (<see cref="IMountTarget"/>), a connection that ends is an
-/// export lost: pen-proxy reports it and fails, and Docker restarts it, and start.sh mounts every export again, over a
-/// fresh read-only mount where the old one is gone. Until then the watcher is down with the rest of pen-proxy; the
-/// restarted one scans the whole tree before it reports ready. A rename on the host detaches nothing: it carries the
-/// agent's mounts along to the new path, so the connection doesn't end, and the old path is covered only by the
-/// watcher until pen-proxy restarts for another reason.
+/// export lost: pen-proxy reports it and fails with <see cref="ProxyExitCodes.Remount"/>, and Docker restarts it, and
+/// start.sh mounts every export again, over a fresh read-only mount where the old one is gone. Until then the watcher
+/// is down with the rest of pen-proxy; the restarted one scans the whole tree before it reports ready. Since a
+/// connection doesn't end while the agent holds the directory, and a rename on the host detaches nothing but carries
+/// the agent's mounts along to the new path, the git filter also looks at the target's mount table about once a second
+/// and fails the same way once the mount on top at an export's root isn't the filter's own. Pen pauses the agent
+/// while the git filter isn't ready, and while pen-proxy is down.
 /// </para>
 /// <para>
 /// An export start.sh didn't mount, as no directory was at its root, is left to the watcher like the rest of the
@@ -81,8 +84,8 @@ internal sealed partial class GitFilterService(
         }
     }
 
-    /// <summary>Runs every server until one ends or an unmounted export can be mounted, then stops the rest.
-    /// </summary>
+    /// <summary>Runs every server until one ends, an export's mount is gone from its root in the target, or an
+    /// unmounted export can be mounted, then stops the rest.</summary>
     /// <param name="servers">The servers, in the order of <see cref="FuseMounts.Mounts"/>.</param>
     /// <param name="stoppingToken">Cancelled when the host stops.</param>
     private async Task ServeAsync(List<FuseServer> servers, CancellationToken stoppingToken)
@@ -93,12 +96,17 @@ internal sealed partial class GitFilterService(
         var mountable = WaitUntilMountableAsync(stop.Token);
         var firstEnded = runs.Count == 0 ? null : Task.WhenAny(runs);
         var ended = firstEnded ?? Task.Delay(Timeout.InfiniteTimeSpan, time, stop.Token);
+        var detached = Task.FromResult<string?>(null);
+        Task first;
         if (await Task.WhenAny(initialized, ended, mountable) == initialized)
         {
-            var detail = mounts.Unmounted.Count == 0 ? null : $"not mounted: {string.Join(", ", mounts.Unmounted)}";
-            Readiness.Report(Component, HealthState.Ready, detail);
+            detached = WatchMountsAsync(stop.Token);
+            first = await Task.WhenAny(ended, mountable, detached);
         }
-        var first = await Task.WhenAny(ended, mountable);
+        else
+        {
+            first = await Task.WhenAny(ended, mountable);
+        }
 
         await stop.CancelAsync();
         var all = Task.WhenAll(runs);
@@ -120,7 +128,19 @@ internal sealed partial class GitFilterService(
         {
             LogMountable(logger, root);
             throw new ServiceEndedException(
-                $"to mount {root}", $"{root} is a directory again, which start.sh mounts the git filter over");
+                $"to mount {root}",
+                $"{root} is a directory again, which start.sh mounts the git filter over",
+                ProxyExitCodes.Remount);
+        }
+
+        if (first == detached && await detached is { } moved)
+        {
+            LogMountGone(logger, moved);
+            throw new ServiceEndedException(
+                $"lost {moved}",
+                $"the git filter's mount is no longer on top at {moved} in its target (the host removed, replaced " +
+                "or renamed it or a directory above it); start.sh mounts it again",
+                ProxyExitCodes.Remount);
         }
 
         var lost = mounts.Mounts[runs.IndexOf(await firstEnded!)].Root;
@@ -135,11 +155,87 @@ internal sealed partial class GitFilterService(
         throw new ServiceEndedException(
             $"lost {lost}",
             $"the git filter's mount at {lost} is gone while its target runs (it or a directory above it was " +
-            "removed or recreated); start.sh mounts it again");
+            "removed or recreated); start.sh mounts it again",
+            ProxyExitCodes.Remount);
+    }
+
+    /// <summary>Looks, every <see cref="GitFilterOptions.ExportCheckInterval"/>, at the mount on top at each
+    /// mounted export's root in the target's mount namespace, reporting ready while each is the filter's own: the
+    /// one first found there. A host that removes, replaces or renames an export's root, or a directory above it,
+    /// takes the agent's mounts there away (or along, for a rename) without ending the connection while anything in
+    /// the agent holds the directory, so the connection's end can't be all that tells.</summary>
+    /// <returns>The first root whose mount on top isn't the filter's own, while the target lives; or null once
+    /// <paramref name="stoppingToken"/> is cancelled.</returns>
+    /// <remarks>While the table can't be read and the target lives, the git filter isn't ready, so pen pauses the
+    /// agent; a target that's gone takes its connections with it, which ends the service.</remarks>
+    private async Task<string?> WatchMountsAsync(CancellationToken stoppingToken)
+    {
+        var readyDetail = mounts.Unmounted.Count == 0 ? null : $"not mounted: {string.Join(", ", mounts.Unmounted)}";
+        Dictionary<string, string> devices = new(StringComparer.Ordinal);
+        var unreadable = false;
+        try
+        {
+            while (true)
+            {
+                string text;
+                try
+                {
+                    text = target.ReadMounts();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (!target.IsGone())
+                    {
+                        if (!unreadable)
+                            LogMountsUnreadable(logger, ex.Message);
+                        unreadable = true;
+                        Readiness.Report(Component, HealthState.Unhealthy, "can't read its target's mounts");
+                    }
+                    await Task.Delay(options.Value.GitFilter.ExportCheckInterval, time, stoppingToken);
+                    continue;
+                }
+
+                unreadable = false;
+                if (FindMoved(MountTable.Parse(text), devices) is not { } moved)
+                    Readiness.Report(Component, HealthState.Ready, readyDetail);
+                else if (!target.IsGone())
+                    return moved;
+                await Task.Delay(options.Value.GitFilter.ExportCheckInterval, time, stoppingToken);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Finds a mounted export whose root doesn't have the filter's own mount on top in
+    /// <paramref name="table"/>.</summary>
+    /// <param name="table">The target's mounts.</param>
+    /// <param name="devices">Each root's filter mount's device, as first found; roots found for the first time are
+    /// added.</param>
+    /// <returns>The root, or null when each has its own.</returns>
+    private string? FindMoved(MountTable table, Dictionary<string, string> devices)
+    {
+        foreach (var mount in mounts.Mounts)
+        {
+            if (table.TopAt(mount.Root) is not { FileSystemType: MountTable.FilterType } top)
+                return mount.Root;
+            if (devices.TryGetValue(mount.Root, out var device))
+            {
+                if (!string.Equals(device, top.Device, StringComparison.Ordinal))
+                    return mount.Root;
+            }
+            else
+            {
+                devices[mount.Root] = top.Device;
+            }
+        }
+        return null;
     }
 
     /// <summary>Looks at the root of each export start.sh didn't mount, every
-    /// <see cref="GitFilterOptions.UnmountedPollInterval"/>, until one can be mounted.</summary>
+    /// <see cref="GitFilterOptions.ExportCheckInterval"/>, until one can be mounted.</summary>
     /// <returns>The first root that can be, or null once <paramref name="stoppingToken"/> is cancelled.</returns>
     private async Task<string?> WaitUntilMountableAsync(CancellationToken stoppingToken)
     {
@@ -149,7 +245,7 @@ internal sealed partial class GitFilterService(
                 await Task.Delay(Timeout.InfiniteTimeSpan, time, stoppingToken);
             while (true)
             {
-                await Task.Delay(options.Value.GitFilter.UnmountedPollInterval, time, stoppingToken);
+                await Task.Delay(options.Value.GitFilter.ExportCheckInterval, time, stoppingToken);
                 foreach (var root in mounts.Unmounted)
                 {
                     if (GitFilterHandoff.IsServable(root))
@@ -201,4 +297,12 @@ internal sealed partial class GitFilterService(
     [LoggerMessage(EventId = 94, Level = LogLevel.Warning,
         Message = "{Root} is a directory again; pen-proxy fails to have the git filter mounted there")]
     private static partial void LogMountable(ILogger logger, string root);
+
+    [LoggerMessage(EventId = 95, Level = LogLevel.Error,
+        Message = "the git filter's mount isn't on top at {Root} in its target; pen-proxy fails to have it remounted")]
+    private static partial void LogMountGone(ILogger logger, string root);
+
+    [LoggerMessage(EventId = 96, Level = LogLevel.Error,
+        Message = "can't read the mounts of the git filter's target, so the git filter isn't ready: {Reason}")]
+    private static partial void LogMountsUnreadable(ILogger logger, string reason);
 }

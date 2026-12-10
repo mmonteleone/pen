@@ -53,7 +53,7 @@ The proxy probably blocked it. On the host, in the same project directory, run `
 
 ### `pen allow` says the session's proxy has stopped
 
-The session has no network: its proxy stopped cleanly, was stopped or killed with `docker stop` or `docker kill`, or was removed, and Docker restarts it only when it exits with an error, such as after a crash or a `kill -9` from inside the sandbox. A plain `kill` from inside the sandbox stops it cleanly, so it stays down. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
+The session has no network: its proxy stopped and nothing restarted it. Docker restarts it only when it exits with an error, and the session's own Pen restarts it otherwise, so this happens when the session's Pen was killed and the proxy was stopped or killed with `docker stop` or `docker kill`, or was removed. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
 
 ### The agent asks me to log in in every repo
 
@@ -125,7 +125,9 @@ Pen moved aside files that could make host Git run code, such as a changed `.git
 
 ### Sessions show `(paused)` in `pen ps`
 
-A `pen worktree add` or `remove` was interrupted while it had the repo's sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
+A session's own Pen pauses its agent while the session's proxy isn't ready, and unpauses it once it is. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent). If that Pen was killed meanwhile, nothing unpauses it: end the session with `docker rm -f` and the name of its agent's container, which `docker ps` lists.
+
+Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo's sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
 
 ### `pen sign` or `pen clean` refuses
 

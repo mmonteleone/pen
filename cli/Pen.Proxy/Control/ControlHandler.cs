@@ -15,12 +15,14 @@ namespace Pen.Proxy.Control;
 /// <param name="events">What <see cref="ControlRequest.Subscribe"/> subscribes to.</param>
 /// <param name="readiness">What <see cref="ControlRequest.Status"/> reports.</param>
 /// <param name="metrics">The counters <see cref="ControlRequest.Status"/> reports.</param>
+/// <param name="stalls">The stalls <see cref="ControlRequest.Status"/> reports.</param>
 internal sealed class ControlHandler(
     IOptions<ProxyOptions> options,
     PolicyHolder policy,
     EventPublisher events,
     Readiness readiness,
-    ProxyMetrics metrics)
+    ProxyMetrics metrics,
+    StallWatch stalls)
 {
     /// <summary>Gets how long a connection has to send its hello.</summary>
     public TimeSpan HandshakeTimeout { get; } = options.Value.Control.HandshakeTimeout;
@@ -61,14 +63,16 @@ internal sealed class ControlHandler(
             current.Revision);
     }
 
-    /// <summary>Reports every component's readiness, the policy's revision and the counters' totals.</summary>
+    /// <summary>Reports every component's readiness, the policy's revision, the counters' totals and the stalls.
+    /// </summary>
     public ControlReply.Status ReportStatus()
     {
         var health = readiness.Snapshot();
         var components = new List<ComponentStatus>(health.Components.Count);
         foreach (var component in health.Components)
             components.Add(new(component.Component, Describe(component.State), component.Detail));
-        return new(health.IsReady, components, policy.Current.Revision, metrics.ReadTotals(), ReadDumpable());
+        return new(health.IsReady, components, policy.Current.Revision, metrics.ReadTotals(), ReadDumpable(),
+            stalls.Stalls);
     }
 
     /// <summary>Reads whether this process is dumpable, so a missing or undone <c>prctl</c> shows.</summary>

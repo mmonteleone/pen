@@ -505,6 +505,115 @@ public class SessionPauseTests
         AssertFree(f.AdminLock);
     }
 
+    /// <summary>A session whose own pen holds its agent paused while its proxy isn't ready refuses, as that pen
+    /// unpauses it once its proxy is ready again, and nothing is paused.</summary>
+    [Fact]
+    public void ASessionItsPenPausedWhileItsProxyIsntReady_Refuses_BeforeAnythingIsPaused()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var running = Open(f, "aaaa0001");
+        f.Run(running.Container);
+        var held = Open(f, "aaaa0002");
+        File.WriteAllText(held.ProxyPausedMarker, "");
+        using var fake = Pausing(f);
+
+        var error = Assert.Throws<PenException>(
+            () => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
+
+        Assert.Equal($"pen: error: {Refusal}: a session in this repo is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment", error.Text());
+        Assert.Empty(f.ReadLog());
+        AssertFree(f.AdminLock);
+    }
+
+    /// <summary>One its pen pauses between the listing and the pause is left paused for that pen, and the rest are
+    /// unpaused.</summary>
+    [Fact]
+    public void ASessionItsPenPausesMeanwhile_Refuses_LeavingItsPauseAlone()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var first = Open(f, "aaaa0001");
+        var second = Open(f, "aaaa0002");
+        f.Run(first.Container);
+        f.Run(second.Container);
+        File.WriteAllText(second.ProxyPausedMarker, "");
+        // Its pen's pause comes just before this one's.
+        f.FailPause(second.Container);
+        using var fake = new FakeDocker(f.T, $$"""
+            name=$(printf '%s' "${4-}" | sed 's/^name=^\/?//; s/\$$//')
+            case "$1" in
+              ps)
+                case "${6-}" in
+                  status=running) if [ -f "running-$name" ] && [ ! -f "paused-$name" ]; then echo "$name"; fi ;;
+                  status=paused) if [ -f "paused-$name" ]; then echo "$name"; fi ;;
+                esac ;;
+              pause)
+                printf 'pause %s\n' "$2" >> log
+                if [ -f "fail-pause-$2" ]; then : > "paused-$2"; echo 'already paused' >&2; exit 1; fi
+                : > "paused-$2" ;;
+              unpause)
+                printf 'unpause %s\n' "$2" >> log
+                rm -f "paused-$2" ;;
+            esac
+            exit 0
+
+            """);
+
+        var error = Assert.Throws<PenException>(
+            () => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
+
+        Assert.Equal($"pen: error: {Refusal}: a session in this repo is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment", error.Text());
+        Assert.Equal(["pause " + first.Container, "pause " + second.Container, "unpause " + first.Container],
+            f.ReadLog());
+        Assert.True(f.IsPaused(second.Container));
+        AssertFree(f.AdminLock);
+    }
+
+    [Fact]
+    public void APauseAKilledPenLeft_IsWordedAsNothingWillUnpauseIt()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var session = Open(f, "aaaa0001", running: false);
+        File.WriteAllText(session.ProxyPausedMarker, "");
+
+        var error = ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System);
+
+        Assert.NotNull(error);
+        Assert.Equal("it is paused, and the pen that ran it has exited, so nothing will unpause it", error.Message);
+        Assert.Equal($"docker rm -f {session.Container} ends the session; docker unpause {session.Container} lets " +
+            "it carry on without pen's checks", error.Hint);
+        File.Delete(session.ProxyPausedMarker);
+        Assert.Null(ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System));
+    }
+
+    /// <summary>Another pen's probe of a killed pen's session.lock, which holds it exclusive for a moment, doesn't
+    /// make the pause it left read as one its pen still holds.</summary>
+    [Fact]
+    public void APauseAKilledPenLeft_IsWordedSo_ThoughAnotherPenProbesItsLockMeanwhile()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var session = Open(f, "aaaa0001", running: false);
+        File.WriteAllText(session.ProxyPausedMarker, "");
+        var probe = FileLock.TryTake(session.LockFile, exclusive: true);
+        Assert.NotNull(probe);
+        var release = new Thread(() =>
+        {
+            Thread.Sleep(50);
+            probe.Dispose();
+        });
+        release.Start();
+
+        var error = ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System);
+
+        release.Join();
+        Assert.Equal("it is paused, and the pen that ran it has exited, so nothing will unpause it", error?.Message);
+    }
+
     /// <summary>A paused file that survives (here, one that can't be read) refuses, naming how to clear it.</summary>
     [Fact]
     public void AnUndeletablePausedFile_Refuses_WithAHintThatCoversDeletingIt()

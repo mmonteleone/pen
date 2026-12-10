@@ -48,9 +48,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
 
     /// <summary>Describes <paramref name="session"/>'s row, from the files its Pen recorded.</summary>
     /// <remarks>
-    /// A session whose agent container its project's paused file lists (<see cref="SessionPause"/>) is marked
-    /// "(paused)", and one with pen attaches running "(N attached)"; one with both, "(paused, N attached)". The marks
-    /// follow the ID so the columns stay as they are.
+    /// A session whose agent is paused (<see cref="IsPaused"/>) is marked "(paused)", and one with pen attaches
+    /// running "(N attached)"; one with both, "(paused, N attached)". The marks follow the ID so the columns stay as
+    /// they are.
     /// </remarks>
     private static Row DescribeRow(HostEnv host, SessionDir session, DateTime now)
     {
@@ -79,8 +79,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     };
 
     /// <summary>
-    /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it and Docker says
-    /// it is, so a crash before the pause doesn't mark a running session.
+    /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it, or its own pen
+    /// has paused it while its proxy isn't ready (<see cref="SessionDir.ProxyPausedMarker"/>), and Docker says it is,
+    /// so a crash before the pause doesn't mark a running session.
     /// </summary>
     /// <remarks>
     /// When Docker can't be asked, nothing is marked: a missing mark is safer to read than one that may be wrong, and
@@ -88,8 +89,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     /// </remarks>
     private static bool IsPaused(SessionDir session)
     {
-        if (SessionPause.ReadNames(SessionPause.GetPausedFile(session.RuntimeDir)) is not { } names
-            || !names.Contains(session.Container, StringComparer.Ordinal))
+        if (!File.Exists(session.ProxyPausedMarker)
+            && (SessionPause.ReadNames(SessionPause.GetPausedFile(session.RuntimeDir)) is not { } names
+                || !names.Contains(session.Container, StringComparer.Ordinal)))
         {
             return false;
         }

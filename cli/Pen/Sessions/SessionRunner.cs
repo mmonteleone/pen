@@ -93,7 +93,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             ? request.Command
             : InteractiveShell.For(context.Host.GetVariable("SHELL"));
         var agentEnv = AgentRunner.WithHostTerminal(context.User.Env, context.Host.GetVariable);
-        var exitCode = new AgentRunner(session, env, signals).Run(command, prepared.Token, agentEnv);
+        var exitCode = new AgentRunner(
+                session, env, signals, () => ProxyLiveness.Start(session, env, clock))
+            .Run(command, prepared.Token, agentEnv);
 
         EndAndRemind(session, clock);
         return exitCode;

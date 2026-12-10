@@ -71,6 +71,12 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </remarks>
     public string ProxyStartedMarker => GetPath("proxy-started");
 
+    /// <summary>
+    /// Gets the path of the marker the session's own pen keeps while it holds the agent paused because the session's
+    /// proxy isn't ready (<see cref="ProxyLiveness"/>), for pen ps and pen attach.
+    /// </summary>
+    public string ProxyPausedMarker => GetPath("proxy-paused");
+
     /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
     public string EventsDir => GetPath("events");
 

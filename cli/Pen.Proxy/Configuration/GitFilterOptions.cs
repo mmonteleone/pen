@@ -7,7 +7,7 @@ namespace Pen.Proxy.Configuration;
 internal sealed class GitFilterOptions
 {
     /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/>, <see cref="RacyListingWindow"/> and
-    /// <see cref="UnmountedPollInterval"/> allowed.</summary>
+    /// <see cref="ExportCheckInterval"/> allowed.</summary>
     public static readonly TimeSpan MaxTimeSpan = TimeSpan.FromMinutes(1);
 
     /// <summary>The shortest <see cref="KeptDescriptorIdleTimeout"/> allowed.</summary>
@@ -25,8 +25,8 @@ internal sealed class GitFilterOptions
     /// </remarks>
     public static readonly TimeSpan MinRacyListingWindow = TimeSpan.FromSeconds(1);
 
-    /// <summary>The shortest <see cref="UnmountedPollInterval"/> allowed.</summary>
-    public static readonly TimeSpan MinUnmountedPollInterval = TimeSpan.FromMilliseconds(100);
+    /// <summary>The shortest <see cref="ExportCheckInterval"/> allowed.</summary>
+    public static readonly TimeSpan MinExportCheckInterval = TimeSpan.FromMilliseconds(100);
 
     /// <summary>The longest <see cref="SnapshotPatience"/> allowed.</summary>
     /// <remarks>Each lookup that waits for a whole version may wait this long.</remarks>
@@ -92,12 +92,13 @@ internal sealed class GitFilterOptions
     [Range(1, 256)]
     public int MaxConcurrentRequests { get; set; } = 16;
 
-    /// <summary>Gets or sets how often the git filter looks at the root of each export start.sh didn't mount (no
-    /// directory was there): once one is a directory again, pen-proxy fails, so Docker restarts it and start.sh mounts
-    /// the filter there.</summary>
-    /// <remarks>From <see cref="MinUnmountedPollInterval"/> to <see cref="MaxTimeSpan"/>, which
+    /// <summary>Gets or sets how often the git filter looks at its exports: at the mount on top at each mounted
+    /// export's root in its target's mount namespace, and at the root of each export start.sh didn't mount (no
+    /// directory was there). Once a mount on top isn't the filter's own, or an unmounted root is a directory again,
+    /// pen-proxy fails, so Docker restarts it and start.sh mounts the filter there.</summary>
+    /// <remarks>From <see cref="MinExportCheckInterval"/> to <see cref="MaxTimeSpan"/>, which
     /// <c>ProxyOptionsLoader</c> checks.</remarks>
-    public TimeSpan UnmountedPollInterval { get; set; } = TimeSpan.FromSeconds(1);
+    public TimeSpan ExportCheckInterval { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets or sets how many files an export's FUSE connection keeps open; past it, an open or create fails
     /// with ENFILE.</summary>

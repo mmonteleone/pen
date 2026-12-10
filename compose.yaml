@@ -123,12 +123,12 @@ services:
   # restart: on-failure brings back a proxy that exits non-zero, as after a
   # crash or a SIGKILL from inside the sandbox, starting from proxy.json, which
   # the CLI keeps current (Docker doesn't restart one stopped or killed with
-  # docker stop or docker kill, which mark it stopped by hand); Docker's growing
-  # restart delay means an agent that kills it again and again only keeps its
-  # own network down longer. A proxy stopped cleanly (pen-proxy exits 0 on
-  # SIGTERM or SIGINT, as for a plain kill from inside the sandbox) isn't
-  # restarted, so the session's network stays down, and pen allow and pen deny
-  # say so.
+  # docker stop or docker kill, which mark it stopped by hand). pen-proxy exits
+  # non-zero on SIGTERM or SIGINT too while the git filter's target runs, as
+  # only something in the sandbox sends one then. Meanwhile the session's pen,
+  # which asks the proxy's status about once a second, pauses the agent,
+  # restarts a proxy that stopped for good or doesn't answer, and ends the
+  # session after the proxy's third stop.
   #
   # It also watches the project for planted repos and moves them aside, and,
   # where proxy.json runs the git filter, serves the git dir and the submodules'

@@ -90,7 +90,7 @@ internal sealed class PausedRepo : IDisposable
                     hint: "unpause what it lists with docker unpause and delete it, then try again");
             }
             var open = SessionRegistry.FindOpen(project.Key, runtimeDir);
-            var containers = SessionPause.ListToPause(open, refusal);
+            var containers = SessionPause.ListToPause(open, refusal, clock);
             paused = new(adminLock, runtimeDir, clock, open);
             paused.PauseAll(containers, refusal);
             paused.RequireUnchanged(project, refusal);
@@ -122,11 +122,36 @@ internal sealed class PausedRepo : IDisposable
             _attempted.Add(container);
             if (Docker.TryPause(container) is not { } error)
                 continue;
-            // One that has stopped since it was listed is a session ending, not a daemon that can't pause.
+            // One that has stopped since it was listed is a session ending, not a daemon that can't pause, and one
+            // paused meanwhile was paused by its own pen while its proxy isn't ready.
             if (!IsRunningOrUnknown(container))
                 throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            if (IsPausedOrUnknown(container) is true)
+            {
+                // Not this one's to unpause.
+                _attempted.Remove(container);
+                var headline = $"{refusal}: a session in this repo is paused";
+                throw (Sessions.FirstOrDefault(session => session.Container == container
+                        || session.DindContainer == container) is { } owner
+                        ? ProxyLiveness.RefusePaused(owner, headline, _clock)
+                        : null)
+                    ?? new PenException(headline, hint: $"docker unpause {container} lets it carry on; then try again");
+            }
             throw new PenException($"{refusal}: can't pause this repo's running sessions (rootless Docker needs " +
                 "cgroup v2): exit them, or use git worktree between sessions", details: [error]);
+        }
+    }
+
+    /// <summary>Tells whether <paramref name="container"/> is paused, or null when Docker can't say.</summary>
+    private static bool? IsPausedOrUnknown(string container)
+    {
+        try
+        {
+            return Docker.IsPaused(container);
+        }
+        catch (PenException)
+        {
+            return null;
         }
     }
 

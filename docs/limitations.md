@@ -44,6 +44,10 @@ On the host, `git config --global safe.bareRepository explicit` and turning off 
 
 See [Git precautions and recovery](git-safety.md) for what Pen checks, what it leaves in place, and how to handle failures.
 
+## When the proxy stops
+
+The agent runs as the same user as the session's proxy and can see its processes, so it can kill it, stop it, or use up the inotify instances its watcher needs. Then nothing moves aside a `.git` it makes until the proxy runs again, or Pen notices and [pauses the agent](sessions.md#when-pen-pauses-the-agent): within about 2 seconds for a proxy that doesn't answer (Pen checks once a second and gives the proxy a second to answer), and at the next check for one stopped and let go on again, which says it was held up. Host Git run meanwhile, in a directory where the agent just made a repo, could use it. A stop shorter than half a second goes unnoticed, holding the watcher up no longer than that. Until a new session's proxy first answers, Pen can't tell one that's stopped from one that's still starting, so a proxy stopped then may go unnoticed until about 15 seconds after Pen started it. Pen pauses the agent only while its own process runs: if the session's Pen is killed, nothing pauses it, though Docker still restarts a proxy that crashes or is killed. A process waiting on a stopped proxy's Git can't be paused, so Pen then restarts the proxy first, and ends the session if the agent still can't be paused.
+
 ## Project files host tools act on
 
 The agent can edit project files that your host tools later act on. Pen doesn't check or protect these. Review build scripts, `package.json` scripts and `.envrc`, along with:

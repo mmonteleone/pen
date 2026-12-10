@@ -185,17 +185,24 @@ internal static class SessionPause
     /// </remarks>
     /// <param name="open">The project's open sessions.</param>
     /// <param name="refusal">What to say before the reason, when the sessions can't all be paused.</param>
+    /// <param name="clock">The clock a paused session's check of its pen is timed by.</param>
     /// <returns>The names, agents before their dind.</returns>
     /// <exception cref="PenException">
-    /// An open session's agent container isn't running (it's starting or ending), or docker ps failed.
+    /// An open session's agent container isn't running (it's starting or ending, or paused while its proxy isn't
+    /// ready), or docker ps failed.
     /// </exception>
-    internal static IReadOnlyList<string> ListToPause(IReadOnlyList<SessionDir> open, string refusal)
+    internal static IReadOnlyList<string> ListToPause(
+        IReadOnlyList<SessionDir> open, string refusal, TimeProvider clock)
     {
         var containers = new List<string>();
         foreach (var session in open)
         {
             if (!Docker.IsRunning(session.Container))
-                throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            {
+                // Its own pen pauses it while its proxy isn't ready, and unpauses it once it is.
+                throw ProxyLiveness.RefusePaused(session, $"{refusal}: a session in this repo is paused", clock)
+                    ?? new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            }
             containers.Add(session.Container);
             if (File.Exists(session.DockerMarker) && Docker.IsRunning(session.DindContainer))
                 containers.Add(session.DindContainer);

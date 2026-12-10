@@ -271,10 +271,14 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
                 throw new PenException($"session {Out.Field(session.Id)} isn't running: it's starting or ending",
                     hint: "try again in a moment");
             }
-            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait)
+            // A pause its pen, killed since, left is never undone: no use waiting.
+            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait
+                || ProxyLiveness.IsPauseLeft(session, clock))
             {
-                throw new PenException($"session {Out.Field(session.Id)} is paused",
-                    hint: $"docker unpause {session.Container} lets it carry on; then try again");
+                // Its own pen unpauses it once its proxy is ready again.
+                throw ProxyLiveness.RefusePaused(session, $"session {Out.Field(session.Id)} is paused", clock)
+                    ?? new PenException($"session {Out.Field(session.Id)} is paused",
+                        hint: $"docker unpause {session.Container} lets it carry on; then try again");
             }
             Retry.Wait(StatusPoll);
         }

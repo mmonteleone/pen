@@ -35,6 +35,10 @@ internal sealed class ProcessMountTarget(int pid) : IMountTarget
         return true;
     }
 
+    /// <remarks>Anyone may read a process's mountinfo: it needs no privilege, nor the target's being dumpable.
+    /// </remarks>
+    public string ReadMounts() => File.ReadAllText($"/proc/{pid}/mountinfo");
+
     /// <summary>Tells whether the thread at <paramref name="task"/>, a <c>/proc/&lt;pid&gt;/task/&lt;tid&gt;</c>
     /// directory, has ended or is ending.</summary>
     private static bool IsTaskGone(string task)

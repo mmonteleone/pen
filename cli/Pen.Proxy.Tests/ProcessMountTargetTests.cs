@@ -31,6 +31,17 @@ public class ProcessMountTargetTests
         """;
 
     [Fact]
+    public void ReadsAProcesssMountsAsItsMountInfoListsThem()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "pen-proxy reads its target from Linux's /proc");
+
+        var table = MountTable.Parse(new ProcessMountTarget(Environment.ProcessId).ReadMounts());
+
+        Assert.NotNull(table.TopAt("/"));
+        Assert.Equal("proc", table.TopAt("/proc")?.FileSystemType);
+    }
+
+    [Fact]
     public void ALiveProcessIsntGone()
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "pen-proxy reads its target from Linux's /proc");

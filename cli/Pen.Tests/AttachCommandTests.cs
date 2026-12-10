@@ -406,6 +406,25 @@ public sealed class AttachCommandTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(session.AttachDir));
     }
 
+    [Fact]
+    public void AContainerItsPenPausedWhileItsProxyIsntReady_IsRefusedUntilThen()
+    {
+        var session = Session("00000001");
+        File.WriteAllText(session.ProxyPausedMarker, "");
+        using var docker = new FakeDocker(_t, $$"""
+            case "$*" in *status=paused*) echo '{{session.Container}}' ;; esac
+            exit 0
+
+            """);
+
+        var (exitCode, stderr) = Run(_repo, null, "true");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("pen: error: session 00000001 is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment\n", stderr);
+        Assert.DoesNotContain(Calls, call => call.StartsWith("exec", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// An attach file that can't be made is pen attach's own failure: reported, with the gate released and no exec.
     /// </summary>

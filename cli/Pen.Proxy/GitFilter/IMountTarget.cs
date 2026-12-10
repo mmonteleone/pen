@@ -10,4 +10,11 @@ internal interface IMountTarget
     /// on, since pen-proxy then fails and Docker brings it back to mount again, which is harmless where the target
     /// is gone, while taking a live one for gone would leave it without the filter.</remarks>
     public bool IsGone();
+
+    /// <summary>Reads the mounts of the target's mount namespace, as its mountinfo lists them, with paths as the
+    /// target sees them.</summary>
+    /// <returns>The table's text.</returns>
+    /// <exception cref="IOException">It can't be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">It can't be read.</exception>
+    public string ReadMounts();
 }

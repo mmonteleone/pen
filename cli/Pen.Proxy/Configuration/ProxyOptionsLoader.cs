@@ -337,9 +337,9 @@ internal static class ProxyOptionsLoader
             path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
         CheckTimeSpan(
             path,
-            "GitFilter:UnmountedPollInterval",
-            gitFilter.UnmountedPollInterval,
-            GitFilterOptions.MinUnmountedPollInterval);
+            "GitFilter:ExportCheckInterval",
+            gitFilter.ExportCheckInterval,
+            GitFilterOptions.MinExportCheckInterval);
         CheckTimeSpan(
             path,
             "GitFilter:SnapshotPatience",

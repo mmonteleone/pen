@@ -142,6 +142,28 @@ public class PsTests
         Assert.Equal("/srv/b   eeee0003                                         3s   c", rows[3]);
     }
 
+    /// <summary>
+    /// A session its own pen has paused while its proxy isn't ready is marked paused, once Docker says it is.
+    /// </summary>
+    [Fact]
+    public void ASessionPausedWhileItsProxyIsntReadyIsMarked()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var paused = Session(host, "pen-a-11111111", "eeee0001", "/srv/a", ["a"], Now);
+        using var running = Session(host, "pen-a-11111111", "eeee0002", "/srv/a", ["b"], Now.AddSeconds(1));
+        foreach (var id in (string[])["eeee0001", "eeee0002"])
+        {
+            var session = new SessionDir("pen-a-11111111",
+                Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions", id));
+            File.WriteAllText(session.ProxyPausedMarker, "");
+        }
+        using var docker = new FakeDocker(t, PausedBody("pen-a-11111111-eeee0001-agent"));
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        Assert.Equal("/srv/a   eeee0001 (paused)                                5s   a", rows[1]);
+        Assert.Equal("/srv/a   eeee0002                                         4s   b", rows[2]);
+    }
+
     /// <summary>Holds <paramref name="count"/> attach files in session <paramref name="id"/>.</summary>
     private static AttachFile[] Attach(HostEnv host, string key, string id, int count)
     {

@@ -7,7 +7,16 @@ using Pen.Platform;
 namespace Pen.Sessions;
 
 /// <summary>Runs a session's agent: the docker compose run of its command, with the secrets in its env.</summary>
-internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string, string> env, SessionSignals signals)
+/// <param name="session">The session.</param>
+/// <param name="env">The env the session started with.</param>
+/// <param name="signals">The session's signal handling.</param>
+/// <param name="startLiveness">Starts the session's check that its proxy is ready (<see cref="ProxyLiveness"/>), once
+/// the proxy has started; it runs until the agent's container has stopped. None when null.</param>
+internal sealed class AgentRunner(
+    SessionDir session,
+    IReadOnlyDictionary<string, string> env,
+    SessionSignals signals,
+    Func<ProxyLiveness>? startLiveness = null)
 {
     /// <summary>How long to wait between checks that the agent's container runs, before the proxy starts.</summary>
     private static readonly TimeSpan AgentStartPoll = TimeSpan.FromMilliseconds(200);
@@ -48,8 +57,10 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
                 return 1;
             }
             using var child = Proc.Start(startInfo);
-            signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child);
-            StartProxy(compose, child);
+            signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child,
+                session.ProxyPausedMarker);
+            // Disposed once the container has stopped, attached processes and all, before the teardown.
+            using var liveness = StartProxy(compose, child) ? startLiveness?.Invoke() : null;
             var exitCode = Proc.ToExitCode(child.WaitForExitStatus());
             if (WaitForAttachedContainer() is { } agentExitCode)
                 return agentExitCode;
@@ -153,28 +164,27 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
     /// </summary>
     /// <param name="compose">The session's compose calls.</param>
     /// <param name="child">compose run; once it has exited, or a stop is asked for, there's nothing to start.</param>
+    /// <returns>Whether it started, and that was recorded.</returns>
     /// <remarks>The entrypoint waits for the proxy before the agent runs, so nothing gets out meanwhile.</remarks>
-    private void StartProxy(ComposeClient compose, Process child)
+    private bool StartProxy(ComposeClient compose, Process child)
     {
         if (!WaitForAgentContainer(child))
-            return;
+            return false;
         var up = Proc.CaptureBytes(compose.CreateStartInfo(["up", "-d", "--no-deps", "proxy"]),
             limit: OutputLimit, timeout: ProxyStartTimeout);
         if (up is { End: CaptureEnd.Exited, ExitCode: 0 })
-        {
-            RecordProxyStarted();
-            return;
-        }
+            return RecordProxyStarted();
         // The agent's container may have exited on its own meanwhile (its entrypoint failed, say), taking the PID
         // namespace the proxy joins with it. Then the proxy isn't what failed: the agent's own output says why, and
         // its exit status is the session's.
         if (HasAgentContainerGone(child))
-            return;
+            return false;
         var said = up.End == CaptureEnd.Exited
             ? Docker.DescribeError(Encoding.UTF8.GetString(up.Stderr))
             : "docker compose up didn't finish";
         Out.Error($"couldn't start the session's proxy, so the session is ending: {said}");
         Proc.Capture("docker", ["rm", "-f", session.Container]);
+        return false;
     }
 
     /// <summary>
@@ -182,17 +192,20 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
     /// counts as removed, not as one still to be created. If it can't be written, says why and removes the agent's
     /// container, ending the session: pen allow and pen deny would otherwise take a removed proxy as one yet to start.
     /// </summary>
-    private void RecordProxyStarted()
+    /// <returns>Whether it was written.</returns>
+    private bool RecordProxyStarted()
     {
         try
         {
             File.WriteAllBytes(session.ProxyStartedMarker, []);
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Out.Error(
                 $"couldn't record that the session's proxy started, so the session is ending: {Out.Describe(error)}");
             Proc.Capture("docker", ["rm", "-f", session.Container]);
+            return false;
         }
     }
 

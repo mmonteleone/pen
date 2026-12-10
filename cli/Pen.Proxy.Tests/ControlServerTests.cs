@@ -364,6 +364,7 @@ public sealed class ControlServerTests : IAsyncDisposable
         Assert.Equal(0, status.Counters["pen_proxy.events.dropped"]);
         Assert.Equal(0, status.Counters["pen_proxy.events.subscribers"]);
         Assert.Equal(OperatingSystem.IsLinux() ? Native.IsDumpable() : null, status.Dumpable);
+        Assert.Equal(0, status.Stalls);
     }
 
     [Fact]

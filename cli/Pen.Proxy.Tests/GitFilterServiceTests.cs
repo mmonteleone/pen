@@ -6,6 +6,7 @@ using Pen.Proxy.GitFilter;
 using Pen.Proxy.GitFilter.Fuse;
 using Pen.Proxy.Health;
 using Pen.Proxy.Platform;
+using Pen.Shared.Control;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -65,6 +66,7 @@ public sealed class GitFilterServiceTests : IDisposable
         if (OperatingSystem.IsLinux())
             Assert.False(Native.IsDumpable());
 
+        _target.Gone = true;
         host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
         Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
         Assert.False(Directory.Exists(Path.Combine(_gitDir, "hooks")));
@@ -95,11 +97,12 @@ public sealed class GitFilterServiceTests : IDisposable
         Assert.Equal(0, (await InitAsync()).Error);
         await WaitUntilAsync(() => readiness.Snapshot().IsReady);
 
+        var asked = _target.Asked;
         _channel.Unmount();
 
-        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal(ProxyExitCodes.Remount, await running.WaitAsync(Patience, Cancellation));
         Assert.Equal((HealthState.Unhealthy, $"lost {_gitDir}"), HealthOf(readiness));
-        Assert.Equal(1, _target.Asked);
+        Assert.True(_target.Asked > asked);
     }
 
     [Fact]
@@ -125,9 +128,8 @@ public sealed class GitFilterServiceTests : IDisposable
         File.Delete(lib);
         Directory.CreateDirectory(lib);
 
-        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal(ProxyExitCodes.Remount, await running.WaitAsync(Patience, Cancellation));
         Assert.Equal((HealthState.Unhealthy, $"to mount {lib}"), HealthOf(readiness));
-        Assert.Equal(0, _target.Asked);
     }
 
     [Fact]
@@ -141,7 +143,7 @@ public sealed class GitFilterServiceTests : IDisposable
         await WaitUntilAsync(() => readiness.Snapshot().IsReady);
         Directory.CreateDirectory(lib);
 
-        Assert.Equal(1, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal(ProxyExitCodes.Remount, await running.WaitAsync(Patience, Cancellation));
     }
 
     [Fact]
@@ -182,24 +184,125 @@ public sealed class GitFilterServiceTests : IDisposable
 
         Assert.Equal(0, made.Error);
         Assert.NotEqual(0, refused.Error);
+        _target.Gone = true;
         host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
+    }
+
+    [Fact]
+    public async Task AStopAskedForWhileTheTargetRunsExitsWithAFailure_SoDockerStartsItAgain()
+    {
+        using var host = Build();
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+
+        Assert.Equal(ProxyExitCodes.Failed, await running.WaitAsync(Patience, Cancellation));
+    }
+
+    [Fact]
+    public async Task IsntReadyUntilTheFilterIsOnTopAtTheRootInTheTarget()
+    {
+        _target.Mounts = Table((30, 29, "0:50", _gitDir, "tmpfs"));
+        using var host = Build(table: false);
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+
+        Assert.Equal(ProxyExitCodes.Remount, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal((HealthState.Unhealthy, $"lost {_gitDir}"), HealthOf(readiness));
+    }
+
+    [Theory]
+    [InlineData("gone")]
+    [InlineData("covered")]
+    [InlineData("renamed")]
+    [InlineData("another filter")]
+    public async Task AFilterMountNoLongerOnTopAtItsRootIsAnExportLost_WhileTheConnectionLasts(string how)
+    {
+        using var host = Build();
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        _target.Mounts = how switch
+        {
+            "gone" => Table(),
+            "covered" => Table((30, 29, "0:50", _gitDir, MountTable.FilterType), (31, 30, "0:60", _gitDir, "tmpfs")),
+            "renamed" => Table((30, 29, "0:50", _gitDir + "-old", MountTable.FilterType)),
+            _ => Table((32, 29, "0:61", _gitDir, MountTable.FilterType)),
+        };
+
+        Assert.Equal(ProxyExitCodes.Remount, await running.WaitAsync(Patience, Cancellation));
+        Assert.Equal((HealthState.Unhealthy, $"lost {_gitDir}"), HealthOf(readiness));
+    }
+
+    [Fact]
+    public async Task MountsItCantReadLeaveItNotReady_UntilItCan()
+    {
+        using var host = Build();
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+        var table = _target.Mounts;
+
+        _target.Mounts = null;
+        await WaitUntilAsync(() => !readiness.Snapshot().IsReady);
+        Assert.Equal((HealthState.Unhealthy, "can't read its target's mounts"), HealthOf(readiness));
+        _target.Mounts = table;
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        Assert.False(running.IsCompleted);
+        _target.Gone = true;
+        host.Services.GetRequiredService<IHostApplicationLifetime>().StopApplication();
+        Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
+    }
+
+    [Fact]
+    public async Task AMountGoneWithItsTargetIsntAnExportLost()
+    {
+        using var host = Build();
+        var running = Program.RunHostAsync(host);
+        var readiness = host.Services.GetRequiredService<Readiness>();
+        Assert.Equal(0, (await InitAsync()).Error);
+        await WaitUntilAsync(() => readiness.Snapshot().IsReady);
+
+        _target.Gone = true;
+        _target.Mounts = Table();
+        await Task.Delay(500, Cancellation);
+        Assert.False(running.IsCompleted);
+        _channel.Unmount();
+
         Assert.Equal(0, await running.WaitAsync(Patience, Cancellation));
     }
 
     /// <summary>Builds the host with the git filter serving <paramref name="root"/> over the in-memory channel, or
     /// not when <paramref name="mounted"/> is false, and <paramref name="unmounted"/> as exports start.sh didn't
     /// mount.</summary>
+    /// <remarks>Unless <paramref name="table"/> is false, the target's mounts show the filter on top at the root.
+    /// </remarks>
     private IHost Build(
-        string? root = null, string kind = "GitDir", bool mounted = true, IReadOnlyList<string>? unmounted = null)
+        string? root = null,
+        string kind = "GitDir",
+        bool mounted = true,
+        IReadOnlyList<string>? unmounted = null,
+        bool table = true)
     {
         root ??= _gitDir;
         unmounted ??= [];
+        if (table)
+            _target.Mounts = Table((30, 29, "0:50", root, "tmpfs"), (31, 30, "0:51", root, MountTable.FilterType));
         var exports = string.Join(", ", (mounted ? [$$"""{ "Root": "{{root}}", "Kind": "{{kind}}" }"""] : (string[])[])
             .Concat(unmounted.Select(path => $$"""{ "Root": "{{path}}", "Kind": "WorkingTree" }""")));
         var json = $$"""
             {
               "Features": ["git-filter"],
-              "GitFilter": { "Exports": [{{exports}}], "UnmountedPollInterval": "00:00:00.1" }
+              "GitFilter": { "Exports": [{{exports}}], "ExportCheckInterval": "00:00:00.1" }
             }
             """;
         var builder = TestProxyHost.CreateBuilder(_dir, json, GitFilterFeature.Feature);
@@ -246,17 +349,35 @@ public sealed class GitFilterServiceTests : IDisposable
         }
     }
 
-    /// <summary>A target the test says is gone or not, counting the times it's asked.</summary>
+    /// <summary>Makes a mount table with the root file system and <paramref name="mounts"/> on it.</summary>
+    private static string Table(params (int Id, int Parent, string Device, string MountPoint, string Type)[] mounts) =>
+        "29 1 0:30 / / rw,relatime - overlay overlay rw\n" + string.Concat(mounts.Select(mount =>
+            $"{mount.Id} {mount.Parent} {mount.Device} / " +
+            $"{mount.MountPoint.Replace(" ", "\\040", StringComparison.Ordinal)} " +
+            $"rw,relatime - {mount.Type} source rw\n"));
+
+    /// <summary>A target the test says is gone or not, counting the times it's asked, with the mount table the test
+    /// gives it.</summary>
     private sealed class FakeTarget : IMountTarget
     {
         public bool Gone { get; set; }
 
         public int Asked { get; private set; }
 
+        private volatile string? _mounts;
+
+        public string? Mounts
+        {
+            get => _mounts;
+            set => _mounts = value;
+        }
+
         public bool IsGone()
         {
             Asked++;
             return Gone;
         }
+
+        public string ReadMounts() => Mounts ?? throw new IOException("no table");
     }
 }

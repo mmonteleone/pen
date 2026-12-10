@@ -48,7 +48,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
         Assert.Equal(256 * 1024 * 1024, options.GitFilter.MaxIndexSize);
         Assert.Equal(TimeSpan.FromMilliseconds(400), options.GitFilter.SnapshotPatience);
-        Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.UnmountedPollInterval);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.ExportCheckInterval);
         Assert.Equal(4, options.GitFilter.MaxSupersededVersions);
         Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
         Assert.Equal(16, options.GitFilter.MaxConcurrentRequests);
@@ -247,8 +247,8 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00.999" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:01:01" } }""", "GitFilter:RacyListingWindow")]
-    [InlineData("""{ "GitFilter": { "UnmountedPollInterval": "00:00:00.099" } }""", "GitFilter:UnmountedPollInterval")]
-    [InlineData("""{ "GitFilter": { "UnmountedPollInterval": "00:01:01" } }""", "GitFilter:UnmountedPollInterval")]
+    [InlineData("""{ "GitFilter": { "ExportCheckInterval": "00:00:00.099" } }""", "GitFilter:ExportCheckInterval")]
+    [InlineData("""{ "GitFilter": { "ExportCheckInterval": "00:01:01" } }""", "GitFilter:ExportCheckInterval")]
     [InlineData("""{ "GitFilter": { "SnapshotPatience": "-00:00:00.001" } }""", "GitFilter:SnapshotPatience")]
     [InlineData("""{ "GitFilter": { "SnapshotPatience": "00:00:05.001" } }""", "GitFilter:SnapshotPatience")]
     [InlineData("""{ "GitFilter": { "MaxSupersededVersions": 0 } }""", "MaxSupersededVersions")]

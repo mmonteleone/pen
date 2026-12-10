@@ -9,6 +9,7 @@ using Pen.Proxy.GitFilter;
 using Pen.Proxy.GitFilter.Fuse;
 using Pen.Proxy.Hosting;
 using Pen.Proxy.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy;
 
@@ -166,21 +167,47 @@ internal static partial class Program
     }
 
     /// <summary>Runs <paramref name="host"/> until it stops.</summary>
-    /// <returns>0 after a requested stop, or 1 when a service failed or stopped on its own.</returns>
+    /// <returns>0 after a requested stop, unless the git filter's target still runs; 1 when a service failed or
+    /// stopped on its own, or after a requested stop while the target runs, as only something in the sandbox can ask
+    /// for one then, so Docker starts pen-proxy again; and <see cref="ProxyExitCodes.Remount"/> when the git filter
+    /// ended to have its exports mounted again (<see cref="ProxyExitCodes"/>).</returns>
+    /// <remarks>A session's pen removes the agent's container before the proxy's, and pen-proxy can't outlive the
+    /// target, whose PID namespace it shares, so at a session's end nothing asks a proxy whose target runs to stop.
+    /// </remarks>
     internal static async Task<int> RunHostAsync(IHost host)
     {
+        // Taken now: running the host disposes it.
+        var target = host.Services.GetService<IMountTarget>();
         try
         {
             // The host stops on SIGTERM or SIGINT, giving services the configured deadline to drain.
             await host.RunAsync();
-            return 0;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // The host has already logged the failure, as JSON; rethrowing would add a plain-text trace and abort.
-            return 1;
+            return ExitCodeOf(ex);
         }
+        if (target is null || target.IsGone())
+            return ProxyExitCodes.Stopped;
+        // The host's own logger has gone with it.
+        using (var factory = LoggerFactory.Create(ProxyLogging.Configure))
+            LogStoppedWhileTargetRuns(factory.CreateLogger("Pen.Proxy"));
+        return ProxyExitCodes.Failed;
     }
+
+    /// <summary>Gives the status a failed host exits with: <see cref="ProxyExitCodes.Remount"/> when every failure
+    /// was a service that ended to have the exports mounted again, otherwise <see cref="ProxyExitCodes.Failed"/>.
+    /// </summary>
+    internal static int ExitCodeOf(Exception exception) => exception switch
+    {
+        ServiceEndedException ended => ended.ExitCode,
+        AggregateException { InnerExceptions.Count: > 0 } aggregate =>
+            aggregate.InnerExceptions.All(inner => ExitCodeOf(inner) == ProxyExitCodes.Remount)
+                ? ProxyExitCodes.Remount
+                : ProxyExitCodes.Failed,
+        _ => ProxyExitCodes.Failed,
+    };
 
     private static async Task<int> RunControlAsync()
     {
@@ -282,6 +309,11 @@ internal static partial class Program
         using var factory = LoggerFactory.Create(ProxyLogging.Configure);
         LogStartupFailed(factory.CreateLogger("Pen.Proxy"), message);
     }
+
+    [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+        Message = "pen-proxy was asked to stop while the git filter's target runs; it exits with status 1, so " +
+            "Docker starts it again")]
+    private static partial void LogStoppedWhileTargetRuns(ILogger logger);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Critical, Message = "pen-proxy can't start: {Reason}")]
     private static partial void LogStartupFailed(ILogger logger, string reason);
