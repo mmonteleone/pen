@@ -32,7 +32,7 @@ public class ModuleRepoTests
         RepoScan.FindModuleRepos(Path.Combine(repo, ".git")).Select(p => PathChecks.FormatPath(repo, p)).ToList();
 
     private static List<(string, bool)> Mounts(string dir) =>
-        new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan().Select(m => (PathChecks.FormatPath(dir, m.Path), m.ReadOnly)).ToList();
+        new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan().Select(m => (PathChecks.FormatPath(dir, m.Path), m.ReadOnly)).ToList();
 
     [Fact]
     public void FindsSlashNamedAndNestedModuleRepos_ParentsFirst()
@@ -101,17 +101,19 @@ public class ModuleRepoTests
     }
 
     [Fact]
-    public void A_ModuleReposWorktreeConfigAndIncludesAreProtectedToo()
+    public void A_ModuleReposWorktreeConfigIsProtectedToo_AndAnIncludeInsideItIsRefused()
     {
         using var t = new TempDir();
         var super = Super(t);
         var mid = Path.Combine(super, ".git", "modules", "libs", "mid");
         Git.Run(Path.Combine(super, "libs", "mid"), "config", "extensions.worktreeConfig", "true");
+        Assert.Contains((".git/modules/libs/mid/config.worktree", true), Mounts(super));
+
+        // In a directory of the git dir, which the git filter lets the agent write in a module repo.
         Git.Run(Path.Combine(super, "libs", "mid"), "config", "include.path", "local.inc");
-        var m = Mounts(super);
-        Assert.Contains((".git/modules/libs/mid/config.worktree", true), m);
-        Assert.Contains((".git/modules/libs/mid/local.inc", true), m);
-        Assert.True(File.Exists(Path.Combine(mid, "local.inc")));
+        Assert.Contains("includes .git/modules/libs/mid/local.inc, in the repo's git dir .git",
+            Assert.Throws<PenException>(() => Mounts(super)).Message);
+        Assert.False(File.Exists(Path.Combine(mid, "local.inc")));
     }
 
     [Fact]
@@ -139,7 +141,7 @@ public class ModuleRepoTests
         var wt = Path.Combine(t.Path, "wt");
         Git.Run(super, "worktree", "add", "-q", wt);
         Sub(wt, "update", "-q", "--init");
-        var m = new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan().Select(x => (x.Path, x.ReadOnly)).ToList();
+        var m = new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan().Select(x => (x.Path, x.ReadOnly)).ToList();
         var common = Path.Combine(super, ".git");
         Assert.Contains((Path.Combine(common, "modules", "libs", "mid", "config"), true), m);
         Assert.Contains((Path.Combine(common, "modules", "libs", "mid", "modules", "deps", "leaf", "hooks"), true), m);
@@ -244,7 +246,7 @@ public class ModuleRepoTests
         Assert.True(File.Exists(Path.Combine(wt, "libs", "mid", "deps", "leaf", ".git")));
         RepoGuard.CheckAtStart(wt);
 
-        var m = new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan().Select(x => (x.Path, x.ReadOnly)).ToList();
+        var m = new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan().Select(x => (x.Path, x.ReadOnly)).ToList();
         var mods = Path.Combine(super, ".git", "worktrees", "wt", "modules", "libs", "mid");
         Assert.Contains((Path.Combine(mods, "config"), true), m);
         Assert.Contains((Path.Combine(mods, "hooks"), true), m);

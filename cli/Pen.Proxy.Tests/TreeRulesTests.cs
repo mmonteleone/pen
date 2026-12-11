@@ -319,4 +319,71 @@ public class TreeRulesTests
         Assert.Equal(
             new TreeNotice(TreeNoticeKind.Entry, "src"u8.ToArray(), 42),
             Rules.NoticeFor("src"u8, false, 42));
+
+    private static readonly TreeRules HostRules = new(
+        "/work/ws", null, ["clone/.git"], null, ["/src/a/.git", "/src/b/.git"], ["/links/issue"]);
+
+    [Theory]
+    [InlineData("gitdir: /src/a/.git/worktrees/x\n", "wt", "/src/a/.git", "x")]
+    [InlineData("gitdir: /src/b/.git/worktrees/x", "", "/src/b/.git", "x")]
+    [InlineData("gitdir: ../../../src/a/.git/worktrees/y\n", "wt", "/src/a/.git", "y")]
+    public void FindsTheEntryOfALinkedWorktreeHostGitAddedOfAServedCommonDir(
+        string content, string directory, string commonDir, string entry)
+    {
+        var target = HostRules.HostWorktreeTarget(
+            Encoding.UTF8.GetBytes(content), Encoding.UTF8.GetBytes(directory), ".git"u8);
+
+        Assert.NotNull(target);
+        Assert.Equal(new HostWorktreeEntry(commonDir, entry), target.Entry);
+        Assert.Equal(directory.Length == 0 ? "/work/ws/.git" : $"/work/ws/{directory}/.git", target.GitFile);
+        Assert.Null(target.LinkDir);
+    }
+
+    [Fact]
+    public void FindsTheSymlinkALinkedWorktreesFileLeadsThroughInADirectoryOfSymlinks()
+    {
+        var target = HostRules.HostWorktreeTarget("gitdir: /links/issue/a\n"u8, "a"u8, ".git"u8);
+
+        Assert.NotNull(target);
+        Assert.Null(target.Entry);
+        Assert.Equal("/links/issue", target.LinkDir);
+        Assert.Equal("a", target.LinkName);
+        var issue = new HostWorktreeEntry("/src/a/.git", "issue");
+        Assert.Equal(issue, HostRules.EntryOfLink("/links/issue", "/src/a/.git/worktrees/issue"u8));
+        Assert.Equal(issue, HostRules.EntryOfLink("/links/issue", "../../src/a/.git/worktrees/issue"u8));
+        Assert.Null(HostRules.EntryOfLink("/links/issue", "/src/a/.git/worktrees/issue/x"u8));
+        Assert.Null(HostRules.EntryOfLink("/links/issue", "/src/a/./.git/worktrees/issue"u8));
+        Assert.Null(HostRules.EntryOfLink("/links/issue", "/src/c/.git/worktrees/issue"u8));
+        Assert.Null(HostRules.EntryOfLink("/links/issue", "x/../../../src/a/.git/worktrees/issue"u8));
+    }
+
+    [Theory]
+    [InlineData("gitdir: /links/other/a\n", "a")]
+    [InlineData("gitdir: /src/c/.git/worktrees/x\n", "a")]
+    [InlineData("gitdir: /src/a/.git/worktrees\n", "a")]
+    [InlineData("gitdir: /src/a/.git/worktrees/x/y\n", "a")]
+    [InlineData("gitdir: /src/a/.git/worktrees/./x\n", "a")]
+    [InlineData("gitdir: /src/a/.git/worktrees/z/../x\n", "a")]
+    [InlineData("gitdir: L/../../src/a/.git/worktrees/x\n", "a")]
+    [InlineData("gitdir: /src/a/.git/worktrees/x\n", "clone")]
+    [InlineData("gitdir: /src/a/.git/worktrees/x\n", "clone/sub")]
+    [InlineData("gitdir: /src/a/.git/worktrees/x\u0000\n", "a")]
+    [InlineData("/src/a/.git/worktrees/x\n", "a")]
+    public void LeavesAnyOtherFileToBeMoved(string content, string directory) =>
+        Assert.Null(HostRules.HostWorktreeTarget(
+            Encoding.UTF8.GetBytes(content), Encoding.UTF8.GetBytes(directory), ".git"u8));
+
+    [Fact]
+    public void ChecksTheEntryLeadsBackToTheFileAndToItsCommonDir()
+    {
+        var entry = new HostWorktreeEntry("/src/a/.git", "x");
+
+        Assert.True(TreeRules.LeadsBack("/work/ws/a/.git\n"u8, entry, "/work/ws/a/.git"));
+        Assert.True(TreeRules.LeadsBack("../../../../../work/ws/a/.git\n"u8, entry, "/work/ws/a/.git"));
+        Assert.False(TreeRules.LeadsBack("/work/ws/b/.git\n"u8, entry, "/work/ws/a/.git"));
+        Assert.False(TreeRules.LeadsBack("/work/ws/b/../a/.git\n"u8, entry, "/work/ws/a/.git"));
+        Assert.True(TreeRules.IsCommonDirOfEntry("../..\n"u8));
+        Assert.False(TreeRules.IsCommonDirOfEntry("../../..\n"u8));
+        Assert.False(TreeRules.IsCommonDirOfEntry("/src/a/.git\n"u8));
+    }
 }

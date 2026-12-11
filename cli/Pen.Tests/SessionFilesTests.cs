@@ -85,10 +85,13 @@ public class SessionFilesTests
     private static void AssertAgentNeverRan(Started started) =>
         Assert.DoesNotContain(" run --rm ", started.Calls, StringComparison.Ordinal);
 
+    /// <summary>The records a session has written when it writes its start time: a docker session's include the
+    /// protected files' copies and the baselines its end check goes by.</summary>
     private static string[] Records(bool docker) =>
     [
-        "command", .. docker ? ["docker"] : Array.Empty<string>(), "modules", "ports", "protected", "seed",
-        "session.env", "session.lock", "started-with-git", "tool-domains", "tools",
+        "command", .. docker ? ["docker", "modules"] : Array.Empty<string>(), "ports",
+        .. docker ? ["protected"] : Array.Empty<string>(), "seed", "session.env", "session.lock",
+        .. docker ? ["started-with-git"] : Array.Empty<string>(), "tool-domains", "tools",
     ];
 
     [Fact]
@@ -111,7 +114,7 @@ public class SessionFilesTests
                 ls -A "$d" > '{{seen}}/entries'
                 cat "$d/session.env" > '{{seen}}/env'
                 cat "$d/session.yaml" > '{{seen}}/override'
-                ls -A "$d/protected" > '{{seen}}/protected'
+                ls -A "$d/protected" > '{{seen}}/protected' 2>/dev/null || true
                 cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
                 stat -f %Lp "$d/proxy" "$d/events" > '{{seen}}/modes' 2>/dev/null || stat -c %a "$d/proxy" "$d/events" > '{{seen}}/modes'
               done
@@ -125,16 +128,22 @@ public class SessionFilesTests
 
         Assert.Null(started.Error);
         Assert.Contains(" run --rm ", started.Calls, StringComparison.Ordinal);
+        // Every session records the repos its end leaves where they are and the directories it changes things in;
+        // only a docker session saves the protected files' copies and the baselines its full end check goes by.
         string[] expected =
         [
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
-            "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
-            "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(), "seed", .. docker ? ["served-hooks"] : Array.Empty<string>(), "served-repos", "served-worktrees", "session.env", "session.lock", "session.yaml", "started",
-            "started-with-git", "tool-domains", "tools",
+            "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(),
+            .. docker ? ["modules"] : Array.Empty<string>(), "ports", .. docker ? ["protected"] : Array.Empty<string>(),
+            "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(), "seed",
+            .. docker ? ["served-hooks"] : Array.Empty<string>(), "served-repos", "served-worktrees", "session.env",
+            "session.lock", "session.yaml", "started", "started-with-git",
+            "tool-domains", "tools", "trusted-roots",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
-        Assert.Contains("manifest.json", File.ReadAllLines(Path.Combine(seen, "protected")));
+        if (docker)
+            Assert.Contains("manifest.json", File.ReadAllLines(Path.Combine(seen, "protected")));
         var host = t.Host();
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
@@ -243,7 +252,7 @@ public class SessionFilesTests
                 cat "$d/session.env" > '{{seen}}/env'
                 cat "$d/session.yaml" > '{{seen}}/override'
                 cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
-                cat "$d/served-worktrees" > '{{seen}}/served'
+                cat "$d/served-worktrees" > '{{seen}}/served' 2>/dev/null || true
               done
               ;;
             esac
@@ -259,6 +268,7 @@ public class SessionFilesTests
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher,git-filter", env);
         Assert.Contains("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
+        // The watcher keeps the .git file by its content (below), and so does the session's end.
         Assert.Equal($"{gitFile}\0{File.ReadAllText(gitFile)}\0", File.ReadAllText(Path.Combine(seen, "served")));
         var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
             Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
@@ -304,13 +314,14 @@ public class SessionFilesTests
         var started = Run(t, docker, atStarted: session =>
         {
             seen = List(session.Path);
-            copies = List(session.ProtectedDir);
+            copies = docker ? List(session.ProtectedDir) : [];
             throw failure;
         });
 
         Assert.Same(failure, started.Error);
         Assert.Equal(Records(docker), seen);
-        Assert.Contains("manifest.json", copies!);
+        if (docker)
+            Assert.Contains("manifest.json", copies!);
         Assert.False(started.Session.IsOpen());
         Assert.Empty(Directory.EnumerateFileSystemEntries(started.Session.Path));
         Assert.Empty(SessionRegistry.FindOpen(started.Session.ProjectKey, Paths.GetParent(Paths.GetParent(started.Session.Path))));

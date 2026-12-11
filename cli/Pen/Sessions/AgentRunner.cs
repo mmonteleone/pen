@@ -72,8 +72,11 @@ internal sealed class AgentRunner(
             if (session.HasProxyDind && !StartProxyDind(compose))
                 return 1;
             using var child = Proc.Start(startInfo);
-            signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child,
-                session.ProxyPausedMarker);
+            // Only a session pen worktree add and remove pause (SessionDir.NeedsFullCheck: of this Pen's, a docker
+            // session) has its stop wait for their lock.
+            var adminRuntimeDir = session.NeedsFullCheck ? session.RuntimeDir : null;
+            signals.Track(session.Container, session.AttachGateFile, adminRuntimeDir,
+                child, session.ProxyPausedMarker);
             // Disposed once the container has stopped, attached processes and all, before the teardown.
             using var liveness = StartProxy(compose, child) ? startLiveness?.Invoke() : null;
             var exitCode = Proc.ToExitCode(child.WaitForExitStatus());

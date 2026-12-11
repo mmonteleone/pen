@@ -14,6 +14,9 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
+        session.WriteServedRepos([]);
+        session.WriteServedWorktrees([]);
+        session.WriteTrustedRoots([Pin(repo)]);
         ProxyTestFiles.WriteConfig(session, new(["github.com"], open: false, deny: [], toolDomains: []));
         ProxyTestFiles.WriteEvents(session);
         if (docker) File.WriteAllText(session.DockerMarker, "");
@@ -29,6 +32,10 @@ public class SessionEndTests
     [InlineData("started-with-git")]
     [InlineData("modules")]
     [InlineData("restored-manifest.json")]
+    [InlineData("served-repos")]
+    [InlineData("served-worktrees")]
+    [InlineData("trusted-roots")]
+    [InlineData("docker")]
     public void Delete_RemovesComposeYamlBeforeTheRecordsAnOpenSessionHas(string record)
     {
         using var t = new TempDir();
@@ -75,9 +82,13 @@ public class SessionEndTests
               *) exit 99 ;;
             esac
             """);
+        var planted = Path.Combine(t.Sub("repo", "sub"), ".git");
+        Directory.CreateDirectory(planted);
+        File.WriteAllText(Path.Combine(planted, "HEAD"), "ref: refs/heads/main\n");
         var error = Assert.Throws<PenException>(() => SessionTeardown.End(session, TimeProvider.System));
         Assert.Contains("retained for retry", error.Text());
         Assert.True(session.IsOpen());
+        Assert.True(Directory.Exists(planted));
         Assert.True(File.Exists(session.EnvFile));
         Assert.True(File.Exists(session.ModulesFile));
         var commondir = Path.Combine(t.Path, "repo", ".git", "commondir");
@@ -93,8 +104,11 @@ public class SessionEndTests
         SessionRecovery.FinishAbandoned("pen-test-12345678", Path.Combine(t.Path, "runtime"), TimeProvider.System);
         Assert.False(session.IsOpen());
         Assert.False(File.Exists(session.EnvFile));
-        Assert.False(File.Exists(commondir));
-        Assert.True(File.Exists(commondir + ".pen-quarantine"));
+        // Only a docker session's end checks .git; every session's moves aside a repo in the tree it didn't start with.
+        Assert.Equal(!docker, File.Exists(commondir));
+        Assert.Equal(docker, File.Exists(commondir + ".pen-quarantine"));
+        Assert.False(Directory.Exists(planted));
+        Assert.True(File.Exists(Path.Combine(planted + ".pen-quarantine", "HEAD.pen-quarantine")));
         Assert.True(Directory.Exists(session.EventsDir));
     }
 
@@ -463,7 +477,7 @@ public class SessionEndTests
     {
         using var t = new TempDir();
         var (host, project, dead) = AbandonedInProject(t);
-        ProtectedFiles.Save(dead, new MountPlanner(project.Dir, "/nonexistent-home").EnsureTargetsAndPlan(), project.Dir, [], []);
+        ProtectedFiles.Save(dead, new MountPlanner(project.Dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), project.Dir, [], []);
         var config = Path.Combine(project.Dir, ".git", "config");
         var original = File.ReadAllText(config);
         File.AppendAllText(config, "[core]\n fsmonitor = /evil\n");
@@ -509,7 +523,8 @@ public class SessionEndTests
     }
 
     /// <summary>
-    /// A repo with an abandoned session in its runtime dir, which blocked blocked.example; no user config.toml yet.
+    /// A repo with an abandoned docker session in its runtime dir, which blocked blocked.example; no user config.toml
+    /// yet.
     /// </summary>
     private static (HostEnv Host, Project Project, SessionDir Dead) AbandonedInProject(TempDir t)
     {
@@ -523,6 +538,7 @@ public class SessionEndTests
         File.WriteAllText(dead.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(dead.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(dead.ModulesFile, "");
+        File.WriteAllText(dead.DockerMarker, "");
         ProxyTestFiles.WriteEvents(dead,
             ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed));
         return (host, project, dead);
@@ -567,7 +583,7 @@ public class SessionEndTests
     public void ASessionWithoutToolOrModuleRecords_Ends()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         File.Delete(session.ModulesFile);
@@ -602,7 +618,7 @@ public class SessionEndTests
     public void AFailedRemovalInOneAbandonedSession_StopsTheBatchBeforeAnyReminder(string failing)
     {
         using var t = new TempDir();
-        var first = Create(t, docker: false);
+        var first = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var second = Another(t, "99999999");
         var (docker, gitCalls) = FakeHost(t, $$"""
@@ -635,7 +651,7 @@ public class SessionEndTests
     public void AFailedStackStop_RetainsTheFilesForARetry(bool startsButExitsNonZero)
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var docker = Path.Combine(t.Path, "bin", "docker");
         using var fake = new FakeDocker(t, startsButExitsNonZero ? """
             case "$1" in
@@ -716,7 +732,7 @@ public class SessionEndTests
     public void TheEndListsBlockedHostsFromBothEventLogFiles_AndKeepsThem()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         ProxyTestFiles.WriteEventFile(session, Pen.Shared.Control.EventLogFiles.Previous,
             ProxyTestFiles.Event("2026-11-01T10:00:00Z", "old.example", Pen.Shared.Control.EgressReason.NotAllowed),
@@ -743,7 +759,7 @@ public class SessionEndTests
     public void ARepoInTheSandboxHome_IsNamedAtTheEnd_AndLeftThere()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var home = t.Sub("state", "home");
         var repo = Path.Combine(t.Sub("state", "home", ".claude", "plugins", "x"), ".git");
@@ -764,7 +780,7 @@ public class SessionEndTests
     public void TheEndListsDeniedHostsApart_WithNoPenAllowForThem()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         ProxyTestFiles.WriteConfig(session, new([], open: true, deny: ["gist.github.com"], toolDomains: []));
         ProxyTestFiles.WriteEvents(session,
@@ -788,7 +804,7 @@ public class SessionEndTests
     public void ReadEgress_ReadsThePolicyInProxyJson()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         ProxyTestFiles.WriteConfig(session, new(["github.com", "127.0.0.1.nip.io"], open: true, deny: [], ["github.com"]));
         var egress = session.ReadEgress();
         Assert.True(egress.IsOpen);
@@ -811,7 +827,7 @@ public class SessionEndTests
     public void ReadEgress_WithAMissingOrDamagedProxyJson_AllowsAndDeniesNothing(string text)
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         if (text.Length == 0)
             File.Delete(session.ProxyConfigPath);
         else
@@ -826,7 +842,7 @@ public class SessionEndTests
     public void TheEndInOpenEgressWithNoDeny_GroupsWhatsBlocked_AndLeavesOutWhatsAllowedByName()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         ProxyTestFiles.WriteConfig(session, new(["github.com", "127.0.0.1.nip.io"], open: true, deny: [], toolDomains: []));
         ProxyTestFiles.WriteEvents(session,
@@ -874,10 +890,10 @@ public class SessionEndTests
     /// <summary>A session as Create makes it, without the planted commondir, whose saved config has since changed or gone.</summary>
     private static (SessionDir Session, string Config) WithProtectedConfig(TempDir t)
     {
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
-        ProtectedFiles.Save(session, new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan(), repo, [], []);
+        ProtectedFiles.Save(session, new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), repo, [], []);
         return (session, Path.Combine(repo, ".git", "config"));
     }
 
@@ -1030,8 +1046,9 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={wt}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
+        File.WriteAllText(session.DockerMarker, "");
         ProxyTestFiles.WriteEvents(session);
-        ProtectedFiles.Save(session, new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), wt, [], []);
+        ProtectedFiles.Save(session, new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), wt, [], []);
 
         File.WriteAllText(gitFile, "gitdir: /forged\n");
         File.SetUnixFileMode(wt, UnixFileMode.None);
@@ -1089,7 +1106,7 @@ public class SessionEndTests
         var innerSession = new SessionDir("k", t.Sub("runtime2", "sessions", "1"));
         File.WriteAllText(innerSession.StartedWithGit, Path.Combine(inner, ".git") + "\n");
         File.WriteAllText(innerSession.ModulesFile, "");
-        ProtectedFiles.Save(innerSession, new MountPlanner(inner, "/nonexistent-home").EnsureTargetsAndPlan(), inner, [], []);
+        ProtectedFiles.Save(innerSession, new MountPlanner(inner, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), inner, [], []);
         File.SetUnixFileMode(holder, UnixFileMode.None);
         try { check = GitCheck.RunAtSessionEnd(inner, innerSession); }
         finally { File.SetUnixFileMode(holder, (UnixFileMode)0b111_101_101); }
@@ -1146,7 +1163,7 @@ public class SessionEndTests
     public void ACleanCheckRunsTheReminder_SoTheFakeGitSeesIt()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
@@ -1160,7 +1177,7 @@ public class SessionEndTests
             ? File.ReadAllLines(gitCalls).Where(c => c.StartsWith("-C ", StringComparison.Ordinal) && !c.EndsWith(" config -z --list", StringComparison.Ordinal)).ToList()
             : [];
 
-    /// <summary>A second dead session in the repo <see cref="Create"/> made.</summary>
+    /// <summary>A second dead docker session in the repo <see cref="Create"/> made.</summary>
     private static SessionDir Another(TempDir t, string id)
     {
         var repo = Path.Combine(t.Path, "repo");
@@ -1169,15 +1186,740 @@ public class SessionEndTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
+        File.WriteAllText(session.DockerMarker, "");
         ProxyTestFiles.WriteEvents(session);
         return session;
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker ends with no .git check, whose hazards the git filter refused as they were
+    /// made: what the check would move aside stays, with no warning, and the session's end gives the signing reminder.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_EndsWithoutCheckingGit_AndGivesTheReminder()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        var (docker, gitCalls) = FakeHost(t);
+        using var _ = docker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+
+        Assert.Equal(new SessionEndResult(CheckFinished: true, repo), result);
+        Assert.True(File.Exists(Path.Combine(repo, ".git", "commondir")));
+        Assert.DoesNotContain("warning", output);
+        Assert.False(session.IsOpen());
+        Assert.NotEmpty(RepoGitCalls(gitCalls));
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker ends by moving aside each repo in the project's tree it didn't start with, as
+    /// its watcher would have: a .git made while the proxy was stopped, and a bare repo's layout in a directory that
+    /// was there already. The project's own .git and worktree, a submodule's checkout, the clone it served while it's
+    /// the same directory and a linked worktree's .git file holding what it held stay. It warns, saying a repo made on
+    /// the host is moved too, and gives no reminder.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_MovesAsideTheReposInTheTreeItDidntStartWith()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        Git.Run(repo, "worktree", "add", "-q", Path.Combine(repo, "wt"));
+        var lib = Git.Repo(t.Sub("lib"));
+        Git.Run(repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", lib, "deps/lib");
+        var clone = Git.Repo(t.Sub("repo", "clone"));
+        var outside = Git.Repo(t.Sub("outside"));
+        Git.Run(outside, "worktree", "add", "-q", Path.Combine(repo, "linked"));
+        var linkedGitFile = Path.Combine(repo, "linked", ".git");
+        session.WriteServedRepos([Pin(Path.Combine(clone, ".git"))]);
+        File.WriteAllText(session.ServedWorktreesFile, $"{linkedGitFile}\0{File.ReadAllText(linkedGitFile)}\0");
+        var planted = Git.Repo(t.Sub("repo", "sub"));
+        Git.Run(planted, "config", "core.fsmonitor", "touch marker");
+        var src = t.Sub("repo", "src");
+        Directory.CreateDirectory(Path.Combine(src, "objects"));
+        Directory.CreateDirectory(Path.Combine(src, "refs"));
+        File.WriteAllText(Path.Combine(src, "HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(Path.Combine(src, "config"), "[core]\n\tworktree = ..\n\tfsmonitor = touch marker\n");
+        var (docker, gitCalls) = FakeHost(t);
+        using var _ = docker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+
+        Assert.Equal(new SessionEndResult(CheckFinished: true, ReminderDir: null), result);
+        Assert.False(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.True(File.Exists(Path.Combine(planted, ".git.pen-quarantine", "HEAD.pen-quarantine")));
+        Assert.False(File.Exists(Path.Combine(src, "HEAD")));
+        Assert.True(File.Exists(Path.Combine(src, "HEAD.pen-quarantine")));
+        Assert.True(Directory.Exists(Path.Combine(repo, ".git")));
+        Assert.True(File.Exists(Path.Combine(repo, "wt", ".git")));
+        Assert.True(File.Exists(Path.Combine(repo, "deps", "lib", ".git")));
+        Assert.True(Directory.Exists(Path.Combine(clone, ".git")));
+        Assert.True(File.Exists(linkedGitFile));
+        Assert.Contains("this session left git files", output);
+        Assert.Contains("sub/.git → sub/.git.pen-quarantine", output);
+        Assert.Contains("src/HEAD → src/HEAD.pen-quarantine", output);
+        Assert.Contains("can't tell a repo made on this machine while the session ran", output);
+        Assert.DoesNotContain("clone/", output);
+        Assert.DoesNotContain("linked/", output);
+        Assert.Empty(RepoGitCalls(gitCalls));
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// The end matches every spelling of .git the proxy's watcher does (<see cref="Pen.Shared.Git.DotGit"/>): a .git
+    /// with a code point HFS+ ignores in its name, which a file system that ignores it opens as .git, is moved aside
+    /// too.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_MovesAsideADotGitSpelledWithAnIgnoredCodePoint()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var odd = Path.Combine(t.Sub("repo", "sub"), ".g\u200Cit");
+        Directory.CreateDirectory(odd);
+        File.WriteAllText(Path.Combine(odd, "HEAD"), "ref: refs/heads/main\n");
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(Directory.Exists(odd));
+        Assert.True(Directory.Exists(odd + ".pen-quarantine"));
+        Assert.Contains(".pen-quarantine", output);
+    }
+
+    /// <summary>
+    /// A served clone the host replaced while the session ran isn't the directory it served, and a linked worktree's
+    /// .git file rewritten doesn't hold what it held: the end of a session without Docker-in-Docker moves both aside.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_MovesAsideAServedCloneReplacedAndAWorktreeFileRewritten()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        var clone = Git.Repo(t.Sub("repo", "clone"));
+        session.WriteServedRepos([Pin(Path.Combine(clone, ".git"))]);
+        Directory.Delete(clone, recursive: true);
+        Git.Repo(t.Sub("repo", "clone"));
+        var linkedGitFile = Path.Combine(t.Sub("repo", "linked"), ".git");
+        File.WriteAllText(linkedGitFile, "gitdir: /elsewhere\n");
+        File.WriteAllText(session.ServedWorktreesFile, $"{linkedGitFile}\0gitdir: /outside\n\0");
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.True(Directory.Exists(Path.Combine(clone, ".git.pen-quarantine")));
+        Assert.True(File.Exists(linkedGitFile + ".pen-quarantine"));
+        Assert.Contains("clone/.git → clone/.git.pen-quarantine", output);
+    }
+
+    /// <summary>
+    /// A repo in a directory the agent made read-only and unlistable is still moved aside, the directory keeping the
+    /// mode it was given, which the end reports.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_MovesAsideARepoInADirectoryShutToIt()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var sub = t.Sub("repo", "held", "sub");
+        Git.Repo(sub);
+        File.SetUnixFileMode(sub, UnixFileMode.UserExecute);
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        string output;
+        try
+        {
+            output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+        }
+        finally
+        {
+            File.SetUnixFileMode(sub, (UnixFileMode)0b111_101_101);
+        }
+
+        Assert.True(Directory.Exists(Path.Combine(sub, ".git.pen-quarantine")));
+        Assert.Contains("changed held/sub from mode 100", output);
+        Assert.DoesNotContain("couldn't check all of", output);
+    }
+
+    /// <summary>
+    /// A repo in a directory the agent shut (mode 000, or 400, which lists its names but can't reach them) is moved
+    /// aside too: the directory is this user's, who could open it and then run git there, so the end opens it as the
+    /// watcher does, and reports that.
+    /// </summary>
+    [Theory]
+    [InlineData(UnixFileMode.None, "0")]
+    [InlineData(UnixFileMode.UserRead, "400")]
+    public void ASessionWithoutDocker_MovesAsideARepoInADirectoryItShutAltogether(UnixFileMode mode, string octal)
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var hide = t.Sub("repo", "hide");
+        var planted = Git.Repo(Path.Combine(hide, "a"));
+        Git.Run(planted, "config", "core.fsmonitor", "touch marker");
+        File.SetUnixFileMode(hide, mode);
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        string output;
+        try
+        {
+            output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+        }
+        finally
+        {
+            File.SetUnixFileMode(hide, (UnixFileMode)0b111_101_101);
+        }
+
+        Assert.True(Directory.Exists(Path.Combine(planted, ".git.pen-quarantine")));
+        Assert.False(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.Contains("hide/a/.git → hide/a/.git.pen-quarantine", output);
+        Assert.Contains($"changed hide from mode {octal} to 500", output);
+        Assert.DoesNotContain("couldn't check all of", output);
+    }
+
+    /// <summary>
+    /// In a folder of linked worktrees, a worktree host Git added while the session ran, of a repo whose worktrees the
+    /// session served, stays: named directly, or through a symlink in the directory of symlinks it served, as a
+    /// workspace script makes. One through a symlink in another directory, one whose entry leads back to another
+    /// worktree, and one of a repo it didn't serve are moved aside.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_KeepsALinkedWorktreeHostGitAdded_OfARepoItServed()
+    {
+        using var t = new TempDir();
+        var ws = t.Sub("ws");
+        var clone = Git.Repo(t.Sub("clones", "c"));
+        var common = Path.Combine(clone, ".git");
+        var links = t.Sub("links");
+        var elsewhere = t.Sub("elsewhere");
+        string Add(string name, string? linkDir)
+        {
+            var dir = Path.Combine(ws, name);
+            Git.Run(clone, "worktree", "add", "-q", "-b", name, dir);
+            var gitFile = Path.Combine(dir, ".git");
+            if (linkDir is not null)
+            {
+                Directory.CreateSymbolicLink(Path.Combine(linkDir, name), Path.Combine(common, "worktrees", name));
+                File.WriteAllText(gitFile, $"gitdir: {Path.Combine(linkDir, name)}\n");
+            }
+            return gitFile;
+        }
+        var served = Add("w1", links);
+        var session = new SessionDir("pen-test-12345678", t.Sub("runtime", "sessions", "12345678"));
+        File.WriteAllText(session.ComposeFile, "stack");
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={ws}\n");
+        session.WriteServedRepos([]);
+        session.WriteTrustedRoots([]);
+        File.WriteAllText(session.ServedWorktreesFile, $"{served}\0{File.ReadAllText(served)}\0");
+        session.WriteHostWorktreeDirs(new([common], [links]));
+        ProxyTestFiles.WriteConfig(session, new(["github.com"], open: false, deny: [], toolDomains: []));
+        ProxyTestFiles.WriteEvents(session);
+
+        var direct = Add("w2", linkDir: null);
+        var linked = Add("w3", links);
+        var linkedElsewhere = Add("w4", elsewhere);
+        var forged = Path.Combine(t.Sub("ws", "w5"), ".git");
+        File.WriteAllText(forged, $"gitdir: {Path.Combine(common, "worktrees", "w2")}\n");
+        var other = Git.Repo(t.Sub("clones", "o"));
+        Git.Run(other, "worktree", "add", "-q", Path.Combine(ws, "x"));
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.True(File.Exists(served));
+        Assert.True(File.Exists(direct));
+        Assert.True(File.Exists(linked));
+        Assert.False(File.Exists(linkedElsewhere));
+        Assert.False(File.Exists(forged));
+        Assert.False(File.Exists(Path.Combine(ws, "x", ".git")));
+        Assert.Contains("w4/.git → w4/.git.pen-quarantine", output);
+        Assert.Contains("w5/.git → w5/.git.pen-quarantine", output);
+        Assert.Contains("x/.git → x/.git.pen-quarantine", output);
+        Assert.DoesNotContain("w2/", output);
+        Assert.DoesNotContain("w3/", output);
+        Assert.Contains("git worktree add of a repo whose worktrees the session didn't serve", output);
+    }
+
+    /// <summary>
+    /// The agent shut the project dir itself (chmod 000) after planting a repo: the end opens it with u+rx, from its
+    /// parent, as the pinned directory, reports that, and moves the repo aside, with no reminder and no git.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseAgentShutTheProjectDir_OpensItAndMovesTheRepoAside()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        var planted = Git.Repo(t.Sub("repo", "sub"));
+        Git.Run(planted, "config", "core.fsmonitor", "touch marker");
+        var (docker, gitCalls) = FakeHost(t);
+        using var _ = docker;
+
+        SessionEndResult result = default;
+        string output;
+        File.SetUnixFileMode(repo, UnixFileMode.None);
+        try
+        {
+            output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+        }
+        finally
+        {
+            File.SetUnixFileMode(repo, (UnixFileMode)0b111_101_101);
+        }
+
+        Assert.Equal(new SessionEndResult(CheckFinished: true, ReminderDir: null), result);
+        Assert.False(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.True(Directory.Exists(Path.Combine(planted, ".git.pen-quarantine")));
+        Assert.Contains("sub/.git → sub/.git.pen-quarantine", output);
+        Assert.Contains("changed . from mode 0 to 500", output);
+        Assert.DoesNotContain("couldn't check all of", output);
+        Assert.Empty(RepoGitCalls(gitCalls));
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// The agent can set the project dir's times through Docker's file sharing, and on macOS a modification time before
+    /// its birth time sets the birth time too: the end still takes it for the directory it pinned, and moves the repo
+    /// planted in it aside.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseAgentBackdatedTheProjectDir_StillChecksIt()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        var pinned = Pin(repo);
+        var planted = Git.Repo(t.Sub("repo", "sub"));
+        Git.Run(planted, "config", "core.fsmonitor", "touch marker");
+        var touched = Process.RunAndCaptureText(new ProcessStartInfo("touch", ["-t", "199001010000", repo])
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        });
+        Assert.True(touched.ExitStatus.ExitCode == 0, touched.StandardError);
+        if (OperatingSystem.IsMacOS())
+            Assert.NotEqual(pinned.BirthTime, Native.Stat(repo, follow: false)!.Value.BirthTime);
+        var (docker, gitCalls) = FakeHost(t);
+        using var _ = docker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+
+        Assert.Equal(new SessionEndResult(CheckFinished: true, ReminderDir: null), result);
+        Assert.False(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.True(Directory.Exists(Path.Combine(planted, ".git.pen-quarantine")));
+        Assert.DoesNotContain("isn't the directory the session started with", output);
+        Assert.Empty(RepoGitCalls(gitCalls));
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// A trusted root is the pinned directory by device and inode alone on macOS, whose birth time the agent can set;
+    /// elsewhere the birth time tells it from a directory made where it was removed, which ext4 gives its inode.
+    /// </summary>
+    [Fact]
+    public void ATrustedRootIsMatchedWithoutItsBirthTimeOnMacOSOnly()
+    {
+        var pin = new PinnedDir("/p", ".", Device: 1, Inode: 2, BirthTime: 3);
+        var backdated = new FileStatus(1, 2, IsDirectory: true, IsSymlink: false, Links: 2, IsRegularFile: false,
+            BirthTime: 1);
+        var another = backdated with { Inode = 5, BirthTime = 3 };
+
+        Assert.True(pin.IsSameRoot(backdated, macOS: true));
+        Assert.False(pin.IsSameRoot(backdated, macOS: false));
+        Assert.False(pin.IsSameRoot(another, macOS: true));
+        Assert.False(pin.IsSameRoot(another, macOS: false));
+        Assert.True(pin.IsSameRoot(backdated with { BirthTime = 3 }, macOS: false));
+        Assert.False(pin.IsSame(backdated));
+    }
+
+    /// <summary>
+    /// A .git spelled with an NTFS stream (.git:x) is moved aside under a name that isn't a spelling of .git, as the
+    /// proxy's watcher names it, so the next start doesn't take the quarantined one for a repo.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_MovesAsideADotGitWithAStreamToANameThatIsntOne()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var sub = t.Sub("repo", "sub");
+        var odd = Path.Combine(sub, ".git:x");
+        Directory.CreateDirectory(odd);
+        File.WriteAllText(Path.Combine(odd, "HEAD"), "ref: refs/heads/main\n");
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(Directory.Exists(odd));
+        Assert.Equal(["dotgit.pen-quarantine"], Directory.EnumerateFileSystemEntries(sub).Select(Path.GetFileName));
+        Assert.False(DotGit.IsDotGit("dotgit.pen-quarantine"));
+        Assert.Contains("sub/.git:x → sub/dotgit.pen-quarantine", output);
+        Assert.Contains($"mv '{Path.Combine(sub, "dotgit.pen-quarantine")}' '{odd}'", output);
+    }
+
+    /// <summary>
+    /// A check of the tree that can't finish warns, naming why and what to fix, and still counts as finished, so pen
+    /// commands that run git don't refuse for it; but the session stays open, and the next pen command checks the tree
+    /// again, saying so, and reports the check still pending until what blocked it is fixed. Then it finishes, moves
+    /// aside the repo it couldn't reach, and the session closes.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseTreeCheckCantFinish_StaysOpenUntilTheNextPenChecksItAgain()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed));
+        var blocker = Blocker.Plant(repo);
+        var (docker, gitCalls) = FakeHost(t);
+        using var _ = docker;
+        var runtime = Path.Combine(t.Path, "runtime");
+
+        try
+        {
+            SessionEndResult result = default;
+            var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+
+            Assert.True(result.CheckFinished);
+            Assert.True(result.TreeCheckPending);
+            Assert.Null(result.ReminderDir);
+            Assert.Contains("couldn't check all of", output);
+            Assert.Contains(blocker.Why, output);
+            Assert.Contains("no session starts here until that check finishes", output);
+            Assert.Contains("session 12345678 is retained, and the next pen command here checks its working tree again", output);
+            Assert.True(session.IsOpen());
+            Assert.True(File.Exists(session.TreeCheckPendingMarker));
+            Assert.Contains("blocked.example", output);
+
+            RecoveryResult again = default;
+            output = CapturingStderr(() => again = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
+
+            Assert.True(again.EveryCheckFinished);
+            Assert.True(again.AnyTreeCheckPending);
+            Assert.Contains("checking the working tree again for session 12345678", output);
+            Assert.Contains("couldn't check all of", output);
+            Assert.DoesNotContain("blocked.example", output);
+            Assert.True(session.IsOpen());
+            Assert.Empty(RepoGitCalls(gitCalls));
+
+            blocker.Remove();
+            output = CapturingStderr(() => again = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
+
+            Assert.True(again.EveryCheckFinished);
+            Assert.False(again.AnyTreeCheckPending);
+            Assert.DoesNotContain("for repos the sandbox made", output);
+            Assert.False(session.IsOpen());
+            Assert.False(File.Exists(session.TreeCheckPendingMarker));
+            if (blocker.Planted is { } planted)
+            {
+                Assert.False(Directory.Exists(planted));
+                Assert.True(Directory.Exists(planted + ".pen-quarantine"));
+                Assert.Contains("shut/a/.git → shut/a/.git.pen-quarantine", output);
+                Assert.Empty(RepoGitCalls(gitCalls));
+            }
+        }
+        finally
+        {
+            blocker.Remove();
+        }
+    }
+
+    /// <summary>
+    /// What keeps the end's check of the tree from finishing, as this user: on macOS a shut directory, holding a
+    /// planted repo, whose mode can't be changed (chflags uchg); elsewhere a directory whose name isn't valid UTF-8.
+    /// </summary>
+    private sealed class Blocker
+    {
+        private readonly string _dir;
+        private bool _removed;
+
+        private Blocker(string dir, string why, string? planted)
+        {
+            _dir = dir;
+            Why = why;
+            Planted = planted;
+        }
+
+        /// <summary>Gets what the warning says of it.</summary>
+        public string Why { get; }
+
+        /// <summary>Gets the planted .git the check can't reach until it's removed, or null for none.</summary>
+        public string? Planted { get; }
+
+        public static Blocker Plant(string repo)
+        {
+            if (OperatingSystem.IsMacOS())
+            {
+                var planted = Git.Repo(Path.Combine(repo, "shut", "a"));
+                Git.Run(planted, "config", "core.fsmonitor", "touch marker");
+                Sh(repo, "chmod 000 shut && chflags uchg shut");
+                return new(repo, "pen can't list these directories", Path.Combine(planted, ".git"));
+            }
+            Sh(repo, "mkdir \"$(printf 'bad\\377dir')\"");
+            return new(repo, "aren't valid UTF-8", null);
+        }
+
+        public void Remove()
+        {
+            if (_removed)
+                return;
+            _removed = true;
+            if (OperatingSystem.IsMacOS())
+                Sh(_dir, "chflags nouchg shut");
+            else
+                Sh(_dir, "rmdir \"$(printf 'bad\\377dir')\"");
+        }
+
+        private static void Sh(string dir, string script)
+        {
+            var psi = new ProcessStartInfo("sh", ["-c", script])
+            {
+                WorkingDirectory = dir,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            var result = Process.RunAndCaptureText(psi);
+            Assert.True(result.ExitStatus.ExitCode == 0, result.StandardError);
+        }
+    }
+
+    /// <summary>
+    /// A project dir that isn't the directory the session started in any more only warns: what the agent could write
+    /// is elsewhere now, and a check here would never finish, so the session closes.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseProjectDirWasReplaced_WarnsAndCloses()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        Directory.Move(repo, Path.Combine(t.Path, "moved"));
+        Git.Repo(t.Sub("repo"));
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.TreeCheckPending);
+        Assert.Contains("isn't the directory the session started with any more", output);
+        Assert.Contains("Inspect those directories by hand", output);
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker from a Pen without the git filter's records, whose agent could write the git
+    /// dirs, gets the full check: the planted commondir is moved aside.
+    /// </summary>
+    [Fact]
+    public void ASessionAnOlderPenStarted_GetsTheFullCheck()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(session.TrustedRootsFile);
+        File.Delete(session.ServedReposFile);
+        File.Delete(session.ServedWorktreesFile);
+        var commondir = Path.Combine(t.Path, "repo", ".git", "commondir");
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        Assert.True(session.NeedsFullCheck);
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(File.Exists(commondir));
+        Assert.True(File.Exists(commondir + GitQuarantine.Suffix));
+        Assert.Contains("this session left git files", output);
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// Only a docker session, or one from a Pen without the git filter's records, keeps the session-end bookkeeping, and
+    /// only those are found for pausing and baselines.
+    /// </summary>
+    [Fact]
+    public void NeedsFullCheck_IsADockerSessionOrOneWithoutTrustedRoots()
+    {
+        using var t = new TempDir();
+        var runtime = t.Sub("runtime");
+        SessionDir Open(string id, bool docker, bool pinned)
+        {
+            var session = new SessionDir("pen-test-12345678", t.Sub("runtime", "sessions", id));
+            File.WriteAllText(session.ComposeFile, "stack");
+            if (docker) File.WriteAllText(session.DockerMarker, "");
+            if (pinned) session.WriteTrustedRoots([]);
+            return session;
+        }
+        var filtered = Open("11111111", docker: false, pinned: true);
+        var older = Open("22222222", docker: false, pinned: false);
+        var dockerSession = Open("33333333", docker: true, pinned: true);
+
+        Assert.False(filtered.NeedsFullCheck);
+        Assert.True(older.NeedsFullCheck);
+        Assert.True(dockerSession.NeedsFullCheck);
+        Assert.Equal(
+            new[] { older.Path, dockerSession.Path }.Order(StringComparer.Ordinal),
+            SessionRegistry.FindOpenFullyChecked("pen-test-12345678", runtime).Select(s => s.Path).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// Another session's agent can move a project nested in its own and put a symlink in its place, leading outside
+    /// every project. The end of a session without Docker-in-Docker then renames, removes and chmods nothing where the
+    /// symlink leads, and warns, naming the project and that it was moved or replaced.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseProjectWasSwappedForASymlink_ChangesNothingWhereItLeads()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        var victim = t.Sub("victim");
+        var planted = Git.Repo(Path.Combine(victim, "r"));
+        var shut = t.Sub("victim", "shut");
+        Git.Repo(Path.Combine(shut, "s"));
+        File.SetUnixFileMode(shut, UnixFileMode.UserExecute);
+        File.CreateSymbolicLink(Path.Combine(victim, "into-git"), Path.Combine(planted, ".git"));
+        Directory.Move(repo, repo + ".moved");
+        File.CreateSymbolicLink(repo, victim);
+        var (docker, gitCalls) = FakeHost(t);
+        using var fake = docker;
+
+        SessionEndResult result = default;
+        string output;
+        try
+        {
+            output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+        }
+        finally
+        {
+            File.SetUnixFileMode(shut, (UnixFileMode)0b111_101_101);
+        }
+
+        Assert.True(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.True(File.Exists(Path.Combine(planted, ".git", "HEAD")));
+        Assert.True(Directory.Exists(Path.Combine(shut, "s", ".git")));
+        Assert.True(PathChecks.IsLink(Path.Combine(victim, "into-git")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(victim, "*" + GitQuarantine.Suffix + "*", SearchOption.AllDirectories));
+        Assert.Contains("couldn't check all of", output);
+        Assert.Contains($"{repo} isn't the directory the session started with any more", output);
+        Assert.Contains("moved or replaced during the session", output);
+        Assert.DoesNotContain("from mode", output);
+        Assert.Equal(new SessionEndResult(CheckFinished: true, ReminderDir: null), result);
+        Assert.Empty(RepoGitCalls(gitCalls));
+        Assert.False(session.IsOpen());
+    }
+
+    /// <summary>
+    /// A symlink in the project's place that leads to the project itself, moved, is the pinned directory: the check
+    /// runs, and moves aside a repo planted there.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_WhoseProjectIsReachedThroughASymlinkToItself_IsChecked()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        Git.Repo(Path.Combine(repo, "sub"));
+        Directory.Move(repo, repo + ".moved");
+        File.CreateSymbolicLink(repo, repo + ".moved");
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.True(Directory.Exists(Path.Combine(repo + ".moved", "sub", ".git" + GitQuarantine.Suffix)));
+        Assert.DoesNotContain("moved or replaced", output);
+    }
+
+    /// <summary>
+    /// A docker session whose project was swapped for a symlink to another repo puts no saved file back through it and
+    /// moves nothing there: it warns that git wasn't checked, naming the project, and keeps its copies.
+    /// </summary>
+    [Fact]
+    public void ADockerSession_WhoseProjectWasSwappedForASymlink_WritesAndMovesNothingWhereItLeads()
+    {
+        using var t = new TempDir();
+        var (session, config) = WithProtectedConfig(t);
+        File.AppendAllText(config, "[integration]\n x = y\n");
+        var repo = Path.Combine(t.Path, "repo");
+        var victim = Git.Repo(t.Sub("victim"));
+        var victimConfig = Path.Combine(victim, ".git", "config");
+        var victimConfigText = File.ReadAllText(victimConfig);
+        File.WriteAllText(Path.Combine(victim, ".git", "commondir"), "planted\n");
+        Directory.Move(repo, repo + ".moved");
+        File.CreateSymbolicLink(repo, victim);
+        var (docker, gitCalls) = FakeHost(t);
+        using var fake = docker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
+
+        Assert.Equal(victimConfigText, File.ReadAllText(victimConfig));
+        Assert.True(File.Exists(Path.Combine(victim, ".git", "commondir")));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(victim, "*" + GitQuarantine.Suffix + "*", SearchOption.AllDirectories));
+        Assert.False(result.CheckFinished);
+        Assert.Contains("git wasn't checked", output);
+        Assert.Contains($"{repo} isn't the directory the session started with any more", output);
+        Assert.Empty(RepoGitCalls(gitCalls));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.ProtectedManifest));
+    }
+
+    /// <summary>Pins <paramref name="gitDir"/> as a session's start does a served clone's.</summary>
+    private static PinnedDir Pin(string gitDir)
+    {
+        var found = Native.Stat(gitDir, follow: false) ?? throw new InvalidOperationException("no stat");
+        return new(gitDir, gitDir, found.Device, found.Inode, found.BirthTime);
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker that has protected copies (as a docker session would) isn't one whose end
+    /// puts them back: only a docker session's does.
+    /// </summary>
+    [Fact]
+    public void ASessionWithoutDocker_PutsNothingBack()
+    {
+        using var t = new TempDir();
+        var (session, config) = WithProtectedConfig(t);
+        File.Delete(session.DockerMarker);
+        File.AppendAllText(config, "[integration]\n x = y\n");
+        var changed = File.ReadAllText(config);
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.Equal(changed, File.ReadAllText(config));
+        Assert.DoesNotContain("warning", output);
+        Assert.False(session.IsOpen());
     }
 
     [Fact]
     public void ACheckThatMovedSomethingGetsNoReminder()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
         Assert.True(SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
@@ -1192,7 +1934,7 @@ public class SessionEndTests
     public void OneDeadSessionsFailedCheckStopsEveryReminder(bool breakFirst)
     {
         using var t = new TempDir();
-        var first = Create(t, docker: false);
+        var first = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var second = Another(t, "99999999");
         BreakCheck(breakFirst ? first : second);
@@ -1213,7 +1955,7 @@ public class SessionEndTests
     public void CleanDeadSessionsAllGetTheirReminders()
     {
         using var t = new TempDir();
-        var first = Create(t, docker: false);
+        var first = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         var second = Another(t, "99999999");
         var (docker, gitCalls) = FakeHost(t);
@@ -1230,7 +1972,7 @@ public class SessionEndTests
     public void APausedRebaseIsReportedAtSessionEnd_AndLeftInPlace()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         var todo = Path.Combine(t.Sub("repo", ".git", "rebase-merge"), "git-rebase-todo");
@@ -1252,7 +1994,7 @@ public class SessionEndTests
     public void AFailedCheckWarnsRunsNoGitAndStillEndsTheSession()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         BreakCheck(session);
         var (docker, gitCalls) = FakeHost(t);
@@ -1274,7 +2016,7 @@ public class SessionEndTests
     public void AFailedCheckInADeadSessionDoesntWedgeTheProject()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         BreakCheck(session);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
@@ -1298,7 +2040,7 @@ public class SessionEndTests
     public void SignRefusesAfterADeadSessionsCheckFailed()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         // Nothing for Sign's own check to move, so only its guard can refuse.
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
         BreakCheck(session);
@@ -1321,7 +2063,7 @@ public class SessionEndTests
     public void SignRefusesAnUnlistableDirectoryAndRunsNoGit()
     {
         using var t = new TempDir();
-        Create(t, docker: false);
+        Create(t, docker: true);
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         var sub = t.Sub("repo", "sub");
@@ -1346,7 +2088,7 @@ public class SessionEndTests
     public void WhatCouldntBeMovedGetsTheNotCheckedWarningAndNoGit()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         var git = Path.Combine(t.Path, "repo", ".git");
         File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserExecute);
         try
@@ -1381,7 +2123,7 @@ public class SessionEndTests
     public void ARunStopsAfterADeadSessionsCheckFailed_AndTheNextOneProceeds()
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker: true);
         BreakCheck(session);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
@@ -1393,7 +2135,7 @@ public class SessionEndTests
         Directory.Move(session.Path, Path.Combine(sessions, "12345678"));
         var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty), new Answers(Console.In, Native.IsATty(0)), RecipeCatalog.Embedded, TimeProvider.System);
 
-        var error = Assert.Throws<PenException>(() => run.Run(new(["true"])));
+        var error = Assert.Throws<PenException>(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag }));
 
         Assert.Contains("not starting", error.Message);
         Assert.False(File.Exists(gitCalls));
@@ -1404,8 +2146,80 @@ public class SessionEndTests
         // The dead session is gone, so the next run gets past that point. The
         // fake docker has no images, so it stops at the first image call.
         File.Delete(Path.Combine(repo, ".git", "commondir"));
-        var next = Record.Exception(() => run.Run(new(["true"])));
+        var next = Record.Exception(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag }));
         Assert.DoesNotContain("not starting", next?.Message ?? "");
         Assert.Contains(File.ReadAllLines(calls), c => !c.StartsWith("rm ", StringComparison.Ordinal) && !c.StartsWith("compose ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A start refuses while a session's pending check of the working tree is being rerun by another Pen, which holds
+    /// the session's lock, so recovery skips it and reports nothing.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileAPendingSessionsLockIsHeldByAnotherPen()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        var (docker, gitCalls) = FakeHost(t);
+        using var fakeDocker = docker;
+        var host = t.Host();
+        var project = Project.Resolve(Path.Combine(t.Path, "repo"), host);
+        var sessions = Path.Combine(host.GetRuntimeDir(project.Key), "sessions");
+        Directory.CreateDirectory(sessions);
+        Directory.Move(session.Path, Path.Combine(sessions, "12345678"));
+        session = new SessionDir(project.Key, Path.Combine(sessions, "12345678"));
+        File.WriteAllText(session.LockFile, "");
+        using var held = FileLock.TryTakeExisting(session.LockFile, exclusive: true, out _);
+        Assert.NotNull(held);
+        var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty), new Answers(Console.In, Native.IsATty(0)), RecipeCatalog.Embedded, TimeProvider.System);
+
+        var error = Assert.Throws<PenException>(() => run.Run(new(["true"])));
+
+        Assert.Contains("not starting: pen couldn't check all of the project", error.Message);
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(gitCalls));
+    }
+
+    /// <summary>The tree warning tells how to put a repo back only when one was moved.</summary>
+    [Fact]
+    public void TreeWarning_OffersToPutBackOnlyWhatWasMoved()
+    {
+        var failed = new Quarantined.Failed("/p/a/.git", "couldn't");
+        var moved = new Quarantined.Moved("/p/b/.git", "/p/b/.git.pen-quarantine", "why");
+
+        var none = GitCheckWording.TreeWarning("/p", [failed]);
+        var some = GitCheckWording.TreeWarning("/p", [moved]);
+
+        Assert.Contains("so it moves those aside too.", none.Details[^1]);
+        Assert.DoesNotContain("put it back", none.Details[^1]);
+        Assert.EndsWith("If one is yours, inspect it, then put it back as above.", some.Details[^1]);
+    }
+
+    /// <summary>
+    /// A docker session's check that didn't finish doesn't stop a session without Docker-in-Docker from starting: it
+    /// takes no baseline and runs no check. (This one then stops at the start's own refusal of the planted commondir.)
+    /// </summary>
+    [Fact]
+    public void ARunWithoutDocker_ProceedsAfterADeadSessionsCheckFailed()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: true);
+        BreakCheck(session);
+        var (docker, _) = FakeHost(t);
+        using var _d = docker;
+        var repo = Path.Combine(t.Path, "repo");
+        var host = t.Host();
+        var project = Project.Resolve(repo, host);
+        var sessions = Path.Combine(host.GetRuntimeDir(project.Key), "sessions");
+        Directory.CreateDirectory(sessions);
+        Directory.Move(session.Path, Path.Combine(sessions, "12345678"));
+        var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty), new Answers(Console.In, Native.IsATty(0)), RecipeCatalog.Embedded, TimeProvider.System);
+
+        string? message = null;
+        CapturingStderr(() => message = Record.Exception(() => run.Run(new(["true"])))?.Message);
+
+        Assert.DoesNotContain("not starting", message ?? "");
+        Assert.Contains("commondir", message ?? "");
     }
 }

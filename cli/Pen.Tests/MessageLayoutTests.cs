@@ -23,7 +23,7 @@ public class MessageLayoutTests
     {
         const string Body =
             "this session left git files that would make git on this machine run code from the sandbox.\n" +
-            "  They've been moved out of git's way, or removed:\n" +
+            "  Some have been moved out of git's way, or removed; the rest say why pen couldn't:\n" +
             "    .git/hooks → .git/hooks.pen-quarantine\n" +
             "      hooks run on this machine\n" +
             "    docs (a symlink to .git/foo) removed\n" +

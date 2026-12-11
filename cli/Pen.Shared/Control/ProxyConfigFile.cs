@@ -100,11 +100,20 @@ internal sealed record ProxyConfigFile(
     /// pen-mount mounted the filter over.</param>
     /// <param name="KeptFiles">The linked worktrees' <c>.git</c> files the session started with that stay while each
     /// holds just what it held then, relative to <paramref name="Tree"/>; null (left out) when there are none.</param>
+    /// <param name="CommonDirs">The common dirs outside the tree the git filter serves, absolute paths the same in
+    /// pen-proxy's container, where a linked worktree host Git adds to the tree while the session runs may have its
+    /// entry: its <c>.git</c> file is kept while its entry's <c>gitdir</c> leads back to it; null (left out) for none.
+    /// </param>
+    /// <param name="LinkDirs">The directories outside the tree, bound read-only at the same paths in pen-proxy's
+    /// container, whose symlinks such a <c>.git</c> file may lead to its entry through; null (left out) for none.
+    /// </param>
     internal sealed record WatcherSettings(
         string Tree,
         string? GitDir,
         IReadOnlyList<string> Kept,
-        IReadOnlyList<KeptFileSettings>? KeptFiles = null);
+        IReadOnlyList<KeptFileSettings>? KeptFiles = null,
+        IReadOnlyList<string>? CommonDirs = null,
+        IReadOnlyList<string>? LinkDirs = null);
 
     /// <summary>A linked worktree's <c>.git</c> file the watcher keeps while it holds just what it held at the start.
     /// </summary>
@@ -115,7 +124,11 @@ internal sealed record ProxyConfigFile(
     /// <summary>What the git filter serves.</summary>
     /// <param name="Exports">The directories it serves, each mounted at the same path in the agent's container, in
     /// the order start.sh mounts them.</param>
-    internal sealed record GitFilterSettings(IReadOnlyList<ExportSettings> Exports);
+    /// <param name="RequireBirthTime">False where a pinned export's root may be pinned by its device and inode alone,
+    /// when the file system its container sees records no birth time: Docker in a VM sharing a macOS file system, which
+    /// never gives a new directory a removed one's inode number. Null (left out) otherwise: one without a birth time
+    /// is refused.</param>
+    internal sealed record GitFilterSettings(IReadOnlyList<ExportSettings> Exports, bool? RequireBirthTime = null);
 
     /// <summary>A directory the git filter serves.</summary>
     /// <param name="Root">The directory, an absolute path in normal form with no control character, the same in both

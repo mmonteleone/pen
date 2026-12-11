@@ -9,7 +9,7 @@ using Pen.Trust;
 namespace Pen.Commands;
 
 /// <summary>
-/// Runs pen worktree remove: removes a linked worktree of the repo with host Git, while the repo's sessions are
+/// Runs pen worktree remove: removes a linked worktree of the repo with host Git, while the repo's docker sessions are
 /// paused, then what Pen kept for it.
 /// </summary>
 /// <remarks>
@@ -18,9 +18,11 @@ namespace Pen.Commands;
 /// main checkout, with no other checkout of the repo or directory a sandbox writes inside it, and not inside a
 /// directory another repo's sandbox writes. Then the order matters: project.lock is taken shared (so pen clean can't
 /// run) and the worktree's own lock exclusive (so no session runs there or starts), dead sessions are ended and every
-/// open session is paused with its protected files checked (<see cref="PausedRepo"/>), the worktree is checked again,
-/// as an agent may have changed its entry meanwhile, and so is its .git with the session-end check
-/// (<see cref="GitCheck.RunWithoutSession"/>). Only then does Git run: <c>git worktree remove</c> from the main
+/// open docker session is paused with its protected files checked (<see cref="PausedRepo"/>), the worktree is checked
+/// again, as an agent may have changed its entry meanwhile, and, if any docker session was paused, so is its .git with
+/// the session-end check (<see cref="GitCheck.RunWithoutSession"/>): containers a docker session's agent starts in
+/// Docker-in-Docker can write it past the git filter. Other sessions aren't paused, as their agents reach the repo's
+/// git dirs only through the filter. Only then does Git run: <c>git worktree remove</c> from the main
 /// checkout, through <see cref="HostGit"/> with every filter driver and hook off that the config of the main
 /// checkout or of the worktree names, since Git's git status runs in the worktree.
 /// </para>
@@ -28,8 +30,8 @@ namespace Pen.Commands;
 /// Git still removes the entry when it can't delete the whole tree (an agent made a directory read-only, say). What's
 /// left is then removed with <see cref="TreeRemover"/> before the sessions are unpaused: a session in a checkout that
 /// holds the worktree could write there otherwise. Its vouching record goes then too, as Git reuses a freed entry's
-/// name for the next worktree added. The worktree's Docker-in-Docker volume and approvals go once the sessions are
-/// running again. Lock files stay, and so does the branch. Pen never runs <c>git worktree prune</c>, which acts on
+/// name for the next worktree added. The worktree's Docker-in-Docker volume and approvals go once the docker sessions
+/// are running again. Lock files stay, and so does the branch. Pen never runs <c>git worktree prune</c>, which acts on
 /// every entry, those of worktrees on unmounted drives included.
 /// </para>
 /// <para>
@@ -63,11 +65,12 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         string branch;
         Removal removal;
         string? recordLeft;
-        using (PausedRepo.Pause(project, runtimeDir, clock, Refusal))
+        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal))
         {
             AfterPaused?.Invoke();
             CheckAgain(worktree, request.Path);
-            CheckGitDir(worktree, common);
+            if (paused.Sessions.Count > 0)
+                CheckGitDir(worktree, common);
             branch = WorktreeListing.ReadHead(Path.Combine(worktree.Entry, "HEAD"));
             removal = Remove(worktree, request.Force);
             // Git reuses a freed entry's name: once the sessions run, a pen worktree add could make a new record there.
@@ -144,7 +147,8 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
 
     /// <summary>
     /// Runs the session-end check of the worktree, its .git included, reports what it found, and refuses unless it
-    /// found nothing to move.
+    /// found nothing to move: while docker sessions are paused, whose containers in Docker-in-Docker could have written
+    /// it past the git filter.
     /// </summary>
     /// <exception cref="PenException">It moved something or couldn't finish.</exception>
     /// <remarks>

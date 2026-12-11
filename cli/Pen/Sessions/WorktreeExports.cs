@@ -55,6 +55,13 @@ internal sealed class WorktreeExports
                     .OrderBy(link => link.Name, StringComparer.Ordinal)])),
     ];
 
+    /// <summary>
+    /// Gets the common dirs and the directories holding the symlinks to their entries, where a linked worktree that
+    /// host Git adds to the project while the session runs may lead (<see cref="HostWorktreeDirs"/>).
+    /// </summary>
+    public HostWorktreeDirs HostWorktreeDirs =>
+        new([.. CommonDirs.Select(common => common.Dir.Path)], [.. LinkDirs.Select(linkDir => linkDir.Path)]);
+
     /// <summary>Plans the exports of the common dirs of <paramref name="own"/> and <paramref name="nested"/>.</summary>
     /// <param name="projectDir">The project dir, a real path.</param>
     /// <param name="own">The project itself, when it's a linked worktree; otherwise null.</param>
@@ -211,6 +218,14 @@ internal sealed class WorktreeExports
         }
         if (!Native.CanList(common))
             throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} pen can't read", FixHint);
+        // The proxy serves it pinned, and without one a directory made in its place once it's removed could pass for
+        // it (ext4 reuses inodes at once): pen-proxy refuses it where the file system may.
+        if (found.BirthTime is null)
+        {
+            throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} is on a file system that " +
+                "doesn't record when it was made, so pen can't tell it from another made in its place",
+                "run pen in that repo's own checkout instead");
+        }
         if (PathChecks.ExistsOrIsLink(Path.Combine(common, "commondir")))
         {
             throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} holds a commondir, which a " +
@@ -314,3 +329,21 @@ internal sealed record WorktreeLinkDir(string Path, IReadOnlyList<WorktreeLink> 
 /// <param name="Name">Its name in its directory.</param>
 /// <param name="Target">Where it leads: the worktree's entry, by its real path.</param>
 internal sealed record WorktreeLink(string Name, string Target);
+
+/// <summary>
+/// Where a linked worktree that host Git adds to the project while a session runs (with <c>git worktree add</c>, or a
+/// workspace script that runs it) may lead for the watcher and the session-end check to keep its .git file: an entry in
+/// the worktrees/ of one of the common dirs outside the project the session serves, named directly or through a symlink
+/// in one of the directories whose symlinks the agent's container has as the session's read-only copy.
+/// </summary>
+/// <param name="CommonDirs">The common dirs, real paths.</param>
+/// <param name="LinkDirs">The directories holding the symlinks, real paths.</param>
+/// <remarks>
+/// The agent can't make such a worktree: the git filter refuses a new entry in a served git dir and changes to an
+/// entry's gitdir and commondir files, and the agent can't reach the host's directories of symlinks.
+/// </remarks>
+internal sealed record HostWorktreeDirs(IReadOnlyList<string> CommonDirs, IReadOnlyList<string> LinkDirs)
+{
+    /// <summary>Gets none.</summary>
+    public static HostWorktreeDirs None { get; } = new([], []);
+}

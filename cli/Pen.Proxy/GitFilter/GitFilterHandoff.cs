@@ -141,8 +141,9 @@ internal static class GitFilterHandoff
     /// <param name="text">The value of <see cref="RootIdsVariable"/>, or null when it's unset or empty.</param>
     /// <returns>The pins; none without the git filter.</returns>
     /// <exception cref="ProxyConfigurationException">The git filter runs and they're missing, aren't each
-    /// <c>device:inode:birth</c> or <see cref="NotMounted"/>, aren't a slot for each export, or name no root where a
-    /// pinned export was mounted.</exception>
+    /// <c>device:inode:birth</c> or <see cref="NotMounted"/>, aren't a slot for each export, name no root where a
+    /// pinned export was mounted, or name one with no birth time where <see cref="GitFilterOptions.RequireBirthTime"/>
+    /// holds.</exception>
     public static PinnedRoots ReadPins(ProxyOptions options, IReadOnlyList<int?> descriptors, string? text)
     {
         if (!options.Features.Contains(GitFilterFeature.FeatureName))
@@ -167,6 +168,12 @@ internal static class GitFilterHandoff
                 continue;
             pins[exports[i].Root!] = id ?? throw new ProxyConfigurationException(
                 $"{RootIdsVariable} names no root for the pinned export {exports[i].Root}, which start.sh mounted");
+            if (id.Value.BirthTime is null && options.GitFilter.RequireBirthTime)
+            {
+                throw new ProxyConfigurationException(
+                    $"the file system of the pinned export {exports[i].Root} records no birth time here, so " +
+                    "pen-proxy can't tell it from a directory made in its place once it's removed");
+            }
         }
         return new PinnedRoots(pins);
 

@@ -10,12 +10,11 @@ namespace Pen.Proxy.GitFilter;
 /// tells the agent's <c>.git</c>, made where the host removed a clone, from the clone's.
 /// </para>
 /// <para>
-/// Where the file system records none, the device and inode alone pin it, which assumes the file system doesn't give a
-/// new directory a removed one's inode number. OrbStack's file sharing, which records no birth time, doesn't. On a
-/// native Linux host, the CLI refuses a clone on a file system without birth times, since it pins each clone by its
-/// birth time too. Docker in a VM sharing a host file system that does reuse inode numbers, and reports no birth time,
-/// would let a <c>.git</c> made in a removed clone's place pass as the clone here; the session-end check on the host,
-/// which compares birth times, still moves it aside before Pen runs host Git.
+/// Where the file system records none, the device and inode alone pin it, which holds only where the file system never
+/// gives a new directory a removed one's inode number: Docker in a VM sharing a macOS file system (OrbStack's file
+/// sharing records no birth time). pen allows that only there
+/// (<see cref="Configuration.GitFilterOptions.RequireBirthTime"/>); anywhere else
+/// <see cref="GitFilterHandoff.ReadPins"/> refuses a pin with no birth time.
 /// </para>
 /// </remarks>
 /// <param name="File">The root's device and inode.</param>

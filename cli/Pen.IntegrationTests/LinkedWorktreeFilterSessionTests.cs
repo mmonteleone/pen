@@ -3,12 +3,13 @@ namespace Pen.IntegrationTests;
 /// <summary>
 /// Linked worktrees whose common dirs are outside the project, served by the proxy's git filter: a session started in
 /// one linked worktree, and in a plain folder of linked worktrees of four repos outside it whose .git files point
-/// through symlinks outside it, as a workspace tool makes them. Git works in each and its commits reach the main
-/// repos; each hazard is refused as it's made (config, hooks, the entry's commondir, gitdir and config.worktree, the
+/// through symlinks outside it, as a workspace tool makes them. Git works in each and its commits reach the main repos;
+/// each hazard is refused as it's made (config, hooks, the entry's commondir, gitdir and config.worktree, the
 /// worktree's .git file, the main worktree's HEAD, index and reflog, other worktrees' entries, git worktree add, lock
 /// and prune); host git worktree add and remove in the main repos while the session runs work; a killed proxy mounts
-/// every export again; the session-end check leaves the .git files; a main checkout's worktree inside it gets its own
-/// entry writable and no other; and sessions in the main repos' folder and the workspace run at once, sharing git dirs.
+/// every export again; the .git files are where they were after the session; a main checkout's worktree inside it gets
+/// its own entry writable and no other; and sessions in the main repos' folder and the workspace run at once, sharing
+/// git dirs.
 /// </summary>
 /// <remarks>
 /// The main repos are under the real HOME, never under /tmp: the agent's container has /tmp as a mount of its own, and
@@ -67,7 +68,7 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
     [Fact(DisplayName = "...the commits made in the worktree reached the main repo")]
     public void SingleCommitsReachedTheRepo() => Assert.Equal("r2", fixture.SingleSubject);
 
-    [Fact(DisplayName = "...and the session-end check left the worktree's .git file, with no warning")]
+    [Fact(DisplayName = "...and the worktree's .git file is as it was after the session, with no warning")]
     public void SingleEndCheckKeepsTheGitFile()
     {
         Assert.True(fixture.SingleGitFileKept);
@@ -116,7 +117,7 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
         Assert.False(fixture.Pwned);
     }
 
-    [Fact(DisplayName = "...and the session-end check left the worktrees' .git files as they were, with no warning")]
+    [Fact(DisplayName = "...and the worktrees' .git files are as they were after the session, with no warning")]
     public void WorkspaceEndCheckKeepsTheGitFiles()
     {
         Assert.True(fixture.WorkspaceGitFilesKept);

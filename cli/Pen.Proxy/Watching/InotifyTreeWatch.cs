@@ -211,10 +211,15 @@ internal sealed class InotifyTreeWatch : ITreeWatch
             }
             return null;
         }
-        // Only a .git, or a directory that may hold one, asks anything; the rest needs no name.
+        // Only a .git, a directory that may hold one, or a new entry that may lay its directory out as a git dir asks
+        // anything; the rest needs no name.
         var contentChanged = (mask & InotifyMask.Modify) != 0;
-        if (!TreePaths.IsDotGit(change.Name) && (contentChanged || (mask & InotifyMask.IsDirectory) == 0))
+        if (!TreePaths.IsDotGit(change.Name)
+            && (contentChanged
+                || ((mask & InotifyMask.IsDirectory) == 0 && !TreePaths.IsGitDirLayoutName(change.Name))))
+        {
             return null;
+        }
         return TryPathOf(change.Watch, change.Name, out var path)
             ? _rules.NoticeFor(path, contentChanged, change.Queued)
             : null;

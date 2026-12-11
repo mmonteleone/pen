@@ -52,14 +52,39 @@ public class GitFilterHandoffTests
     }
 
     [Fact]
-    public void APinWithoutABirthTime_PinsByDeviceAndInodeAlone()
+    public void APinWithoutABirthTime_PinsByDeviceAndInodeAlone_WhereNoBirthTimeIsRequired()
     {
         var options = Filtering("/w/p/a/.git");
         options.GitFilter.Exports[0].Pinned = true;
+        options.GitFilter.RequireBirthTime = false;
 
         var pin = GitFilterHandoff.ReadPins(options, [3], "1:2:-").Find("/w/p/a/.git");
 
         Assert.Equal(new RootPin(new FileId(1, 2), null), pin);
+    }
+
+    [Fact]
+    public void APinWithoutABirthTime_IsRefusedByDefault()
+    {
+        var options = Filtering("/w/p/.git", "/w/p/a/.git");
+        options.GitFilter.Exports[1].Pinned = true;
+        Assert.True(options.GitFilter.RequireBirthTime);
+
+        var error = Assert.Throws<ProxyConfigurationException>(
+            () => GitFilterHandoff.ReadPins(options, [3, 4], "1:2:-,1:3:-"));
+
+        Assert.Contains("the pinned export /w/p/a/.git records no birth time", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnUnpinnedExportOrOneNotMounted_NeedsNoBirthTime()
+    {
+        var options = Filtering("/w/p/.git", "/w/p/a/.git");
+        options.GitFilter.Exports[1].Pinned = true;
+
+        var pins = GitFilterHandoff.ReadPins(options, [3, null], "1:2:-,-");
+
+        Assert.Null(pins.Find("/w/p/a/.git"));
     }
 
     [Fact]

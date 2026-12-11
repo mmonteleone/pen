@@ -30,7 +30,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// shared NuGet dirs; hold the signals; warn and claim the init hint; create and lock the session dir; write its
     /// files; run the agent; end.
     /// The project and worktree locks, the dind lock, the signal handling and the session's lock are all held until
-    /// the end (teardown and the .git check) has finished, and released in reverse order.
+    /// the end (teardown and the Git check) has finished, and released in reverse order.
     /// </remarks>
     public int Run(SessionRequest request)
     {
@@ -39,10 +39,22 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         ProjectRuntime.EnsureRuntimeDir(context.Host, Project);
         using var locks = SessionRegistry.TakeForSession(RuntimeDir, Project);
 
-        // A check that didn't finish vouches for nothing: starting now would take the module repos there as this
-        // session's baseline, and its end would run git in the directory just warned about.
-        if (!SessionRecovery.FinishAbandoned(Project.Key, RuntimeDir, clock).EveryCheckFinished)
+        // A docker session's check that didn't finish vouches for nothing: starting another docker session now would
+        // take the module repos there as its baseline, and its end would run git in the directory just warned about.
+        // Any other session takes no baseline, and its end checks only the working tree, running no git but for the
+        // signing reminder, which it skips.
+        var recovered = SessionRecovery.FinishAbandoned(Project.Key, RuntimeDir, clock);
+        if (request.Docker && !recovered.EveryCheckFinished)
             throw new PenException("not starting: deal with the warning above first");
+        // A repo an earlier session's sandbox planted where its end couldn't look would be taken for one of the user's
+        // here, and a plain clone served. A Pen rerunning that check at this moment holds the session's lock, so
+        // recovery skips it and reports nothing: the marker itself says the check hasn't finished.
+        if (recovered.AnyTreeCheckPending ||
+            SessionRegistry.FindOpen(Project.Key, RuntimeDir).Any(open => File.Exists(open.TreeCheckPendingMarker)))
+        {
+            throw new PenException("not starting: pen couldn't check all of the project for repos an earlier " +
+                "session's sandbox made", hint: "fix what the warning above names, then run pen again");
+        }
 
         var prepared = new SessionPreparer(context, answers, catalog, clock).CheckApproveAndBuild(request);
 
@@ -66,7 +78,6 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
-        RepoGuard.WarnIfCaseMayFold(Project, warning => Out.Warning(warning), PathChecks.MayFoldCase);
         NestedExports.WarnIfIncludesMayFold(Project.Dir, Project.PenDir, prepared.CloneIncludes,
             warning => Out.Warning(warning), PathChecks.MayFoldCase);
         HooksPath.WarnIfWritable(Project, context.Host, warning => Out.Warning(warning), context.Host.GetVariable);
@@ -105,7 +116,12 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
                 session, env, signals, clock, () => ProxyLiveness.StartAll(session, env, clock))
             .Run(command, prepared.Token, agentEnv);
 
-        EndAndRemind(session, clock);
+        // A docker session's check in the repo that didn't finish leaves its warning standing: no reminder, since that
+        // runs git.
+        if (recovered.EveryCheckFinished)
+            EndAndRemind(session, clock);
+        else
+            SessionTeardown.End(session, clock);
         return exitCode;
     }
 

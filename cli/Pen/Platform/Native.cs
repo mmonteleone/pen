@@ -514,6 +514,9 @@ internal static partial class Native
     // S_IFMT, S_IFDIR, S_IFLNK and S_IFREG, the same on both platforms.
     private const int ModeTypeMask = 0xF000, ModeDirectory = 0x4000, ModeSymlink = 0xA000, ModeRegular = 0x8000;
 
+    /// <summary>The permission bits of st_mode, with set-user-ID, set-group-ID and sticky.</summary>
+    private const int PermissionMask = 0xFFF;
+
     /// <summary>The size of the buffer given to fstatat or statx: more than either struct needs.</summary>
     private const int StatBufferSize = 512;
 
@@ -603,6 +606,7 @@ internal static partial class Native
         ulong inode;
         ulong links;
         int mode;
+        uint owner;
         long? birthTime;
         if (OperatingSystem.IsMacOS())
         {
@@ -616,29 +620,33 @@ internal static partial class Native
             };
             if (result != 0)
                 return null;
-            // st_dev (int32) at 0, st_mode (uint16) at 4, st_nlink (uint16) at 6, st_ino (uint64) at 8, and
-            // st_birthtimespec's tv_sec and tv_nsec (int64 each) at 80, which a file system without birth times
-            // leaves 0.
+            // st_dev (int32) at 0, st_mode (uint16) at 4, st_nlink (uint16) at 6, st_ino (uint64) at 8, st_uid
+            // (uint32) at 16, and st_birthtimespec's tv_sec and tv_nsec (int64 each) at 80, which a file system without
+            // birth times leaves 0.
             device = MemoryMarshal.Read<uint>(bytes);
             mode = MemoryMarshal.Read<ushort>(bytes[4..]);
             links = MemoryMarshal.Read<ushort>(bytes[6..]);
             inode = MemoryMarshal.Read<ulong>(bytes[8..]);
+            owner = MemoryMarshal.Read<uint>(bytes[16..]);
             birthTime = ToNanoseconds(MemoryMarshal.Read<long>(bytes[80..]), MemoryMarshal.Read<long>(bytes[88..]));
             if (birthTime == 0)
                 birthTime = null;
         }
         else if (OperatingSystem.IsLinux())
         {
-            const uint STATX_TYPE = 0x1, STATX_NLINK = 0x4, STATX_INO = 0x100, STATX_BTIME = 0x800;
+            const uint STATX_TYPE = 0x1, STATX_MODE = 0x2, STATX_NLINK = 0x4, STATX_UID = 0x8, STATX_INO = 0x100,
+                STATX_BTIME = 0x800;
             const int AT_EMPTY_PATH = 0x1000;
             if (path is null)
                 flags |= AT_EMPTY_PATH;
-            if (StatxNative(fd, path ?? "", flags, STATX_TYPE | STATX_NLINK | STATX_INO | STATX_BTIME, buffer) != 0)
+            const uint mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_INO | STATX_BTIME;
+            if (StatxNative(fd, path ?? "", flags, mask, buffer) != 0)
                 return null;
-            // stx_mask (uint32) at 0, stx_nlink (uint32) at 16, stx_mode (uint16) at 28, stx_ino (uint64) at 32,
-            // stx_btime's tv_sec (int64) and tv_nsec (uint32) at 80, stx_dev_major and stx_dev_minor (uint32) at 136.
-            // The mask says whether the file system gave a birth time.
+            // stx_mask (uint32) at 0, stx_nlink (uint32) at 16, stx_uid (uint32) at 20, stx_mode (uint16) at 28,
+            // stx_ino (uint64) at 32, stx_btime's tv_sec (int64) and tv_nsec (uint32) at 80, stx_dev_major and
+            // stx_dev_minor (uint32) at 136. The mask says whether the file system gave a birth time.
             links = MemoryMarshal.Read<uint>(bytes[16..]);
+            owner = MemoryMarshal.Read<uint>(bytes[20..]);
             mode = MemoryMarshal.Read<ushort>(bytes[28..]);
             inode = MemoryMarshal.Read<ulong>(bytes[32..]);
             device = ((ulong)MemoryMarshal.Read<uint>(bytes[136..]) << 32) | MemoryMarshal.Read<uint>(bytes[140..]);
@@ -651,7 +659,8 @@ internal static partial class Native
             return null;
         }
         var type = mode & ModeTypeMask;
-        return new(device, inode, type == ModeDirectory, type == ModeSymlink, links, type == ModeRegular, birthTime);
+        return new(device, inode, type == ModeDirectory, type == ModeSymlink, links, type == ModeRegular, birthTime,
+            owner, (UnixFileMode)(mode & PermissionMask));
     }
 
     /// <summary>Gets a time as nanoseconds since the Unix epoch, from its seconds and nanoseconds.</summary>
@@ -678,7 +687,10 @@ internal static partial class Native
     /// Removes the symlink at <paramref name="path"/>, below <paramref name="root"/>, opening each directory on the
     /// way down from <paramref name="root"/> without following a symlink.
     /// </summary>
-    /// <param name="root">A directory to start from, opened as named.</param>
+    /// <param name="rootHandle">
+    /// <paramref name="root"/> held open (<see cref="OpenDirectoryToSearch"/>), or null to open it as named.
+    /// </param>
+    /// <param name="root">A directory to start from, and its path in messages.</param>
     /// <param name="path">The symlink, below <paramref name="root"/>.</param>
     /// <returns>What the symlink held, as its exact bytes.</returns>
     /// <exception cref="UnauthorizedAccessException">Permission is denied, naming the directory it was in.</exception>
@@ -692,18 +704,13 @@ internal static partial class Native
     /// AT_SYMLINK_NOFOLLOW) and what's removed (unlinkat) are in the one directory reached without a symlink, and
     /// unlinkat without AT_REMOVEDIR never removes a directory.
     /// </remarks>
-    public static byte[] RemoveSymlink(string root, string path)
+    public static byte[] RemoveSymlink(SafeHandle? rootHandle, string root, string path)
     {
         if (!CanWalkDescriptors)
             throw new IOException("pen can't remove a symlink safely on this platform");
-        var relative = Path.GetRelativePath(root, path);
-        if (relative == "." || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal)
-            || Path.IsPathRooted(relative))
-        {
-            throw new IOException($"it isn't below {root}");
-        }
-        var parts = relative.Split('/');
-        var (fd, at) = OpenDirectoriesDown(root, parts, (failed, _) => RemoveSymlinkException(failed), opened: null);
+        var parts = SplitBelow(root, path);
+        var (fd, at) = OpenDirectoriesDown(new(rootHandle, root), parts, (failed, _) => RemoveSymlinkException(failed),
+            opened: null, SearchAccess);
         try
         {
             var name = parts[^1];
@@ -717,6 +724,231 @@ internal static partial class Native
         finally
         {
             CloseNative(fd);
+        }
+    }
+
+    /// <summary>Splits <paramref name="path"/> into its names below <paramref name="root"/>.</summary>
+    /// <exception cref="IOException">It isn't below <paramref name="root"/>.</exception>
+    private static string[] SplitBelow(string root, string path)
+    {
+        var relative = Path.GetRelativePath(root, path);
+        if (relative == "." || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal)
+            || Path.IsPathRooted(relative))
+        {
+            throw new IOException($"it isn't below {root}");
+        }
+        return relative.Split('/');
+    }
+
+    [LibraryImport(Libc, EntryPoint = "renameat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int RenameAtNative(SafeHandle fromDir, string from, SafeHandle toDir, string to);
+
+    [LibraryImport(Libc, EntryPoint = "fchmodat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int FChmodAtNative(SafeHandle dir, string path, uint mode, int flags);
+
+    /// <summary>Linux's O_PATH, the same on x64 and arm64: a descriptor that only names a file, opened with no
+    /// permission on it.</summary>
+    private const int LinuxOPath = 0x200000;
+
+    /// <summary>The flags that open a directory to list it.</summary>
+    private static int ReadAccess => O_RDONLY | O_DIRECTORY;
+
+    /// <summary>
+    /// The flags that open a directory only to reach what's in it, which takes search permission on it and not read:
+    /// macOS's O_SEARCH (O_EXEC with O_DIRECTORY), or Linux's O_PATH with O_DIRECTORY.
+    /// </summary>
+    private static int SearchAccess => OperatingSystem.IsMacOS() ? 0x40100000 : LinuxOPath | O_DIRECTORY;
+
+    /// <summary>
+    /// Opens the directory that holds <paramref name="path"/>, below <paramref name="root"/>: <paramref name="root"/>,
+    /// then each directory below it without following a symlink.
+    /// </summary>
+    /// <param name="rootHandle">
+    /// <paramref name="root"/> held open (<see cref="OpenDirectoryToSearch"/>), or null to open it as named.
+    /// </param>
+    /// <param name="root">A directory to start from, and its path in messages.</param>
+    /// <param name="path">A path below <paramref name="root"/>.</param>
+    /// <returns>The directory's handle, which the caller disposes.</returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied, naming the directory.</exception>
+    /// <exception cref="IOException">
+    /// Anything else stopped it: the path isn't below <paramref name="root"/>, a directory on the way isn't one now (a
+    /// symlink, say) or is gone, or the platform's flags aren't known.
+    /// </exception>
+    /// <remarks>
+    /// A change made by path, after a walk found what to change, could have a directory on the way swapped for a
+    /// symlink in between (by another session's agent in the same tree), and land wherever that leads. Made relative to
+    /// this handle (<see cref="RenameIn"/>, <see cref="ChangeModeIn"/>), it lands in the one directory reached from
+    /// <paramref name="root"/> without following a symlink. Each directory on the way is opened only to search it, as
+    /// a change by path would take.
+    /// </remarks>
+    public static SafeFileHandle OpenParentBelow(SafeHandle? rootHandle, string root, string path)
+    {
+        if (!CanWalkDescriptors)
+            throw new IOException("pen can't change the project safely on this platform");
+        var parts = SplitBelow(root, path);
+        var (fd, _) = OpenDirectoriesDown(new(rootHandle, root), parts,
+            (failed, _) => ErrnoException(failed, Marshal.GetLastPInvokeError(),
+                "isn't a directory any more (a symlink, say)"),
+            opened: null,
+            SearchAccess);
+        return new(fd, ownsHandle: true);
+    }
+
+    /// <summary>
+    /// Gets what's at <paramref name="name"/> in the directory open as <paramref name="directory"/>, never through a
+    /// symlink there.
+    /// </summary>
+    /// <returns>What's there, or null if the call failed (nothing there, say).</returns>
+    public static FileStatus? StatIn(SafeHandle directory, string name) =>
+        WithDescriptor(directory, fd => StatAt(fd, name, follow: false));
+
+    /// <summary>
+    /// Renames whatever is at <paramref name="from"/> in the directory open as <paramref name="directory"/> (a symlink
+    /// itself, never what it leads to) to <paramref name="to"/> there, with renameat(2).
+    /// </summary>
+    /// <exception cref="IOException">renameat failed; the message is strerror's.</exception>
+    public static void RenameIn(SafeHandle directory, string from, string to)
+    {
+        if (RenameAtNative(directory, from, directory, to) != 0)
+            throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+    }
+
+    // Linux's renameat2 (glibc 2.28 and later, musl 1.2.5 and later) and macOS's renameatx_np: renameat with flags.
+    [LibraryImport(Libc, EntryPoint = "renameat2", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int Renameat2Native(SafeHandle fromDir, string from, SafeHandle toDir, string to,
+        uint flags);
+
+    [LibraryImport(Libc, EntryPoint = "renameatx_np", StringMarshalling = StringMarshalling.Utf8,
+        SetLastError = true)]
+    private static partial int RenameatxNpNative(SafeHandle fromDir, string from, SafeHandle toDir, string to,
+        uint flags);
+
+    /// <summary>Linux's RENAME_NOREPLACE and macOS's RENAME_EXCL: fail with EEXIST rather than replace the target.
+    /// </summary>
+    private static uint RenameNoReplaceFlag => OperatingSystem.IsMacOS() ? 0x4u : 0x1u;
+
+    private const int EEXIST = 17, EINVAL = 22;
+    private static int ENOTSUP => OperatingSystem.IsMacOS() ? 45 : 95;
+    private static int ENOSYS => OperatingSystem.IsMacOS() ? 78 : 38;
+
+    /// <summary>
+    /// Renames whatever is at <paramref name="from"/> in the directory open as <paramref name="directory"/> to
+    /// <paramref name="to"/> there, only if nothing has that name: renameat2 with RENAME_NOREPLACE on Linux,
+    /// renameatx_np with RENAME_EXCL on macOS.
+    /// </summary>
+    /// <returns>True once renamed; false, renaming nothing, if something has the name <paramref name="to"/>.</returns>
+    /// <exception cref="IOException">The rename failed otherwise; the message is strerror's.</exception>
+    /// <remarks>
+    /// Neither name is followed if it's a symlink. Where the C library or the file system doesn't take the flag, it
+    /// checks that nothing has the name and renames with renameat, which something made in between would be replaced
+    /// by.
+    /// </remarks>
+    public static bool TryRenameNoReplaceIn(SafeHandle directory, string from, string to)
+    {
+        int result;
+        try
+        {
+            result = OperatingSystem.IsMacOS()
+                ? RenameatxNpNative(directory, from, directory, to, RenameNoReplaceFlag)
+                : Renameat2Native(directory, from, directory, to, RenameNoReplaceFlag);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return RenameIfFree(directory, from, to);
+        }
+        if (result == 0)
+            return true;
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == EEXIST)
+            return false;
+        if (errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS)
+            return RenameIfFree(directory, from, to);
+        throw new IOException(Marshal.GetPInvokeErrorMessage(errno));
+    }
+
+    /// <summary>Renames <paramref name="from"/> to <paramref name="to"/> in <paramref name="directory"/> with plain
+    /// renameat if nothing has the name <paramref name="to"/> now.</summary>
+    /// <returns>Whether it renamed.</returns>
+    private static bool RenameIfFree(SafeHandle directory, string from, string to)
+    {
+        if (StatIn(directory, to) is not null)
+            return false;
+        RenameIn(directory, from, to);
+        return true;
+    }
+
+    /// <summary>
+    /// Opens the directory at <paramref name="name"/> in the directory open as <paramref name="directory"/>, never
+    /// through a symlink there.
+    /// </summary>
+    /// <returns>
+    /// The handle, which the caller disposes, or null if it isn't a directory or can't be searched. It's only for
+    /// reaching and changing what's in the directory, which takes search permission and not read.
+    /// </returns>
+    public static SafeFileHandle? OpenDirectoryIn(SafeHandle directory, string name)
+    {
+        var fd = WithDescriptor(directory, parent => OpenAtNative(parent, name, SearchAccess | O_NOFOLLOW | O_CLOEXEC));
+        return fd < 0 ? null : new SafeFileHandle(fd, ownsHandle: true);
+    }
+
+    /// <summary>
+    /// Sets the permission bits of the directory at <paramref name="name"/> in the directory open as
+    /// <paramref name="directory"/> to <paramref name="mode"/>, never through a symlink there, while it's the one
+    /// <paramref name="expected"/> describes.
+    /// </summary>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied: it isn't this user's.</exception>
+    /// <exception cref="IOException">
+    /// Anything else stopped it: it isn't a directory, or that directory, any more; or the platform can't do it.
+    /// </exception>
+    /// <remarks>
+    /// chmod(2) follows a symlink, so a name swapped for one after it was checked would change whatever that leads to.
+    /// Linux's fchmodat can't take AT_SYMLINK_NOFOLLOW everywhere, so there the directory is opened with O_PATH and
+    /// O_NOFOLLOW, which takes no permission on it, checked to be <paramref name="expected"/>, and changed through
+    /// /proc/self/fd, which names that descriptor's file. macOS's fchmodat takes AT_SYMLINK_NOFOLLOW (a symlink there
+    /// gets the mode itself, which changes nothing it leads to), and the change is checked afterwards.
+    /// </remarks>
+    public static void ChangeModeIn(SafeHandle directory, string name, FileStatus expected, UnixFileMode mode)
+    {
+        if (OperatingSystem.IsLinux())
+        {
+            var fd = WithDescriptor(directory,
+                parent => OpenAtNative(parent, name, LinuxOPath | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+            if (fd < 0)
+            {
+                throw ErrnoException(name, Marshal.GetLastPInvokeError(),
+                    "isn't a directory any more (a symlink, say)");
+            }
+            using var opened = new SafeFileHandle(fd, ownsHandle: true);
+            if (StatOpen(fd) is not { } status || !IsSameFile(status, expected))
+                throw new IOException($"{name} isn't the directory it was");
+            File.SetUnixFileMode($"/proc/self/fd/{fd}", mode);
+            return;
+        }
+        if (!OperatingSystem.IsMacOS())
+            throw new IOException("pen can't change a mode safely on this platform");
+        if (FChmodAtNative(directory, name, (uint)mode, AT_SYMLINK_NOFOLLOW) != 0)
+            throw ErrnoException(name, Marshal.GetLastPInvokeError(), "can't have its mode changed");
+        if (StatIn(directory, name) is not { IsDirectory: true, IsSymlink: false } now || !IsSameFile(now, expected))
+            throw new IOException($"{name} isn't the directory it was");
+    }
+
+    /// <summary>Whether two stats are of the one file: the same device and inode.</summary>
+    private static bool IsSameFile(FileStatus first, FileStatus second) =>
+        first.Device == second.Device && first.Inode == second.Inode;
+
+    /// <summary>Runs <paramref name="use"/> with <paramref name="handle"/>'s descriptor, held open meanwhile.</summary>
+    private static T WithDescriptor<T>(SafeHandle handle, Func<int, T> use)
+    {
+        var added = false;
+        handle.DangerousAddRef(ref added);
+        try
+        {
+            return use((int)handle.DangerousGetHandle());
+        }
+        finally
+        {
+            if (added)
+                handle.DangerousRelease();
         }
     }
 
@@ -753,10 +985,11 @@ internal static partial class Native
         if (Path.IsPathRooted(relative) || relative.Contains('\0') || parts.Any(part => part is "" or "." or ".."))
             throw new IOException($"{relative} isn't a path below {root}");
         var steps = new List<FileStatus>();
-        var (fd, _) = OpenDirectoriesDown(root, parts,
+        var (fd, _) = OpenDirectoriesDown(new(null, root), parts,
             (failed, isRoot) => ReadInsideException(
                 failed, isRoot ? "isn't a directory" : "isn't a directory (a symlink, say)"),
-            (opened, at) => steps.Add(StatOpen(opened) ?? throw new IOException($"{at} can't be stat'ed")));
+            (opened, at) => steps.Add(StatOpen(opened) ?? throw new IOException($"{at} can't be stat'ed")),
+            ReadAccess);
         try
         {
             var path = Path.Combine(root, relative);
@@ -786,36 +1019,45 @@ internal static partial class Native
             || RuntimeInformation.ProcessArchitecture is Architecture.X64 or Architecture.Arm64);
 
     /// <summary>
-    /// Opens the directory that holds the last of <paramref name="parts"/>: <paramref name="root"/> as named, then
-    /// each directory below it from the one before, without following a symlink.
+    /// Opens the directory that holds the last of <paramref name="parts"/>: <paramref name="root"/>, then each
+    /// directory below it from the one before, without following a symlink.
     /// </summary>
-    /// <param name="root">A directory to start from, opened as named.</param>
+    /// <param name="root">
+    /// A directory to start from: the one its handle holds open, or else the one its path names, opened as named.
+    /// </param>
     /// <param name="parts">The path below <paramref name="root"/>, split at /; the last part isn't opened.</param>
     /// <param name="refuse">
     /// Gives the exception for an open that failed, from its errno: the path, and whether it's <paramref name="root"/>.
     /// </param>
     /// <param name="opened">Called with each directory below root, its descriptor and path, once it's opened.</param>
+    /// <param name="access">
+    /// How each directory is opened: <see cref="ReadAccess"/> to list it, or <see cref="SearchAccess"/> only to reach
+    /// and change what's in it.
+    /// </param>
     /// <returns>The last directory's descriptor, which the caller closes, and its path.</returns>
     /// <remarks>
     /// Each step is taken in the directory reached without a symlink, so a directory on the way swapped for a
     /// symlink can't lead the walk elsewhere. Every descriptor but the one returned is closed, whatever stops it.
     /// </remarks>
     private static (int Fd, string Path) OpenDirectoriesDown(
-        string root,
+        WalkRoot root,
         string[] parts,
         Func<string, bool, Exception> refuse,
-        Action<int, string>? opened)
+        Action<int, string>? opened,
+        int access)
     {
-        var fd = OpenNative(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        var fd = root.Handle is null
+            ? OpenNative(root.Path, access | O_CLOEXEC)
+            : WithDescriptor(root.Handle, held => OpenAtNative(held, ".", access | O_CLOEXEC));
         if (fd < 0)
-            throw refuse(root, true);
-        var at = root;
+            throw refuse(root.Path, true);
+        var at = root.Path;
         try
         {
             foreach (var part in parts[..^1])
             {
                 at = Path.Combine(at, part);
-                var next = OpenAtNative(fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                var next = OpenAtNative(fd, part, access | O_NOFOLLOW | O_CLOEXEC);
                 if (next < 0)
                     throw refuse(at, false);
                 CloseNative(fd);
@@ -829,6 +1071,25 @@ internal static partial class Native
             throw;
         }
         return (fd, at);
+    }
+
+    /// <summary>Where a walk down through descriptors starts.</summary>
+    /// <param name="Handle">The directory, held open, or null to open <paramref name="Path"/> as named.</param>
+    /// <param name="Path">The directory's path, which messages name.</param>
+    private readonly record struct WalkRoot(SafeHandle? Handle, string Path);
+
+    /// <summary>Opens the directory <paramref name="path"/>, as named, only to reach and change what's in it.</summary>
+    /// <returns>
+    /// The handle, which the caller disposes, or null if it isn't a directory, can't be opened, or the platform's flags
+    /// aren't known. Changes made from it (<see cref="OpenParentBelow"/>, <see cref="RemoveSymlink"/>) land in that
+    /// directory, wherever its path leads later.
+    /// </returns>
+    public static SafeFileHandle? OpenDirectoryToSearch(string path)
+    {
+        if (!CanWalkDescriptors)
+            return null;
+        var fd = OpenNative(path, SearchAccess | O_CLOEXEC);
+        return fd < 0 ? null : new SafeFileHandle(fd, ownsHandle: true);
     }
 
     /// <summary>

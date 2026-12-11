@@ -125,6 +125,65 @@ public sealed class TreeScannerTests : IDisposable
             Assert.Equal(Pinned, File.ReadAllText(At("b/.git")));
     }
 
+    /// <summary>
+    /// In a folder of linked worktrees, one host Git adds of a served common dir stays, named directly or through a
+    /// symlink in a directory of symlinks the session has, while its entry leads back to it. One through a symlink
+    /// elsewhere, one naming another worktree's entry, one of a common dir that isn't the one pinned, and one whose
+    /// entry never comes are moved aside, the last once its patience runs out.
+    /// </summary>
+    [Fact]
+    public void ALinkedWorktreeHostGitAdds_OfAServedCommonDir_StaysWhileItsEntryLeadsBackToIt()
+    {
+        var ws = Directory.CreateDirectory(Path.Combine(_dir.Path, "ws")).FullName;
+        var common = Path.Combine(Git.Repo(Path.Combine(_dir.Path, "c")), ".git");
+        var other = Path.Combine(Git.Repo(Path.Combine(_dir.Path, "o")), ".git");
+        var links = Directory.CreateDirectory(Path.Combine(_dir.Path, "links")).FullName;
+        var elsewhere = Directory.CreateDirectory(Path.Combine(_dir.Path, "elsewhere")).FullName;
+        void Add(string repo, string name, string? linkDir)
+        {
+            Git.Run(Path.GetDirectoryName(repo)!, "worktree", "add", "-q", "-b", name, Path.Combine(ws, name));
+            if (linkDir is null)
+                return;
+            File.CreateSymbolicLink(Path.Combine(linkDir, name), Path.Combine(repo, "worktrees", name));
+            File.WriteAllText(Path.Combine(ws, name, ".git"), $"gitdir: {Path.Combine(linkDir, name)}\n");
+        }
+        Add(common, "direct", linkDir: null);
+        Add(common, "linked", links);
+        Add(common, "elsewhere", elsewhere);
+        Add(other, "other", linkDir: null);
+        Directory.CreateDirectory(Path.Combine(ws, "forged"));
+        File.WriteAllText(
+            Path.Combine(ws, "forged", ".git"), $"gitdir: {Path.Combine(common, "worktrees", "direct")}\n");
+        Directory.CreateDirectory(Path.Combine(ws, "waiting"));
+        File.WriteAllText(
+            Path.Combine(ws, "waiting", ".git"), $"gitdir: {Path.Combine(common, "worktrees", "waiting")}\n");
+        Assert.True(Native.TryStat(common, out var commonStat));
+        Assert.True(Native.TryStat(other, out var otherStat));
+        using var scanner = new TreeScanner(
+            new TreeRules(ws, null, [], null, [common, other], [links]),
+            TimeSpan.FromSeconds(1),
+            QuarantineNames.Random(),
+            _events,
+            _time,
+            NullLogger.Instance,
+            Checkpoint,
+            commonDirs: new Dictionary<string, RootPin>
+            {
+                [common] = new(commonStat.File, commonStat.BirthTime),
+                // Not the directory the filter was mounted over.
+                [other] = new(new FileId(otherStat.File.Device, otherStat.File.Inode + 1), null),
+            });
+
+        scanner.ScanAll(Cancellation);
+        Assert.Equal(["elsewhere/.git", "forged/.git", "other/.git"], Moved().Order());
+        _time.Advance(TimeSpan.FromSeconds(1));
+        scanner.RecheckDue(Cancellation);
+
+        Assert.Equal(["elsewhere/.git", "forged/.git", "other/.git", "waiting/.git"], Moved().Order());
+        Assert.True(File.Exists(Path.Combine(ws, "direct", ".git")));
+        Assert.True(File.Exists(Path.Combine(ws, "linked", ".git")));
+    }
+
     [Fact]
     public void EndsAStepOfARoundOnceANoticeWaits_AndGoesOnWhereItEnded()
     {

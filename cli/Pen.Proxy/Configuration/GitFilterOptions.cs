@@ -36,6 +36,14 @@ internal sealed class GitFilterOptions
     /// at least one when the git filter runs, with no root given twice.</summary>
     public IReadOnlyList<GitFilterExport> Exports { get; set; } = [];
 
+    /// <summary>Gets or sets whether each pinned export's root must have a birth time, which pins it with its device
+    /// and inode: true where the file system may give a directory made right after another is removed the removed
+    /// one's inode (ext4 does at once), so that a <c>.git</c> made in a removed clone's place could pass for it.
+    /// </summary>
+    /// <remarks>pen sets it false only where Docker runs in a VM over a macOS file system, which never reuses an
+    /// inode number, and whose file sharing records no birth time (OrbStack's).</remarks>
+    public bool RequireBirthTime { get; set; } = true;
+
     /// <summary>Gets or sets how many write descriptors an export keeps open for files the server created; past it,
     /// a new file's descriptor isn't kept.</summary>
     [Range(1, 65536)]

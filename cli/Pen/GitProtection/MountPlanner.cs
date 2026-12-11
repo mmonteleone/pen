@@ -31,9 +31,18 @@ namespace Pen.GitProtection;
 /// dir's config includes gets the same protection as a clone's.
 /// </para>
 /// <para>
-/// In a docker session (<paramref name="verifyServed"/>) the clones' own config files are saved too, as a main
-/// checkout's are: a container the agent starts in dind can bind the project without the filter's mounts (a
-/// non-recursive bind) and reach them, so the session-end check puts them back.
+/// The git filter serves every git dir the agent can reach, and its mount hides any made inside one. Config may include
+/// a file in the project's own git dir only directly in it, and not one of Git's state files there, which the filter
+/// lets the agent write (COMMIT_EDITMSG, say): the filter keeps the rest read-only. It may include no file in a nested
+/// clone's or a linked worktree's common dir. A file the config includes from the project's working tree is mounted
+/// read-only alone, which holds only until that file or a directory above it is replaced or renamed, so only a docker
+/// session (<paramref name="checkedAtEnd"/>), whose end check puts each such file back, may have one; any other refuses
+/// it, since host Git may run while it does.
+/// </para>
+/// <para>
+/// In a docker session the clones' own config files are saved too, as a main checkout's are: a container the agent
+/// starts in dind can bind the project without the filter's mounts (a non-recursive bind) and reach them, so the
+/// session-end check puts them back.
 /// </para>
 /// </remarks>
 internal sealed class MountPlanner(
@@ -41,7 +50,7 @@ internal sealed class MountPlanner(
     string hostHome,
     IReadOnlyList<string>? clones = null,
     IReadOnlyList<ServedWorktree>? worktrees = null,
-    bool verifyServed = false)
+    bool checkedAtEnd = false)
 {
     /// <summary>The .git dirs of the clones the git filter serves, where no mount can be made.</summary>
     private readonly IReadOnlyList<string> _clones = clones ?? [];
@@ -51,6 +60,10 @@ internal sealed class MountPlanner(
 
     /// <summary>The git dirs the filter serves where no mount can be made: the clones' and the common dirs.</summary>
     private IEnumerable<string> Served => _clones.Concat(_worktrees.Select(worktree => worktree.CommonDir));
+
+    /// <summary>The project's own git dir, which the filter serves too: its .git, or the common dir of the linked
+    /// worktree it is; null outside a repo, until <see cref="EnsureTargetsAndPlan"/> finds it.</summary>
+    private string? _ownGitDir;
 
     /// <summary>The mounts so far, in the order they're planned; a path can be in it more than once.</summary>
     private readonly List<Mount> _mounts = [];
@@ -82,7 +95,7 @@ internal sealed class MountPlanner(
         foreach (var clone in _clones)
         {
             ProtectClone(clone);
-            if (verifyServed)
+            if (checkedAtEnd)
                 VerifyClone(clone);
         }
         foreach (var worktree in _worktrees)
@@ -100,7 +113,7 @@ internal sealed class MountPlanner(
         EnsureDirectory(dir, penDir);
         _mounts.Add(new(penDir, ReadOnly: true));
 
-        // A file that's also read as config (an include of HEAD) is verified however else it's mounted.
+        // A file that's also read as config is verified however else it's mounted.
         return [.. _mounts.GroupBy(m => m.Path, StringComparer.Ordinal)
             .Select(g => g.First() with { Verify = g.Any(m => m.Verify) })];
     }
@@ -114,6 +127,7 @@ internal sealed class MountPlanner(
     /// <summary>Plans the mounts for a main checkout, whose .git is <paramref name="git"/>.</summary>
     private void PlanMainCheckout(string git)
     {
+        _ownGitDir = git;
         ProtectGitDir(git, git);
         ProtectModuleRepos(git);
     }
@@ -123,6 +137,7 @@ internal sealed class MountPlanner(
     {
         var common = RepoScan.ResolveLinkedWorktree(git, dir)?.CommonDir
             ?? throw new PenException(".git is a file that isn't a valid linked worktree");
+        _ownGitDir = common;
         ProtectGitDir(common, common);
         foreach (var name in new[] { "HEAD", "index" })
         {
@@ -354,26 +369,29 @@ internal sealed class MountPlanner(
 
     /// <summary>
     /// Plans read-only mounts over the files <paramref name="configFile"/>'s include.path and includeIf.*.path
-    /// settings name, recursively, wherever they're inside the project or <paramref name="common"/>.
+    /// settings name, recursively, wherever they're inside the project or <paramref name="common"/>, refusing those the
+    /// agent could change while host Git may run.
     /// </summary>
     /// <returns>Whether any file in the walk sets extensions.worktreeConfig.</returns>
     /// <remarks>
     /// <para>
     /// The project and the project's git dir are what the sandbox can write, whichever repo in the git dir the
     /// including file belongs to, however a path into them is spelled (<see cref="SpellInSandbox"/>). The agent could
-    /// write a file there and host git would read it as config, so each is mounted read-only too, by the path spelled
-    /// from the project or git dir. A missing one inside the git dir is created empty; a missing one in the working
-    /// tree is refused, since creating it would add a file to the project. A directory there is refused: it isn't
-    /// mounted, so the agent could replace it with a file. A path that wasn't valid UTF-8 is refused: decoded, it has
-    /// U+FFFD where git has other bytes, so Pen would protect a different file from the one git reads.
+    /// write a file there and host git would read it as config. A file in a git dir the filter serves is refused unless
+    /// the filter keeps it read-only (<see cref="RefuseIfServed"/>), and is mounted read-only too, for a docker
+    /// session's end check; one in the working tree is mounted read-only in a docker session, by the path spelled from
+    /// the project, and refused otherwise (<see cref="ProtectIncludedFile"/>). A missing one inside the git dir is
+    /// created empty; a missing one in the working tree is refused, since creating it would add a file to the project.
+    /// A directory there is refused: it isn't mounted, so the agent could replace it with a file. A path that wasn't
+    /// valid UTF-8 is refused: decoded, it has U+FFFD where git has other bytes, so Pen would protect a different file
+    /// from the one git reads.
     /// </para>
     /// <para>
-    /// A path with a ".." that leaves a directory the sandbox can replace is refused
-    /// (<see cref="CanBeReplaced"/>): the agent could make that directory a symlink, and git would read a file next
-    /// to where it leads, which nothing protects. The including file's own directory and its ancestors are pinned
-    /// (mount points, or checked for a symlink at the session's end before any host git runs), so "../x" from it is
-    /// fine. A path the OS walks through a symlink in the sandbox is refused too, whether it's spelled through that
-    /// symlink or a symlink outside leads to it: the agent could repoint it.
+    /// A path with a ".." that leaves a directory the sandbox can replace is refused (<see cref="CanBeReplaced"/>): the
+    /// agent could make that directory a symlink, and git would read a file next to where it leads, which nothing
+    /// protects. The including file's own directory and its ancestors are pinned (<see cref="CanBeReplaced"/>), so
+    /// "../x" from it is fine. A path the OS walks through a symlink in the sandbox is refused too, whether it's
+    /// spelled through that symlink or a symlink outside leads to it: the agent could repoint it.
     /// </para>
     /// <para>
     /// The agent can write some of these files, so each is walked only once, and a walk over
@@ -415,7 +433,11 @@ internal sealed class MountPlanner(
             var real = SpellInSandbox(common, location.Real);
             var written = SpellInSandbox(common, location.Written);
             if (written is not null && written != (real ?? location.Real))
-                throw ThroughSymlink(configFile, written);
+            {
+                throw IsOtherSpelling(written, real ?? location.Real)
+                    ? OtherSpelling(configFile, written, real ?? location.Real)
+                    : ThroughSymlink(configFile, written);
+            }
             // The walk's two checks depend on the including file, whose directories are pinned, so they come before
             // a file already visited is skipped. The ".." check comes first for its own message, since a symlink
             // the sandbox can repoint, followed by "..", fails both.
@@ -455,8 +477,9 @@ internal sealed class MountPlanner(
                 }
                 continue;
             }
+            RefuseIfServed(configFile, real ?? location.Real);
             if (real is not null)
-                ProtectIncludedFile(common, configFile, real);
+                ProtectIncludedFile(configFile, real);
             // Even host-only includes can enable worktreeConfig or include another file that the sandbox can write.
             worktreeConfig |= FollowIncludes(common, location.Path, Paths.GetParent(real ?? location.Real), visited);
         }
@@ -557,12 +580,38 @@ internal sealed class MountPlanner(
             "support: the agent could redirect the include");
 
     /// <summary>
-    /// Plans a verified read-only mount over an included file the sandbox could write, by its real path spelled from
-    /// the project or git dir (<see cref="SpellInSandbox"/>), creating it first if it's missing from the git dir.
+    /// Tells whether <paramref name="written"/> names <paramref name="real"/> by another spelling alone: other cases,
+    /// or other encodings of accented letters, which a file system such as APFS takes for the same name.
     /// </summary>
-    private void ProtectIncludedFile(string common, string configFile, string real)
+    private static bool IsOtherSpelling(string written, string real) =>
+        string.Equals(Native.NormalizeFormC(written), Native.NormalizeFormC(real), StringComparison.OrdinalIgnoreCase);
+
+    private PenException OtherSpelling(string configFile, string included, string real) =>
+        new($"{FormatPath(configFile)} includes {FormatPath(included)}, which this file system takes for " +
+            $"{FormatPath(real)}, spelled another way. pen doesn't support that: it protects an included file by the " +
+            "name it has",
+            hint: "spell the include's path as the file is named, then try again");
+
+    /// <summary>
+    /// Refuses an included file, by its real path (spelled from the project or a git dir it's in, where it's in one),
+    /// in a git dir the git filter serves where the filter may let the agent write it: in the project's own git dir,
+    /// anything but a file directly in it that isn't one of Git's state files (<see cref="IsReadOnlyInOwnGitDir"/>); in
+    /// a nested clone's .git or a linked worktree's common dir, anything, as the filter's mount there hides any made
+    /// over it.
+    /// </summary>
+    /// <remarks>Refused whether or not it exists.</remarks>
+    private void RefuseIfServed(string configFile, string real)
     {
-        // The git filter's mount there would hide this one.
+        if (_ownGitDir is { } own && PathChecks.IsInside(own, real))
+        {
+            if (IsReadOnlyInOwnGitDir(own, real))
+                return;
+            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, in the repo's git dir " +
+                $"{FormatPath(own)}, where the git filter lets the agent write it: git keeps its own state there, or " +
+                "in the directories in it",
+                hint: "move the included file outside the project (or directly into the git dir, under a name git " +
+                    "doesn't use), or remove the include, then try again");
+        }
         if (Served.FirstOrDefault(gitDir => PathChecks.IsInside(gitDir, real)) is { } served)
         {
             var where = _clones.Contains(served, StringComparer.Ordinal)
@@ -572,8 +621,64 @@ internal sealed class MountPlanner(
                 "can't keep it read-only there",
                 hint: "move the included file out of that repo's .git, or remove the include, then try again");
         }
+    }
+
+    /// <summary>
+    /// Tells whether the git filter keeps <paramref name="real"/>, in the project's own git dir <paramref name="own"/>,
+    /// read-only: it's directly in it, its name is printable ASCII, and isn't one of Git's state files there in any
+    /// ASCII case (<see cref="GitStateFiles.IsWritable"/>), since the host's file system may fold case.
+    /// </summary>
+    /// <remarks>
+    /// The filter allows only those names directly in a git dir, and Git's own data in the directories there; a name
+    /// that isn't printable ASCII could fold onto one on macOS.
+    /// </remarks>
+    private static bool IsReadOnlyInOwnGitDir(string own, string real)
+    {
+        if (real == own || Paths.GetParent(real) != own)
+            return false;
+        var name = Path.GetFileName(real);
+        return name.All(c => c is > ' ' and < '\x7f') && !GitStateFiles.IsWritable(name, ignoreCase: true);
+    }
+
+    /// <summary>
+    /// Plans a verified read-only mount over an included file the sandbox could write, by its real path spelled from
+    /// the project or git dir (<see cref="SpellInSandbox"/>): one directly in the project's own git dir that
+    /// <see cref="RefuseIfServed"/> let through, created first if it's missing, which the filter keeps read-only and a
+    /// docker session's end check puts back; or, in a docker session, one in the working tree. One in the working tree
+    /// is refused in any other session.
+    /// </summary>
+    /// <remarks>
+    /// A read-only mount of one file in the working tree holds only while that file and the directories above it stay
+    /// where they are: the agent can rename a directory above it and put another file in its place, and the host
+    /// replacing the file (an editor's save) or a directory above it takes the mount away in the agent's container. A
+    /// docker session's end check puts the saved file back before Pen runs host Git, and host Git isn't safe while a
+    /// docker session runs anyway; any other session promises that it is, so it refuses such an include.
+    /// </remarks>
+    private void ProtectIncludedFile(string configFile, string real)
+    {
+        if (_ownGitDir is { } own && PathChecks.IsInside(own, real))
+        {
+            if (!File.Exists(real))
+                CreateIncludedFile(configFile, real);
+            RequireNotLink(dir, real);
+            _mounts.Add(new(real, ReadOnly: true, Verify: true));
+            return;
+        }
+        if (!checkedAtEnd)
+        {
+            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, in the project, where the " +
+                "agent could replace it while the session runs (a read-only mount of one file doesn't hold when the " +
+                "file or a directory above it is replaced or renamed), so git on this machine could read config the " +
+                "agent wrote",
+                hint: "move the included file outside the project, or remove the include, then try again (a --docker " +
+                    "session, whose end puts the file back, accepts it)");
+        }
         if (!File.Exists(real))
-            CreateIncludedFile(common, configFile, real);
+        {
+            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, which " +
+                "doesn't exist: the agent could create it, and git on this machine would read " +
+                "it as config", hint: "create it (it can be empty) or remove the include, then try again");
+        }
         RequireNotLink(dir, real);
         _mounts.Add(new(real, ReadOnly: true, Verify: true));
     }
@@ -627,31 +732,21 @@ internal sealed class MountPlanner(
     /// including file's real directory spelled the same way, or one of its ancestors.
     /// </summary>
     /// <remarks>
-    /// The including file's directory and the ones above it inside the sandbox are pinned. The file is a verified
-    /// mount, and the session-end check renames aside a symlink in place of any directory from the project or git
-    /// dir down to it before any host git runs (<see cref="ProtectedFileRestore"/>); or its directories are mount
-    /// points (git dirs, module repos and the directories between them and the git dir, worktrees/, an external
-    /// worktree's read-only entry); or the end check quarantines it (a module repo no session listed, a
-    /// config.worktree nothing vouches for).
+    /// The including file's directory and the ones above it inside the sandbox are pinned. It's in a git dir the git
+    /// filter serves, which refuses the agent's renames of the directories that hold config there; or, in a docker
+    /// session, it's a verified mount in the working tree, and the session-end check renames aside a symlink in place
+    /// of any directory from the project down to it before any host git runs (<see cref="ProtectedFileRestore"/>), and
+    /// quarantines what containers in Docker-in-Docker could make in a git dir past the filter (a module repo no
+    /// session listed, a config.worktree nothing vouches for).
     /// </remarks>
     private bool CanBeReplaced(string common, string includingDir, string path) =>
         SpellInSandbox(common, path) is { } inside && inside != dir && inside != common &&
         !PathChecks.IsInside(inside, includingDir);
 
     /// <summary>Creates a missing included file in the git dir empty, so that it can be mounted.</summary>
-    /// <exception cref="PenException">
-    /// The file would be in the working tree, where creating it would add a file to the project, or it can't be
-    /// created.
-    /// </exception>
-    private void CreateIncludedFile(string common, string configFile, string real)
+    /// <exception cref="PenException">It can't be created.</exception>
+    private void CreateIncludedFile(string configFile, string real)
     {
-        if (!PathChecks.IsInside(common, real))
-        {
-            throw new PenException($"{FormatPath(configFile)} includes {FormatPath(real)}, which " +
-                "doesn't exist: the agent could create it, and git on this machine would read " +
-                "it as config", hint: "create it (it can be empty) or remove the include, then try again");
-        }
-
         try
         {
             Directory.CreateDirectory(Paths.GetParent(real));

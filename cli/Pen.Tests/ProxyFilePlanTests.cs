@@ -250,6 +250,28 @@ public class ProxyFilePlanTests
         Assert.Equal(["vendor/lib/.git"], plan.Kept);
     }
 
+    /// <summary>
+    /// Only on macOS, where Docker's VM shares a file system that never reuses an inode number, may a pinned export go
+    /// without a birth time in the proxy's container; elsewhere pen-proxy keeps its default and refuses one.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, null)]
+    public void APinnedExportMayGoWithoutABirthTime_OnlyOnMacOS(bool macOS, bool? expected)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Repo(Path.Combine(repo, "vendor", "lib"));
+        var project = Project.Resolve(repo, t.Host());
+        var nested = NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo).Clones, new HashSet<string>());
+
+        var plan = ProxyFilePlan.For(project, nested: nested);
+
+        Assert.Equal(expected, plan.ToGitFilterSettings(forDind: false, macOS)!.RequireBirthTime);
+        Assert.Equal(expected, plan.ToGitFilterSettings(forDind: true, macOS)!.RequireBirthTime);
+        Assert.Equal(OperatingSystem.IsMacOS() ? false : null, plan.ToGitFilterSettings()!.RequireBirthTime);
+    }
+
     [Fact]
     public void MoreExportsThanTheCapAreRefused()
     {

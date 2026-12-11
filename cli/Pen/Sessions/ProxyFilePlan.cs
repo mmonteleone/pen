@@ -61,6 +61,12 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
     public WorktreeExports Worktrees { get; init; } = WorktreeExports.None;
 
     /// <summary>
+    /// Gets where a linked worktree host Git adds to the tree while the session runs may lead for the watcher to keep
+    /// its .git file: none in a docker session, whose end check moves it.
+    /// </summary>
+    public HostWorktreeDirs HostWorktrees { get; init; } = HostWorktreeDirs.None;
+
+    /// <summary>
     /// Gets each directory the git filter serves and mounts over in the agent's container, where an empty read-only
     /// directory is mounted over it first: <see cref="FilterRoot"/>, the submodules' checkouts, the nested clones'
     /// .git, then the common dirs outside the project. Each is a mount point there, and none is inside another.
@@ -188,8 +194,9 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
 
     /// <summary>
     /// Gets what the proxy's container binds outside the project, each at the same path: the common dirs the git filter
-    /// serves, read-write; and the git dir when it's outside the tree and not served, read-only, so the watcher can
-    /// follow the worktree's .git file into it.
+    /// serves, read-write; the git dir when it's outside the tree and not served, read-only, so the watcher can follow
+    /// the worktree's .git file into it; and the host's directories of symlinks in <see cref="HostWorktrees"/>,
+    /// read-only, so it can follow a .git file host Git writes through one.
     /// </summary>
     public IReadOnlyList<Mount> ProxyMounts
     {
@@ -199,6 +206,7 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
                 [.. Worktrees.CommonDirs.Select(common => new Mount(common.Dir.Path, ReadOnly: false))];
             if (GitDir is { } gitDir && !PathChecks.IsInside(Tree, gitDir) && mounts.All(mount => mount.Path != gitDir))
                 mounts.Add(new(gitDir, ReadOnly: true));
+            mounts.AddRange(HostWorktrees.LinkDirs.Select(linkDir => new Mount(linkDir, ReadOnly: true)));
             return mounts;
         }
     }
@@ -213,14 +221,30 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
 
     /// <summary>Describes the watcher's settings for proxy.json.</summary>
     public ProxyConfigFile.WatcherSettings ToWatcherSettings() =>
-        new(Tree, GitDir, Kept, KeptFiles is { Count: > 0 } keptFiles ? keptFiles : null);
+        new(Tree, GitDir, Kept, KeptFiles is { Count: > 0 } keptFiles ? keptFiles : null,
+            HostWorktrees.CommonDirs is { Count: > 0 } commonDirs ? commonDirs : null,
+            HostWorktrees.LinkDirs is { Count: > 0 } linkDirs ? linkDirs : null);
 
     /// <summary>Describes the git filter's settings for proxy.json, or null when it doesn't run: the exports in
     /// <see cref="FilterRoots"/>' order.</summary>
     /// <param name="forDind">Whether they're proxy-dind's, which serves the common dirs outside the project read-only:
     /// containers in dind can trace it, and so reach what its container binds, which for those dirs is read-only too.
     /// </param>
-    public ProxyConfigFile.GitFilterSettings? ToGitFilterSettings(bool forDind = false)
+    public ProxyConfigFile.GitFilterSettings? ToGitFilterSettings(bool forDind = false) =>
+        ToGitFilterSettings(forDind, OperatingSystem.IsMacOS());
+
+    /// <summary>Describes the git filter's settings for proxy.json, as <see cref="ToGitFilterSettings(bool)"/> does,
+    /// for a host that's macOS or not (<paramref name="macOS"/>).</summary>
+    /// <remarks>
+    /// Only on macOS may a pinned export's root go without a birth time in the proxy's container: Docker runs in a VM
+    /// there, sharing a macOS file system, which (APFS or HFS+) never gives a new directory a removed one's inode
+    /// number, and OrbStack's file sharing records no birth time. A project on exFAT or a network share may reuse one;
+    /// the session's end, which pins by the birth time the host sees, still moves aside what took a served clone's
+    /// place. On Linux the proxy's container sees the host's file system,
+    /// which may (ext4 does at once), so pen-proxy refuses a pinned export without one; Docker Desktop's VM on Linux
+    /// shares such a file system too.
+    /// </remarks>
+    internal ProxyConfigFile.GitFilterSettings? ToGitFilterSettings(bool forDind, bool macOS)
     {
         if (FilterRoots.Count == 0)
             return null;
@@ -236,6 +260,6 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
         exports.AddRange(Worktrees.CommonDirs.Select(common =>
             new ProxyConfigFile.ExportSettings(common.Dir.Path, Pinned: true, Worktrees: common.Entries,
                 MainWorktree: false, ReadOnly: forDind ? true : null)));
-        return new(exports);
+        return new(exports, RequireBirthTime: macOS ? false : null);
     }
 }

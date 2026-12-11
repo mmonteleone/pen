@@ -44,6 +44,14 @@ internal static class TreePaths
         return DotGit.IsDotGit(text[..written]);
     }
 
+    /// <summary>Tells whether a name, in any case, is one Git looks for in a directory to take it for a git dir:
+    /// <c>HEAD</c>, <c>objects</c>, <c>refs</c> or <c>commondir</c>.</summary>
+    public static bool IsGitDirLayoutName(ReadOnlySpan<byte> name) =>
+        Ascii.EqualsIgnoreCase(name, "HEAD"u8)
+        || Ascii.EqualsIgnoreCase(name, "objects"u8)
+        || Ascii.EqualsIgnoreCase(name, "refs"u8)
+        || Ascii.EqualsIgnoreCase(name, "commondir"u8);
+
     /// <summary>Finds where the first name on <paramref name="relative"/> that's a <c>.git</c> ends.</summary>
     /// <returns>The index just past it, or -1 when there's none.</returns>
     public static int FirstDotGitEnd(ReadOnlySpan<byte> relative)

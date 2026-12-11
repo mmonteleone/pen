@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Pen.IntegrationTests;
 
 /// <summary>Pen in a linked worktree outside the project: what the sandbox can write in the common git dir and
-/// the main checkout, the shared key and runtime dir, the session-end check of the common dir (also for a dead
+/// the main checkout, the shared key and runtime dir, the git filter's refusal of a commondir (also in a dead
 /// worktree session), sessions in parallel with the main checkout's, pen ps, pen allow and pen sign there, --docker
 /// sessions in parallel, each on its dir's own dind volume, and the worktree's own project layer.</summary>
 /// <remarks>
@@ -88,7 +88,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             () => IntegrationAssert.Succeeded(fixture.AfterDeadSession),
             () => IntegrationAssert.Contains(fixture.AfterDeadSession, "whose pen exited without ending it"));
 
-    [Fact(DisplayName = "...checking it with its own saved dirs (no commondir got planted)")]
+    [Fact(DisplayName = "...whose agent couldn't plant a commondir")]
     public void DeadSessionLeftNoCommondir() => Assert.True(fixture.DeadSessionLeftNoCommondir);
 
     [Fact(DisplayName = "...and takes its stack down")]

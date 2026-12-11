@@ -54,16 +54,7 @@ namespace Pen.Proxy.GitFilter;
 internal sealed class Policy
 {
     /// <summary>Files directly in a git dir that hold history or state Git reads only as data.</summary>
-    private static readonly HashSet<string> RootFiles = new(StringComparer.Ordinal)
-    {
-        "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "AUTO_MERGE",
-        "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "COMMIT_EDITMSG", "TAG_EDITMSG", "SQUASH_MSG",
-        "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK", "BISECT_NAMES",
-        "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_RUN", "MERGE_AUTOSTASH", "index", "packed-refs",
-        "packed-refs.new", "gc.pid", "gc.log", "shallow", "NOTES_EDITMSG", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF",
-
-        // ADD_EDIT.patch and addp-hunk-edit.diff are refused: host Git applies them to the host index after an edit.
-    };
+    private static IReadOnlySet<string> RootFiles => GitStateFiles.Names;
 
     /// <summary>Directories directly in a git dir that Git keeps only data in.</summary>
     private static readonly HashSet<string> DataDirs = new(StringComparer.Ordinal)
@@ -593,13 +584,10 @@ internal sealed class Policy
         || string.Join('/', parts) == RenamedLog;
 
     /// <summary>
-    /// Tells whether a name is one the Linux NFS client renames a file to when it's removed while open: ".nfs" and
-    /// 24 lowercase hex digits. It removes the file after the last close.
+    /// Tells whether a name is one the Linux NFS client renames a file to when it's removed while open
+    /// (<see cref="GitStateFiles.IsNfsSillyName"/>).
     /// </summary>
-    private static bool IsNfsSillyName(string name) =>
-        name.Length == ".nfs".Length + 24
-        && name.StartsWith(".nfs", StringComparison.Ordinal)
-        && !name.AsSpan(".nfs".Length).ContainsAnyExcept("0123456789abcdef");
+    private static bool IsNfsSillyName(string name) => GitStateFiles.IsNfsSillyName(name);
 
     /// <summary>Tells whether a name is one of repack's temporary packs: ".tmp-", its pid, '-' and the rest.</summary>
     private static bool IsTemporaryPack(string name)
@@ -612,16 +600,9 @@ internal sealed class Policy
     }
 
     /// <summary>
-    /// Tells whether a name is one of Git's temporary indexes: git stash's "index.stash.&lt;pid&gt;", or git commit's
-    /// "next-index-&lt;pid&gt;" for committing some paths.
+    /// Tells whether a name is one of Git's temporary indexes (<see cref="GitStateFiles.IsTemporaryIndex"/>).
     /// </summary>
-    private static bool IsTemporaryIndex(string name) =>
-        IsPrefixThenNumber(name, "index.stash.") || IsPrefixThenNumber(name, "next-index-");
-
-    private static bool IsPrefixThenNumber(string name, string prefix) =>
-        name.Length > prefix.Length
-        && name.StartsWith(prefix, StringComparison.Ordinal)
-        && !name.AsSpan(prefix.Length).ContainsAnyExceptInRange('0', '9');
+    private static bool IsTemporaryIndex(string name) => GitStateFiles.IsTemporaryIndex(name);
 
     /// <summary>Tells whether a name in info/ is info/refs or the temporary file Git writes it through.</summary>
     private static bool IsInfoRefs(string name)

@@ -167,6 +167,23 @@ public class GitCheckTests
         Assert.Contains($"  mv '{repo}/it'\\''s/.git.pen-quarantine' '{repo}/it'\\''s/.git' && mv '{repo}/it'\\''s/.git/HEAD.pen-quarantine' '{repo}/it'\\''s/.git/HEAD'", w);
     }
 
+    /// <summary>The line above the list says what happened to them: none moved, or only some.</summary>
+    [Fact]
+    public void WarningsHeadingMatchesWhatMoved()
+    {
+        var failed = new Quarantined.Failed("/p/a/.git", "why. COULD NOT MOVE IT (busy): don't run git here");
+        var moved = new Quarantined.Moved("/p/b/.git", "/p/b/.git.pen-quarantine", "why");
+
+        var none = GitCheckWording.Warning("/p", [failed], afterSession: true);
+        var some = GitCheckWording.Warning("/p", [failed, moved], afterSession: true);
+        var all = GitCheckWording.Warning("/p", [moved], afterSession: true);
+
+        Assert.Equal("pen couldn't move them out of git's way:", none.Details[0]);
+        Assert.DoesNotContain(none.Details, line => line.StartsWith("Inspect each one", StringComparison.Ordinal));
+        Assert.Equal("Some have been moved out of git's way; the rest say why pen couldn't:", some.Details[0]);
+        Assert.Equal("They've been moved out of git's way:", all.Details[0]);
+    }
+
     [Fact]
     public void AMissingProjectIsNotAnError()
     {

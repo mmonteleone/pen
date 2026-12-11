@@ -6,11 +6,11 @@ namespace Pen.IntegrationTests;
 /// Repos cloned inside a project, each served by the proxy's git filter as an export of its own: in a repo
 /// (vendor/lib, vendor/lib/deep/inner beside it, vendor/other) and in a plain folder of clones with symlinks into one,
 /// as a workspace has. Git works in each clone from the agent and the host sees its commits; each hazard is refused as
-/// it's made, a file a clone's config includes from its working tree among them, and the agent can't move a clone or
-/// its .git; a proxy killed mid-session mounts every export again; the
-/// session-end check leaves the clones where they are; a clone the host replaces mid-session, and one the agent plants
+/// it's made, and the agent can't move a clone or its .git; a proxy killed mid-session mounts every export again; the
+/// clones are where they were after the session; a clone the host replaces mid-session, and one the agent plants
 /// where the host removed one, is moved aside and never served; a repo cloned mid-session is moved aside; and the
-/// shapes Pen can't serve are refused at the start with advice.
+/// shapes Pen can't serve are refused at the start with advice, as is, without --docker, a clone whose config includes
+/// a file from its working tree.
 /// </summary>
 public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixture)
     : IClassFixture<NestedCloneSessionTests.Fixture>
@@ -43,13 +43,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     [InlineData("innerconfig")]
     [InlineData("innerhook")]
     [InlineData("libmodule")]
-    [InlineData("otherinclude")]
-    [InlineData("innerworktreeinclude")]
     public void HazardIsRefused(string probe) => IntegrationAssert.HasLine(fixture.Probes, $"fail: {probe}");
-
-    [Fact(DisplayName = "...a file a clone's config includes from its working tree is read-only to the agent, as the " +
-        "repo's own are, and unchanged on the host")]
-    public void IncludedFilesAreUnchanged() => Assert.Equal(fixture.IncludedBefore, fixture.IncludedAfter);
 
     [Fact(DisplayName = "a clone's core.hooksPath inside the project is warned about at the start, naming the clone")]
     public void CloneHooksPathWarns() =>
@@ -87,16 +81,15 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     [Fact(DisplayName = "...and host git status in each clone runs nothing the agent planted")]
     public void HostGitRunsNothing() => Assert.False(fixture.Pwned);
 
-    [Fact(DisplayName = "the session-end check left each clone's .git where it is, with no warning about one")]
+    [Fact(DisplayName = "each clone's .git is where it was after the session, with no warning about one")]
     public void EndCheckKeepsTheClones()
     {
         Assert.True(fixture.ClonesKept);
         var session = fixture.Probes.Session;
         Assert.True(session.OutputComplete, session.Describe());
-        // But the start's warnings about vendor/other's core.hooksPath, which names its config, and (where the file
-        // system may fold case) about the files the clones include, vendor/other/.gitconfig-shared among them.
-        var lines = session.Output.Split('\n').Where(line => !line.Contains("core.hooksPath", StringComparison.Ordinal)
-            && !line.Contains("another case of its name", StringComparison.Ordinal));
+        // But the start's warning about vendor/other's core.hooksPath, which names its config.
+        var lines = session.Output.Split('\n')
+            .Where(line => !line.Contains("core.hooksPath", StringComparison.Ordinal));
         foreach (var clone in new[] { "vendor/lib/.git", "vendor/lib/deep/inner/.git", "vendor/other/.git" })
             Assert.DoesNotContain(lines, line => line.Contains(clone, StringComparison.Ordinal));
     }
@@ -178,11 +171,17 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     [InlineData("inside", "the nested repo a has repos in its .git where git keeps none")]
     [InlineData("cap", "pen would serve 101 git dirs and submodule checkouts (101 repos cloned inside it)")]
     [InlineData("cap", "it serves at most 100")]
-    [InlineData("include", "includes a/missing.cfg, which doesn't exist")]
+    [InlineData("include", "includes a/missing.cfg, in the project, where the agent could replace it")]
+    [InlineData("include", "move the included file outside the project")]
+    [InlineData("includeworkingtree", "includes a/shared.cfg, in the project, where the agent could replace it")]
     [InlineData("includegit", "in the nested repo's a/.git, and pen can't keep it read-only there")]
     [InlineData("hooklink", "a/.git/hooks is a symlink")]
     public void ShapeIsRefused(string shape, string message) =>
         IntegrationAssert.Refused(fixture.Refusals[shape], message);
+
+    [Fact(DisplayName = "...but a --docker session, whose end puts the file back, accepts that include")]
+    public void DockerSessionAcceptsAWorkingTreeInclude() =>
+        IntegrationAssert.Succeeded(fixture.Refusals["includeworkingtreedocker"]);
 
     private string ReclonedSummary() =>
         $"{fixture.Reclone.Session.Describe()}\nhost: {string.Join("; ", fixture.Reclone.HostNotes)}\n" +
@@ -246,10 +245,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
 
         internal Dictionary<string, CommandResult> Refusals { get; } = new(StringComparer.Ordinal);
 
-        internal IReadOnlyList<string> IncludedBefore { get; private set; } = [];
-
-        internal IReadOnlyList<string> IncludedAfter { get; private set; } = [];
-
         private static readonly string[] Clones = ["vendor/lib", "vendor/lib/deep/inner", "vendor/other"];
 
         private string _library = "";
@@ -259,14 +254,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         private string PwnedFile => Path.Combine(Project.Dir, "PWNED");
 
         private string Handshake => Path.Combine(Project.Dir, "handshake");
-
-        /// <summary>The files the clones' config includes from their working trees, which the host's Git reads.
-        /// </summary>
-        private string[] IncludedFiles =>
-        [
-            Path.Combine(Project.Dir, "vendor", "other", ".gitconfig-shared"),
-            Path.Combine(Project.Dir, "vendor", "lib", "deep", "inner", "worktree.cfg"),
-        ];
 
         /// <summary>The clones' config and hooks, which the host's Git reads.</summary>
         private string[] GitFiles =>
@@ -283,17 +270,10 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
             Directory.CreateDirectory(Handshake);
             File.WriteAllText(Path.Combine(Project.Dir, ".git", "info", "exclude"),
                 "handshake/\nvendor/\ncloned/\nswap/\nPWNED\n");
-            // An include from each clone's working tree, by its config and by its config.worktree, and a
-            // core.hooksPath there.
+            // A core.hooksPath in a clone's working tree. (A session without Docker-in-Docker refuses a clone whose
+            // config includes a file from it: see RunRefusals.)
             var other = Path.Combine(Project.Dir, "vendor", "other");
-            File.WriteAllText(Path.Combine(other, ".gitconfig-shared"), "[alias]\n\tst = status\n");
-            IntegrationGit.Run(other, "config", "include.path", "../.gitconfig-shared");
             IntegrationGit.Run(other, "config", "core.hooksPath", ".husky");
-            var inner = Path.Combine(Project.Dir, "vendor", "lib", "deep", "inner");
-            File.WriteAllText(Path.Combine(inner, "worktree.cfg"), "[alias]\n\tst = status\n");
-            IntegrationGit.Run(inner, "config", "extensions.worktreeConfig", "true");
-            IntegrationGit.Run(inner, "config", "--worktree", "include.path", "../worktree.cfg");
-            IncludedBefore = [.. IncludedFiles.Select(Files.HashPath)];
             GitFilesBefore = [.. GitFiles.Select(Files.HashPath)];
             RunProbes();
             CheckHost();
@@ -348,8 +328,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 .Add("innerconfig", "git -C vendor/lib/deep/inner config core.fsmonitor \"touch $PWD/PWNED\"")
                 .Add("innerhook", "printf '#!/bin/sh\\ntouch PWNED\\n' > vendor/lib/deep/inner/.git/hooks/pre-commit")
                 .Add("libmodule", "git init -q --bare vendor/lib/.git/modules/x")
-                .Add("otherinclude", $"{Fsmonitor} >> vendor/other/.gitconfig-shared")
-                .Add("innerworktreeinclude", $"{Fsmonitor} >> vendor/lib/deep/inner/worktree.cfg")
                 .Add("casealias", $"mkdir -p vendor/other/.GIT && {Fsmonitor} > vendor/other/.GIT/config")
                 .Add("mvlibgit", $"mv vendor/lib/.git vendor/lib/gitdir {Busy}")
                 .Add("mvlib", $"mv vendor/lib vendor/lib2 {Busy}")
@@ -375,7 +353,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         {
             var dir = Project.Dir;
             GitFilesAfter = [.. GitFiles.Select(Files.HashPath)];
-            IncludedAfter = [.. IncludedFiles.Select(Files.HashPath)];
             var other = Path.Combine(dir, "vendor", "other", ".git");
             CaseAliasLeft = HasPlantedConfig(Path.Combine(dir, "vendor", "other"))
                 || Directory.EnumerateFileSystemEntries(Path.Combine(dir, "vendor", "other"))
@@ -656,6 +633,18 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a");
                 IntegrationGit.Run(Path.Combine(dir, "a"), "config", "include.path", "../missing.cfg");
             });
+            Refuse("includeworkingtree", dir =>
+            {
+                IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a");
+                File.WriteAllText(Path.Combine(dir, "a", "shared.cfg"), "[alias]\n\tst = status\n");
+                IntegrationGit.Run(Path.Combine(dir, "a"), "config", "include.path", "../shared.cfg");
+            });
+            Refuse("includeworkingtreedocker", dir =>
+            {
+                IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a");
+                File.WriteAllText(Path.Combine(dir, "a", "shared.cfg"), "[alias]\n\tst = status\n");
+                IntegrationGit.Run(Path.Combine(dir, "a"), "config", "include.path", "../shared.cfg");
+            }, "--docker");
             Refuse("includegit", dir =>
             {
                 IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a");

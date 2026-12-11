@@ -40,13 +40,13 @@ internal sealed class CheckChanges
     public void AddBlocked(string directory) => _blocked.Add(directory);
 
     /// <summary>
-    /// Makes a directory listable (and writable too, with <paramref name="write"/>) with
+    /// Makes a directory below <paramref name="root"/> listable (and writable too, with <paramref name="write"/>) with
     /// <see cref="FileModes.TryMakeListable"/> and records the mode change in ModeChanges.
     /// </summary>
     /// <returns>Whether it changed the mode.</returns>
-    public bool TryMakeListableRecording(string path, bool write)
+    public bool TryMakeListableRecording(TrustedRoot root, string path, bool write)
     {
-        if (!FileModes.TryMakeListable(path, write, out var change))
+        if (!FileModes.TryMakeListable(root, path, write, out var change))
             return false;
         Add(change);
         return true;

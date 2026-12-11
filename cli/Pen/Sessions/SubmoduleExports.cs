@@ -308,4 +308,25 @@ internal sealed record PinnedDir(string Path, string RelativePath, ulong Device,
     /// </remarks>
     public bool IsSame(FileStatus now) =>
         now.Device == Device && now.Inode == Inode && now.BirthTime == BirthTime;
+
+    /// <summary>
+    /// Tells whether <paramref name="now"/> is this directory, pinned as one a session's end may change things in
+    /// (<see cref="SessionDir.ReadTrustedRoots"/>): as <see cref="IsSame"/> does, but on macOS by device and inode
+    /// alone.
+    /// </summary>
+    /// <remarks>
+    /// On macOS whoever can set a directory's times can set its birth time: utimes(2) with a modification time before
+    /// the birth time moves the birth time back to it, and the agent can do that to the project dir through Docker's
+    /// file sharing. A pinned directory that no longer matched would be taken for one put in its place, which the end
+    /// checks nothing in. APFS and HFS+ never give a new directory a removed one's inode number; where a file system
+    /// does (exFAT, a network share), a birth time that can be set back to the pinned one wouldn't tell them apart
+    /// either. On Linux nothing sets a birth time, so it still tells the pinned directory from one made after it was
+    /// removed, which ext4 gives the same inode number at once.
+    /// </remarks>
+    public bool IsSameRoot(FileStatus now) => IsSameRoot(now, OperatingSystem.IsMacOS());
+
+    /// <summary>Tells whether <paramref name="now"/> is this directory as <see cref="IsSameRoot(FileStatus)"/> does,
+    /// on a host that's macOS or not (<paramref name="macOS"/>).</summary>
+    internal bool IsSameRoot(FileStatus now, bool macOS) =>
+        macOS ? now.Device == Device && now.Inode == Inode : IsSame(now);
 }

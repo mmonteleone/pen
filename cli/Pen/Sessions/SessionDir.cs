@@ -78,7 +78,7 @@ internal sealed class SessionDir(string projectKey, string path)
     public string ProxyDindStartedMarker => GetPath("proxy-dind-started");
 
     /// <summary>Tells whether the session runs proxy-dind: a docker session whose proxy runs the git filter.</summary>
-    public bool HasProxyDind => File.Exists(DockerMarker) && File.Exists(ProxyDindConfigPath);
+    public bool HasProxyDind => IsDocker && File.Exists(ProxyDindConfigPath);
 
     /// <summary>
     /// Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started the session's proxy.
@@ -95,6 +95,13 @@ internal sealed class SessionDir(string projectKey, string path)
     /// proxy isn't ready (<see cref="ProxyLiveness"/>), for pen ps and pen attach.
     /// </summary>
     public string ProxyPausedMarker => GetPath("proxy-paused");
+
+    /// <summary>
+    /// Gets the path of the marker the end of a session without Docker-in-Docker writes when its check of the working
+    /// tree couldn't finish, keeping the session open for the next pen command to check it again.
+    /// </summary>
+    /// <remarks>Its containers are gone by then, so the next end only checks the tree and closes the session.</remarks>
+    public string TreeCheckPendingMarker => GetPath("tree-check-pending");
 
     /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
     public string EventsDir => GetPath("events");
@@ -239,6 +246,24 @@ internal sealed class SessionDir(string projectKey, string path)
     public string ServedReposFile => GetPath("served-repos");
 
     /// <summary>
+    /// Gets the path of the directories the session's end may change things in, which a path inside another session's
+    /// project could lead elsewhere from: the project dir and the common dirs outside it the session serves, each with
+    /// its device, inode and birth time at the start (<see cref="GitProtection.TrustedRoot"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each is the device, the inode and the birth time (nanoseconds since the Unix epoch, or "-" where the file system
+    /// gives none), each followed by a space, then the path, NUL-terminated.
+    /// </para>
+    /// <para>
+    /// Every session this Pen starts has it, docker or not, and the Pens before had none: one without it came from a
+    /// Pen whose sessions' end checked .git in full, which it still gets (<see cref="NeedsFullCheck"/>). It goes after
+    /// compose.yaml when the session's files are deleted, so an open session started by this Pen always has it.
+    /// </para>
+    /// </remarks>
+    public string TrustedRootsFile => GetPath("trusted-roots");
+
+    /// <summary>
     /// Gets the path of the list of the linked worktrees' .git files the session's watcher keeps by their content
     /// (<see cref="WorktreeExports"/>), each with what it held at the start.
     /// </summary>
@@ -247,6 +272,16 @@ internal sealed class SessionDir(string projectKey, string path)
     /// leaves one that still holds just that where it is.
     /// </remarks>
     public string ServedWorktreesFile => GetPath("served-worktrees");
+
+    /// <summary>
+    /// Gets the path of where a linked worktree host Git adds to the project while a session without Docker-in-Docker
+    /// runs may lead for the session-end check to keep it (<see cref="Sessions.HostWorktreeDirs"/>).
+    /// </summary>
+    /// <remarks>
+    /// Each common dir is "common " and its path, NUL-terminated; each directory of symlinks, "links " and its path,
+    /// NUL-terminated.
+    /// </remarks>
+    public string HostWorktreeDirsFile => GetPath("host-worktree-dirs");
 
     /// <summary>
     /// Gets the path of what could make host Git run a program in each common dir outside the project a docker session
@@ -330,7 +365,23 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <summary>
     /// Gets the path of the marker of a docker session, whose compose calls all pass --profile docker.
     /// </summary>
+    /// <remarks>
+    /// Written before compose.yaml, so an open session that has none isn't a docker session. It decides the stack's
+    /// wiring (dind and proxy-dind); the session-end bookkeeping goes by <see cref="NeedsFullCheck"/>.
+    /// </remarks>
     public string DockerMarker => GetPath("docker");
+
+    /// <summary>Tells whether this is a docker session (<see cref="DockerMarker"/>).</summary>
+    public bool IsDocker => File.Exists(DockerMarker);
+
+    /// <summary>
+    /// Tells whether the session keeps the session-end bookkeeping: protected copies, the session-end .git check, the
+    /// "git wasn't checked" states and pausing for host Git. A docker session does, since containers its agent starts
+    /// in Docker-in-Docker can reach the git dirs past the git filter, and so does one started by a Pen without the git
+    /// filter's records (<see cref="TrustedRootsFile"/>), whose agent may have written them directly.
+    /// </summary>
+    /// <remarks>Every other session's git dirs were served by the git filter throughout.</remarks>
+    public bool NeedsFullCheck => IsDocker || !File.Exists(TrustedRootsFile);
 
     public string GetPath(string name) => System.IO.Path.Combine(Path, name);
 
@@ -386,6 +437,46 @@ internal sealed class SessionDir(string projectKey, string path)
         return served;
     }
 
+    /// <summary>Writes the directories the session's end may change things in, as they were pinned at the start.
+    /// </summary>
+    public void WriteTrustedRoots(IEnumerable<PinnedDir> dirs) =>
+        File.WriteAllText(TrustedRootsFile, string.Concat(dirs.Select(dir =>
+        {
+            var birthTime = dir.BirthTime?.ToString(CultureInfo.InvariantCulture) ?? "-";
+            return string.Create(CultureInfo.InvariantCulture, $"{dir.Device} {dir.Inode} {birthTime} {dir.Path}\0");
+        })));
+
+    /// <summary>Reads the directories the session's end may change things in.</summary>
+    /// <returns>
+    /// Each one as pinned at the start, by its path; or null for a session that recorded none, whose end opens each
+    /// as named. An entry that can't be read is left out, and its directory opened as named.
+    /// </returns>
+    public IReadOnlyDictionary<string, PinnedDir>? ReadTrustedRoots()
+    {
+        if (!File.Exists(TrustedRootsFile))
+            return null;
+        Dictionary<string, PinnedDir> pinned = new(StringComparer.Ordinal);
+        foreach (var entry in File.ReadAllText(TrustedRootsFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = entry.Split(' ', 4);
+            var invariant = CultureInfo.InvariantCulture;
+            long? birthTime = null;
+            if (parts.Length == 4 && parts[2] != "-")
+            {
+                if (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birth))
+                    continue;
+                birthTime = birth;
+            }
+            if (parts.Length == 4
+                && ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+                && ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode))
+            {
+                pinned[parts[3]] = new(parts[3], parts[3], device, inode, birthTime);
+            }
+        }
+        return pinned;
+    }
+
     /// <summary>Writes the linked worktrees' .git files the session keeps, with what each held at the start.</summary>
     public void WriteServedWorktrees(IEnumerable<ServedWorktree> worktrees) =>
         File.WriteAllText(ServedWorktreesFile,
@@ -403,6 +494,36 @@ internal sealed class SessionDir(string projectKey, string path)
             served[fields[i]] = fields[i + 1];
         return served;
     }
+
+    /// <summary>Writes where a linked worktree host Git adds while the session runs may lead to be kept.</summary>
+    public void WriteHostWorktreeDirs(HostWorktreeDirs dirs) =>
+        File.WriteAllText(HostWorktreeDirsFile, string.Concat(
+            dirs.CommonDirs.Select(dir => $"{CommonDirTag}{dir}\0").Concat(
+                dirs.LinkDirs.Select(dir => $"{LinkDirTag}{dir}\0"))));
+
+    /// <summary>Reads where a linked worktree host Git added while the session ran may lead to be kept.</summary>
+    /// <returns>What the session recorded; none for a session that recorded none.</returns>
+    public HostWorktreeDirs ReadHostWorktreeDirs()
+    {
+        if (!File.Exists(HostWorktreeDirsFile))
+            return HostWorktreeDirs.None;
+        List<string> commonDirs = [];
+        List<string> linkDirs = [];
+        foreach (var entry in File.ReadAllText(HostWorktreeDirsFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (entry.StartsWith(CommonDirTag, StringComparison.Ordinal))
+                commonDirs.Add(entry[CommonDirTag.Length..]);
+            else if (entry.StartsWith(LinkDirTag, StringComparison.Ordinal))
+                linkDirs.Add(entry[LinkDirTag.Length..]);
+        }
+        return new(commonDirs, linkDirs);
+    }
+
+    /// <summary>What starts a common dir's entry in <see cref="HostWorktreeDirsFile"/>.</summary>
+    private const string CommonDirTag = "common ";
+
+    /// <summary>What starts a directory of symlinks' entry in <see cref="HostWorktreeDirsFile"/>.</summary>
+    private const string LinkDirTag = "links ";
 
     /// <summary>Writes what could make host Git run a program in each common dir the session serves, now.</summary>
     /// <param name="home">The host user's home, which the end check expands includes of ~/ paths with too.</param>

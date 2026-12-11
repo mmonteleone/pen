@@ -24,8 +24,8 @@ internal static class RepoScan
     /// The module repos whose checkouts are the project's own too (see <see cref="ResolveModuleCheckout"/>).
     /// </param>
     /// <param name="tryMakeListable">
-    /// If given, gets each directory that can be entered but not listed and returns whether it changed its mode,
-    /// after which the listing is tried again.
+    /// If given, gets each directory that can be entered but not listed, or that this user owns and can't enter, and
+    /// returns whether it changed its mode, after which the listing is tried again.
     /// </param>
     /// <param name="from">
     /// Where to walk from instead of the root: directories below it, such as a nested .git directory just moved
@@ -505,9 +505,10 @@ internal static class RepoScan
     /// <para>
     /// A directory that can be entered but not listed (chmod 311) is noted, since host git could run in a repo in it.
     /// One that can't be entered at all (a root-owned 700 database directory) isn't, since host git can't get in
-    /// either. The access(2) call and the read of a directory's raw names happen only after a listing fails or shows a
-    /// name with U+FFFD in it, so a healthy tree pays nothing for them. A plain file with an undecodable name can't
-    /// hold a repo, so it's left alone.
+    /// either, unless it's this user's own and the walk may change modes: the user could open it with chmod, so it's
+    /// opened, or noted if it can't be. The access(2) call and the read of a directory's raw names happen only after a
+    /// listing fails or shows a name with U+FFFD in it, so a healthy tree pays nothing for them. A plain file with an
+    /// undecodable name can't hold a repo, so it's left alone.
     /// </para>
     /// <para>
     /// A symlink is never followed. In the tree, one that leads to a directory at or inside the git dir, or would once
@@ -676,15 +677,31 @@ internal static class RepoScan
             var entries = DirectoryListing.ReadOrNull(dir);
             if (entries is not null)
                 return entries;
-            // Gone, or shut: nothing host git could reach.
             if (Native.IsShutOrGone(dir))
-                return null;
-            if (tryMakeListable is not null && tryMakeListable(dir))
+            {
+                // Gone, or shut: nothing host git could reach until the user opens it, as easily as the sandbox shut
+                // it. A walk that may change modes opens what this user could, as the watcher does: the directory it
+                // listed this one in without search permission (mode 400), and this one if it's this user's. One it
+                // can't open is noted unlistable.
+                if (tryMakeListable is null)
+                    return null;
+                var parent = Paths.GetParent(dir);
+                if (dir != root && !Native.CanEnter(parent) && tryMakeListable(parent))
+                    entries = DirectoryListing.ReadOrNull(dir);
+                if (entries is null && Native.IsShutOrGone(dir) && !IsOwnDirectory(dir))
+                    return null;
+            }
+            if (entries is null && tryMakeListable is not null && tryMakeListable(dir))
                 entries = DirectoryListing.ReadOrNull(dir);
             if (entries is null)
                 _unlistable.Add(dir);
             return entries;
         }
+
+        /// <summary>Whether <paramref name="dir"/> is a directory, not a symlink, that this user owns.</summary>
+        private static bool IsOwnDirectory(string dir) =>
+            Native.Stat(dir, follow: false) is { IsDirectory: true, IsSymlink: false, Owner: { } owner }
+            && owner == Native.GetUid();
 
         /// <summary>
         /// Notes the entries of <paramref name="dir"/> whose names aren't valid UTF-8 and could hold a repo.
@@ -732,7 +749,8 @@ internal static class RepoScan
                 // Unless a real entry has the name it decodes to, which is scanned as usual.
                 if (undecodable.Contains(entry.Name) && !Path.Exists(path))
                     continue;
-                if (IsNamed(entry.Name, ".git"))
+                // Every spelling Git refuses to check out as .git, as the proxy's watcher matches them.
+                if (DotGit.IsDotGit(entry.Name))
                 {
                     NoteGitEntry(dir, entry, path);
                     continue; // a .git's contents belong to that repo
@@ -761,7 +779,7 @@ internal static class RepoScan
         /// </summary>
         private void NoteGitEntry(string dir, ListedEntry entry, string path)
         {
-            if (dir == root && !_insideGitDir)
+            if (dir == root && !_insideGitDir && IsNamed(entry.Name, ".git"))
                 return; // the project's own; never descended into
             if (entry.IsLink)
             {

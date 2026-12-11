@@ -10,8 +10,13 @@ using Pen.Shared.Control;
 namespace Pen.Proxy.Watching;
 
 /// <summary>Finds the <c>.git</c> entries in a working tree and moves aside each one <see cref="TreeRules"/> doesn't
-/// keep, publishing <see cref="GitMovedAside"/> for each.</summary>
+/// keep, publishing <see cref="GitMovedAside"/> for each, and breaks the git dir layout of any directory that has
+/// one, by renaming its <c>HEAD</c>.</summary>
 /// <remarks>
+/// <para>Git takes a directory holding <c>HEAD</c> with <c>objects</c> and <c>refs</c>, or with a <c>commondir</c>,
+/// for a git dir, and Git run below it uses that repo's config. Session start refuses one in the project, outside the
+/// git dirs, so each one found is the agent's or new: whenever a directory is listed, or one of those names appears in
+/// it, its <c>HEAD</c> is renamed aside if it has that layout.</para>
 /// <para>The agent can change the tree while this runs, so each entry is reached from a descriptor of the tree's root,
 /// one name at a time and never through a symlink (<see cref="Walk"/>): a directory swapped for a symlink ends the walk
 /// rather than leading outside the tree or into the git dir. A scan opens each directory from its parent's
@@ -65,6 +70,9 @@ internal sealed partial class TreeScanner : IDisposable
     private readonly EventPublisher _events;
     private readonly TimeProvider _time;
     private readonly ILogger _logger;
+    /// <summary>The name of a git dir's <c>HEAD</c>, and the name <see cref="BreakLayout"/> gives it.</summary>
+    private static readonly byte[] Head = "HEAD"u8.ToArray(), HeadAside = "HEAD.pen-quarantine"u8.ToArray();
+
     private readonly QuarantineNames _names;
     private readonly Func<TimeSpan, bool> _checkpoint;
     private readonly SafeFileHandle _root;
@@ -82,11 +90,18 @@ internal sealed partial class TreeScanner : IDisposable
     // The .git files kept for pointing at a directory under modules/ or worktrees/, with what was read.
     private readonly Dictionary<byte[], GitFileRead> _keptFiles = new(TreePaths.Comparer);
 
+    // What pins each common dir outside the tree that a linked worktree host Git adds may lead to, by its path: a
+    // .git file leading there is kept only while it's the directory pen-mount mounted the filter over.
+    private readonly Dictionary<string, RootPin> _commonDirs = new(StringComparer.Ordinal);
+
     // What each .git file is read into, one at a time.
     private readonly byte[] _content = new byte[TreeRules.MaxGitFileBytes + 1];
 
     // The .git entries that couldn't be moved and the directories that couldn't be opened, to try again.
     private readonly Dictionary<byte[], Retry> _retries = new(TreePaths.Comparer);
+
+    // The directories whose git dir layout couldn't be broken, scanned again until it is, so that's published once.
+    private readonly HashSet<byte[]> _unbroken = new(TreePaths.Comparer);
 
     private long _retriedAt;
     private long _filesCheckedAt;
@@ -116,6 +131,9 @@ internal sealed partial class TreeScanner : IDisposable
     /// <see cref="Overdue"/>; returns whether a notice waits, which ends a step of a round.</param>
     /// <param name="kept">What pins each <c>.git</c> directory kept, by its path relative to the tree (one of the
     /// rules' kept entries): one is kept only while it's that directory.</param>
+    /// <param name="commonDirs">What pins each of the rules' common dirs outside the tree, by its path: a linked
+    /// worktree's <c>.git</c> file host Git adds is kept only while the common dir it leads to is that directory.
+    /// </param>
     /// <exception cref="IOException">The tree's root isn't a directory or can't be opened.</exception>
     /// <exception cref="UnauthorizedAccessException">The tree's root can't be read.</exception>
     public TreeScanner(
@@ -126,9 +144,12 @@ internal sealed partial class TreeScanner : IDisposable
         TimeProvider time,
         ILogger logger,
         Func<TimeSpan, bool> checkpoint,
-        IReadOnlyDictionary<string, RootPin>? kept = null)
+        IReadOnlyDictionary<string, RootPin>? kept = null,
+        IReadOnlyDictionary<string, RootPin>? commonDirs = null)
     {
         _rules = rules;
+        foreach (var (path, pin) in commonDirs ?? new Dictionary<string, RootPin>())
+            _commonDirs[path] = pin;
         foreach (var (path, keptId) in kept ?? new Dictionary<string, RootPin>())
         {
             var slash = path.LastIndexOf('/');
@@ -361,9 +382,29 @@ internal sealed partial class TreeScanner : IDisposable
     {
         using var walk = new Walk(this);
         if (notice.Kind is TreeNoticeKind.Entry)
+        {
+            var (directory, name) = TreePaths.Split(notice.Path);
+            if (TreePaths.IsGitDirLayoutName(name))
+                BreakLayoutIn(walk, directory);
             ScanIfDirectory(walk, notice.Path, cancellationToken);
+        }
         else
+        {
             Check(walk, notice.Path);
+        }
+    }
+
+    /// <summary>Breaks the git dir layout of the directory <paramref name="directory"/>, if it has one.</summary>
+    private void BreakLayoutIn(Walk walk, byte[] directory)
+    {
+        if (!walk.TryMoveTo(directory, out var denied))
+        {
+            if (denied)
+                RetryLater(directory, Retry.Scan);
+            return;
+        }
+        Grant(walk.Current, directory, UnixFileMode.UserExecute);
+        BreakBareLayout(walk.Current, directory);
     }
 
     /// <summary>Starts a round of what's due, in path order.</summary>
@@ -547,7 +588,89 @@ internal sealed partial class TreeScanner : IDisposable
         // takes read.
         Grant(walk.Current, walk.Path, OwnerReadSearch);
         WatchCurrent(walk);
-        scan.Frames.Add(new Frame(TryList(walk.Current, walk.Path) ?? []));
+        var entries = TryList(walk.Current, walk.Path) ?? [];
+        scan.Frames.Add(new Frame(entries));
+        if (HoldsHead(entries))
+            BreakBareLayout(walk.Current, walk.Path);
+    }
+
+    /// <summary>Tells whether <paramref name="entries"/> hold a <c>HEAD</c>, in any case.</summary>
+    private static bool HoldsHead(IReadOnlyList<(byte[] Name, FileHandleType Type)> entries)
+    {
+        for (var i = 0; i < entries.Count; i++)
+        {
+            if (Ascii.EqualsIgnoreCase(entries[i].Name, Head))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Tells whether the open directory <paramref name="directory"/> has a git dir's layout, looking its names
+    /// up as Git does: a <c>HEAD</c> that's a symlink or anything but a directory, with <c>objects</c> and <c>refs</c>
+    /// or with a <c>commondir</c>, each of any type.</summary>
+    private static bool HasGitDirLayout(SafeFileHandle directory) =>
+        Native.TryStatAt(directory, Head, out var head)
+        && head.Type is not FileHandleType.Directory
+        && ((Native.TryStatAt(directory, "objects"u8, out _) && Native.TryStatAt(directory, "refs"u8, out _))
+            || Native.TryStatAt(directory, "commondir"u8, out _));
+
+    /// <summary>Renames the <c>HEAD</c> of the open directory <paramref name="handle"/>, at
+    /// <paramref name="directory"/> in the tree, to a quarantine name beside it, never replacing anything, when the
+    /// directory has a git dir's layout, publishing <see cref="GitMovedAside"/>; or notes it to scan again.</summary>
+    /// <remarks>Only the <c>HEAD</c> goes: Git then takes the directory for none, and renaming it back restores it.
+    /// The agent can make another, which is renamed in turn.</remarks>
+    private void BreakBareLayout(SafeFileHandle handle, ReadOnlySpan<byte> directory)
+    {
+        if (!HasGitDirLayout(handle))
+        {
+            _unbroken.Remove(directory.ToArray());
+            return;
+        }
+        var relative = TreePaths.Join(directory, Head);
+        var gaveWrite = false;
+        var outcome = RenameOutcome.Exists;
+        for (var attempt = 0; attempt < MaxQuarantineAttempts; attempt++)
+        {
+            var aside = _names.For(Head);
+            outcome = RenameNoReplace(handle, Head, aside);
+            switch (outcome)
+            {
+                case RenameOutcome.Done:
+                    _unbroken.Remove(directory.ToArray());
+                    var path = Display(relative);
+                    var movedTo = Display(TreePaths.Join(directory, aside));
+                    LogMovedAside(_logger, path, movedTo);
+                    _events.Publish(new GitMovedAside(_time.GetUtcNow(), _rules.Tree, path, movedTo));
+                    return;
+                case RenameOutcome.NotFound:
+                    return;
+                case RenameOutcome.Exists:
+                    continue;
+                case RenameOutcome.AccessDenied when !gaveWrite:
+                    gaveWrite = true;
+                    if (Grant(handle, directory, OwnerWriteSearch))
+                        continue;
+                    break;
+            }
+            break;
+        }
+        var reason = outcome switch
+        {
+            RenameOutcome.Exists => "every name tried for it was taken",
+            RenameOutcome.AccessDenied => "permission was denied",
+            _ => "the rename failed",
+        };
+        RetryLater(directory.ToArray(), Retry.Scan);
+        var shown = Display(relative);
+        if (_unbroken.Count < MaxTracked && _unbroken.Add(directory.ToArray()))
+        {
+            LogNotMovedAside(_logger, shown, reason);
+            _events.Publish(new GitNotMovedAside(_time.GetUtcNow(), _rules.Tree, shown, reason));
+        }
+        else
+        {
+            LogStillNotMovedAside(_logger, shown, reason);
+        }
     }
 
     /// <summary>Tells the running watch of the directory <paramref name="walk"/> is in, before it's listed, trying
@@ -751,8 +874,10 @@ internal sealed partial class TreeScanner : IDisposable
                 return GitFile.Waiting;
             if (length > TreeRules.MaxGitFileBytes)
                 return GitFile.Other;
-            return _rules.KeptGitFileTarget(read.Content, directory) is { } target
-                ? Follow(parent, target)
+            if (_rules.KeptGitFileTarget(read.Content, directory) is { } target)
+                return Follow(parent, target);
+            return _rules.HostWorktreeTarget(read.Content, directory, name) is { } host
+                ? FollowHostWorktree(host)
                 : GitFile.Other;
         }
         catch (FileNotFoundException)
@@ -828,6 +953,71 @@ internal sealed partial class TreeScanner : IDisposable
         if (named is not null && reached == named)
             return GitFile.Kept;
         return namedMissing && reachedMissing ? GitFile.Waiting : GitFile.Other;
+    }
+
+    /// <summary>Tells what a <c>.git</c> file that may be a linked worktree host Git added, leading to
+    /// <paramref name="target"/>, is: kept when the entry it leads to, through the symlink it names where it names one,
+    /// is in a common dir that's still the one pinned, with a <c>commondir</c> of <c>../..</c> and a <c>gitdir</c>
+    /// leading back to the file.</summary>
+    /// <returns><see cref="GitFile.Kept"/> then; <see cref="GitFile.Waiting"/> while a name on the way, or one of those
+    /// files, isn't there (host Git writes the <c>.git</c> file before the entry's <c>commondir</c>);
+    /// <see cref="GitFile.Other"/> otherwise.</returns>
+    /// <remarks>The common dir and the directory of symlinks, outside the tree, are opened by their paths, which the
+    /// agent can't reach in the proxy's container; each name below them is taken without following a symlink.
+    /// </remarks>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    private GitFile FollowHostWorktree(HostWorktreeTarget target)
+    {
+        try
+        {
+            var entry = target.Entry;
+            if (target is { LinkDir: { } linkDir, LinkName: { } linkName })
+            {
+                using var links = Native.OpenDirectoryNoFollow(linkDir);
+                var held = links is null ? null : Native.ReadLinkAt(links, Encoding.UTF8.GetBytes(linkName));
+                entry = held is null ? null : _rules.EntryOfLink(linkDir, held);
+            }
+            if (entry is null || !_commonDirs.TryGetValue(entry.CommonDir, out var pin))
+                return GitFile.Other;
+            using var common = Native.OpenDirectoryNoFollow(entry.CommonDir);
+            if (common is null || !pin.Matches(Native.StatOf(common)))
+                return GitFile.Other;
+            using var worktrees = Native.OpenDirectoryAt(common, "worktrees"u8);
+            using var opened = worktrees is null
+                ? null
+                : Native.OpenDirectoryAt(worktrees, Encoding.UTF8.GetBytes(entry.Name));
+            if (opened is null)
+                return GitFile.Other;
+            return TreeRules.IsCommonDirOfEntry(ReadEntryFile(opened, "commondir"u8))
+                && TreeRules.LeadsBack(ReadEntryFile(opened, "gitdir"u8), entry, target.GitFile)
+                    ? GitFile.Kept
+                    : GitFile.Other;
+        }
+        catch (FileNotFoundException)
+        {
+            return GitFile.Waiting;
+        }
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or (IOException and not TooManyOpenFilesException))
+        {
+            return GitFile.Other;
+        }
+    }
+
+    /// <summary>Reads the regular file named <paramref name="name"/> in an entry, up to one byte more than a
+    /// <c>.git</c> file kept may hold.</summary>
+    /// <returns>What it holds; nothing if it isn't a regular file.</returns>
+    /// <exception cref="FileNotFoundException">Nothing has the name.</exception>
+    private static byte[] ReadEntryFile(SafeFileHandle entry, ReadOnlySpan<byte> name)
+    {
+        using var file = Native.OpenRegularAt(entry, name);
+        if (file is null)
+            return [];
+        var buffer = new byte[TreeRules.MaxGitFileBytes + 1];
+        var length = 0;
+        while (length < buffer.Length && Native.ReadAt(file, buffer.AsSpan(length), length) is var count and > 0)
+            length += count;
+        return buffer[..length];
     }
 
     /// <summary>Finds the directory under the git dir that <paramref name="target"/> names, never through a symlink
@@ -975,6 +1165,7 @@ internal sealed partial class TreeScanner : IDisposable
             {
                 case RenameOutcome.Done:
                     _retries.Remove(relative);
+                    BreakLayout(parent, aside);
                     var path = Display(relative);
                     var movedTo = Display(TreePaths.Join(directory, aside));
                     LogMovedAside(_logger, path, movedTo);
@@ -1001,6 +1192,25 @@ internal sealed partial class TreeScanner : IDisposable
             RenameOutcome.NameTooLong => "its new name was too long",
             _ => "the rename failed",
         });
+    }
+
+    /// <summary>Renames the <c>HEAD</c> in what was just moved aside as <paramref name="aside"/>, where that's a
+    /// directory, so that Git doesn't take it for a bare repo under its new name, as host Git run in it would and the
+    /// next session's start, which refuses a repo in the project, does.</summary>
+    /// <remarks>Best effort, never replacing anything: the agent can make another <c>HEAD</c> there, and the next
+    /// session's start then refuses the repo, saying it's in what was moved aside.</remarks>
+    private static void BreakLayout(SafeFileHandle parent, byte[] aside)
+    {
+        try
+        {
+            using var moved = Native.OpenDirectoryAt(parent, aside);
+            if (moved is not null)
+                _ = RenameNoReplace(moved, Head, HeadAside);
+        }
+        catch (Exception exception) when (exception is FileNotFoundException or UnauthorizedAccessException)
+        {
+            // Gone or shut since the move: nothing to rename, or nothing Git can read either.
+        }
     }
 
     /// <summary>Notes that the <c>.git</c> at <paramref name="relative"/> is still there, to try again, publishing

@@ -216,8 +216,6 @@ public class NestedExportsTests
         Directory.CreateDirectory(Path.Combine(b, ".git", "rebase-merge"));
         File.WriteAllText(Path.Combine(b, ".git", "rebase-merge", "msgnum"), "$(touch PWNED)\n");
 
-        var plain = GitCheck.RunAtSessionEnd(workspace, session);
-        Assert.Empty(plain.Moved);
         File.WriteAllText(session.DockerMarker, "");
         var check = GitCheck.RunAtSessionEnd(workspace, session);
 
@@ -253,8 +251,6 @@ public class NestedExportsTests
         // Git never runs a sample.
         File.WriteAllText(Path.Combine(gitDirs[1], "hooks", "post-merge.sample"), "#!/bin/sh\n");
 
-        var plain = GitCheck.RunAtSessionEnd(project, session);
-        Assert.Empty(plain.Moved);
         File.WriteAllText(session.DockerMarker, "");
         var check = GitCheck.RunAtSessionEnd(project, session);
 
@@ -277,7 +273,7 @@ public class NestedExportsTests
         var clones = Plan(workspace).GitDirs.Select(clone => clone.Path).ToList();
 
         var plain = new MountPlanner(workspace, t.Sub("home"), clones).EnsureTargetsAndPlan();
-        var docker = new MountPlanner(workspace, t.Sub("home"), clones, verifyServed: true).EnsureTargetsAndPlan();
+        var docker = new MountPlanner(workspace, t.Sub("home"), clones, checkedAtEnd: true).EnsureTargetsAndPlan();
 
         Assert.DoesNotContain(plain, mount => PathChecks.IsInside(gitDir, mount.Path));
         Assert.Equal(
@@ -370,9 +366,11 @@ public class NestedExportsTests
         Assert.Empty(check.Moved);
     }
 
-    /// <summary>Plans the project's mounts, with the clones the start leaves to the filter served.</summary>
+    /// <summary>Plans a docker session's mounts in the project, with the clones the start leaves to the filter
+    /// served.</summary>
     private static IReadOnlyList<Mount> PlanMounts(TempDir t, string dir) =>
-        new MountPlanner(dir, t.Sub("home"), [.. Plan(dir).GitDirs.Select(gitDir => gitDir.Path)])
+        new MountPlanner(dir, t.Sub("home"), [.. Plan(dir).GitDirs.Select(gitDir => gitDir.Path)],
+                checkedAtEnd: true)
             .EnsureTargetsAndPlan();
 
     [Fact]
@@ -395,8 +393,10 @@ public class NestedExportsTests
 
         foreach (var name in new[] { ".gitconfig-shared", "more.cfg", "wt.cfg", "entry.cfg" })
             Assert.Contains(new Mount(Path.Combine(lib, name), ReadOnly: true, Verify: true), mounts);
-        // The git filter serves the clone's .git: nothing is mounted in it, or made there.
-        Assert.DoesNotContain(mounts, mount => PathChecks.IsInside(Path.Combine(lib, ".git"), mount.Path));
+        // The git filter serves the clone's .git: nothing is mounted in it, or made there, but the config files a
+        // docker session saves for its end check.
+        Assert.DoesNotContain(mounts,
+            mount => PathChecks.IsInside(Path.Combine(lib, ".git"), mount.Path) && !mount.Verify);
         Assert.False(File.Exists(Path.Combine(lib, ".git", "hooks", "nothing")));
     }
 
@@ -496,7 +496,7 @@ public class NestedExportsTests
         File.WriteAllText(Path.Combine(lib, "shared.cfg"), "");
         File.AppendAllText(Path.Combine(lib, ".git", "config"), "[include]\n\tpath = ../shared.cfg\n");
         var planner = new MountPlanner(workspace, t.Sub("home"),
-            [.. Plan(workspace).GitDirs.Select(gitDir => gitDir.Path)]);
+            [.. Plan(workspace).GitDirs.Select(gitDir => gitDir.Path)], checkedAtEnd: true);
         planner.EnsureTargetsAndPlan();
         List<string> warnings = [];
 
@@ -522,7 +522,7 @@ public class NestedExportsTests
         File.AppendAllText(Path.Combine(lib, ".git", "config"), "[include]\n\tpath = ../../shared.cfg\n");
         File.AppendAllText(Path.Combine(workspace, ".git", "config"), "[include]\n\tpath = ../own.cfg\n");
         var planner = new MountPlanner(workspace, t.Sub("home"),
-            [.. Plan(workspace).GitDirs.Select(gitDir => gitDir.Path)]);
+            [.. Plan(workspace).GitDirs.Select(gitDir => gitDir.Path)], checkedAtEnd: true);
         var mounts = planner.EnsureTargetsAndPlan();
         List<string> warnings = [];
 

@@ -456,14 +456,15 @@ public class AgentRunnerTests
     }
 
     /// <summary>
-    /// A container paused by pen worktree add or remove is still waited for, and the agent is stopped once it's
-    /// unpaused, rather than teardown removing it under the attached processes.
+    /// A docker session's container paused by pen worktree add or remove is still waited for, and the agent is stopped
+    /// once it's unpaused, rather than teardown removing it under the attached processes.
     /// </summary>
     [Fact]
     public void ComposeExitingUnderAPausedContainerKeptForAttachedProcesses_WaitsForIt()
     {
         using var t = new TempDir();
         var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
         using var fake = new FakeDocker(t, HungUpCompose(session));
         var paused = Path.Combine(t.Path, "paused");
         File.WriteAllText(paused, "");

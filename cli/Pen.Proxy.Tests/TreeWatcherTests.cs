@@ -219,6 +219,10 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         }
     }
 
+    /// <summary>Gets the bare repository outside the tree that tests point <c>.git</c> files at: in the tree, the
+    /// watcher would break its layout.</summary>
+    private string Evil => Path.Combine(_dir.Path, "evil");
+
     /// <summary>Makes a repository outside the tree, to move in.</summary>
     private string Outside(params string[] parts)
     {
@@ -617,11 +621,11 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     {
         var library = Git.Repo(Path.Combine(_dir.Path, "library"));
         Git.Run(_tree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "sub");
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         await StartAsync();
         Assert.Empty(Moves());
 
-        File.WriteAllText(At("sub/.git"), $"gitdir: {At("evil")}\n");
+        File.WriteAllText(At("sub/.git"), $"gitdir: {Evil}\n");
 
         await WaitForNoPlantedDotGitAsync();
         Assert.Equal(["sub/.git"], Moves().Select(move => move.Path));
@@ -632,7 +636,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     {
         await StartAsync(""" "GitFilePatience": "00:00:10", """);
         Directory.CreateDirectory(At("sub"));
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         await using (File.Create(At("sub/.git")))
         {
         }
@@ -640,7 +644,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         await WaitUntilAsync(() => Moves().Any(move => move.Path == "marker/.git"), "moved the marker");
         Assert.Contains("sub/.git", PlantedDotGits());
 
-        File.WriteAllText(At("sub/.git"), $"gitdir: {At("evil")}\n");
+        File.WriteAllText(At("sub/.git"), $"gitdir: {Evil}\n");
 
         await WaitForNoPlantedDotGitAsync();
         Assert.Contains(Moves(), move => move.Path == "sub/.git");
@@ -664,14 +668,14 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     public async Task MovesAGitFileWithAnotherName_SoItCantBeRewrittenThroughIt()
     {
         await StartAsync();
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         Directory.CreateDirectory(At("src/h"));
         File.WriteAllText(At("src/x"), "");
 
         File.CreateHardLink(At("src/h/.git"), At("src/x"));
 
         await WaitForNoPlantedDotGitAsync();
-        File.WriteAllText(At("src/x"), $"gitdir: {At("evil")}\n");
+        File.WriteAllText(At("src/x"), $"gitdir: {Evil}\n");
         Assert.Equal(["src/h/.git"], Moves().Select(move => move.Path));
         Assert.Equal(At(".git"), Git.Run(At("src/h"), "rev-parse", "--absolute-git-dir").Trim());
     }
@@ -683,19 +687,19 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     {
         var library = Git.Repo(Path.Combine(_dir.Path, "library"));
         Git.Run(_tree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "sub");
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         // Notifications report nothing here, as for a write through a mapping or a name they don't tie to this one.
         await StartAsync(notifier: new ScriptedTreeNotifier());
         Assert.Empty(Moves());
 
         if (how == "rewritten in place")
         {
-            File.WriteAllText(At("sub/.git"), $"gitdir: {At("evil")}\n");
+            File.WriteAllText(At("sub/.git"), $"gitdir: {Evil}\n");
         }
         else
         {
             File.CreateHardLink(At("other"), At("sub/.git"));
-            File.WriteAllText(At("other"), $"gitdir: {At("evil")}\n");
+            File.WriteAllText(At("other"), $"gitdir: {Evil}\n");
         }
 
         await WaitForNoPlantedDotGitAsync();
@@ -706,7 +710,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     public async Task MovesAWaitingGitFileRewrittenThroughAnotherName_BeforeItsPatienceRunsOut()
     {
         await StartAsync(""" "GitFilePatience": "00:00:10", """, new ScriptedTreeNotifier());
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         Directory.CreateDirectory(At("sub"));
         File.WriteAllText(At("sub/.git"), "");
         Git.Run(_tree, "init", "-q", "planted");
@@ -717,7 +721,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Assert.Contains("sub/.git", PlantedDotGits());
 
         File.CreateHardLink(At("other"), At("sub/.git"));
-        File.WriteAllText(At("other"), $"gitdir: {At("evil")}\n");
+        File.WriteAllText(At("other"), $"gitdir: {Evil}\n");
 
         await WaitUntilAsync(
             () => Moves().Any(move => move.Path == "sub/.git"), "moved the rewritten file", TimeSpan.FromSeconds(3));
@@ -755,10 +759,10 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     [InlineData("waiting")]
     public async Task MovesAGitFileRewrittenThroughAMapping_WhoseStatNeverChanged(string how)
     {
-        Git.Run(_tree, "init", "-q", "--bare", "evil");
+        Git.Run(_dir.Path, "init", "-q", "--bare", "evil");
         Git.Run(_tree, "init", "-q", "--bare", ".git/modules/sub");
         Directory.CreateDirectory(At("sub"));
-        var evil = Encoding.UTF8.GetBytes($"gitdir: {At("evil")}\n");
+        var evil = Encoding.UTF8.GetBytes($"gitdir: {Evil}\n");
         var valid = Encoding.UTF8.GetBytes(how == "kept" ? "gitdir: ../.git/modules/sub" : "gitdir: ../.git/modules/x");
         // Padded with newlines, which Git drops, to the length of what replaces it.
         byte[] padded = [.. valid, .. Enumerable.Repeat((byte)'\n', evil.Length - valid.Length)];
@@ -881,6 +885,72 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Assert.Equal("src/a/.git.pen-quarantine-0000000000000003", Moves()[0].MovedTo);
         Assert.Equal("taken", File.ReadAllText(At("src/a/.git.pen-quarantine-0000000000000002")));
         Assert.Empty(Directory.EnumerateFileSystemEntries(At("src/a/.git.pen-quarantine-0000000000000001")));
+    }
+
+    /// <summary>
+    /// A .git directory moved aside has its HEAD renamed too, so Git doesn't take it for a bare repo under its new
+    /// name; a .git file moved aside is left as it is.
+    /// </summary>
+    [Fact]
+    public async Task ADotGitDirectoryMovedAside_IsNoBareRepo()
+    {
+        await StartAsync();
+        // Made whole outside the tree, where its layout isn't broken, then renamed into place, so it's moved aside
+        // with its HEAD.
+        Git.Run(_dir.Path, "init", "-q", "--bare", "plant");
+        Directory.CreateDirectory(At("src/a"));
+        Directory.Move(Path.Combine(_dir.Path, "plant"), At("src/a/.git"));
+        Directory.CreateDirectory(At("src/b"));
+        File.WriteAllText(At("src/b/.git"), "gitdir: /elsewhere\n");
+
+        await WaitForNoPlantedDotGitAsync();
+
+        var movedDir = At(Assert.Single(Moves(), move => move.Path == "src/a/.git").MovedTo);
+        Assert.False(File.Exists(Path.Combine(movedDir, "HEAD")));
+        Assert.True(File.Exists(Path.Combine(movedDir, "HEAD.pen-quarantine")));
+        Assert.True(Directory.Exists(Path.Combine(movedDir, "objects")));
+        var movedFile = At(Assert.Single(Moves(), move => move.Path == "src/b/.git").MovedTo);
+        Assert.Equal("gitdir: /elsewhere\n", File.ReadAllText(movedFile));
+    }
+
+    /// <summary>
+    /// A directory laid out as a git dir (HEAD with objects and refs, or with a commondir) has its HEAD moved aside,
+    /// whether it was there at the start, was made whole, or got the last of its names in place; a HEAD made there
+    /// again is moved aside again, under another name. The tree's own git dir keeps its HEAD.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryLaidOutAsAGitDir_HasItsHeadMovedAside()
+    {
+        Directory.CreateDirectory(At("pre/objects"));
+        Directory.CreateDirectory(At("pre/refs"));
+        File.WriteAllText(At("pre/HEAD"), "ref: refs/heads/main\n");
+        Directory.CreateDirectory(At("src"));
+        await StartAsync();
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "pre/HEAD"), "broke the layout there at the start");
+
+        // In a directory that was there: the last name completes the layout.
+        File.WriteAllText(At("src/HEAD"), "ref: refs/heads/main\n");
+        File.WriteAllText(At("src/config"), "[core]\n\tworktree = ..\n");
+        Directory.CreateDirectory(At("src/objects"));
+        Directory.CreateDirectory(At("src/refs"));
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "src/HEAD"), "broke the layout in src");
+        File.WriteAllText(At("src/HEAD"), "ref: refs/heads/main\n");
+        await WaitUntilAsync(() => Moves().Count(move => move.Path == "src/HEAD") == 2, "broke it again");
+        // Made whole under another name and renamed into place, and by HEAD and a commondir.
+        TryGit("init", "-q", "--bare", "made");
+        Directory.CreateDirectory(At("entry"));
+        File.WriteAllText(At("entry/commondir"), "../..\n");
+        File.WriteAllText(At("entry/HEAD"), "ref: refs/heads/main\n");
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "made/HEAD"), "broke the bare repo made whole");
+        await WaitUntilAsync(() => Moves().Any(move => move.Path == "entry/HEAD"), "broke the commondir layout");
+
+        foreach (var directory in new[] { "pre", "src", "made", "entry" })
+            Assert.False(File.Exists(At($"{directory}/HEAD")));
+        var src = Moves().Where(move => move.Path == "src/HEAD").Select(move => move.MovedTo).ToList();
+        Assert.Equal(2, src.Distinct().Count());
+        Assert.All(src, movedTo => Assert.StartsWith("src/HEAD.pen-quarantine-", movedTo));
+        Assert.All(src, movedTo => Assert.True(File.Exists(At(movedTo))));
+        Assert.True(File.Exists(At(".git/HEAD")));
     }
 
     [Fact]

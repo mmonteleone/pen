@@ -276,6 +276,37 @@ public class LinkedWorktreeExportsTests
         Assert.DoesNotContain("\"Worktrees\": null", json);
     }
 
+    /// <summary>
+    /// In a session without Docker-in-Docker, the watcher and the session's end keep a worktree host Git adds of a
+    /// served repo: the proxy gets the common dirs and the directory of symlinks, bound read-only from the host, and the
+    /// session records them.
+    /// </summary>
+    [Fact]
+    public void AFolderOfWorktreesTellsWhereAWorktreeHostGitAddsMayLead()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a", "b");
+        var project = Project.Resolve(ws, t.Host());
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+
+        var plan = ProxyFilePlan.For(project, worktrees: worktrees) with { HostWorktrees = worktrees.HostWorktreeDirs };
+
+        string[] commons = [Path.Combine(main, "a", ".git"), Path.Combine(main, "b", ".git")];
+        Assert.Equal(commons, worktrees.HostWorktreeDirs.CommonDirs);
+        Assert.Equal([links], worktrees.HostWorktreeDirs.LinkDirs);
+        Assert.Equal(
+            [.. commons.Select(common => new Mount(common, ReadOnly: false)), new Mount(links, ReadOnly: true)],
+            plan.ProxyMounts);
+        Assert.Equal(commons, plan.ToWatcherSettings().CommonDirs);
+        Assert.Equal([links], plan.ToWatcherSettings().LinkDirs);
+        var session = new SessionDir("k", t.Sub("session"));
+        session.WriteHostWorktreeDirs(plan.HostWorktrees);
+        var read = session.ReadHostWorktreeDirs();
+        Assert.Equal(commons, read.CommonDirs);
+        Assert.Equal([links], read.LinkDirs);
+        Assert.Empty(new SessionDir("k", t.Sub("none")).ReadHostWorktreeDirs().CommonDirs);
+    }
+
     [Fact]
     public void TheAgentGetsTheFailClosedMountAtEachCommonDir_AndTheCopiedSymlinks_WhileTheProxyBindsThemReadWrite()
     {
@@ -342,13 +373,19 @@ public class LinkedWorktreeExportsTests
         Git.Run(Path.Combine(main, "a"), "config", "include.path", Path.Combine(ws, "shared.cfg"));
         var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
 
-        var mounts = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees], checkedAtEnd: true)
+            .EnsureTargetsAndPlan();
         Assert.Contains(new Mount(Path.Combine(ws, "shared.cfg"), ReadOnly: true, Verify: true), mounts);
+        // A session without Docker-in-Docker, whose end puts nothing back, refuses it.
+        Assert.Contains("includes shared.cfg, in the project, where the agent could replace it",
+            Assert.Throws<PenException>(
+                () => new MountPlanner(ws, t.Sub("home3"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan()).Text());
 
         File.WriteAllText(Path.Combine(main, "a", ".git", "extra.cfg"), "");
         Git.Run(Path.Combine(main, "a"), "config", "--add", "include.path", "extra.cfg");
         var message = Assert.Throws<PenException>(
-            () => new MountPlanner(ws, t.Sub("home2"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan()).Text();
+            () => new MountPlanner(ws, t.Sub("home2"), [], [.. worktrees.Worktrees], checkedAtEnd: true)
+                .EnsureTargetsAndPlan()).Text();
         Assert.Contains("of a linked worktree's repo, and pen can't keep it read-only there", message);
     }
 
@@ -533,22 +570,6 @@ public class LinkedWorktreeExportsTests
         var findings = Assert.Single(result.OutsideRepos).Findings;
         Assert.Contains("config can't be read or parsed as git config, so pen can't tell what was added to it", findings);
         Assert.Contains("worktrees/a/config.worktree sets alias.st", findings);
-    }
-
-    [Fact]
-    public void WithoutADockerSession_TheCommonDirsArentChecked()
-    {
-        using var t = new TempDir();
-        var (ws, main, session) = DockerSession(t, "a");
-        File.Delete(session.DockerMarker);
-        var hook = Path.Combine(main, "a", ".git", "hooks", "post-checkout");
-        File.WriteAllText(hook, "#!/bin/sh\n");
-
-        var result = GitCheck.RunAtSessionEnd(ws, session);
-
-        Assert.True(File.Exists(hook));
-        Assert.Null(result.Failure);
-        Assert.Empty(result.OutsideRepos);
     }
 
     [Fact]

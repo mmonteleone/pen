@@ -62,20 +62,21 @@ internal sealed record GitChangeRefused(
 
 /// <summary>
 /// The working-tree watcher found a .git, in any spelling, that the session didn't start with and that isn't the
-/// repository's own, and moved it aside under a name Git doesn't look for, so Git on the host never finds it.
+/// repository's own, and moved it aside under a name Git doesn't look for, so Git on the host never finds it; or found
+/// a directory laid out as a git dir, and moved its HEAD aside, so Git doesn't take the directory for one.
 /// </summary>
 /// <param name="Time">When it moved it.</param>
 /// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
-/// <param name="Path">Where the .git was, relative to <paramref name="Tree"/>, with '/' between names. A path that
-/// isn't UTF-8, or starts with a double quote, is between double quotes as Git quotes one: each byte that isn't UTF-8
-/// and each control character as a backslash and three octal digits, and a backslash or double quote after a
-/// backslash.</param>
+/// <param name="Path">Where the .git (or HEAD) was, relative to <paramref name="Tree"/>, with '/' between names. A
+/// path that isn't UTF-8, or starts with a double quote, is between double quotes as Git quotes one: each byte that
+/// isn't UTF-8 and each control character as a backslash and three octal digits, and a backslash or double quote after
+/// a backslash.</param>
 /// <param name="MovedTo">Where it is now, in the same form: in the same directory, so renaming it back restores it.
 /// </param>
 internal sealed record GitMovedAside(DateTimeOffset Time, string Tree, string Path, string MovedTo) : ProxyEvent;
 
-/// <summary>The working-tree watcher found a .git it would move aside, but couldn't: it's still there, and the watcher
-/// keeps trying. Published once each time a .git first can't be moved.</summary>
+/// <summary>The working-tree watcher found a .git (or a git dir layout's HEAD) it would move aside, but couldn't: it's
+/// still there, and the watcher keeps trying. Published once each time one first can't be moved.</summary>
 /// <param name="Time">When moving it failed.</param>
 /// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
 /// <param name="Path">Where the .git is, relative to <paramref name="Tree"/>, in <see cref="GitMovedAside"/>'s form.

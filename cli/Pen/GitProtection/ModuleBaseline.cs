@@ -4,12 +4,13 @@ using Pen.Sessions;
 namespace Pen.GitProtection;
 
 /// <summary>
-/// Chooses the module repos a starting session takes as the submodules' own: those found now that every open session
-/// of the repo listed at its start too.
+/// Chooses the module repos a starting docker session takes as the submodules' own: those found now that every open
+/// docker session of the repo listed at its start too.
 /// </summary>
 /// <remarks>
 /// <para>
-/// An open session's agent can make a module repo in the common git dir, config and hooks included. The planting
+/// Containers an open docker session's agent starts in Docker-in-Docker can make a module repo in the common git dir,
+/// config and hooks included, past the git filter, which refuses any other session's agent one. The planting
 /// session's end quarantines it, but a session started meanwhile that took it as its own would keep it at its end,
 /// and write its saved config back, after the agent of either has put it there again. So a repo an open session
 /// didn't list is left out here, and this session's end quarantines it like one made during the session. Each list

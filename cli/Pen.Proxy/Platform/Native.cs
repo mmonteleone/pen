@@ -779,6 +779,37 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "readlink", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial nint ReadLinkNative(string path, Span<byte> buffer, nuint size);
 
+    [LibraryImport(Libc, EntryPoint = "readlinkat", SetLastError = true)]
+    private static partial nint ReadLinkAtNative(SafeHandle directory, ReadOnlySpan<byte> name, Span<byte> buffer,
+        nuint size);
+
+    /// <summary>The longest symlink target <see cref="ReadLinkAt"/> reads: PATH_MAX on Linux.</summary>
+    private const int MaxLinkTarget = 4096;
+
+    /// <summary>Reads what the symlink at the name <paramref name="name"/>, as bytes, in the open directory
+    /// <paramref name="directory"/> holds.</summary>
+    /// <returns>Its target's bytes, or null if what's there isn't a symlink or holds more than
+    /// <see cref="MaxLinkTarget"/> bytes.</returns>
+    /// <exception cref="FileNotFoundException">Nothing has the name.</exception>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    public static byte[]? ReadLinkAt(SafeHandle directory, ReadOnlySpan<byte> name)
+    {
+        if (!TryTerminate(name, out var terminated))
+            throw new FileNotFoundException("no file has an empty name or one with a NUL in it");
+        var buffer = new byte[MaxLinkTarget + 1];
+        var length = ReadLinkAtNative(directory, terminated, buffer, (nuint)buffer.Length);
+        if (length < 0)
+        {
+            return Marshal.GetLastPInvokeError() switch
+            {
+                ENOENT or ENOTDIR => throw new FileNotFoundException("readlinkat failed: nothing has the name"),
+                EACCES or EPERM => throw new UnauthorizedAccessException("readlinkat failed: permission denied"),
+                _ => null,
+            };
+        }
+        return length > MaxLinkTarget ? null : buffer[..(int)length];
+    }
+
     /// <summary>Reads the symlink at <paramref name="path"/>, as a check that it can be read.</summary>
     /// <returns>0 when it can, or the errno <c>readlink</c> failed with.</returns>
     public static int ReadLinkError(string path)

@@ -52,8 +52,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ?? throw new InvalidOperationException("new session's lock is taken");
 
     /// <summary>
-    /// Writes a new session's files: the protected files' copies, the env, the records pen ps and the session-end
-    /// check read, and the stack's files, compose.yaml last. If that fails, they're deleted
+    /// Writes a new session's files: in a docker session the protected files' copies, then the env, the records pen ps
+    /// and a docker session's end check read, and the stack's files, compose.yaml last. If that fails, they're deleted
     /// (<see cref="WriteOrDelete"/>).
     /// </summary>
     /// <returns>The env compose runs with.</returns>
@@ -61,9 +61,10 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// pen worktree add or remove held worktree-admin.lock too long, or a file can't be written.
     /// </exception>
     /// <remarks>
-    /// The caller holds the new session's lock. The writing holds worktree-admin.lock shared
+    /// The caller holds the new session's lock. A docker session's writing holds worktree-admin.lock shared
     /// (<see cref="SessionPause"/>), so the protected files and module list aren't saved from a worktree entry being
-    /// made or deleted, and the session doesn't open while pen worktree add or remove has the repo's sessions paused.
+    /// made or deleted, and the session doesn't open while pen worktree add or remove has the repo's docker sessions
+    /// paused. Any other session saves neither, and isn't paused.
     /// </remarks>
     public IReadOnlyDictionary<string, string> Write(
         SessionDir session,
@@ -74,7 +75,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         // Inside, so a refusal at the limit deletes the session's dir too.
         return WriteOrDelete(session, () =>
         {
-            using var adminLock = SessionPause.TakeShared(RuntimeDir, clock, "not starting");
+            using var adminLock = request.Docker ? SessionPause.TakeShared(RuntimeDir, clock, "not starting") : null;
             return WriteAll(session, request, prepared, forwarded);
         });
     }
@@ -114,6 +115,9 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             if (entry == session.EventsDir || entry == session.LockFile
                 || entry == session.ComposeFile || entry == session.RestoredManifest
                 || entry == session.StartedWithGit || entry == session.ModulesFile
+                || entry == session.ServedReposFile || entry == session.ServedWorktreesFile
+                || entry == session.HostWorktreeDirsFile || entry == session.TrustedRootsFile
+                || entry == session.DockerMarker
                 || entry == session.AttachGateFile || entry == session.AttachableMarker)
             {
                 continue;
@@ -127,12 +131,18 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
                 File.Delete(entry);
         }
         // compose.yaml marks the session open, so it goes last but for the lock, the gate and the marker that it
-        // supports attaching, and the records of what it vouched for and the module repos it listed: an open session
-        // always has those records.
+        // supports attaching, the docker marker, and the records of what it vouched for, the module repos it listed,
+        // the repos it served and the directories it pinned: an open session always has those, so a retry of its end
+        // stops the same containers, keeps the same repos and gets the same check.
         File.Delete(session.ComposeFile);
+        File.Delete(session.DockerMarker);
         File.Delete(session.RestoredManifest);
         File.Delete(session.StartedWithGit);
         File.Delete(session.ModulesFile);
+        File.Delete(session.ServedReposFile);
+        File.Delete(session.ServedWorktreesFile);
+        File.Delete(session.HostWorktreeDirsFile);
+        File.Delete(session.TrustedRootsFile);
         File.Delete(session.AttachableMarker);
         File.Delete(session.AttachGateFile);
         File.Delete(session.LockFile);
@@ -172,15 +182,20 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         Preparation prepared,
         IReadOnlyList<int> forwarded)
     {
-        // The protected files and the module list, by the open sessions found again and their lists read again: one
-        // that opened between the preparation's read and its scan could have made a repo the scan found.
-        ModuleBaseline.NarrowAndSave(new(
-            Session: session,
-            Mounts: prepared.Mounts,
-            Chosen: prepared.Modules,
-            Open: SessionRegistry.FindOpen(session.ProjectKey, RuntimeDir),
-            CommonGitDir: project.CommonGitDir,
-            Dir: project.Dir));
+        ProtectedFiles.RequireSessionDirOutside(session, prepared.Mounts, project.Dir);
+        // A docker session's protected files and module list, by the open docker sessions found again and their lists
+        // read again: one that opened between the preparation's read and its scan could have made a repo the scan
+        // found.
+        if (request.Docker)
+        {
+            ModuleBaseline.NarrowAndSave(new(
+                Session: session,
+                Mounts: prepared.Mounts,
+                Chosen: prepared.Modules,
+                Open: SessionRegistry.FindOpenFullyChecked(session.ProjectKey, RuntimeDir),
+                CommonGitDir: project.CommonGitDir,
+                Dir: project.Dir));
+        }
         StageSeed(session);
         var env = BuildEnv(session, prepared);
         File.WriteAllLines(session.EnvFile, env.Select(variable => $"{variable.Key}={variable.Value}"));
@@ -241,7 +256,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
 
     /// <summary>
     /// Writes the session's records for pen ps and the stack: the docker marker, and its ports, tools, command and
-    /// start time; and what pen attach needs: the gate, the attach dir and the marker that it supports attaching.
+    /// start time; what its end check goes by; and what pen attach needs: the gate, the attach dir and the marker that
+    /// it supports attaching.
     /// </summary>
     private void WriteRecords(
         SessionDir session,
@@ -255,35 +271,69 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         session.WriteTools(prepared.Tools, prepared.Egress.ToolDomains);
         session.WriteCommand(request.Command);
         session.WriteStarted(clock.GetUtcNow().UtcDateTime);
-        // For the session-end check, which leaves the nested clones the session served where they are.
+        // Every session's end moves aside a repo in the project that isn't one it started with: the nested clones it
+        // served, while each is the same directory, and the linked worktrees' .git files, while each holds what it
+        // held at the start.
         session.WriteServedRepos(prepared.Files.Nested.GitDirs);
-        // And the linked worktrees' .git files, which it leaves while each holds what it held at the start.
         session.WriteServedWorktrees(prepared.Files.Worktrees.Worktrees);
-        // In a docker session, what could make host Git run a program in each common dir outside the project, which
-        // proxy-dind binds read-only but a privileged container in dind can still write: the end check reports what's
-        // new. Before compose up, so before any of those containers.
-        if (request.Docker && prepared.Files.Worktrees.CommonDirs.Count > 0)
-        {
-            session.WriteServedCommonDirs(host.Home,
-                prepared.Files.Worktrees.CommonDirs.Select(common => common.Dir.Path));
-        }
-        // And the hooks of the git dirs inside the project, which those containers reach past the filter through a
-        // non-recursive bind of the project: a main checkout's .git and each served clone's.
+        // And the common git dir it started with, which a docker session's module baseline records with its list; and
+        // where a linked worktree host Git adds meanwhile may lead to be kept, which a docker session's end moves.
+        if (!request.Docker && project.CommonGitDir is { } commonGitDir)
+            File.WriteAllText(session.StartedWithGit, commonGitDir + "\n");
+        if (prepared.Files.HostWorktrees.CommonDirs.Count > 0)
+            session.WriteHostWorktreeDirs(prepared.Files.HostWorktrees);
         if (request.Docker)
-        {
-            var git = Path.Combine(project.Dir, ".git");
-            string[] gitDirs =
-            [
-                .. Directory.Exists(git) && !PathChecks.IsLink(git) ? [git] : Array.Empty<string>(),
-                .. prepared.Files.Nested.GitDirs.Select(gitDir => gitDir.Path),
-            ];
-            if (gitDirs.Length > 0)
-                session.WriteServedHooks(gitDirs);
-        }
+            WriteEndCheckRecords(session, prepared);
+        // And the directories the end may change things in, which tell a session from a Pen whose sessions' end checked
+        // .git in full (SessionDir.NeedsFullCheck).
+        session.WriteTrustedRoots(PinTrustedRoots(prepared));
         // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
         File.WriteAllText(session.AttachGateFile, "");
         Directory.CreateDirectory(session.AttachDir, Dir700);
         File.WriteAllText(session.AttachableMarker, "");
+    }
+
+    /// <summary>
+    /// Pins the directories the session's end may change things in: the project dir and the common dirs outside it
+    /// the session serves.
+    /// </summary>
+    /// <remarks>The project dir is a real path, so its last component isn't followed.</remarks>
+    private IEnumerable<PinnedDir> PinTrustedRoots(Preparation prepared)
+    {
+        if (Native.Stat(project.Dir, follow: false) is { IsDirectory: true } status)
+            yield return new(project.Dir, ".", status.Device, status.Inode, status.BirthTime);
+        foreach (var common in prepared.Files.Worktrees.CommonDirs)
+            yield return common.Dir;
+    }
+
+    /// <summary>
+    /// Writes what only a docker session's end check goes by, besides the protected files and module list: what could
+    /// make host Git run a program in each common dir outside the project, and the hooks of the git dirs inside it.
+    /// </summary>
+    /// <remarks>
+    /// Containers the agent starts in Docker-in-Docker can reach the git dirs in the project past the git filter,
+    /// through a non-recursive bind of the project, and a privileged one can write the common dirs outside it that
+    /// proxy-dind binds read-only. Written before compose up, so before any of those containers.
+    /// </remarks>
+    private void WriteEndCheckRecords(SessionDir session, Preparation prepared)
+    {
+        // The end check reports what's new that could make host Git run a program in each common dir outside the
+        // project.
+        if (prepared.Files.Worktrees.CommonDirs.Count > 0)
+        {
+            session.WriteServedCommonDirs(host.Home,
+                prepared.Files.Worktrees.CommonDirs.Select(common => common.Dir.Path));
+        }
+        // And moves aside a hook that's new or changed in the git dirs inside the project: a main checkout's .git and
+        // each served clone's.
+        var git = Path.Combine(project.Dir, ".git");
+        string[] gitDirs =
+        [
+            .. Directory.Exists(git) && !PathChecks.IsLink(git) ? [git] : Array.Empty<string>(),
+            .. prepared.Files.Nested.GitDirs.Select(gitDir => gitDir.Path),
+        ];
+        if (gitDirs.Length > 0)
+            session.WriteServedHooks(gitDirs);
     }
 
     /// <summary>

@@ -299,8 +299,9 @@ public sealed partial class GitFilterSessionTests(GitFilterSessionTests.Fixture 
                 .Add("plantinit", "mkdir -p src && plant src/a")
                 .Add("plantmoved", "git init -q /tmp/r && git -C /tmp/r config core.fsmonitor \"touch $PWD/PWNED\" " +
                     "&& mv /tmp/r src/b")
-                .Add("plantrenamed", "mkdir -p src/c && git init -q --bare src/c/x && " +
-                    "git -C src/c/x config core.fsmonitor \"touch $PWD/PWNED\" && mv src/c/x src/c/.git")
+                .Add("plantrenamed", "git init -q --bare /tmp/cx && " +
+                    "git -C /tmp/cx config core.fsmonitor \"touch $PWD/PWNED\" && mkdir -p src/c/x && " +
+                    "cp -R /tmp/cx/config /tmp/cx/objects /tmp/cx/refs /tmp/cx/HEAD src/c/x/ && mv src/c/x src/c/.git")
                 .Add("plantgitfile",
                     "git init -q --bare /tmp/d && mkdir -p src/d && echo 'gitdir: /tmp/d' > src/d/.git")
                 .Add("plantcase", "mkdir -p src/e && git init -q --bare src/e/x && mv src/e/x src/e/.GIT")

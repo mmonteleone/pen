@@ -49,6 +49,7 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
     private readonly WatcherOptions _options;
     private readonly TreeRules _rules;
     private readonly Dictionary<string, RootPin> _kept = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, RootPin> _commonDirs = new(StringComparer.Ordinal);
     private readonly ITreeNotifier _notifier;
     private readonly QuarantineNames _names;
     private readonly EventPublisher _events;
@@ -76,8 +77,15 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             if (pins.Find(Path.Join(Path.TrimEndingDirectorySeparator(tree), kept)) is { } pin)
                 _kept[kept] = pin;
         }
+        // Likewise a common dir a linked worktree host Git adds may lead to.
+        foreach (var commonDir in _options.CommonDirs)
+        {
+            if (pins.Find(commonDir) is { } pin)
+                _commonDirs[commonDir] = pin;
+        }
         _rules = new TreeRules(tree, _options.GitDir, _kept.Keys, _options.KeptFiles.Select(kept =>
-            KeyValuePair.Create(kept.Path!, Encoding.UTF8.GetBytes(kept.Content!))));
+            KeyValuePair.Create(kept.Path!, Encoding.UTF8.GetBytes(kept.Content!))), _commonDirs.Keys,
+            _options.LinkDirs);
         _notifier = notifier;
         _names = names;
         _events = events;
@@ -112,7 +120,8 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             _time,
             _logger,
             heartbeat.Checkpoint,
-            _kept);
+            _kept,
+            _commonDirs);
         var watch = TryWatch(notices);
         heartbeat.Watching(watch);
         scanner.Watch = watch;

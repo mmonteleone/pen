@@ -109,11 +109,11 @@ Each checkout runs one `--docker` session at a time. Open another shell in the r
 
 ### Pen was killed, or its terminal or pane closed
 
-Before any host Git, run `pen true` in the project. It finishes the cleanup and Git check that the killed Pen didn't. Then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
+Run `pen true` in the project. It finishes the cleanup the killed Pen didn't, and its Git check (for a session without `--docker`, the move of repos the agent made in the working tree): do that before any host Git, then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
 
 ### Pen printed "git wasn't checked: don't run git here"
 
-The Git check couldn't finish. Inspect the repo by hand before using Git on the host. Starting another session doesn't mean it's safe. See [when a check or restore fails](git-safety.md#when-a-check-or-restore-fails).
+A `--docker` session's Git check couldn't finish. Inspect the repo by hand before using Git on the host. Starting another session doesn't mean it's safe. See [when a check or restore fails](git-safety.md#when-a-check-or-restore-fails).
 
 ### Pen printed a recovery command
 
@@ -121,13 +121,13 @@ Run it exactly as printed, on one line. Running parts of it separately could let
 
 ### `….pen-quarantine` files appeared
 
-Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
+At a `--docker` session's end, Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. The proxy also moves aside a `.git` an agent makes in any session, as `.git.pen-quarantine-…`, and renames the `HEAD` of a directory laid out as a bare repo, and every session's end moves aside a repo in the working tree it didn't start with, as `….pen-quarantine`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
 
 ### Sessions show `(paused)` in `pen ps`
 
 A session's own Pen pauses its agent while the session's proxy isn't ready, and unpauses it once it is. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent). If that Pen was killed meanwhile, nothing unpauses it: end the session with `docker rm -f` and the name of its agent's container, which `docker ps` lists.
 
-Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo's sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
+Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo's `--docker` sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
 
 ### `pen sign` or `pen clean` refuses
 

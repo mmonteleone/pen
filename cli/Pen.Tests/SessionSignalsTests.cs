@@ -447,8 +447,8 @@ public class SessionSignalsAttachedTests
     }
 
     /// <summary>
-    /// docker exec fails in a paused container, so a stop while pen worktree add or remove has the repo's sessions
-    /// paused, holding worktree-admin.lock exclusive, waits for the unpause and then stops only the agent.
+    /// docker exec fails in a paused container, so a stop while pen worktree add or remove has the repo's docker
+    /// sessions paused, holding worktree-admin.lock exclusive, waits for the unpause and then stops only the agent.
     /// </summary>
     [Fact]
     public void AStopWhileTheSessionIsPausedWaitsForTheUnpause_AndStopsOnlyTheAgent()
@@ -480,6 +480,38 @@ public class SessionSignalsAttachedTests
         finally
         {
             pausing.Dispose();
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker, which pen worktree add and remove don't pause, is tracked with no dir for
+    /// worktree-admin.lock: its stop doesn't wait for that lock, held exclusive, and stops only the agent at once.
+    /// </summary>
+    [Fact]
+    public void AStopOfASessionWithoutDocker_DoesntWaitForWorktreeAdmin()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var pausing = FileLock.TryTake(SessionPause.GetAdminLockFile(t.Path), exclusive: true);
+        Assert.NotNull(pausing);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, adminLockDir: null, child);
+
+            signals.RequestStop();
+
+            Assert.True(WaitForCalls(t, StopAgentCall), ReadCalls(t));
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
+            Assert.Equal(StopAgentCall, ReadCalls(t));
+        }
+        finally
+        {
             if (!child.HasExited)
                 child.Kill();
         }

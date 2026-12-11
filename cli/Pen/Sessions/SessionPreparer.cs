@@ -40,14 +40,15 @@ internal sealed class SessionPreparer(
     /// it, and finds the token and the allow and deny lists.
     /// </summary>
     /// <remarks>
-    /// This creates what the mounts need in the project and its git dir, may ask for approval and save it, updates
-    /// the token notice and may build images. A refusal throws. The repo check and the planning each hold
-    /// worktree-admin.lock shared (<see cref="SessionPause"/>), so neither reads a worktree entry pen worktree add or
-    /// remove is making or deleting; the approval prompt between them doesn't.
+    /// This creates what the mounts need in the project and its git dir, may ask for approval and save it, updates the
+    /// token notice and may build images. A refusal throws. In a docker session the repo check and the planning each
+    /// hold worktree-admin.lock shared (<see cref="SessionPause"/>), so neither reads a worktree entry pen worktree add
+    /// or remove is making or deleting while it has the repo's docker sessions paused; the approval prompt between them
+    /// doesn't.
     /// </remarks>
     public Preparation CheckApproveAndBuild(SessionRequest request)
     {
-        using (TakeAdminLock())
+        using (TakeAdminLock(request.Docker))
             _start = RepoGuard.CheckAtStart(Project.Dir);
         var flagTools = AddImpliedAgent(request);
         // Tools that can't go together stop the session, whatever's approved.
@@ -83,14 +84,16 @@ internal sealed class SessionPreparer(
     }
 
     /// <summary>
-    /// Plans the git-protection mounts, what the proxy watches and serves, what's hidden and replaced, and which module
-    /// repos the session takes as the submodules' own, holding worktree-admin.lock shared.
+    /// Plans the git-protection mounts, what the proxy watches and serves and what's hidden and replaced, and in a
+    /// docker session which module repos it takes as the submodules' own, holding worktree-admin.lock shared.
     /// </summary>
-    /// <param name="docker">Whether it's a docker session, whose end check also checks the clones it serves.</param>
+    /// <param name="docker">
+    /// Whether it's a docker session, whose end check puts the files it saves back and checks the repos it serves.
+    /// </param>
     private (IReadOnlyList<Mount> Mounts, IReadOnlyList<string> CloneIncludes, ProxyFilePlan Files, MaskPlan Masks,
         ModuleChoice Modules) Plan(bool docker)
     {
-        using var adminLock = TakeAdminLock();
+        using var adminLock = TakeAdminLock(docker);
         // The git filter serves a main checkout's .git, or a linked worktree's common dir, and the submodules'
         // checkouts in the index of each worktree it serves in the project; the .git of each repo cloned inside the
         // project; and the common dir of each linked worktree inside it of a repo outside it. How many is checked,
@@ -109,24 +112,27 @@ internal sealed class SessionPreparer(
         // the filter serves.
         var planner = new MountPlanner(Project.Dir, context.Host.Home,
             [.. nested.GitDirs.Select(gitDir => gitDir.Path)],
-            [.. worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")], verifyServed: docker);
+            [.. worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")], checkedAtEnd: docker);
         var mounts = planner.EnsureTargetsAndPlan();
         var submodules = isMainCheckout || own is not null
             ? SubmoduleExports.Plan(Project.Dir, gitlinks)
             : SubmoduleExports.None;
         submodules.RefuseMountsInCheckouts(Project.Dir, mounts);
         var files = ProxyFilePlan.For(Project, submodules, nested, worktrees, [.. entries.Select(entry => entry.Name)]);
+        // A docker session's containers in dind could forge an entry in a common dir past the git filter.
+        if (!docker)
+            files = files with { HostWorktrees = worktrees.HostWorktreeDirs };
         // A hide or [replace] that can't be used stops the session here, before anything is made for it.
         var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
             [.. context.User.Hide, .. context.ProjectConfig.Hide],
             context.ProjectConfig.Replacements,
             servedPaths: files.ServedInTree)
             .Plan();
-        // The mounts protect every module repo; the session-end check takes as the submodules' own only those
-        // listed. The open sessions are found just before the module scan.
-        var modules = Project.IsRepo
-            ? ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpen(Project.Key, RuntimeDir), Project.CommonGitDir,
-                Project.Dir)
+        // A docker session's end check takes as the submodules' own only the module repos listed. The open docker
+        // sessions are found just before the module scan: no other session's agent can make a module repo.
+        var modules = docker && Project.IsRepo
+            ? ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpenFullyChecked(Project.Key, RuntimeDir),
+                Project.CommonGitDir, Project.Dir)
             : ModuleChoice.None;
         return (mounts, planner.CloneIncludes, files, masks, modules);
     }
@@ -155,8 +161,12 @@ internal sealed class SessionPreparer(
         return gitlinks;
     }
 
-    /// <summary>Takes worktree-admin.lock shared, refusing the session if it's held exclusive too long.</summary>
-    private SessionPause.AdminLock TakeAdminLock() => SessionPause.TakeShared(RuntimeDir, clock, "not starting");
+    /// <summary>
+    /// Takes worktree-admin.lock shared for a docker session, refusing it if the lock is held exclusive too long.
+    /// </summary>
+    /// <returns>The lock, or null for any other session, which pen worktree add and remove don't pause.</returns>
+    private SessionPause.AdminLock? TakeAdminLock(bool docker) =>
+        docker ? SessionPause.TakeShared(RuntimeDir, clock, "not starting") : null;
 
     /// <summary>Adds the agent the command's first word names to the --tool list.</summary>
     /// <returns>

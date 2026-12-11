@@ -302,6 +302,16 @@ public partial class ProxyOptionsLoaderTests
         """{ "Watcher": { "KeptFiles": [{ "Path": "a/.git", "Content": "x" }, """ +
             """{ "Path": "a/.GIT", "Content": "y" }] }}""",
         "Watcher:KeptFiles:1:Path is in the same directory")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "CommonDirs": ["/r/.git"] } }""",
+        "Watcher:CommonDirs:0 must be the root of a pinned GitFilter export outside")]
+    [InlineData(
+        """{ "Watcher": { "Tree": "/w/t", "CommonDirs": ["/w/t/r/.git"] }, """ +
+            """ "GitFilter": { "Exports": [{ "Root": "/w/t/r/.git", "Pinned": true }] } }""",
+        "Watcher:CommonDirs:0 must be the root of a pinned GitFilter export outside")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "LinkDirs": ["/w/t/links"] } }""", "Watcher:LinkDirs:0")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "LinkDirs": ["/w"] } }""", "Watcher:LinkDirs:0")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "LinkDirs": ["links"] } }""", "Watcher:LinkDirs:0")]
+    [InlineData("""{ "Watcher": { "Tree": "/w/t", "LinkDirs": ["/l/../links"] } }""", "Watcher:LinkDirs:0")]
     [InlineData("""{ "Watcher": { "MaxPendingNotices": 1023 } }""", "MaxPendingNotices")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:00:00.099" } }""", "Watcher:RewatchInterval")]
     [InlineData("""{ "Watcher": { "RewatchInterval": "00:01:00.001" } }""", "Watcher:RewatchInterval")]

@@ -38,7 +38,7 @@ internal sealed class SessionSignals : IDisposable
     private Process? _child;
     private string? _container;
     private string? _attachGate;
-    private string? _runtimeDir;
+    private string? _adminLockDir;
     private string? _proxyPausedMarker;
     private int _stopping;
     private int _requested;
@@ -48,8 +48,8 @@ internal sealed class SessionSignals : IDisposable
     private long? _lastHangup;
 
     /// <summary>
-    /// Records the agent's container, its session's gate and its project's runtime dir (all null when the child has
-    /// none), which a stop goes by, and then its running child.
+    /// Records the agent's container, its session's gate and, in a docker session, its project's runtime dir (each
+    /// null when the child has none), which a stop goes by, and then its running child.
     /// </summary>
     /// <remarks>
     /// A stop requested before the child was recorded (a signal between starting the child and recording it) is
@@ -57,18 +57,19 @@ internal sealed class SessionSignals : IDisposable
     /// </remarks>
     /// <param name="container">The agent's container, or null.</param>
     /// <param name="attachGate">The session's gate, or null.</param>
-    /// <param name="runtimeDir">The project's runtime dir, or null.</param>
+    /// <param name="adminLockDir"> The project's runtime dir, whose worktree-admin.lock a stop of the agent holds
+    /// shared, in a docker session, which pen worktree add and remove pause; null otherwise. </param>
     /// <param name="child">The running child.</param>
     /// <param name="proxyPausedMarker">The session's <see cref="SessionDir.ProxyPausedMarker"/>, there while the
     /// session's pen holds the agent paused because its proxy isn't ready; or null.</param>
     public void Track(
-        string? container, string? attachGate, string? runtimeDir, Process child, string? proxyPausedMarker = null)
+        string? container, string? attachGate, string? adminLockDir, Process child, string? proxyPausedMarker = null)
     {
         lock (_lock)
         {
             _container = container;
             _attachGate = attachGate;
-            _runtimeDir = runtimeDir;
+            _adminLockDir = adminLockDir;
             _proxyPausedMarker = proxyPausedMarker;
             _child = child;
             ActOnStops();
@@ -89,14 +90,14 @@ internal sealed class SessionSignals : IDisposable
     {
         lock (_lock)
         {
-            if (_escalated || _container is not { } container || _runtimeDir is not { } runtimeDir)
+            if (_escalated || _container is not { } container)
                 return false;
             Interlocked.Exchange(ref _stopping, 1);
             _child = wait;
             if (!_agentStopped)
             {
                 _agentStopped = true;
-                StopAgent(container, runtimeDir, _proxyPausedMarker);
+                StopAgent(container, _adminLockDir, _proxyPausedMarker);
             }
             return true;
         }
@@ -187,13 +188,12 @@ internal sealed class SessionSignals : IDisposable
         if (_child is not { } child || _escalated || _handled == _requested)
             return;
         _handled = _requested;
-        if (_requested == 1 && _container is { } container && _attachGate is { } gate && _runtimeDir is { } runtimeDir
-            && IsAttached(gate))
+        if (_requested == 1 && _container is { } container && _attachGate is { } gate && IsAttached(gate))
         {
             if (!_agentStopped)
             {
                 _agentStopped = true;
-                StopAgent(container, runtimeDir, _proxyPausedMarker);
+                StopAgent(container, _adminLockDir, _proxyPausedMarker);
             }
             return;
         }
@@ -227,10 +227,10 @@ internal sealed class SessionSignals : IDisposable
     /// It runs off the signal thread, since it can wait for a paused session to be unpaused (see
     /// <see cref="TryStopAgent"/>); a second stop meanwhile escalates without waiting for it.
     /// </remarks>
-    private void StopAgent(string container, string runtimeDir, string? proxyPausedMarker) =>
+    private void StopAgent(string container, string? adminLockDir, string? proxyPausedMarker) =>
         _ = Task.Run(() =>
         {
-            if (TryStopAgent(container, runtimeDir, proxyPausedMarker))
+            if (TryStopAgent(container, adminLockDir, proxyPausedMarker))
                 return;
             lock (_lock)
             {
@@ -240,19 +240,22 @@ internal sealed class SessionSignals : IDisposable
         });
 
     /// <summary>
-    /// Runs the entrypoint's --stop-agent in the container, holding worktree-admin.lock shared meanwhile. docker exec
-    /// fails in a paused container, so while pen worktree add or remove has the repo's sessions paused this waits for
-    /// them to be unpaused, up to <see cref="SessionPause.LockWait"/>, and the lock keeps them from being paused again
-    /// until the exec is done. Nothing else is taken while the lock is held. While the session's pen holds the agent
-    /// paused because its proxy isn't ready (<see cref="ProxyLiveness"/>), which the lock doesn't keep off, it tries
-    /// again once that's over, up to <see cref="ProxyPauseWait"/>; and it tries once more straight away when the agent
-    /// runs by the time the exec has failed, as that pen may have unpaused it in between.
+    /// Runs the entrypoint's --stop-agent in the container, in a docker session holding worktree-admin.lock shared
+    /// meanwhile. docker exec fails in a paused container, so while pen worktree add or remove has the repo's docker
+    /// sessions paused this waits for them to be unpaused, up to <see cref="SessionPause.LockWait"/>, and the lock
+    /// keeps them from being paused again until the exec is done. Nothing else is taken while the lock is held. While
+    /// the session's pen holds the agent paused because its proxy isn't ready (<see cref="ProxyLiveness"/>), which the
+    /// lock doesn't keep off, it tries again once that's over, up to <see cref="ProxyPauseWait"/>; and it tries once
+    /// more straight away when the agent runs by the time the exec has failed, as that pen may have unpaused it in
+    /// between.
     /// </summary>
     /// <param name="container">The agent's container.</param>
-    /// <param name="runtimeDir">The project's runtime dir, which holds worktree-admin.lock.</param>
+    /// <param name="adminLockDir">
+    /// The project's runtime dir, which holds worktree-admin.lock, in a docker session; null otherwise.
+    /// </param>
     /// <param name="proxyPausedMarker">The session's <see cref="SessionDir.ProxyPausedMarker"/>, or null.</param>
     /// <returns>False if the agent wasn't stopped: the wait ran out, or the lock, docker or the exec failed.</returns>
-    private bool TryStopAgent(string container, string runtimeDir, string? proxyPausedMarker)
+    private bool TryStopAgent(string container, string? adminLockDir, string? proxyPausedMarker)
     {
         var started = _clock.GetTimestamp();
         var triedRunning = false;
@@ -260,9 +263,9 @@ internal sealed class SessionSignals : IDisposable
         {
             while (true)
             {
-                using (var adminLock = SessionPause.WaitShared(runtimeDir, _clock))
+                using (var adminLock = adminLockDir is null ? null : SessionPause.WaitShared(adminLockDir, _clock))
                 {
-                    if (adminLock is null)
+                    if (adminLockDir is not null && adminLock is null)
                         return false;
                     var stopped =
                         Proc.Capture("docker", ["exec", "-u", "0", container, EntrypointPath, "--stop-agent"]);

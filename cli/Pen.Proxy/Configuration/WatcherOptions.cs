@@ -50,6 +50,22 @@ internal sealed class WatcherOptions
     /// its name, is moved aside like any other <c>.git</c>.</remarks>
     public IReadOnlyList<KeptGitFile> KeptFiles { get; set; } = [];
 
+    /// <summary>Gets or sets the common dirs outside <see cref="Tree"/> that the git filter serves as pinned exports,
+    /// where a linked worktree host Git adds to the tree while the session runs may have its entry, which
+    /// <c>ProxyOptionsLoader</c> checks.</summary>
+    /// <remarks>A <c>.git</c> file leading to an entry directly in one's <c>worktrees/</c>, by its path or through a
+    /// symlink in one of <see cref="LinkDirs"/>, is kept while that entry's <c>commondir</c> is <c>../..</c> and its
+    /// <c>gitdir</c> leads back to the file, and the common dir is the one pen-mount mounted the filter over: the git
+    /// filter refuses the agent a new entry there and any change to those two files.</remarks>
+    public IReadOnlyList<string> CommonDirs { get; set; } = [];
+
+    /// <summary>Gets or sets the directories outside <see cref="Tree"/>, bound read-only in the proxy's container from
+    /// the host's, whose symlinks a <c>.git</c> file may lead to an entry in one of <see cref="CommonDirs"/> through:
+    /// absolute paths, which <c>ProxyOptionsLoader</c> checks.</summary>
+    /// <remarks>The agent's container has the session's read-only copy of each, so only the host makes one there.
+    /// </remarks>
+    public IReadOnlyList<string> LinkDirs { get; set; } = [];
+
     /// <summary>Gets or sets how many changes wait to be read before more are dropped; dropping any makes the watcher
     /// scan the whole tree.</summary>
     /// <remarks>Each change has room for 32 bytes of names; the queue grows to that as it fills.</remarks>

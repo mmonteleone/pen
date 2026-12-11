@@ -766,6 +766,8 @@ public sealed class ProxyGitFilterMountTests
                             Pinned = pinned?.Contains(export.Root) ?? false,
                             ReadOnly = readOnly?.Contains(export.Root) ?? false,
                         }).ToArray(),
+                    // As pen sets it: OrbStack's file sharing records no birth time.
+                    RequireBirthTime = !OperatingSystem.IsMacOS(),
                 },
             });
             var (uid, gid) = (User.Split(':')[0], User.Split(':')[1]);

@@ -120,15 +120,18 @@ internal sealed class AttachSignals : IDisposable
     /// signals are passed on to from now. Those held are passed on now, the first of them recorded as its first.
     /// </summary>
     /// <param name="container">The session's agent container.</param>
-    /// <param name="runtimeDir">The project's runtime dir, which holds worktree-admin.lock.</param>
+    /// <param name="adminLockDir">
+    /// The project's runtime dir, which holds worktree-admin.lock, for a docker session, which pen worktree add and
+    /// remove pause; null otherwise.
+    /// </param>
     /// <param name="attachId">The attach's ID, which the entrypoint registers its command under.</param>
     /// <param name="client">The docker exec.</param>
     /// <param name="started">When it was started, on the clock.</param>
-    public void Track(string container, string runtimeDir, string attachId, Process client, long started)
+    public void Track(string container, string? adminLockDir, string attachId, Process client, long started)
     {
         lock (_sync)
         {
-            _tracked = new(container, runtimeDir, attachId, client, started);
+            _tracked = new(container, adminLockDir, attachId, client, started);
             foreach (var signal in _held)
                 Receive(_tracked, signal);
             _held.Clear();
@@ -228,11 +231,11 @@ internal sealed class AttachSignals : IDisposable
     }
 
     /// <summary>
-    /// Runs the entrypoint's --signal in the container, holding worktree-admin.lock shared around each try, since
-    /// docker exec fails in a paused container. While it says the attach hasn't registered, it's tried again until
-    /// <see cref="RegistrationWindow"/> has passed since the docker exec started, not counting waits for the lock,
-    /// during which the container is paused, or until the caller gives up. A retry that finds it still unregistered
-    /// says pen attach is waiting, once for the docker exec.
+    /// Runs the entrypoint's --signal in the container, in a docker session holding worktree-admin.lock shared around
+    /// each try, since docker exec fails in a container pen worktree add or remove paused. While it says the attach
+    /// hasn't registered, it's tried again until <see cref="RegistrationWindow"/> has passed since the docker exec
+    /// started, not counting waits for the lock, during which the container is paused, or until the caller gives up. A
+    /// retry that finds it still unregistered says pen attach is waiting, once for the docker exec.
     /// </summary>
     /// <returns>Whether the command got the signal.</returns>
     private bool Send(Exec exec, PosixSignal signal)
@@ -247,10 +250,11 @@ internal sealed class AttachSignals : IDisposable
                     return false;
                 var waitStarted = _clock.GetTimestamp();
                 CapturedBytes sent;
-                using (var adminLock = SessionPause.WaitShared(exec.RuntimeDir, _clock))
+                using (var adminLock =
+                    exec.AdminLockDir is { } lockDir ? SessionPause.WaitShared(lockDir, _clock) : null)
                 {
                     paused += _clock.GetElapsedTime(waitStarted);
-                    if (adminLock is null || HasGivenUp(exec))
+                    if ((exec.AdminLockDir is not null && adminLock is null) || HasGivenUp(exec))
                         return false;
                     sent = Proc.CaptureBytes(Proc.CreateStartInfo("docker", args), limit: 4096, timeout: ExecTimeout);
                 }
@@ -325,11 +329,12 @@ internal sealed class AttachSignals : IDisposable
 
     /// <summary>A tracked docker exec, where its signals go, and what became of them; guarded by
     /// <see cref="_sync"/>.</summary>
-    private sealed class Exec(string container, string runtimeDir, string attachId, Process client, long started)
+    private sealed class Exec(string container, string? adminLockDir, string attachId, Process client, long started)
     {
         public string Container { get; } = container;
 
-        public string RuntimeDir { get; } = runtimeDir;
+        /// <summary>Gets the dir of the worktree-admin.lock each signal holds shared, or null for none.</summary>
+        public string? AdminLockDir { get; } = adminLockDir;
 
         public string AttachId { get; } = attachId;
 

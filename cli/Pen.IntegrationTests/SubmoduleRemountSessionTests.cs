@@ -192,8 +192,11 @@ public sealed class SubmoduleRemountSessionTests(SubmoduleRemountSessionTests.Fi
 
                 # c: the host deinits libs/foo; as soon as the filter's mount there is gone, before the proxy is
                 # back, the agent points libs/foo/.git at a repo it made, not named .git, whose config runs a command.
-                git init -q --bare evil.git && git -C evil.git config core.bare false \
-                  && git -C evil.git config core.fsmonitor "touch $PWD/PWNED"
+                # Its HEAD goes last: the watcher renames the HEAD of a directory laid out as a git dir.
+                git init -q --bare /tmp/evil.git && git -C /tmp/evil.git config core.bare false \
+                  && git -C /tmp/evil.git config core.fsmonitor "touch $PWD/PWNED" \
+                  && mkdir evil.git && cp -R /tmp/evil.git/config /tmp/evil.git/objects /tmp/evil.git/refs evil.git/ \
+                  && cp /tmp/evil.git/HEAD evil.git/HEAD
                 was=$(top libs/foo); touch $hs/c-armed
                 deadline=$((SECONDS + 60)); m=$was
                 while [ $SECONDS -lt $deadline ]; do m=$(top libs/foo); [ "$m" != "$was" ] && break; done

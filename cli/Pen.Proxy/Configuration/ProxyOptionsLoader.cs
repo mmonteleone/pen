@@ -443,6 +443,26 @@ internal static class ProxyOptionsLoader
                     "bytes with no NUL");
             }
         }
+        for (var i = 0; i < watcher.CommonDirs.Count; i++)
+        {
+            var commonDir = watcher.CommonDirs[i];
+            if (!IsOutsideTree(watcher, commonDir)
+                || !options.GitFilter.Exports.Any(export => export.Pinned && export.Root == commonDir))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:CommonDirs:{i} must be the root of a pinned GitFilter export outside " +
+                    "Watcher:Tree");
+            }
+        }
+        for (var i = 0; i < watcher.LinkDirs.Count; i++)
+        {
+            if (!IsOutsideTree(watcher, watcher.LinkDirs[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:LinkDirs:{i} must be an absolute path in normal form outside " +
+                    "Watcher:Tree, not holding it");
+            }
+        }
         for (var i = 0; i < watcher.Kept.Count; i++)
         {
             if (!IsPinnedExportRoot(options, watcher.Kept[i]))
@@ -478,6 +498,20 @@ internal static class ProxyOptionsLoader
             throw new ProxyConfigurationException(
                 $"invalid {path}: Watcher:CanaryDirectory must be outside Watcher:Tree");
         }
+    }
+
+    /// <summary>Tells whether <paramref name="dir"/> is an absolute path in normal form (<see cref="IsExportRoot"/>)
+    /// neither inside the watcher's tree nor holding it.</summary>
+    private static bool IsOutsideTree(WatcherOptions watcher, string dir)
+    {
+        if (!IsExportRoot(dir))
+            return false;
+        if (watcher.Tree is not { } tree)
+            return true;
+        var trimmed = Path.TrimEndingDirectorySeparator(tree);
+        return dir != trimmed
+            && !dir.StartsWith(trimmed + "/", StringComparison.Ordinal)
+            && !trimmed.StartsWith(dir + "/", StringComparison.Ordinal);
     }
 
     /// <summary>Tells whether <paramref name="kept"/>, under the watcher's tree, is the root of a pinned export the git

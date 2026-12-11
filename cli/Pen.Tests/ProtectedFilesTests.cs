@@ -23,7 +23,7 @@ public class ProtectedFilesTests
     private static SessionDir Started(TempDir t, string dir, string common, string id = "abcd1234")
     {
         var runtime = Path.Combine(t.Path, "runtime");
-        var mounts = new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var chosen = ModuleBaseline.ChooseAtStart(SessionRegistry.FindOpen(Key, runtime), common, dir);
         var s = NewSession(t, id);
         ModuleBaseline.NarrowAndSave(new(s, mounts, chosen, SessionRegistry.FindOpen(Key, runtime), common, dir));
@@ -74,7 +74,7 @@ public class ProtectedFilesTests
     {
         using var t = new TempDir();
         var (repo, git) = Repo(t);
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, repo, [], []);
         AssertManifestMatchesMounts(s, mounts, Path.Combine(git, "config"));
@@ -91,7 +91,7 @@ public class ProtectedFilesTests
         Git.Run(repo, "worktree", "add", "-q", wt);
         File.WriteAllText(Path.Combine(wt, "f"), "x");
         Git.Run(wt, "add", "f");
-        var mounts = new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == Path.Combine(git, "HEAD") && m.ReadOnly && !m.Verify);
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, wt, [], []);
@@ -105,7 +105,7 @@ public class ProtectedFilesTests
         using var t = new TempDir();
         var (repo, git) = Repo(t);
         Git.Run(repo, "worktree", "add", "-q", "in");
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, repo, [], []);
         AssertManifestMatchesMounts(s, mounts,
@@ -120,7 +120,7 @@ public class ProtectedFilesTests
         Git.Run(repo, "worktree", "add", "-q", Path.Combine(t.Path, "other"));
         var entry = Path.Combine(git, "worktrees", "other");
         File.WriteAllText(Path.Combine(entry, "config.worktree"), "");
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, repo, [], []);
         AssertManifestMatchesMounts(s, mounts, Path.Combine(git, "config"));
@@ -136,7 +136,7 @@ public class ProtectedFilesTests
         Git.Run(repo, [.. AllowFile, "submodule", "add", "-q", lib, "libs/lib"]);
         var module = Path.Combine(git, "modules", "libs", "lib");
         File.WriteAllText(Path.Combine(module, "config.worktree"), "[core]\n");
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, repo, [], []);
         AssertManifestMatchesMounts(s, mounts,
@@ -153,7 +153,7 @@ public class ProtectedFilesTests
         File.WriteAllText(Path.Combine(repo, "a.cfg"), "[include]\n path = b.cfg\n");
         File.WriteAllText(Path.Combine(repo, "b.cfg"), "");
         File.AppendAllText(Path.Combine(git, "config"), $"[include]\n path = ../a.cfg\n path = extra.cfg\n path = {outside}\n");
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var s = NewSession(t);
         ProtectedFiles.Save(s, mounts, repo, [], []);
         AssertManifestMatchesMounts(s, mounts,
@@ -161,7 +161,7 @@ public class ProtectedFilesTests
     }
 
     [Fact]
-    public void AFileAlsoIncludedAsConfig_IsVerifiedHoweverElseItsMounted()
+    public void AStateFileALinkedWorktreeMountsReadOnly_IncludedAsConfig_IsRefused()
     {
         using var t = new TempDir();
         var (repo, git) = Repo(t);
@@ -169,8 +169,9 @@ public class ProtectedFilesTests
         Git.Run(repo, "worktree", "add", "-q", wt);
         File.WriteAllText(Path.Combine(git, "HEAD"), "[a]\n\tk = v\n"); // what git reads as config has to be config
         File.AppendAllText(Path.Combine(git, "config"), "[include]\n path = HEAD\n");
-        var mounts = new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan();
-        Assert.True(Assert.Single(mounts, m => m.Path == Path.Combine(git, "HEAD")).Verify);
+        var error = Assert.Throws<PenException>(
+            () => new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan());
+        Assert.Contains("where the git filter lets the agent write it", error.Message);
     }
 
     [Fact]
@@ -179,7 +180,7 @@ public class ProtectedFilesTests
         using var t = new TempDir();
         var dir = t.Sub("plain");
         var s = NewSession(t);
-        ProtectedFiles.Save(s, new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan(), dir, [], []);
+        ProtectedFiles.Save(s, new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), dir, [], []);
         Assert.Empty(ProtectedFiles.Read(s)!.Files);
     }
 
@@ -243,7 +244,7 @@ public class ProtectedFilesTests
         var (repo, git) = Repo(t);
         Git.Run(repo, "worktree", "add", "-q", "in");
         var commondir = Path.Combine(git, "worktrees", "in", "commondir");
-        return (repo, commondir, new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan());
+        return (repo, commondir, new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan());
     }
 
     private static void AssertRefusedWithNoCopiesLeft(TempDir t, string repo, IReadOnlyList<Mount> mounts, string expected)
@@ -274,7 +275,7 @@ public class ProtectedFilesTests
         var commondir = Path.Combine(git, "worktrees", "in", "commondir");
         File.Delete(commondir);
         Mkfifo(commondir);
-        AssertRefusedWithNoCopiesLeft(t, repo, new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan(), "isn't a regular file");
+        AssertRefusedWithNoCopiesLeft(t, repo, new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), "isn't a regular file");
     }
 
     [Fact]
@@ -330,7 +331,7 @@ public class ProtectedFilesTests
     }
 
     [Fact]
-    public void Save_RefusesASessionDirInsideAMount()
+    public void ASessionDirInsideAMount_IsRefused()
     {
         using var t = new TempDir();
         var (repo, git) = Repo(t);
@@ -338,7 +339,7 @@ public class ProtectedFilesTests
         Git.Run(repo, "worktree", "add", "-q", wt);
         // The common git dir is mounted, though the project dir (all CheckAllowed looks at) doesn't hold it.
         var inGit = new SessionDir(Key, t.Sub("repo", ".git", "state", "sessions", "abcd1234"));
-        var e = Assert.Throws<PenException>(() => ProtectedFiles.Save(inGit, new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), wt, [], []));
+        var e = Assert.Throws<PenException>(() => ProtectedFiles.RequireSessionDirOutside(inGit, new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), wt));
         Assert.Contains("would be inside the sandbox", e.Message);
         Assert.False(Directory.Exists(inGit.ProtectedDir));
     }
@@ -1142,7 +1143,7 @@ public class ProtectedFilesTests
         var s = NewSession(t);
         File.WriteAllText(s.StartedWithGit, git + "\n");
         s.WriteModules([Path.Combine(git, "modules", "m2")]);
-        ProtectedFiles.Save(s, new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan(), repo, [],
+        ProtectedFiles.Save(s, new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), repo, [],
             [Path.Combine(git, "modules", "m")]);
         return (repo, git, s);
     }
@@ -1189,7 +1190,7 @@ public class ProtectedFilesTests
         File.WriteAllText(older.ComposeFile, "");
         var s = NewSession(t, "bbbbbbbb");
 
-        ProtectedFiles.Save(s, new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan(), repo, [older], []);
+        ProtectedFiles.Save(s, new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), repo, [older], []);
 
         Assert.True(Assert.Single(ProtectedFiles.Read(s)!.Files,
             f => f.Path == Path.Combine(git, "modules", "m", "config")).Adopted);
@@ -1215,7 +1216,7 @@ public class ProtectedFilesTests
         var wt = Path.Combine(t.Path, "wt");
         Git.Run(repo, "worktree", "add", "-q", wt);
 
-        var mounts = new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == inc && m.ReadOnly && m.Verify);
         var s = Started(t, wt, git);
 
@@ -1238,7 +1239,7 @@ public class ProtectedFilesTests
         var wt = Path.Combine(t.Path, "wt");
         Git.Run(repo, "worktree", "add", "-q", wt);
         var inc = Path.Combine(git, "x.cfg");
-        Assert.Contains(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), m => m.Path == inc && m.ReadOnly);
+        Assert.Contains(new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), m => m.Path == inc && m.ReadOnly);
         Assert.True(File.Exists(inc));
     }
 
@@ -1256,7 +1257,7 @@ public class ProtectedFilesTests
         File.AppendAllText(Path.Combine(module, "config"), "[include]\n path = ../../../../y.cfg\n");
         var wt = Path.Combine(t.Path, "wt");
         Git.Run(repo, "worktree", "add", "-q", wt);
-        Assert.Contains(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), m => m.Path == inc && m.ReadOnly && m.Verify);
+        Assert.Contains(new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), m => m.Path == inc && m.ReadOnly && m.Verify);
     }
 
     [Fact]

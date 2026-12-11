@@ -73,15 +73,39 @@ internal static class SessionRegistry
         return open;
     }
 
+    /// <summary>
+    /// Finds the project's open sessions whose end checks .git in full (<see cref="FindOpen"/>,
+    /// <see cref="SessionDir.NeedsFullCheck"/>): docker sessions, and sessions an older Pen started.
+    /// </summary>
+    /// <remarks>
+    /// Only their agents can write the repo's git dirs past the git filter, through containers in Docker-in-Docker or
+    /// without a filter at all, so only they're paused for host Git and taken into account by a docker session's saved
+    /// files and module repos.
+    /// </remarks>
+    public static IReadOnlyList<SessionDir> FindOpenFullyChecked(string projectKey, string runtimeDir) =>
+        [.. FindOpen(projectKey, runtimeDir).Where(session => session.NeedsFullCheck)];
+
     /// <summary>Finds every project's running sessions, for pen ps and pen allow --global.</summary>
-    public static IReadOnlyList<SessionDir> FindRunningEverywhere(HostEnv host)
+    public static IReadOnlyList<SessionDir> FindRunningEverywhere(HostEnv host) =>
+        [.. FindOpenEverywhere(host).Where(IsRunning)];
+
+    /// <summary>
+    /// Finds every project's open sessions whose end left its check of the working tree pending
+    /// (<see cref="SessionDir.TreeCheckPendingMarker"/>), for pen ps.
+    /// </summary>
+    public static IReadOnlyList<SessionDir> FindTreeCheckPendingEverywhere(HostEnv host) =>
+        [.. FindOpenEverywhere(host).Where(session => File.Exists(session.TreeCheckPendingMarker))];
+
+    /// <summary>Finds every project's open sessions (<see cref="FindOpen"/>), by project key, then by ID.</summary>
+    private static IEnumerable<SessionDir> FindOpenEverywhere(HostEnv host)
     {
-        var all = new List<SessionDir>();
         if (!Directory.Exists(host.StateRoot))
-            return all;
+            yield break;
         foreach (var dir in Directory.EnumerateDirectories(host.StateRoot).Order(StringComparer.Ordinal))
-            all.AddRange(FindRunning(Path.GetFileName(dir), dir));
-        return all;
+        {
+            foreach (var session in FindOpen(Path.GetFileName(dir), dir))
+                yield return session;
+        }
     }
 
     /// <summary>
@@ -146,6 +170,22 @@ internal static class SessionRegistry
     public static Locks TakeForSign(HostEnv host, Project project) =>
         TakeWithDirExclusive(host.GetRuntimeDir(project.Key), project.Key, project.Dir,
             new("sign", "this directory", "another pen sign is running in this directory"));
+
+    /// <summary>
+    /// Refuses pen sign while a session runs in <paramref name="project"/>'s dir that its worktree lock didn't keep
+    /// out: one whose Pen was killed, which recovery skipped as shells are attached to it.
+    /// </summary>
+    /// <exception cref="PenException">One runs there.</exception>
+    /// <remarks>
+    /// A docker session skipped so already makes recovery report an unfinished check; any other runs on, its agent
+    /// still writing the dir, so pen sign refuses it here.
+    /// </remarks>
+    public static void RefuseSignWhileRunning(HostEnv host, Project project)
+    {
+        var running = FindRunningIn(project.Key, host.GetRuntimeDir(project.Key), project.Dir);
+        if (running.Count > 0)
+            throw CreateRefusal("sign", running, "this directory");
+    }
 
     /// <summary>Takes what pen worktree remove holds for its whole run.</summary>
     /// <param name="runtimeDir">The project's runtime dir, which exists.</param>

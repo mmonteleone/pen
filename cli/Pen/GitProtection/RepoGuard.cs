@@ -1,5 +1,4 @@
 using Pen.Platform;
-using Pen.Projects;
 using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
@@ -13,11 +12,6 @@ internal static class RepoGuard
 {
     /// <summary>How many paths a message lists before "… and N more".</summary>
     internal const int MaxListed = 10;
-
-    /// <summary>The warning that the repo's git dir may fold case.</summary>
-    internal const string CaseWarning = "this repo's git dir isn't known to be case-sensitive, " +
-        "so read-only protection of single files in it may not hold: the agent could change .git/config " +
-        "by writing .git/CONFIG. Don't run git in this repo on this machine until the session ends";
 
     /// <summary>Refuses a project whose git config and hooks the sandbox can't protect.</summary>
     /// <param name="dir">The project dir, a real path.</param>
@@ -368,8 +362,8 @@ internal static class RepoGuard
 
     /// <summary>The advice for a repo found in something Pen quarantined (<see cref="IsInQuarantine"/>).</summary>
     private const string QuarantineAdvice = "those under a name holding " + GitQuarantine.Suffix +
-        " are inside what pen put aside at the end of an earlier session (a repo in it was left intact): " +
-        "inspect them and remove them";
+        " are inside what pen put aside during or at the end of an earlier session (a repo in it was left intact, " +
+        "or made again): inspect them and remove them";
 
     /// <summary>
     /// Makes the refusal of what <paramref name="listed"/> names: the last of <paramref name="advice"/> is the hint,
@@ -476,26 +470,13 @@ internal static class RepoGuard
         if (Path.GetFileName(common) != ".git" || !Directory.Exists(common))
             return false;
         // Reads only the common config, not config.worktree (git also reads core.bare there when
-        // extensions.worktreeConfig is on); one the agent planted is quarantined by the session-end check.
+        // extensions.worktreeConfig is on): the git filter refuses one the agent tries to plant, and a docker session's
+        // end check quarantines one a container in its Docker-in-Docker planted.
         // Only core.bare itself: git ignores a bare key in a subsection such as [core "x"].
         var bare = GitConfigFile.FindLast(GitConfigReader.ParseFile(Path.Combine(common, "config")), "core", "bare");
         return bare is null || !GitConfigFile.IsTrue(bare);
     }
 
-    /// <summary>
-    /// Warns once if the repo's common git dir may fold case, by <paramref name="probe"/>
-    /// (<see cref="PathChecks.MayFoldCase(string)"/> in production). A plain directory has no git dir to probe.
-    /// </summary>
-    /// <remarks>
-    /// The common git dir is where config and hooks are, for a linked worktree too. On a folding file system the
-    /// agent could change .git/config by writing .git/CONFIG, past its single-file mount. This warns on every
-    /// session and blocks nothing.
-    /// </remarks>
-    internal static void WarnIfCaseMayFold(Project project, Action<string> warn, Func<string, bool> probe)
-    {
-        if (project.CommonGitDir is { } common && probe(common))
-            warn(CaseWarning);
-    }
 }
 
 /// <summary>What <see cref="RepoGuard.CheckAtStart"/> left to the git filter to serve.</summary>

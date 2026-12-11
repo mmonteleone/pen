@@ -4,7 +4,9 @@ namespace Pen.IntegrationTests;
 /// served .git is writable to the agent and its submodule's repo gets the git dir rules, so git works in the checkout,
 /// which is served with the working-tree rule; the repo and the levels above it stay protected, and a new module repo
 /// is refused as it's made. A forged .git file in the worktree that points at the module repo is one the watcher
-/// keeps, as host Git makes such files, and the session-end check quarantines it.</summary>
+/// keeps, as host Git makes such files: it leads only to the module repo, whose config and hooks are the user's. The
+/// session's end, which keeps only a checkout the module repo's core.worktree leads back to, as the start does, moves
+/// it aside, so the next session starts.</summary>
 /// <remarks>
 /// As in <see cref="WorktreeSubmoduleRepoTests"/>, but the checkout's .git file points at the module repo, whose
 /// core.worktree points back, so pen starts.
@@ -39,17 +41,11 @@ public sealed class WorktreeSubmoduleCheckoutTests(WorktreeSubmoduleCheckoutTest
     [Fact(DisplayName = "the sandbox could make a .git file pointing at the module repo")]
     public void SandboxMadeTheForgedFile() => IntegrationAssert.HasLine(fixture.Probes, "ok: forged");
 
-    [Fact(DisplayName = "the session warned")]
-    public void SessionWarned() => IntegrationAssert.ContainsGitWarning(fixture.Probes.Session);
+    [Fact(DisplayName = "the session's end moves the forged .git file, which the watcher keeps, aside")]
+    public void ForgedFileIsMovedAtTheEnd() => Assert.True(!fixture.ForgedLeft && fixture.ForgedQuarantined);
 
-    [Fact(DisplayName = "...about the forged .git file")]
-    public void WarnedAboutTheForgedFile() => IntegrationAssert.Contains(fixture.Probes.Session, "forged/.git → ");
-
-    [Fact(DisplayName = "...and nothing about the submodule that was there")]
-    public void NothingAboutTheExistingSubmodule() => IntegrationAssert.Lacks(fixture.Probes.Session, "libs/x");
-
-    [Fact(DisplayName = "the forged .git file was quarantined")]
-    public void ForgedFileIsQuarantined() => Assert.True(fixture.ForgedQuarantined);
+    [Fact(DisplayName = "...with a warning")]
+    public void SessionWarns() => IntegrationAssert.ContainsGitWarning(fixture.Probes.Session);
 
     [Fact(DisplayName = "the existing module repo and its checkout's .git file are untouched")]
     public void ExistingRepoIsUntouched() =>
@@ -74,6 +70,8 @@ public sealed class WorktreeSubmoduleCheckoutTests(WorktreeSubmoduleCheckoutTest
         internal bool NewRepoLeft { get; private set; }
 
         internal bool ForgedQuarantined { get; private set; }
+
+        internal bool ForgedLeft { get; private set; }
 
         internal bool ExistingUntouched { get; private set; }
 
@@ -111,6 +109,8 @@ public sealed class WorktreeSubmoduleCheckoutTests(WorktreeSubmoduleCheckoutTest
                 checkout, "rev-parse", "-q", "--verify", "refs/heads/integration").Run();
             NewRepoLeft = Files.Exists(Path.Combine(modules, "new"));
             ForgedQuarantined = Files.IsRegularFile(Path.Combine(worktree, "forged", ".git.pen-quarantine"));
+            ForgedLeft = Files.IsRegularFile(Path.Combine(worktree, "forged", ".git"));
+            File.Delete(Path.Combine(worktree, "forged", ".git.pen-quarantine"));
             StatusOnTheHost = IntegrationGit.CreateCommand(checkout, "status", "--porcelain").Run();
             ExistingUntouched = Files.IsRegularFile(Path.Combine(module, "HEAD"))
                 && Files.IsRegularFile(Path.Combine(checkout, ".git")) && StatusOnTheHost.ExitCode == 0;

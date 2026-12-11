@@ -98,8 +98,9 @@ internal sealed class NestedExports
     /// production) in <paramref name="probeDir"/>, the project's .pen.
     /// </summary>
     /// <remarks>
-    /// The agent could change such a file by writing another case of its name, past its single-file mount, until the
-    /// session-end check puts it back. This warns on every session and blocks nothing.
+    /// Only a docker session has such a mount: any other refuses the include. The agent could change such a file by
+    /// writing another case of its name, past its single-file mount, until the session-end check puts it back. This
+    /// warns on every such session and blocks nothing.
     /// </remarks>
     /// <param name="projectDir">The project dir, for the message.</param>
     /// <param name="probeDir">Where to probe: a directory in the project the session already made.</param>
