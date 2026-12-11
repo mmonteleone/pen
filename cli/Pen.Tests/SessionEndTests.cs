@@ -1687,6 +1687,39 @@ public class SessionEndTests
     }
 
     /// <summary>
+    /// A rerun of a tree check that finishes deletes the pending marker an earlier end left, even when the session's
+    /// files stay for a retry (here compose down fails), so the next start isn't refused for a check that's over.
+    /// </summary>
+    [Fact]
+    public void ARerunTreeCheckThatFinishes_DeletesThePendingMarker_EvenWhenTheStackWontStop()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        var (fake, _) = FakeHost(t, """
+            case "$1" in
+              rm) exit 0 ;;
+              compose) exit 1 ;;
+              *) exit 99 ;;
+            esac
+
+            """);
+        using var _ = fake;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.True(result.CheckFinished);
+        Assert.False(result.TreeCheckPending);
+        Assert.Contains("stopping session 12345678's stack failed", output);
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(session.TreeCheckPendingMarker));
+        Assert.False(File.Exists(session.TreeCheckRunningMarker));
+        Assert.False(SessionRegistry.IsTreeCheckUnsettled(session));
+    }
+
+    /// <summary>
     /// A check of the tree that can't finish, whose pending marker can't be written, keeps its running marker, so
     /// session starts still refuse until a check finishes.
     /// </summary>

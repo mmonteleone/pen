@@ -146,7 +146,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             ? $"session {Out.Field(unsettled[0])}"
             : $"sessions {string.Join(", ", unsettled.Select(Out.Field))}";
         throw new PenException($"not starting: pen is still checking the working tree at the end of {sessions}",
-            hint: "wait for that session's end to finish, then run pen again");
+            hint: unsettled.Count == 1
+                ? "wait for that session's end to finish, then run pen again"
+                : "wait for those sessions' ends to finish, then run pen again");
     }
 
     /// <summary>
@@ -182,7 +184,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         }
         var headline = dirs.Count == 1
             ? "not starting: pen hasn't finished checking a directory that holds this project or is inside it for " +
-                "repos its session's sandbox made:"
+                $"repos {(overlapping.Count == 1 ? "its session's sandbox" : "its sessions' sandboxes")} made:"
             : $"not starting: pen hasn't finished checking {dirs.Count} directories that hold this project or are " +
                 "inside it for repos their sessions' sandboxes made:";
         var where = dirs.Count == 1 ? $"in {dirs[0]}" : "in each";

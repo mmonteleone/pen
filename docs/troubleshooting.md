@@ -37,7 +37,7 @@ A session without `--docker` ends by checking the project's working tree for rep
 
 - **`pen is still checking the working tree at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
 - **`pen couldn't check all of the project …`:** the warning above it names what stopped the check. Fix that, then try again.
-- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again.
+- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
 
 ### Pen can't get its proxy image
 

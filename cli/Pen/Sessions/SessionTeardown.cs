@@ -207,7 +207,7 @@ internal static class SessionTeardown
     /// <para>
     /// It deletes <see cref="SessionDir.TreeCheckRunningMarker"/> once it's over, after writing
     /// <see cref="SessionDir.TreeCheckPendingMarker"/> when the check is pending, so a session start never finds
-    /// neither while the check is unsettled.
+    /// neither while the check is unsettled. A check that finishes deletes the pending marker an earlier end left.
     /// </para>
     /// </remarks>
     private static EndCheck CheckTree(SessionDir session, Dictionary<string, string> env)
@@ -231,6 +231,9 @@ internal static class SessionTeardown
             Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks its working " +
                 "tree again");
         }
+        // A check that finished settles a pending marker an earlier end left, even if the files stay for a retry.
+        if (!pending)
+            UnmarkTreeCheckPending(session);
         if (marked)
             UnmarkTreeCheckRunning(session);
         var isClean = check.Failure is null && check.Moved.Count == 0;
@@ -276,6 +279,18 @@ internal static class SessionTeardown
         try
         {
             File.Delete(session.TreeCheckRunningMarker);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Deletes <see cref="SessionDir.TreeCheckPendingMarker"/>, if there is one.</summary>
+    /// <remarks>One that can't be deleted stays with the session until its files are deleted.</remarks>
+    private static void UnmarkTreeCheckPending(SessionDir session)
+    {
+        try
+        {
+            File.Delete(session.TreeCheckPendingMarker);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
