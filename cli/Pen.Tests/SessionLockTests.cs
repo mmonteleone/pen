@@ -197,6 +197,108 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// An open session of another project, started in <paramref name="dir"/>, its session.lock held unless
+    /// <paramref name="owned"/> is false (its Pen has exited).
+    /// </summary>
+    private FileLock? OpenElsewhere(string key, string id, string dir, bool docker = false, string? servedCommon = null,
+        bool owned = true)
+    {
+        var s = new SessionDir(key, Path.Combine(_host.GetRuntimeDir(key), "sessions", id));
+        Directory.CreateDirectory(s.Path);
+        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={key}\n");
+        if (docker)
+            File.WriteAllText(s.DockerMarker, "");
+        s.WriteTrustedRoots(servedCommon is null ? [] : [new PinnedDir(servedCommon, servedCommon, 1, 2, null)]);
+        File.WriteAllText(s.ComposeFile, "");
+        return owned ? FileLock.TryTake(s.LockFile, exclusive: true)! : null;
+    }
+
+    private const string ExitHint = "  hint: exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)";
+
+    /// <summary>
+    /// pen sign refuses while a session is open in a folder of clones holding the repo, naming it and where it
+    /// started, but not for one in a sibling folder whose name starts the same.
+    /// </summary>
+    [Fact]
+    public void SignRefusedWhileASessionInAFolderHoldingTheRepoIsOpen()
+    {
+        var folder = _t.Sub("main");
+        var dir = _t.Sub("main", "repo-01");
+        var repo = new Project(dir, "pen-repo-01-22222222", Path.Combine(dir, ".git"), dir);
+        using var sibling = OpenElsewhere("pen-main2-33333333", "cccc0001", _t.Sub("main2"));
+        SessionRegistry.RefuseSignWhileRunning(_host, repo);
+
+        using (OpenElsewhere("pen-main-11111111", "bbbb0001", folder))
+        {
+            Assert.Equal($"""
+                pen: error: refusing to sign while a session hasn't ended in a directory holding this one:
+                  pen-main-11111111-bbbb0001-agent in {folder}
+                {ExitHint}
+                """, Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text());
+        }
+
+        // Still open once its Pen has exited, it may still have its agent running: only its own project's commands
+        // end it.
+        Assert.Equal($"""
+            pen: error: refusing to sign while a session hasn't ended in a directory holding this one:
+              pen-main-11111111-bbbb0001-agent in {folder} (its pen has exited)
+              hint: end them first: exit those still running, and run pen true in the directory of each whose pen has exited
+            """, Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text());
+    }
+
+    /// <summary>
+    /// In a folder of linked worktrees, pen sign refuses in a worktree inside it while its session runs, but not in
+    /// the main checkout outside it, whose git dir that session serves: that's a session in another worktree.
+    /// </summary>
+    [Fact]
+    public void SignRefusedInAWorktreeInsideAFolderOfWorktreesWhileItsSessionRuns_NotInTheMainCheckout()
+    {
+        var mainDir = _t.Sub("clones", "repo-01");
+        var common = Path.Combine(mainDir, ".git");
+        const string repoKey = "pen-repo-01-22222222";
+        var main = new Project(mainDir, repoKey, common, mainDir);
+        var worktree = new Project(_t.Sub("ws", "1", "repo-01"), repoKey, common, mainDir);
+        using var session = OpenElsewhere("pen-1-44444444", "dddd0001", _t.Sub("ws", "1"), servedCommon: common);
+
+        Assert.Contains("refusing to sign while a session hasn't ended in a directory holding this one:\n" +
+            $"  pen-1-44444444-dddd0001-agent in {_t.Sub("ws", "1")}\n",
+            Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, worktree)).Text());
+        SessionRegistry.RefuseSignWhileRunning(_host, main);
+    }
+
+    /// <summary>
+    /// pen worktree add and remove refuse while a session of another project that checks .git in full serves the
+    /// repo, which they can't pause: one in a folder of clones holding its main checkout, or in a folder of worktrees
+    /// serving its common dir. Sessions without --docker, and the repo's own, which they pause, don't stop them.
+    /// </summary>
+    [Fact]
+    public void WorktreeAdminRefusedWhileADockerSessionOfAnotherProjectServesTheRepo()
+    {
+        var mainDir = _t.Sub("clones", "repo-01");
+        var common = Path.Combine(mainDir, ".git");
+        var main = new Project(mainDir, Key, common, mainDir);
+        const string Refusal = "refusing to add the worktree";
+        using (OpenElsewhere("pen-clones-11111111", "bbbb0001", _t.Sub("clones")))
+        using (OpenElsewhere("pen-1-44444444", "dddd0001", _t.Sub("ws", "1"), servedCommon: common))
+        using (OpenSession("aaaa0001", main))
+        {
+            File.WriteAllText(Path.Combine(_runtime, "sessions", "aaaa0001", "docker"), "");
+            SessionRegistry.RefuseWorktreeAdminWhileServed(_host, main, Refusal);
+        }
+
+        using (OpenElsewhere("pen-clones-11111111", "bbbb0002", _t.Sub("clones"), docker: true))
+        using (OpenElsewhere("pen-1-44444444", "dddd0002", _t.Sub("ws", "1"), docker: true, servedCommon: common))
+        {
+            Assert.Equal($"""
+                pen: error: refusing to add the worktree while 2 sessions haven't ended in another project that serves this repo:
+                  pen-1-44444444-dddd0002-agent in {_t.Sub("ws", "1")}
+                  pen-clones-11111111-bbbb0002-agent in {_t.Sub("clones")}
+                {ExitHint}
+                """, Assert.Throws<PenException>(() => SessionRegistry.RefuseWorktreeAdminWhileServed(_host, main, Refusal)).Text());
+        }
+    }
+
+    /// <summary>
     /// Runs a --docker session in <paramref name="first"/> whose compose run waits, calls
     /// <paramref name="whileRunning"/> with the number of docker calls so far, then lets the first end normally.
     /// </summary>
@@ -362,10 +464,12 @@ public sealed class SessionLockTests : IDisposable
     [Fact]
     public void ADockerSessionInAWorktreeRunsWhileTheMainCheckoutsRuns()
     {
-        var repo = Git.Repo(_t.Sub("docker-repo"));
-        Git.Run(repo, "worktree", "add", "-q", Path.Combine(_t.Path, "docker-wt"));
+        // On Linux, outside /tmp, where pen refuses to serve the common dir.
+        using var repos = TempDir.OutsideContainerDirs();
+        var repo = Git.Repo(repos.Sub("docker-repo"));
+        Git.Run(repo, "worktree", "add", "-q", Path.Combine(repos.Path, "docker-wt"));
         var main = Project.Resolve(repo, _host);
-        var worktree = Project.Resolve(Path.Combine(_t.Path, "docker-wt"), _host);
+        var worktree = Project.Resolve(Path.Combine(repos.Path, "docker-wt"), _host);
         Assert.Equal(main.Key, worktree.Key);
         var volume = $"{main.Key}_dind-{Project.HashPath(worktree.Dir)}";
 

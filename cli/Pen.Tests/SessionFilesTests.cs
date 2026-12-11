@@ -211,7 +211,8 @@ public class SessionFilesTests
     [Fact]
     public void ALinkedWorktreesDindVolumeAndHostAreItsOwn()
     {
-        using var t = new TempDir();
+        // On Linux, outside /tmp, where pen refuses to serve the common dir.
+        using var t = TempDir.OutsideContainerDirs();
         var seen = t.Sub("seen");
         string Body(string sessions) => $$"""
             case "$*" in *" run --rm "*)
@@ -243,7 +244,8 @@ public class SessionFilesTests
     [Fact]
     public void ALinkedWorktreesCommonDirIsServed_BoundReadWriteInTheProxy_WithTheAgentsFailClosedMountThere()
     {
-        using var t = new TempDir();
+        // On Linux, outside /tmp, where pen refuses to serve the common dir.
+        using var t = TempDir.OutsideContainerDirs();
         var seen = t.Sub("seen");
         string Body(string sessions) => $$"""
             case "$*" in *" run --rm "*)

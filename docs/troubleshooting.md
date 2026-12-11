@@ -43,7 +43,7 @@ Each session runs Pen's proxy image, which Pen pulls when Docker doesn't have it
 
 ### The session ends because its proxy didn't mount its git filter
 
-`the session's proxy didn't mount its git filter at <path> within 60 seconds, so git can't be used there: ending it` means the proxy ran but couldn't mount its git filter over a repo's `.git`. Pen prints what the proxy logged under `the session's proxy reported:`, and lines starting `pen-mount:` say why, such as a kernel older than Linux 5.6, or a repo on an overlay file system. See [platforms](sessions.md#platforms).
+`the session's proxy didn't mount its git filter at <path> within 60 seconds, so git can't be used there: ending it` means the proxy ran but couldn't mount its git filter over a repo's `.git`. Pen prints what the proxy logged under `the session's proxy reported:`, and lines starting `pen-mount:` say why, such as a kernel older than Linux 5.6. See [platforms](sessions.md#platforms).
 
 ### The session ends because Pen couldn't pause the agent
 
@@ -147,4 +147,4 @@ Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo
 
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.

@@ -294,7 +294,8 @@ services:
   # dind's end, which ends it too. No network: it serves nothing over one. The
   # linked worktrees' common dirs outside the project are bound read-only here,
   # and the filter is mounted read-only over each in dind (ReadOnly in its
-  # proxy.json): containers in dind can read those repos, never write them.
+  # proxy.json): unprivileged containers in dind can read those repos, never
+  # write them (privileged ones: below).
   #
   # Its hardening is the proxy's, for the same reasons, but here they protect
   # less: dind's own processes, privileged containers the agent starts in dind,

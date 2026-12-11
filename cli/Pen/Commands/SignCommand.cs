@@ -13,8 +13,8 @@ namespace Pen.Commands;
 /// run, and this dir's worktree lock exclusive, so no session runs here), then finishing dead sessions (refusing while
 /// one recovery skipped still runs here), then worktree-admin.lock shared (so pen worktree add or remove isn't changing
 /// the repo's worktree entries meanwhile), then the session-end check of <c>.git</c>, and only then any host git, all
-/// of it through <see cref="HostGit"/>'s overrides. It refuses while a session runs in its dir, Docker-in-Docker or
-/// not: that session's agent works on the branch being signed.
+/// of it through <see cref="HostGit"/>'s overrides. It refuses while a session runs in its dir or a folder holding it,
+/// Docker-in-Docker or not: that session's agent works on the branch being signed.
 /// </remarks>
 internal sealed class SignCommand(HostEnv host, Project project, TimeProvider clock)
 {

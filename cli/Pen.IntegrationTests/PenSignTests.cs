@@ -28,6 +28,12 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
     [Fact(DisplayName = "...naming its agent container")]
     public void NamesTheAgentContainer() => IntegrationAssert.Contains(fixture.SignWhileOpen, $"  {fixture.AgentName}");
 
+    [Fact(DisplayName = "...and in a clone inside its project, naming it and where it runs")]
+    public void RefusesInACloneInsideTheSessionsProject() =>
+        IntegrationAssert.ContainsAll(fixture.SignInCloneWhileOpen,
+            "refusing to sign while a session hasn't ended in a directory holding this one:",
+            $"  {fixture.AgentName} in ");
+
     [Fact(DisplayName = "a session started while pen sign runs here is refused")]
     public void SessionRefusedWhileSigning() =>
         IntegrationAssert.StderrContains(fixture.RunWhileSigning, "a pen sign is running in this directory");
@@ -194,6 +200,9 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
 
         internal string AgentName { get; private set; } = null!;
 
+        /// <summary>Gets pen sign in a clone inside the project while the project's session is open.</summary>
+        internal CommandResult SignInCloneWhileOpen { get; private set; } = null!;
+
         internal CommandResult RunWhileSigning { get; private set; } = null!;
 
         internal CommandResult SignWhileSigning { get; private set; } = null!;
@@ -313,18 +322,29 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
             Project.RunGit("config", "--unset", "commit.gpgsign");
         }
 
-        /// <summary>Runs pen sign while a session of this project (pen sign runs with the same HOME) is open, then
-        /// removes its agent container and waits for its pen.</summary>
+        /// <summary>Runs pen sign while a session of this project (pen sign runs with the same HOME) is open, here and
+        /// in a clone inside the project, another project, then removes its agent container and waits for its pen.
+        /// </summary>
         private void RunWhileSessionOpen()
         {
-            var session = Track(_pen.Start("run", "sleep", "120"));
-            var agent = new Regex($"^{Key}-.*-agent$");
-            if (!Polling.WaitForContainer(agent.ToString()))
-                throw new InvalidOperationException($"session didn't start: {session.OutputSoFar}");
-            AgentName = Docker.ListRunningNames().First(agent.IsMatch);
-            SignWhileOpen = _pen.Run("sign");
-            Docker.Run("rm", "-f", AgentName).RequireSuccess();
-            session.WaitForExit();
+            var clone = Path.Combine(Project.Dir, "inner-clone");
+            IntegrationGit.Run(Project.Dir, "init", "-q", clone);
+            try
+            {
+                var session = Track(_pen.Start("run", "sleep", "120"));
+                var agent = new Regex($"^{Key}-.*-agent$");
+                if (!Polling.WaitForContainer(agent.ToString()))
+                    throw new InvalidOperationException($"session didn't start: {session.OutputSoFar}");
+                AgentName = Docker.ListRunningNames().First(agent.IsMatch);
+                SignWhileOpen = _pen.Run("sign");
+                SignInCloneWhileOpen = _pen.WithWorkingDirectory(clone).Run("sign");
+                Docker.Run("rm", "-f", AgentName).RequireSuccess();
+                session.WaitForExit();
+            }
+            finally
+            {
+                Files.DeleteTree(clone);
+            }
         }
 
         /// <summary>Runs pen while the test holds the locks pen sign (this dir's worktree lock exclusive and

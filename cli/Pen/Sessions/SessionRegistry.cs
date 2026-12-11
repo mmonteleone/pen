@@ -173,19 +173,69 @@ internal static class SessionRegistry
 
     /// <summary>
     /// Refuses pen sign while a session runs in <paramref name="project"/>'s dir that its worktree lock didn't keep
-    /// out: one whose Pen was killed, which recovery skipped as shells are attached to it.
+    /// out: one whose Pen was killed, which recovery skipped as shells are attached to it; or while a session is open
+    /// in a directory holding the dir (a folder of clones or of linked worktrees), whose agent works in it too.
     /// </summary>
     /// <exception cref="PenException">One runs there.</exception>
     /// <remarks>
     /// A docker session skipped so already makes recovery report an unfinished check; any other runs on, its agent
-    /// still writing the dir, so pen sign refuses it here.
+    /// still writing the dir, so pen sign refuses it here. A session serving only the repo's common git dir, from
+    /// another worktree, isn't refused, as one in another of the project's worktrees isn't: pen sign's Git ignores
+    /// repo config (signing programs and keys come from global config, hooks, fsmonitor and the pager are off, no
+    /// lazy fetch, GIT_* is scrubbed) and the git dir is checked first, so a concurrent writer can only change which
+    /// commits get signed.
     /// </remarks>
     public static void RefuseSignWhileRunning(HostEnv host, Project project)
     {
         var running = FindRunningIn(project.Key, host.GetRuntimeDir(project.Key), project.Dir);
         if (running.Count > 0)
             throw CreateRefusal("sign", running, "this directory");
+        var holding = FindOpenHolding(host, project.Dir);
+        if (holding.Count > 0)
+            throw CreateHoldingRefusal(host, "refusing to sign", holding, "in a directory holding this one");
     }
+
+    /// <summary>
+    /// Refuses pen worktree add or remove while a session of another project that checks .git in full
+    /// (<see cref="SessionDir.NeedsFullCheck"/>) serves the repo: one started in a directory holding its main checkout,
+    /// or one serving its common git dir for linked worktrees in the session's project.
+    /// </summary>
+    /// <param name="host">The host, whose state root holds every project's runtime dir.</param>
+    /// <param name="project">The repo, from its main checkout or a linked worktree.</param>
+    /// <param name="refusal">What to say before the reason.</param>
+    /// <exception cref="PenException">One is open.</exception>
+    /// <remarks>
+    /// Containers such a session's agent starts in Docker-in-Docker can write the repo's git dir past the git filter
+    /// while host Git runs there, and only the repo's own sessions are paused for it.
+    /// </remarks>
+    public static void RefuseWorktreeAdminWhileServed(HostEnv host, Project project, string refusal)
+    {
+        if (project.CommonGitDir is not { } common)
+            return;
+        var serving = FindOpenEverywhere(host)
+            .Where(session => session.ProjectKey != project.Key && session.NeedsFullCheck
+                && (Holds(session, project.RepoDir) || session.ReadTrustedRoots()?.ContainsKey(common) == true))
+            .ToList();
+        if (serving.Count > 0)
+            throw CreateHoldingRefusal(host, refusal, serving, "in another project that serves this repo");
+    }
+
+    /// <summary>
+    /// Finds every project's open sessions started in <paramref name="dir"/> or a directory holding it (by their
+    /// PROJECT_DIR), whose agents write it: a folder of clones holding a repo, say.
+    /// </summary>
+    /// <remarks>
+    /// Open, not just running: one whose Pen died may still have its agent's container running, and only that
+    /// project's commands end it. Other projects' sessions don't take this project's locks, so a session started in a
+    /// folder holding <paramref name="dir"/> after this has looked isn't kept out.
+    /// </remarks>
+    private static IReadOnlyList<SessionDir> FindOpenHolding(HostEnv host, string dir) =>
+        [.. FindOpenEverywhere(host).Where(session => Holds(session, dir))];
+
+    /// <summary>Tells whether <paramref name="session"/> started in <paramref name="dir"/> or a folder holding it.
+    /// </summary>
+    private static bool Holds(SessionDir session, string dir) =>
+        session.ReadEnv().TryGetValue("PROJECT_DIR", out var started) && PathChecks.IsInside(started, dir);
 
     /// <summary>Takes what pen worktree remove holds for its whole run.</summary>
     /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
@@ -288,12 +338,56 @@ internal static class SessionRegistry
         }
         return new($"refusing to {what} while " +
                 $"{(running.Count == 1 ? "a session is" : $"{running.Count} sessions are")} running in {where}:",
-            details: details,
-            hint: anyOwnerless
-                ? "exit them and their attached shells first (or, for one you can't reach, docker rm -f <name>: " +
-                    "its pen then ends the session, or its last pen attach if its pen has exited)"
-                : "exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)");
+            details: details, hint: DescribeExit(anyOwnerless));
     }
+
+    /// <summary>
+    /// Makes the refusal while <paramref name="sessions"/>, open sessions started in other directories, haven't ended,
+    /// naming each with the directory it started in. A session is open until its end has finished, so one whose Pen
+    /// has exited, or whose tree check is pending, counts.
+    /// </summary>
+    /// <param name="host">The host, for showing paths.</param>
+    /// <param name="refusal">What to say before the reason ("refusing to sign").</param>
+    /// <param name="sessions">The sessions, open.</param>
+    /// <param name="where">Where they started, after "ended".</param>
+    private static PenException CreateHoldingRefusal(
+        HostEnv host, string refusal, IReadOnlyList<SessionDir> sessions, string where)
+    {
+        var details = new List<string>();
+        var anyOwnerless = false;
+        var anyEnded = false;
+        foreach (var session in sessions)
+        {
+            var started = session.ReadEnv().GetValueOrDefault("PROJECT_DIR") ?? "";
+            var line = $"{session.Container} in {Out.Field(host.Display(started))}";
+            if (IsOwned(session))
+            {
+                details.Add(line);
+            }
+            else if (HasAttached(session))
+            {
+                anyOwnerless = true;
+                details.Add($"{line} (its pen has exited, and shells are attached to it)");
+            }
+            else
+            {
+                anyEnded = true;
+                details.Add($"{line} (its pen has exited)");
+            }
+        }
+        var subject = sessions.Count == 1 ? "a session hasn't" : $"{sessions.Count} sessions haven't";
+        return new($"{refusal} while {subject} ended {where}:", details: details,
+            hint: anyEnded
+                ? "end them first: exit those still running, and run pen true in the directory of each whose pen " +
+                    "has exited"
+                : DescribeExit(anyOwnerless));
+    }
+
+    /// <summary>Says how to end running sessions, some of whose Pens may have exited.</summary>
+    private static string DescribeExit(bool anyOwnerless) => anyOwnerless
+        ? "exit them and their attached shells first (or, for one you can't reach, docker rm -f <name>: " +
+            "its pen then ends the session, or its last pen attach if its pen has exited)"
+        : "exit them first (or, for one you can't reach, docker rm -f <name>: its pen then ends the session)";
 
     /// <summary>Several locks held together, released in reverse order.</summary>
     internal sealed class Locks : IDisposable
