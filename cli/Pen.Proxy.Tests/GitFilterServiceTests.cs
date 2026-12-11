@@ -15,6 +15,7 @@ namespace Pen.Proxy.Tests;
 /// connection is negotiated, stops pen-proxy cleanly when the connection ends with its target, fails it when the
 /// connection ends while the target lives or fails, and fails it once an export start.sh didn't mount is a directory
 /// again.</summary>
+[Collection(nameof(DumpableFlagCollection))]
 public sealed class GitFilterServiceTests : IDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
@@ -35,7 +36,13 @@ public sealed class GitFilterServiceTests : IDisposable
 
     private static CancellationToken Cancellation => TestContext.Current.CancellationToken;
 
-    public void Dispose() => _dir.Dispose();
+    public void Dispose()
+    {
+        _dir.Dispose();
+        // The service makes the whole process non-dumpable, which no other test may inherit.
+        if (OperatingSystem.IsLinux())
+            Native.SetDumpable(true);
+    }
 
     [Fact]
     public void IsOneOfTheFeatures()

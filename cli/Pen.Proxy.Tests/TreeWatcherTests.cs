@@ -1133,9 +1133,12 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         await WaitForNoPlantedDotGitAsync();
         Assert.True(notifier.Refused >= 2);
         // Behind all the while: Pen keeps the agent paused while nothing watches the tree.
-        Assert.Contains(
-            new ComponentHealth(TreeWatcher.ComponentName, HealthState.Unhealthy, WatcherHeartbeat.UnwatchedDetail),
-            Host.Services.GetRequiredService<Readiness>().Snapshot().Components);
+        // The detail alternates between the unwatched one and the one for the scan on the clock.
+        var watcher = Host.Services.GetRequiredService<Readiness>().Snapshot().Components
+            .Single(component => component.Component == TreeWatcher.ComponentName);
+        Assert.Equal(HealthState.Unhealthy, watcher.State);
+        string[] behind = [WatcherHeartbeat.UnwatchedDetail, WatcherHeartbeat.ScanningAllDetail];
+        Assert.Contains(watcher.Detail, behind);
     }
 
     [Fact]

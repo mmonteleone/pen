@@ -13,6 +13,7 @@ using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
 
+[Collection(nameof(DumpableFlagCollection))]
 public sealed class ControlServerTests : IAsyncDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
