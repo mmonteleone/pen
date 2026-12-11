@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using Pen.Shared.Control;
 
@@ -6,9 +7,11 @@ namespace Pen.Tests;
 /// <summary>
 /// <see cref="ProxyLiveness"/> against a fake docker: its <c>compose exec … pen-proxy control</c> answers a status
 /// with the line in status (none while hang exists, so the exchange times out; ending at once while gone exists),
-/// its <c>inspect</c> prints containers, whose statuses its <c>pause</c> and <c>unpause</c> change, and its
-/// <c>events</c> prints events. Each look is one call to <see cref="ProxyLiveness.Check"/>, on a clock the test moves,
-/// and each <c>inspect</c> moves too by the ticks in inspect-takes, if any.
+/// its <c>inspect</c> prints containers, whose statuses its <c>pause</c> and <c>unpause</c> change, its
+/// <c>events --until</c>, Docker's replay, prints events, and its live <c>events</c> stream of a container follows
+/// stream-container, noting its PID in stream-pid-container. Each look is one call to
+/// <see cref="ProxyLiveness.Check"/>, on a clock the test moves, and each <c>inspect</c> moves too by the ticks in
+/// inspect-takes, if any.
 /// </summary>
 [Collection(nameof(LockAndProcessTests))] // FakeDocker changes PATH; the console is replaced
 public class ProxyLivenessTests
@@ -44,7 +47,9 @@ public class ProxyLivenessTests
           "inspect --type container --format "*)
             [ -e containers ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
             [ -e inspect-takes ] && cat inspect-takes >> took
-            cat containers; exit 0 ;;
+            cat containers
+            [ -e containers-next ] && mv containers-next containers
+            exit 0 ;;
           "pause "*|"unpause "*)
             [ -e "refuse-$1" ] && { echo "Error response from daemon: refused" >&2; exit 1; }
             [ -e "slow-$1" ] && sleep 5
@@ -54,13 +59,21 @@ public class ProxyLivenessTests
             sed "s#^/$2 $from #/$2 $to #" containers > containers.tmp && mv containers.tmp containers
             exit 0 ;;
           "restart -t 0 "*) [ -e on-restart ] && sh on-restart; exit 0 ;;
-          "events "*) cat events 2>/dev/null; exit 0 ;;
+          "events --since "*" --until "*) cat events 2>/dev/null; exit 0 ;;
+          "events --since "*)
+            name=${5#container=}
+            echo $$ > "stream-pid-$name"
+            touch "stream-$name"
+            exec tail -n +1 -f "stream-$name" ;;
           "rm -f "*) exit 0 ;;
           "ps -a --filter "*) exit 0 ;;
         esac
         exit 1
 
         """;
+
+    /// <summary>When the proxy's first run started, by Docker's clock.</summary>
+    private const string FirstStart = "2026-12-11T10:00:01.25Z";
 
     private const string Ready =
         """{"type":"status","ready":true,"components":[{"name":"watcher","state":"ready"}],"policyRevision":0,"counters":{}}""";
@@ -76,6 +89,32 @@ public class ProxyLivenessTests
         FirstAnswerWithin: TimeSpan.FromSeconds(15),
         Late: TimeSpan.FromMilliseconds(500),
         LateGrace: TimeSpan.FromSeconds(5));
+
+    /// <summary>When the proxy's <paramref name="run"/>th run started, by Docker's clock, as docker inspect gives it.
+    /// </summary>
+    private static string StartOf(int run) => $"2026-12-11T10:00:{run:D2}.25Z";
+
+    /// <summary><see cref="StartOf"/> and <paramref name="later"/>, in nanoseconds since the Unix epoch, as Docker's
+    /// events give it.</summary>
+    private static long NanosOf(int run, TimeSpan later) =>
+        (new DateTimeOffset(2026, 12, 11, 10, 0, run, TimeSpan.Zero) - DateTimeOffset.UnixEpoch + later).Ticks * 100
+            + 250_000_000;
+
+    /// <summary>A stream's line for a start of <paramref name="container"/>'s <paramref name="run"/>th run, which
+    /// Docker records just after its StartedAt.</summary>
+    private static string StartEvent(int run, string container = Proxy) =>
+        $"{NanosOf(run, TimeSpan.FromMilliseconds(5)).ToString(CultureInfo.InvariantCulture)} start {container} \n";
+
+    /// <summary>Stream lines for exits of <paramref name="container"/> with <paramref name="statuses"/> before the
+    /// <paramref name="run"/>th run.</summary>
+    private static string DieEvents(int run, int[] statuses, string container = Proxy) =>
+        string.Concat(statuses.Select((status, i) =>
+            FormattableString.Invariant($"{NanosOf(run, TimeSpan.FromMilliseconds(-100 * (statuses.Length - i)))}") +
+            $" die {container} {status}\n"));
+
+    /// <summary>Docker's replay of exits of <paramref name="container"/> with <paramref name="statuses"/>.</summary>
+    private static string ReplayedExits(int[] statuses, string container = Proxy) =>
+        string.Concat(statuses.Select(status => $"{container} {status}\n"));
 
     private static string ReadyWith(long stalls) =>
         $$"""{"type":"status","ready":true,"components":[{"name":"watcher","state":"ready"}],"policyRevision":0,"counters":{},"stalls":{{stalls}}}""";
@@ -99,10 +138,12 @@ public class ProxyLivenessTests
         private readonly TextWriter _stderr = Console.Error;
         private readonly StringWriter _captured = new();
         private int _run = 1;
+        private int _dindRun = 1;
 
         public Scene(
-            bool docker = false, string? runningSince = "T1", bool readyOnce = true, bool baseline = true,
-            ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null, bool withDind = false)
+            bool docker = false, string? runningSince = FirstStart, bool readyOnce = true, bool baseline = true,
+            ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null, bool withDind = false,
+            bool restartedBeforeStream = false)
         {
             _docker = new FakeDocker(_t, Docker, readyProxyDind: false);
             Clock = new(PathOf("took"));
@@ -111,6 +152,18 @@ public class ProxyLivenessTests
                 File.WriteAllText(Session.DockerMarker, "");
             Containers(agent: "running", proxy: runningSince is null ? null : "running", started: runningSince,
                 dind: docker ? "running" : null);
+            // What Docker replays to a stream opened from each proxy's first start.
+            File.WriteAllText(PathOf($"stream-{Proxy}"), StartEvent(1));
+            File.WriteAllText(PathOf($"stream-{ProxyDind}"), StartEvent(1, ProxyDind));
+            if (restartedBeforeStream)
+            {
+                // The proxy ran again between the baseline's inspect and the stream's opening, on a host so busy
+                // that Docker's replay to the stream has lost all before the second start, the exit included.
+                _run = 2;
+                File.WriteAllText(PathOf("containers-next"),
+                    File.ReadAllText(PathOf("containers")).Replace(FirstStart, StartOf(2), StringComparison.Ordinal));
+                File.WriteAllText(PathOf($"stream-{Proxy}"), StartEvent(2));
+            }
             Status(Ready);
             DindStatus(Ready);
             Console.SetError(_captured);
@@ -160,7 +213,7 @@ public class ProxyLivenessTests
         public string PathOf(string name) => Path.Combine(_t.Path, name);
 
         public void Containers(
-            string? agent, string? proxy, string? started = "T1", string? dind = null, int proxyExit = 0,
+            string? agent, string? proxy, string? started = FirstStart, string? dind = null, int proxyExit = 0,
             int restarts = 0)
         {
             var lines = new List<string>();
@@ -169,7 +222,7 @@ public class ProxyLivenessTests
             if (proxy is not null)
                 lines.Add($"/{Proxy} {proxy} {started} {proxyExit} {restarts}");
             if (dind is not null)
-                lines.AddRange([$"/{Dind} {dind} T0 0 0", $"/{ProxyDind} running T1 0 0"]);
+                lines.AddRange([$"/{Dind} {dind} T0 0 0", $"/{ProxyDind} running {StartOf(_dindRun)} 0 0"]);
             File.WriteAllText(PathOf("containers"), string.Join("\n", lines) + "\n");
         }
 
@@ -218,14 +271,69 @@ public class ProxyLivenessTests
                 File.Delete(PathOf("gone"));
         }
 
-        /// <summary>Has the proxy run again since T1, having exited with <paramref name="statuses"/>.</summary>
-        public void RanAgain(params int[] statuses)
+        /// <summary>Has the proxy run again, having exited with <paramref name="statuses"/>, which both the live stream
+        /// of its events and Docker's replay show.</summary>
+        public void RanAgain(params int[] statuses) => RanAgain(replayed: statuses, streamed: statuses);
+
+        /// <summary>Has the proxy run again, the live stream of its events showing the start and exits with
+        /// <paramref name="streamed"/>, and Docker's replay exits with <paramref name="replayed"/>.</summary>
+        /// <param name="replayed">The exits Docker's replay shows.</param>
+        /// <param name="streamed">The exits the live stream shows.</param>
+        /// <param name="streamedStart">Whether the live stream shows the start, as it does but on a host too busy to
+        /// deliver it in time.</param>
+        public void RanAgain(int[] replayed, int[] streamed, bool streamedStart = true)
         {
             _run++;
-            Containers(agent: StatusOf(Agent), proxy: "running", started: $"T{_run}",
+            Containers(agent: StatusOf(Agent), proxy: "running", started: StartOf(_run),
                 dind: File.Exists(Session.DockerMarker) ? StatusOf(Dind) : null);
-            File.WriteAllText(PathOf("events"), string.Concat(statuses.Select(status => $"{status}\n")));
+            File.WriteAllText(PathOf("events"), ReplayedExits(replayed));
+            File.AppendAllText(PathOf($"stream-{Proxy}"),
+                DieEvents(_run, streamed) + (streamedStart ? StartEvent(_run) : ""));
         }
+
+        /// <summary>Has the live stream of the proxy's events show the start of its current run, as a stream that
+        /// catches up late does.</summary>
+        public void StreamCurrentStart() => File.AppendAllText(PathOf($"stream-{Proxy}"), StartEvent(_run));
+
+        /// <summary>Has Docker's replay show <paramref name="replay"/>, and the live stream of the proxy's events
+        /// append <paramref name="streamed"/>, as they are.</summary>
+        public void Events(string replay, string streamed)
+        {
+            File.WriteAllText(PathOf("events"), replay);
+            File.AppendAllText(PathOf($"stream-{Proxy}"), streamed);
+        }
+
+        /// <summary>Has the proxy-dind run again, the live stream of its events showing the start and exits with
+        /// <paramref name="streamed"/>, and Docker's replay exits with <paramref name="replayed"/>.</summary>
+        public void DindRanAgain(int[] replayed, int[] streamed)
+        {
+            _dindRun++;
+            Containers(agent: StatusOf(Agent), proxy: StatusOf(Proxy), started: StartOf(_run), dind: StatusOf(Dind));
+            File.WriteAllText(PathOf("events"), ReplayedExits(replayed, ProxyDind));
+            File.AppendAllText(PathOf($"stream-{ProxyDind}"),
+                DieEvents(_dindRun, streamed, ProxyDind) + StartEvent(_dindRun, ProxyDind));
+        }
+
+        /// <summary>Gets the PID of the live stream of <paramref name="container"/>'s events.</summary>
+        /// <remarks>Waits up to 5 s for the fake docker to note it.</remarks>
+        public int StreamPid(string container)
+        {
+            var path = PathOf($"stream-pid-{container}");
+            var waited = Stopwatch.StartNew();
+            while (true)
+            {
+                var text = File.Exists(path) ? File.ReadAllText(path).Trim() : "";
+                if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var pid))
+                    return pid;
+                if (waited.Elapsed > TimeSpan.FromSeconds(5))
+                    throw new TimeoutException($"no stream of {container}'s events was noted");
+                Thread.Sleep(20);
+            }
+        }
+
+        /// <summary>Gets whether any look read Docker's replay of the proxy's events.</summary>
+        public bool ReadReplay => Calls.Any(call => call.StartsWith("events ", StringComparison.Ordinal)
+            && call.Contains(" --until ", StringComparison.Ordinal));
 
         public void Dispose()
         {
@@ -304,8 +412,10 @@ public class ProxyLivenessTests
         Assert.True(scene.Liveness.Check());
 
         Assert.Equal("running", scene.StatusOf(Agent));
-        Assert.True(scene.Called($"events --since T1 --until T2 --filter container={Proxy} --filter event=die " +
-            "--format {{index .Actor.Attributes \"exitCode\"}}"));
+        Assert.True(scene.Called($"events --since {FirstStart} --filter container={Proxy} --filter event=die " +
+            "--filter event=start --format {{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} " +
+            "{{index .Actor.Attributes \"exitCode\"}}"));
+        Assert.False(scene.ReadReplay);
         Assert.Contains("pen: the agent carries on: the session's proxy is ready again after it stopped, and pen " +
             "ends the session if that happens 2 more times", scene.Stderr, StringComparison.Ordinal);
     }
@@ -532,6 +642,229 @@ public class ProxyLivenessTests
         Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>Docker's replay holds only its last 256 events, which a busy host can fill in moments: the live
+    /// stream, open since the proxy first started, still has the exit, for what's said and for the count.</summary>
+    [Fact]
+    public void ARemountTheStreamRecorded_DoesntCount_ThoughDockersReplayHasLostIt()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        scene.RanAgain(replayed: [], streamed: [ProxyExitCodes.Remount]);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Contains("the proxy restarted to mount it again", scene.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+        Assert.False(scene.ReadReplay);
+    }
+
+    [Fact]
+    public void AnyOtherExitTheStreamRecordedCounts()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [ProxyExitCodes.Remount], streamed: [ProxyExitCodes.Remount, 137]);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+        Assert.False(scene.ReadReplay);
+    }
+
+    [Fact]
+    public void ARunTheStreamRecordedNoExitBeforeCounts()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [ProxyExitCodes.Remount], streamed: []);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+        Assert.False(scene.ReadReplay);
+    }
+
+    /// <summary>A stream that hasn't read the current run's start within the catch-up wait may not have read the exit
+    /// before it either: Docker's replay decides.</summary>
+    [Fact]
+    public void AStreamThatDoesntCatchUp_LeavesItToDockersReplay()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [137], streamed: [ProxyExitCodes.Remount], streamedStart: false);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.True(scene.ReadReplay);
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A stream that reads the current run's start within the catch-up wait, which a busy host can delay,
+    /// decides.</summary>
+    [Fact]
+    public void AStreamThatCatchesUpWithinTheWait_Decides()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [137], streamed: [ProxyExitCodes.Remount], streamedStart: false);
+        var late = new Thread(() =>
+        {
+            Thread.Sleep(300);
+            scene.StreamCurrentStart();
+        });
+        late.Start();
+
+        var took = Stopwatch.StartNew();
+        Assert.True(scene.Liveness.Check());
+        late.Join();
+
+        Assert.False(scene.ReadReplay);
+        Assert.InRange(took.Elapsed, TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(1.9));
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A proxy that ran again before its stream was live may have exited in a gap Docker's replay to the
+    /// stream lost, so the stream says nothing of a stop from the run before; Docker's replay at the stop decides.
+    /// </summary>
+    [Fact]
+    public void AStreamOpenedAfterTheProxyRanAgain_LeavesTheRunsBeforeToDockersReplay()
+    {
+        using var scene = new Scene(restartedBeforeStream: true);
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [137, ProxyExitCodes.Remount], streamed: [ProxyExitCodes.Remount]);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.True(scene.ReadReplay);
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>Docker's container filter matches names by prefix, so the proxy's events carry its proxy-dind's too,
+    /// which say nothing of the proxy, in the stream and in the replay.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnotherContainersExits_AreIgnored(bool streamed)
+    {
+        using var scene = new Scene(docker: true, runningSince: streamed ? FirstStart : "T1");
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.Events(replay: "", streamed: DieEvents(2, [137], ProxyDind) + StartEvent(2, ProxyDind));
+        scene.RanAgain(replayed: [ProxyExitCodes.Remount], streamed: [ProxyExitCodes.Remount]);
+        scene.Events(replay: ReplayedExits([137], ProxyDind) + ReplayedExits([ProxyExitCodes.Remount]), streamed: "");
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal(!streamed, scene.ReadReplay);
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A stream that ended, wrote what it never writes, or couldn't be opened (here, as the proxy's start
+    /// isn't a time) can't be trusted to hold every exit, so Docker's replay decides, as before there was a stream,
+    /// and goes on doing so.</summary>
+    [Theory]
+    [InlineData("ended")]
+    [InlineData("unreadable")]
+    [InlineData("unopened")]
+    public void AStreamThatFailedLeavesItToDockersReplay(string how)
+    {
+        using var scene = new Scene(runningSince: how == "unopened" ? "T1" : FirstStart);
+        switch (how)
+        {
+            case "ended":
+                using (var stream = Process.GetProcessById(scene.StreamPid(Proxy)))
+                    stream.Kill();
+                break;
+            case "unreadable":
+                File.AppendAllText(scene.PathOf($"stream-{Proxy}"), "garbage\n");
+                break;
+        }
+
+        for (var stop = 1; stop <= 2; stop++)
+        {
+            scene.Gone(true);
+            Assert.True(scene.Liveness.Check());
+            scene.Gone(false);
+            scene.RanAgain(replayed: [ProxyExitCodes.Remount], streamed: [137]);
+            Assert.True(scene.Liveness.Check());
+        }
+
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+        Assert.True(scene.ReadReplay);
+        Assert.Equal(how != "unopened", scene.Calls.Any(call => call.StartsWith("events ", StringComparison.Ordinal)
+            && !call.Contains(" --until ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void DisposingTheCheckStopsTheStream()
+    {
+        var scene = new Scene();
+        int pid;
+        try
+        {
+            pid = scene.StreamPid(Proxy);
+            Assert.True(IsRunning(pid));
+        }
+        finally
+        {
+            scene.Dispose();
+        }
+
+        var deadline = Stopwatch.StartNew();
+        while (IsRunning(pid) && deadline.Elapsed < TimeSpan.FromSeconds(5))
+            Thread.Sleep(20);
+        Assert.False(IsRunning(pid));
+    }
+
+    [Fact]
+    public void ADockerSessionsProxyDindHasAStreamOfItsOwn()
+    {
+        using var scene = new Scene(docker: true, withDind: true);
+        var dind = scene.DindLiveness!;
+        dind.ReadBaseline();
+        Assert.True(dind.Check());
+        Assert.Contains(scene.Calls, call => call.StartsWith(
+            $"events --since {FirstStart} --filter container={ProxyDind} --filter event=die",
+            StringComparison.Ordinal));
+
+        scene.DindStatus("""{"type":"status","ready":false,"components":[{"name":"git-filter","state":"unhealthy","detail":"lost /work/sub"}],"policyRevision":0,"counters":{}}""");
+        Assert.True(dind.Check());
+        scene.DindRanAgain(replayed: [137], streamed: [ProxyExitCodes.Remount]);
+        scene.DindStatus(Ready);
+        Assert.True(dind.Check());
+
+        Assert.Equal(["running", "running"], [scene.StatusOf(Agent), scene.StatusOf(Dind)]);
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+        Assert.False(scene.ReadReplay);
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     [Fact]
     public void AProxyThatDidntAnswerCounts_ThoughItDidntRunAgain()
     {
@@ -543,7 +876,7 @@ public class ProxyLivenessTests
 
         Assert.True(scene.Liveness.Check());
 
-        Assert.DoesNotContain(scene.Calls, call => call.StartsWith("events", StringComparison.Ordinal));
+        Assert.False(scene.ReadReplay);
         Assert.Equal("running", scene.StatusOf(Agent));
         Assert.Contains("ready again after it stopped, and pen ends the session if that happens 2 more times",
             scene.Stderr, StringComparison.Ordinal);
@@ -982,17 +1315,17 @@ public class ProxyLivenessTests
     }
 
     [Theory]
-    [InlineData("running", "T2", 0)]
-    [InlineData("running", "T1", 1)]
-    [InlineData("restarting", "T1", 0)]
-    [InlineData("exited", "T1", 0)]
+    [InlineData("running", 2, 0)]
+    [InlineData("running", 1, 1)]
+    [InlineData("restarting", 1, 0)]
+    [InlineData("exited", 1, 0)]
     public void BeforeTheProxyFirstAnswers_OneThatHasRunAgainOrStoppedIsPausedAtOnce_AndCounts(
-        string status, string started, int restarts)
+        string status, int run, int restarts)
     {
         // As when the agent kills pen-proxy as soon as it runs.
         using var scene = new Scene(readyOnce: false);
         scene.Gone(true);
-        scene.Containers(agent: "running", proxy: status, started: started, restarts: restarts, proxyExit: 137);
+        scene.Containers(agent: "running", proxy: status, started: StartOf(run), restarts: restarts, proxyExit: 137);
 
         Assert.True(scene.Liveness.Check());
         Assert.Equal("paused", scene.StatusOf(Agent));

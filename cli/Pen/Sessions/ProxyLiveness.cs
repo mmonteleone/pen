@@ -46,10 +46,14 @@ namespace Pen.Sessions;
 /// </para>
 /// <para>
 /// A stop counts towards <see cref="ProxyLivenessTiming.Stops"/>, at which the session ends, when the proxy said it was
-/// held up; when pen-proxy exited during it with any status but <see cref="ProxyExitCodes.Remount"/> (Docker's die
-/// events since the run that was ready last), or that can't be read; or, where pen-proxy didn't run again or that
-/// can't be told, when it didn't answer. The agent can cause each of those. Neither a stall nor a look that goes
-/// unanswered counts within <see cref="ProxyLivenessTiming.LateGrace"/> of a look of pen's own that came more than
+/// held up; when pen-proxy exited during it with any status but <see cref="ProxyExitCodes.Remount"/> (its die events
+/// since the run that was ready last, from a stream of Docker's events kept open from its first start,
+/// <see cref="ProxyRunEvents"/>, or from Docker's replay of its last events where the stream ended or wrote what it
+/// couldn't read, couldn't be opened, didn't catch up with the current run within <see cref="RunEventsCatchUp"/>, or
+/// isn't trusted from the run that was ready last, as the proxy had run again before the stream was live), or ran
+/// again with no exit found; or, where pen-proxy didn't run again or that can't be told, when it didn't answer. The
+/// agent can cause each of those. Neither a stall nor a look that goes unanswered counts within
+/// <see cref="ProxyLivenessTiming.LateGrace"/> of a look of pen's own that came more than
 /// <see cref="ProxyLivenessTiming.Late"/> late (the host slept, or was too busy to run pen on time): the proxy
 /// was likely held up with it, which the agent can't cause. A watcher that falls behind or can't watch, and a remount
 /// after host Git took a mount away, pause the agent without counting, but a stop that lasts
@@ -71,6 +75,10 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>How long a docker pause is taken to take, for the first start's window.</summary>
     private static readonly TimeSpan PauseTakes = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>How long the proxy's run events are waited for to reach its current run, which they have long before
+    /// it's ready but for a host too busy to deliver them, before Docker's replay is read instead.</summary>
+    private static readonly TimeSpan RunEventsCatchUp = TimeSpan.FromSeconds(2);
 
     /// <summary>What the session's proxy is called in messages.</summary>
     internal const string SessionProxyLabel = "the session's proxy";
@@ -119,6 +127,13 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>When the proxy's run that was ready last started, by Docker's clock; null until read.</summary>
     private string? _startedAt;
+
+    /// <summary>The live stream of the proxy's starts and exits, from its first start that this read; null until
+    /// that's read, or when it couldn't be opened.</summary>
+    private ProxyRunEvents? _runEvents;
+
+    /// <summary>Whether the stream of the proxy's run events was opened, or tried.</summary>
+    private bool _runEventsOpened;
 
     /// <summary>The proxy's count of stalls at the last look.</summary>
     private long _stallsSeen;
@@ -200,12 +215,18 @@ internal sealed class ProxyLiveness : IDisposable
         return liveness;
     }
 
-    /// <summary>Notes when the proxy's current run started, which the first stop's restarts are told from.</summary>
+    /// <summary>Notes when the proxy's current run started, which the first stop's restarts are told from, and opens
+    /// the stream of its run events from then.</summary>
     /// <remarks>When Docker can't say, the first look that finds the proxy ready tries again.</remarks>
-    internal void ReadBaseline() => _startedAt = ReadContainers()?.StartedAt(_proxy);
+    internal void ReadBaseline()
+    {
+        _startedAt = ReadContainers()?.StartedAt(_proxy);
+        OpenRunEvents();
+    }
 
     /// <summary>Stops looking, waiting up to <see cref="ProxyLivenessTiming.DockerTimeout"/> for a look under way to
-    /// finish, and closes the control channel, or leaves that to the look when it's still under way.</summary>
+    /// finish, and closes the control channel and the stream of the proxy's run events, or, when the look is still
+    /// under way, kills the stream and leaves the rest to the look.</summary>
     /// <remarks>What this paused stays paused: the session is ending, and its teardown removes the containers.
     /// </remarks>
     public void Dispose()
@@ -221,15 +242,25 @@ internal sealed class ProxyLiveness : IDisposable
         {
             lock (_gate)
             {
-                // A docker call that hangs past its own timeout: the teardown goes ahead without it.
+                // A docker call that hangs past its own timeout: the teardown goes ahead without it. The stream is
+                // killed now, as it would run on past pen, and the look, which may be reading it, disposes it.
                 if (_running)
                 {
                     _closeOnExit = true;
+                    _runEvents?.Kill();
                     return;
                 }
             }
         }
+        Close();
+    }
+
+    /// <summary>Closes the control channel and the stream of the proxy's run events, once no look is under way.
+    /// </summary>
+    private void Close()
+    {
         _control.Dispose();
+        _runEvents?.Dispose();
     }
 
     /// <summary>Looks at once, then every <see cref="ProxyLivenessTiming.Interval"/> until disposed or done.</summary>
@@ -256,7 +287,7 @@ internal sealed class ProxyLiveness : IDisposable
                 close = _closeOnExit;
             }
             if (close)
-                _control.Dispose();
+                Close();
         }
     }
 
@@ -316,7 +347,14 @@ internal sealed class ProxyLiveness : IDisposable
             problem = new(ProblemKind.NoAnswer, $"{_label} isn't answering");
         }
         if (problem is null && !stalled)
-            return Recover();
+        {
+            if (!Recover())
+                return false;
+            // With the proxy ready and nothing paused, the stream can be opened as a baseline Docker couldn't give
+            // left it.
+            OpenRunEvents();
+            return true;
+        }
         if (problem?.Kind == ProblemKind.NoAnswer && (firstStart ?? IsFirstStart(TimeSpan.Zero)))
             return true;
 
@@ -351,6 +389,33 @@ internal sealed class ProxyLiveness : IDisposable
         if (problem.Kind == ProblemKind.NoAnswer && containers is not null)
             return RestartIfDue(stop, containers.StatusOf(_proxy));
         return true;
+    }
+
+    /// <summary>Opens the live stream of the proxy's starts and exits from the run it first read, once it has read one,
+    /// and trusts it from the run it then finds running.</summary>
+    /// <remarks>Opened once, at the baseline or by a look that found the proxy ready, which paused nothing: one that
+    /// can't be opened, doesn't read that first start within <see cref="RunEventsCatchUp"/>, or finds the proxy no
+    /// longer running leaves each stop the stream can't say for to Docker's replay. The proxy is read after the
+    /// stream has read that start, as Docker has subscribed it to new events by then: a run found running then ends,
+    /// if it does, while the stream is live, but the runs before it may have ended in a gap Docker's replay
+    /// lost.</remarks>
+    private void OpenRunEvents()
+    {
+        if (_runEventsOpened || _startedAt is not { } since)
+            return;
+        _runEventsOpened = true;
+        var runEvents = ProxyRunEvents.Open(_proxy, since, _clock);
+        if (runEvents is not null && runEvents.WaitUntilLive(RunEventsCatchUp))
+            runEvents.TrustFrom(ReadContainers()?.Find(_proxy) is { Status: "running" } proxy ? proxy.StartedAt : null);
+        lock (_gate)
+        {
+            if (!_disposed)
+            {
+                _runEvents = runEvents;
+                runEvents = null;
+            }
+        }
+        runEvents?.Dispose();
     }
 
     /// <summary>Notes a look of its own that comes more than <see cref="ProxyLivenessTiming.Late"/> after it was due,
@@ -481,8 +546,8 @@ internal sealed class ProxyLiveness : IDisposable
     }
 
     /// <summary>Says why a proxy that didn't answer isn't ready, from its container's status and how it last
-    /// exited: the status Docker keeps until it runs again, or once it runs again, Docker's die events since
-    /// <paramref name="baseline"/>.</summary>
+    /// exited: the status Docker keeps until it runs again, or once it runs again, the exits since
+    /// <paramref name="baseline"/> (<see cref="ReadExitStatusesBetween"/>).</summary>
     /// <param name="containers">The session's containers.</param>
     /// <param name="baseline">When the proxy's run that was ready last started, by Docker's clock.</param>
     private Problem DescribeNoAnswer(Containers containers, string? baseline)
@@ -494,7 +559,7 @@ internal sealed class ProxyLiveness : IDisposable
             "restarting" => containers.Find(proxy)?.ExitCode == ProxyExitCodes.Remount,
             "running" => baseline is not null && containers.StartedAt(proxy) is { } startedAt
                 && startedAt != baseline
-                && ReadExitStatuses(baseline, startedAt) is { Count: > 0 } statuses
+                && ReadExitStatusesBetween(baseline, startedAt) is { Count: > 0 } statuses
                 && statuses.All(exit => exit == ProxyExitCodes.Remount),
             _ => false,
         };
@@ -697,7 +762,7 @@ internal sealed class ProxyLiveness : IDisposable
     {
         if (startedAt is null || stop.Baseline is not { } baseline || startedAt == baseline)
             return stop.EverUnanswered;
-        var statuses = ReadExitStatuses(baseline, startedAt);
+        var statuses = ReadExitStatusesBetween(baseline, startedAt);
         return statuses is not { Count: > 0 } || statuses.Any(status => status != ProxyExitCodes.Remount);
     }
 
@@ -767,24 +832,40 @@ internal sealed class ProxyLiveness : IDisposable
         return Containers.Parse(stdout);
     }
 
-    /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock.
+    /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock: from
+    /// the live stream of its run events, or, where that has failed or can't say, from Docker's replay of its events.
     /// </summary>
+    /// <returns>The statuses, or null when neither could say.</returns>
+    /// <remarks>Docker's replay holds only its last 256 events, so on a busy host it can have lost them: then none
+    /// are found, and the stop counts.</remarks>
+    private IReadOnlyList<int>? ReadExitStatusesBetween(string since, string until) =>
+        _runEvents?.ReadExitsBetween(since, until, RunEventsCatchUp) ?? ReadReplayedExitStatuses(since, until);
+
+    /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock,
+    /// from Docker's replay of its last events.</summary>
     /// <returns>The statuses, or null when Docker couldn't say.</returns>
-    private List<int>? ReadExitStatuses(string since, string until)
+    /// <remarks>Docker's <c>container=</c> filter matches names by prefix, so the exits of others whose names start
+    /// with the proxy's, as its proxy-dind's do, are passed over.</remarks>
+    private List<int>? ReadReplayedExitStatuses(string since, string until)
     {
         var result = RunDocker(
             ["events", "--since", since, "--until", until, "--filter", $"container={_proxy}",
-                "--filter", "event=die", "--format", "{{index .Actor.Attributes \"exitCode\"}}"],
+                "--filter", "event=die", "--format",
+                "{{.Actor.Attributes.name}} {{index .Actor.Attributes \"exitCode\"}}"],
             _timing.DockerTimeout);
         if (result is not ({ } done) || done.ExitCode != 0)
             return null;
         var statuses = new List<int>();
-        const StringSplitOptions lines = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
-        foreach (var line in done.Stdout.Split('\n', lines))
+        const StringSplitOptions fields = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
+        foreach (var line in done.Stdout.Split('\n', fields))
         {
-            if (!int.TryParse(line, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var status))
+            if (line.Split(' ', fields) is not [var name, var exitCode]
+                || !int.TryParse(exitCode, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var status))
+            {
                 return null;
-            statuses.Add(status);
+            }
+            if (name == _proxy)
+                statuses.Add(status);
         }
         return statuses;
     }

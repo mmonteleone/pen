@@ -163,13 +163,28 @@ public sealed class ProxyLivenessSessionTests(
         }
 
         internal string Summary() =>
-            $"{Session.Describe()}\nhost: {string.Join("; ", _notes)}\nproxy logs:\n{ProxyLogs}";
+            $"{Session.Describe()}\nhost: {string.Join("; ", _notes)}\nproxy logs:\n{ProxyLogs}{Diagnostics()}";
+
+        /// <summary>What a fixture collected besides, for its failure messages.</summary>
+        private protected virtual string Diagnostics() => "";
+
+        /// <summary>Starts collecting what <see cref="Diagnostics"/> says, before the session starts.</summary>
+        private protected virtual void StartDiagnostics()
+        {
+        }
+
+        /// <summary>Collects what <see cref="Diagnostics"/> says at the end, while the session's containers are
+        /// there.</summary>
+        private protected virtual void KeepDiagnostics()
+        {
+        }
 
         protected override void Prepare()
         {
             Directory.CreateDirectory(Handshake);
             File.AppendAllText(Path.Combine(Project.Dir, ".git", "info", "exclude"), "handshake/\nplant*/\nburst/\n");
             PrepareProject();
+            StartDiagnostics();
             var agent = Cli.Start("run", "bash", "-c", Functions + Opening + Script);
             Track(agent);
             try
@@ -185,6 +200,7 @@ public sealed class ProxyLivenessSessionTests(
             {
                 Signal("end");
                 KeepProxyLogs();
+                KeepDiagnostics();
                 Session = agent.WaitForExit();
             }
         }
@@ -347,7 +363,10 @@ public sealed class ProxyLivenessSessionTests(
     /// kills pen-proxy once.</summary>
     public sealed class Benign : LivenessFixture
     {
+        private readonly List<string> _proxyProcesses = [];
         private string _sub = "";
+        private RunningCommand? _events;
+        private string _timedProxyLogs = "";
 
         /// <summary>Gets whether pen-proxy found the recreated checkout by the mount on top there, as the agent held
         /// the old one, which keeps the connection.</summary>
@@ -382,6 +401,54 @@ public sealed class ProxyLivenessSessionTests(
             echo "e: resumed"
             wait_file end
             """;
+
+        /// <summary>Docker's events for the session's containers, the proxy's logs with Docker's times, and the states
+        /// of the proxy container's processes while inotify instances were used up.</summary>
+        private protected override string Diagnostics()
+        {
+            var events = _events?.OutputSoFar ?? "";
+            string processes;
+            lock (_proxyProcesses)
+                processes = string.Join('\n', _proxyProcesses);
+            return $"\ndocker events:\n{events}\nproxy logs with times:\n{_timedProxyLogs}" +
+                $"\nproxy processes while inotify instances were used up:\n{processes}";
+        }
+
+        /// <summary>Follows the events of the containers whose names hold the project's hash, which ends its key, as
+        /// the session's names aren't known before it starts: the host's other containers' are passed over as they
+        /// come, so what's kept is the session's alone.</summary>
+        private protected override void StartDiagnostics() =>
+            _events = Track(new HostCommand("/bin/sh",
+                ["-c", "\"$0\" events --filter type=container --format \"$1\" | exec grep --line-buffered -F -e \"$2\"",
+                    IntegrationEnvironment.DockerPath,
+                    "{{.Time}} {{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} " +
+                        "{{index .Actor.Attributes \"exitCode\"}}",
+                    Project.Hash + "-"]).Start());
+
+        private protected override void KeepDiagnostics()
+        {
+            if (FindProxy() is { } proxy && Docker.Run("logs", "-t", proxy) is { ExitCode: 0 } logs)
+                _timedProxyLogs = logs.Output;
+        }
+
+        /// <summary>Notes the proxy container's processes, their states and what each waits in (where the Docker
+        /// host's ps tells, which busybox's doesn't), about once a second until <paramref name="stop"/>.</summary>
+        private Task SampleProxyProcesses(CancellationToken stop) => Task.Run(() =>
+        {
+            for (var sample = 0; sample < 120 && !stop.IsCancellationRequested; sample++)
+            {
+                var top = "no proxy";
+                if (FindProxy() is { } proxy)
+                {
+                    var withWaits = Docker.Run("top", proxy, "-eo", "pid,stat,wchan:32,args");
+                    top = (withWaits.ExitCode == 0 ? withWaits : Docker.Run("top", proxy, "-o", "pid,stat,args"))
+                        .Output.TrimEnd();
+                }
+                lock (_proxyProcesses)
+                    _proxyProcesses.Add($"{DateTimeOffset.UtcNow:O}\n{top}");
+                stop.WaitHandle.WaitOne(TimeSpan.FromSeconds(1));
+            }
+        });
 
         private protected override void PrepareProject()
         {
@@ -470,6 +537,23 @@ public sealed class ProxyLivenessSessionTests(
                 Note($"d: {InotifySkipped}");
                 return;
             }
+            using var sampling = new CancellationTokenSource();
+            var sampler = SampleProxyProcesses(sampling.Token);
+            try
+            {
+                HoldInotifyInstances(image);
+            }
+            finally
+            {
+                sampling.Cancel();
+                sampler.Wait();
+            }
+        }
+
+        /// <summary>Holds the agent user's inotify instances from a helper container started from
+        /// <paramref name="image"/> while host Git recreates sub, then frees them.</summary>
+        private void HoldInotifyInstances(string image)
+        {
             var helper = $"{Key}-inotify";
             try
             {
