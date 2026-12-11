@@ -211,7 +211,7 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
     [Fact(DisplayName = "...and the dind lock is free again")]
     public void DindLockIsFreeAgain() => Assert.True(fixture.DindLockFreeAfterStale);
 
-    [Fact(DisplayName = "an inner container's .git/commondir is quarantined at session end")]
+    [Fact(DisplayName = "a .git/commondir an inner container made past the filter is quarantined at session end")]
     public void InnerCommondirIsQuarantined()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
@@ -488,7 +488,10 @@ public sealed class DockerInDockerTests(DockerInDockerTests.Fixture fixture)
 
         private void RunInnerCommondir()
         {
-            Commondir = RunDocker("bash", "-c", """docker run --rm -v "$PWD:/src" alpine touch /src/.git/commondir""");
+            // Past the git filter, through a bind without what's mounted inside the project.
+            Commondir = RunDocker("bash", "-c", """
+                docker run --rm --mount "type=bind,src=$PWD,dst=/src,bind-recursive=disabled" alpine touch /src/.git/commondir
+                """);
             var gitDir = Path.Combine(Project.Dir, ".git");
             CommondirAfter = Path.Exists(Path.Combine(gitDir, "commondir"));
             CommondirQuarantined = Path.Exists(Path.Combine(gitDir, "commondir.pen-quarantine"));

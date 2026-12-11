@@ -308,6 +308,32 @@ public class LinkedWorktreeExportsTests
     }
 
     [Fact]
+    public void InADockerSession_ProxyDindBindsTheCommonDirsReadOnly_AndMountsItsFilterReadOnlyThere()
+    {
+        using var t = new TempDir();
+        var (ws, main, links) = Workspace(t, "a");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var plan = ProxyFilePlan.For(Project.Resolve(ws, t.Host()), worktrees: worktrees);
+        var common = Path.Combine(main, "a", ".git");
+        var mounts = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan();
+        var wiring = new ProxyFileWiring(
+            plan, "/run/s1/git-closed", [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
+
+        var yaml = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"),
+            ports: null, wiring);
+
+        using var document = JsonDocument.Parse(yaml);
+        var services = document.RootElement.GetProperty("services");
+        var proxy = Assert.Single(services.GetProperty("proxy").GetProperty("volumes").EnumerateArray());
+        var proxyDind = Assert.Single(services.GetProperty("proxy-dind").GetProperty("volumes").EnumerateArray());
+        Assert.False(proxy.GetProperty("read_only").GetBoolean());
+        Assert.Equal((common, true),
+            (proxyDind.GetProperty("source").GetString(), proxyDind.GetProperty("read_only").GetBoolean()));
+        Assert.Null(Assert.Single(plan.ToGitFilterSettings()!.Exports).ReadOnly);
+        Assert.True(Assert.Single(plan.ToGitFilterSettings(forDind: true)!.Exports).ReadOnly);
+    }
+
+    [Fact]
     public void ACommonDirsIncludeIntoTheProjectIsReadOnly_AndOneInsideTheCommonDirIsRefused()
     {
         using var t = new TempDir();
@@ -392,4 +418,221 @@ public class LinkedWorktreeExportsTests
         Assert.False(File.Exists(Path.Combine(ws, "b", ".git")));
         Assert.Null(result.Failure);
     }
+
+    /// <summary>Starts a docker session's record of a folder of worktrees of <paramref name="repos"/>: the worktrees'
+    /// .git files, and what could make git run a program in each common dir.</summary>
+    /// <returns>The folder, the main repos' dir and the session.</returns>
+    private static (string Ws, string Main, SessionDir Session) DockerSession(TempDir t, params string[] repos)
+    {
+        var (ws, main, _) = Workspace(t, repos);
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var session = new SessionDir("pen-ws-00000000", t.Sub("runtime", "sessions", "s1"));
+        File.WriteAllText(session.DockerMarker, "");
+        session.WriteServedWorktrees(worktrees.Worktrees);
+        session.WriteServedCommonDirs(t.Sub("home"), worktrees.CommonDirs.Select(common => common.Dir.Path));
+        return (ws, main, session);
+    }
+
+    [Fact]
+    public void TheDockerEndCheckMovesAsideAHookPlantedInACommonDir_AndReportsASettingThatRunsAProgram()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a", "b");
+        var common = Path.Combine(main, "a", ".git");
+        var hook = Path.Combine(common, "hooks", "post-checkout");
+        File.WriteAllText(hook, "#!/bin/sh\ntouch pwned\n");
+        File.SetUnixFileMode(hook, (UnixFileMode)0b111_101_101);
+        var config = Path.Combine(common, "config");
+        File.AppendAllText(config, "[core]\n\tfsmonitor = touch pwned\n");
+        var planted = File.ReadAllText(config);
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        Assert.False(File.Exists(hook));
+        Assert.Equal(hook, Assert.Single(result.Moved).From);
+        // Reported against the repo, not the project, whose own check passed.
+        Assert.Null(result.Failure);
+        var repo = Assert.Single(result.OutsideRepos);
+        Assert.Equal(common, repo.GitDir);
+        Assert.Equal(["config sets core.fsmonitor"], repo.Findings);
+        // A setting is reported, never taken out of the user's config.
+        Assert.Equal(planted, File.ReadAllText(config));
+    }
+
+    [Fact]
+    public void TheDockerEndCheckLeavesWhatHostGitChangedInACommonDir_AndWhatWasThereAtTheStart()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        var common = Path.Combine(main, "a", ".git");
+        // Already there at the start: a hook of the user's, and settings that run programs.
+        var own = Path.Combine(common, "hooks", "pre-commit");
+        File.WriteAllText(own, "#!/bin/sh\nexit 0\n");
+        Git.Run(Path.Combine(main, "a"), "config", "alias.st", "!git status");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var session = new SessionDir("pen-ws-00000000", t.Sub("runtime", "sessions", "s1"));
+        File.WriteAllText(session.DockerMarker, "");
+        session.WriteServedWorktrees(worktrees.Worktrees);
+        session.WriteServedCommonDirs(t.Sub("home"), [common]);
+        // Host Git during the session: an upstream, a remote, a new worktree with a config.worktree as Git copies it.
+        Git.Run(Path.Combine(main, "a"), "config", "branch.main.remote", "origin");
+        Git.Run(Path.Combine(main, "a"), "remote", "add", "upstream", "https://example.invalid/a.git");
+        Git.Run(Path.Combine(main, "a"), "worktree", "add", "-q", "--detach", t.Sub("elsewhere", "x"));
+        File.WriteAllText(Path.Combine(common, "hooks", "pre-push.sample"), "#!/bin/sh\n");
+        var config = File.ReadAllText(Path.Combine(common, "config"));
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        Assert.Null(result.Failure);
+        Assert.Empty(result.OutsideRepos);
+        Assert.Empty(result.Moved);
+        Assert.True(File.Exists(own));
+        Assert.Equal(config, File.ReadAllText(Path.Combine(common, "config")));
+        Assert.True(File.Exists(Path.Combine(common, "worktrees", "x", "commondir")));
+    }
+
+    [Fact]
+    public void TheDockerEndCheckMovesAsideAChangedHookAndARepointedCommondir_AndReportsAnIncludedFilesSetting()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        var common = Path.Combine(main, "a", ".git");
+        var own = Path.Combine(common, "hooks", "pre-commit");
+        File.WriteAllText(own, "#!/bin/sh\nexit 0\n");
+        var extra = Path.Combine(common, "extra.cfg");
+        File.WriteAllText(extra, "[user]\n\tname = me\n");
+        Git.Run(Path.Combine(main, "a"), "config", "include.path", "extra.cfg");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var session = new SessionDir("pen-ws-00000000", t.Sub("runtime", "sessions", "s1"));
+        File.WriteAllText(session.DockerMarker, "");
+        session.WriteServedWorktrees(worktrees.Worktrees);
+        session.WriteServedCommonDirs(t.Sub("home"), [common]);
+        File.AppendAllText(own, "touch pwned\n");
+        File.AppendAllText(extra, "[core]\n\tpager = touch pwned\n");
+        var commondir = Path.Combine(common, "worktrees", "a", "commondir");
+        File.WriteAllText(commondir, t.Sub("evil") + "\n");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        Assert.Equal([own, commondir], result.Moved.Select(moved => moved.From).Order(StringComparer.Ordinal));
+        Assert.Equal(["extra.cfg sets core.pager"], Assert.Single(result.OutsideRepos).Findings);
+    }
+
+    [Fact]
+    public void TheDockerEndCheckReportsAConfigItCantParse_AndAWorktreesConfigWorktreesNewSetting()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a");
+        var common = Path.Combine(main, "a", ".git");
+        File.AppendAllText(Path.Combine(common, "config"), "[core\n");
+        var worktreeConfig = Path.Combine(common, "worktrees", "a", "config.worktree");
+        File.WriteAllText(worktreeConfig, "[alias]\n\tst = !touch pwned\n");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        var findings = Assert.Single(result.OutsideRepos).Findings;
+        Assert.Contains("config can't be read or parsed as git config, so pen can't tell what was added to it", findings);
+        Assert.Contains("worktrees/a/config.worktree sets alias.st", findings);
+    }
+
+    [Fact]
+    public void WithoutADockerSession_TheCommonDirsArentChecked()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a");
+        File.Delete(session.DockerMarker);
+        var hook = Path.Combine(main, "a", ".git", "hooks", "post-checkout");
+        File.WriteAllText(hook, "#!/bin/sh\n");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        Assert.True(File.Exists(hook));
+        Assert.Null(result.Failure);
+        Assert.Empty(result.OutsideRepos);
+    }
+
+    [Fact]
+    public void TheDockerEndCheckChecksTheCommonDirs_EvenWhenItCantEnterTheProject()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a", "b");
+        var hook = Path.Combine(main, "a", ".git", "hooks", "post-checkout");
+        File.WriteAllText(hook, "#!/bin/sh\ntouch pwned\n");
+        File.AppendAllText(Path.Combine(main, "b", ".git", "config"), "[core]\n\tfsmonitor = touch pwned\n");
+        File.SetUnixFileMode(ws, UnixFileMode.None);
+        try
+        {
+            var result = GitCheck.RunAtSessionEnd(ws, session);
+
+            Assert.Contains("pen can't enter", result.Failure);
+            Assert.False(File.Exists(hook));
+            Assert.Contains(result.Moved, moved => moved.From == hook);
+            var repo = Assert.Single(result.OutsideRepos);
+            Assert.Equal(Path.Combine(main, "b", ".git"), repo.GitDir);
+            Assert.Equal(["config sets core.fsmonitor"], repo.Findings);
+        }
+        finally
+        {
+            File.SetUnixFileMode(ws, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    [Fact]
+    public void TheDockerEndCheckNamesACommonDirThatsGone()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a");
+        var common = Path.Combine(main, "a", ".git");
+        Directory.Move(common, common + "2");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        var repo = Assert.Single(result.OutsideRepos);
+        Assert.Equal(common, repo.GitDir);
+        Assert.Contains("isn't there any more or can't be reached", Assert.Single(repo.Findings));
+    }
+
+    [Fact]
+    public void TheDockerEndCheckReportsACoreWorktreeAddedToACommonDir_ButNotOneThereAtTheStart()
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a", "b");
+        var kept = Path.Combine(main, "b", ".git");
+        File.AppendAllText(Path.Combine(kept, "config"), "[core]\n\tworktree = ../elsewhere\n");
+        var worktrees = WorktreeExports.Plan(ws, own: null, RepoGuard.CheckAtStart(ws).Worktrees, NoGitlinks);
+        var session = new SessionDir("pen-ws-00000000", t.Sub("runtime", "sessions", "s1"));
+        File.WriteAllText(session.DockerMarker, "");
+        session.WriteServedWorktrees(worktrees.Worktrees);
+        session.WriteServedCommonDirs(t.Sub("home"), worktrees.CommonDirs.Select(common => common.Dir.Path));
+        var planted = Path.Combine(main, "a", ".git");
+        File.AppendAllText(Path.Combine(planted, "config"), $"[core]\n\tworktree = {t.Sub("evil")}\n");
+
+        var result = GitCheck.RunAtSessionEnd(ws, session);
+
+        var repo = Assert.Single(result.OutsideRepos);
+        Assert.Equal(planted, repo.GitDir);
+        Assert.Equal(["config sets core.worktree"], repo.Findings);
+    }
+
+    [Theory]
+    [InlineData("branch", "main", "merge", true)]
+    [InlineData("branch", "main", "mergeoptions", false)]
+    [InlineData("remote", "origin", "url", true)]
+    [InlineData("remote", "origin", "uploadpack", false)]
+    [InlineData("submodule", "lib", "url", true)]
+    [InlineData("submodule", "lib", "update", false)]
+    [InlineData("core", null, "repositoryformatversion", true)]
+    [InlineData("core", null, "fsmonitor", false)]
+    [InlineData("core", null, "hookspath", false)]
+    [InlineData("extensions", null, "worktreeconfig", true)]
+    [InlineData("alias", null, "st", false)]
+    [InlineData("include", null, "path", false)]
+    [InlineData("filter", "lfs", "smudge", false)]
+    [InlineData("core", null, "worktree", false)]
+    public void OnlySettingsGitWritesInEverydayUse_AreLeftOut(string section, string? sub, string key, bool everyday) =>
+        Assert.Equal(everyday, CommonDirScan.IsEveryday(new(section, sub, key, "x"), inModule: false));
+
+    [Fact]
+    public void CoreWorktreeIsEverydayOnlyInASubmodulesRepo() =>
+        Assert.True(CommonDirScan.IsEveryday(new("core", null, "worktree", "../../../sub"), inModule: true));
 }

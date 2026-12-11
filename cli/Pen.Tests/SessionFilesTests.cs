@@ -91,6 +91,13 @@ public class SessionFilesTests
         "session.env", "session.lock", "started-with-git", "tool-domains", "tools",
     ];
 
+    [Fact]
+    public void DindsAnchorRunsAsTheAgentsUser_OrNobodyWhereThatsRoot()
+    {
+        Assert.Equal("501:20", SessionFiles.ChooseDindAnchor("501", "20"));
+        Assert.Equal("65534:65534", SessionFiles.ChooseDindAnchor("0", "0"));
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -123,7 +130,7 @@ public class SessionFilesTests
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
             "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(), "modules", "ports", "protected",
-            "proxy", "seed", "served-repos", "served-worktrees", "session.env", "session.lock", "session.yaml", "started",
+            "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(), "seed", .. docker ? ["served-hooks"] : Array.Empty<string>(), "served-repos", "served-worktrees", "session.env", "session.lock", "session.yaml", "started",
             "started-with-git", "tool-domains", "tools",
         ];
         Assert.Equal(expected, File.ReadAllLines(Path.Combine(seen, "entries")).Order(StringComparer.Ordinal));
@@ -132,7 +139,8 @@ public class SessionFilesTests
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
             ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
-                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES"],
+                "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES",
+                "PEN_DIND_ANCHOR"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -150,9 +158,9 @@ public class SessionFilesTests
                 : null);
         Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
         var gitDir = Path.Combine(t.Path, "repo", ".git");
-        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter"], env[12..]);
+        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", "PEN_DIND_ANCHOR=501:20"], env[12..]);
         // The agent's .git is the empty dir, read-only, until the git filter is mounted over it, and nothing of
-        // dind's .git mounts is inside it; dind keeps them.
+        // the .git mounts is inside it; so is dind's, where proxy-dind mounts the filter.
         Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
         var agentMounts = agent.GetProperty("volumes").EnumerateArray()
             .Select(volume => (volume.GetProperty("source").GetString(), volume.GetProperty("target").GetString(),
@@ -165,10 +173,11 @@ public class SessionFilesTests
         {
             var dind = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
                 .GetProperty("services").GetProperty("dind").GetProperty("volumes").EnumerateArray()
-                .Select(volume => volume.GetProperty("target").GetString())
+                .Select(volume => (volume.GetProperty("source").GetString(), volume.GetProperty("target").GetString(),
+                    volume.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean()))
                 .ToList();
-            Assert.Contains(Path.Combine(gitDir, "config"), dind);
-            Assert.Contains(gitDir, dind);
+            Assert.Equal(agentMounts, dind);
+            Assert.DoesNotContain(dind, mount => mount.Item2 == Path.Combine(gitDir, "config"));
         }
         // proxy.json: the features a session runs, its policy as revision 1, where the proxy's container has the
         // events dir, and the tree it watches and the git dir it serves. Both dirs are the host user's alone.
@@ -180,7 +189,7 @@ public class SessionFilesTests
         Assert.Empty(proxy.Watcher.Kept);
         Assert.Equal(gitDir, Assert.Single(proxy.GitFilter!.Exports).Root);
         Assert.Equal("internal", proxy.Egress.ListenAddress);
-        Assert.Equal("/var/log/pen-proxy", proxy.Events.Directory);
+        Assert.Equal("/var/log/pen-proxy", proxy.Events!.Directory);
         Assert.Equal(1, proxy.Policy.Revision);
         Assert.Contains("github.com", proxy.Policy.NamedAllow);
         Assert.Equal(["700", "700"], File.ReadAllLines(Path.Combine(seen, "modes")));

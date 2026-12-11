@@ -178,7 +178,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     [InlineData("inside", "the nested repo a has repos in its .git where git keeps none")]
     [InlineData("cap", "pen would serve 101 git dirs and submodule checkouts (101 repos cloned inside it)")]
     [InlineData("cap", "it serves at most 100")]
-    [InlineData("docker", "with Docker-in-Docker: pen can't protect the repos cloned inside it")]
     [InlineData("include", "includes a/missing.cfg, which doesn't exist")]
     [InlineData("includegit", "in the nested repo's a/.git, and pen can't keep it read-only there")]
     [InlineData("hooklink", "a/.git/hooks is a symlink")]
@@ -652,7 +651,6 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 for (var i = 0; i <= 100; i++)
                     IntegrationGit.Run(dir, "init", "-q", $"r{i:000}");
             });
-            Refuse("docker", dir => IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a"), "--docker");
             Refuse("include", dir =>
             {
                 IntegrationGit.RunHostGit(dir, "clone", "-q", _library, "a");

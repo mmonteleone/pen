@@ -19,12 +19,12 @@ internal sealed record ProxyFileWiring(
     IReadOnlyList<Mount>? LinkDirs = null)
 {
     /// <summary>
-    /// Selects the agent's mounts: where the git filter serves anything, those outside what it serves and the empty
-    /// read-only directory over each directory it serves, which hides anything mounted inside it anyway; otherwise
-    /// <paramref name="mounts"/>.
+    /// Selects the agent's mounts, which are dind's too: where the git filter serves anything, those outside what it
+    /// serves and the empty read-only directory over each directory it serves, which hides anything mounted inside it
+    /// anyway; otherwise <paramref name="mounts"/>.
     /// </summary>
     /// <param name="mounts">
-    /// The mounts over the project mount, as dind gets them: none in a submodule's checkout
+    /// The mounts over the project mount: none in a submodule's checkout
     /// (<see cref="SubmoduleExports.RefuseMountsInCheckouts"/>).
     /// </param>
     /// <remarks>

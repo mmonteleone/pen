@@ -57,6 +57,13 @@ namespace Pen.Sessions;
 /// which it does while the agent is paused, <see cref="ProxyLivenessTiming.CatchUpLimit"/>. Ending removes the agent's
 /// container and leaves dind paused for the teardown.
 /// </para>
+/// <para>
+/// A docker session whose proxy runs the git filter has a second check, of its proxy-dind, which serves dind the same
+/// exports in dind's PID namespace and is ready before the agent starts, so it gets no first-start grace. The two pause
+/// the same containers, sharing <see cref="PauseHolds"/>, so neither unpauses what the other still needs paused, and
+/// count their stops together. In a docker session, containers in dind can take an export's mounts away as host Git
+/// can, so a remount counts once the session has had <see cref="ProxyLivenessTiming.FreeRemounts"/>.
+/// </para>
 /// </remarks>
 internal sealed class ProxyLiveness : IDisposable
 {
@@ -65,8 +72,28 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>How long a docker pause is taken to take, for the first start's window.</summary>
     private static readonly TimeSpan PauseTakes = TimeSpan.FromMilliseconds(500);
 
+    /// <summary>What the session's proxy is called in messages.</summary>
+    internal const string SessionProxyLabel = "the session's proxy";
+
+    /// <summary>What a docker session's proxy-dind is called in messages.</summary>
+    internal const string DindProxyLabel = "the session's proxy-dind";
+
     private readonly SessionDir _session;
     private readonly ProxyControl _control;
+
+    /// <summary>The container of the proxy this looks at: the session's proxy, or its proxy-dind.</summary>
+    private readonly string _proxy;
+
+    /// <summary>What the proxy is called in messages.</summary>
+    private readonly string _label;
+
+    /// <summary>Whether this check counts stops together with another, of the session's other proxy: in a docker
+    /// session whose proxy-dind runs.</summary>
+    private readonly bool _sharesStops;
+
+    /// <summary>What the session's checks hold paused, and the stops they counted, shared by both checks of a docker
+    /// session.</summary>
+    private readonly PauseHolds _holds;
     private readonly ProxyLivenessTiming _timing;
     private readonly TimeProvider _clock;
     private readonly long _started;
@@ -83,9 +110,6 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>The stop under way, while the proxy isn't ready.</summary>
     private Stop? _stop;
-
-    /// <summary>The stops that counted.</summary>
-    private int _counted;
 
     /// <summary>Whether the proxy has answered since the session started.</summary>
     private bool _answeredOnce;
@@ -114,29 +138,60 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="control">The control channel, which this disposes.</param>
     /// <param name="timing">How often to look, and the bounds.</param>
     /// <param name="clock">The clock the bounds are measured on.</param>
+    /// <param name="holds">What the session's checks hold paused, shared with its other check, if any; a new one when
+    /// null.</param>
+    /// <param name="dind">Whether this looks at the session's proxy-dind, which was ready before the agent started,
+    /// so it gets no grace for its first start; otherwise at the session's proxy.</param>
     internal ProxyLiveness(
-        SessionDir session, ProxyControl control, ProxyLivenessTiming timing, TimeProvider clock)
+        SessionDir session, ProxyControl control, ProxyLivenessTiming timing, TimeProvider clock,
+        PauseHolds? holds = null, bool dind = false)
     {
         _session = session;
         _control = control;
         _timing = timing;
         _clock = clock;
+        _holds = holds ?? new(session.ProxyPausedMarker);
+        _proxy = dind ? session.ProxyDindContainer : session.ProxyContainer;
+        _label = dind ? DindProxyLabel : SessionProxyLabel;
+        _sharesStops = dind || session.HasProxyDind;
+        _firstStartOver = dind;
         _started = clock.GetTimestamp();
     }
 
-    /// <summary>Starts looking at a session's proxy, which pen has just started, on a thread of its own.</summary>
+    /// <summary>Starts looking at a session's proxy, which pen has just started, and in a docker session at its
+    /// proxy-dind too, which is ready, each on a thread of its own, sharing what they hold paused and the stops they
+    /// count.</summary>
     /// <param name="session">The session.</param>
     /// <param name="env">The env the session started with.</param>
     /// <param name="clock">The clock.</param>
-    /// <returns>The check; disposing it stops it.</returns>
+    /// <returns>The checks; disposing it stops them.</returns>
     /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
-    /// <remarks>It goes on while the session is being stopped, as attached processes may keep the container
+    /// <remarks>They go on while the session is being stopped, as attached processes may keep the container
     /// running after the agent has stopped.</remarks>
-    [SuppressMessage("Reliability", "CA2000", Justification = "The check owns the control channel and disposes it")]
-    public static ProxyLiveness Start(SessionDir session, IReadOnlyDictionary<string, string> env, TimeProvider clock)
+    [SuppressMessage("Reliability", "CA2000", Justification = "The checks own the control channels and dispose them")]
+    public static IDisposable StartAll(SessionDir session, IReadOnlyDictionary<string, string> env, TimeProvider clock)
     {
-        var control = ProxyControl.ForSession(session, env, clock, ProxyControlTiming.Liveness);
-        var liveness = new ProxyLiveness(session, control, ProxyLivenessTiming.Default, clock);
+        var holds = new PauseHolds(session.ProxyPausedMarker);
+        var proxy = Launch(new ProxyLiveness(session, ProxyControl.ForSession(session, env, clock,
+            ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds));
+        if (!session.HasProxyDind)
+            return proxy;
+        try
+        {
+            var dind = Launch(new ProxyLiveness(session, ProxyControl.ForDind(session, env, clock,
+                ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds, dind: true));
+            return new Both(proxy, dind);
+        }
+        catch
+        {
+            proxy.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Reads the baseline and starts looking, on a thread of its own.</summary>
+    private static ProxyLiveness Launch(ProxyLiveness liveness)
+    {
         liveness.ReadBaseline();
         // Background, so a docker call that never returns can't keep Pen running.
         liveness._thread = new Thread(liveness.Run) { IsBackground = true, Name = "proxy liveness" };
@@ -147,7 +202,7 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>Notes when the proxy's current run started, which the first stop's restarts are told from.</summary>
     /// <remarks>When Docker can't say, the first look that finds the proxy ready tries again.</remarks>
-    internal void ReadBaseline() => _startedAt = ReadContainers()?.StartedAt(_session.ProxyContainer);
+    internal void ReadBaseline() => _startedAt = ReadContainers()?.StartedAt(_proxy);
 
     /// <summary>Stops looking, waiting up to <see cref="ProxyLivenessTiming.DockerTimeout"/> for a look under way to
     /// finish, and closes the control channel, or leaves that to the look when it's still under way.</summary>
@@ -190,7 +245,7 @@ internal sealed class ProxyLiveness : IDisposable
         catch (Exception error)
         {
             // Without this check the agent would run on unwatched, so the session ends.
-            End($"couldn't check that the session's proxy is ready, so the session is ending: {Out.Describe(error)}");
+            End($"couldn't check that {_label} is ready, so the session is ending: {Out.Describe(error)}");
         }
         finally
         {
@@ -254,18 +309,18 @@ internal sealed class ProxyLiveness : IDisposable
         {
             _answeredOnce = true;
             stalled = NoteStalls(status.Stalls) && !late;
-            problem = status.Ready ? null : Diagnose(status.Components);
+            problem = status.Ready ? null : Diagnose(status.Components, _label);
         }
         else
         {
-            problem = new(ProblemKind.NoAnswer, "the session's proxy isn't answering");
+            problem = new(ProblemKind.NoAnswer, $"{_label} isn't answering");
         }
         if (problem is null && !stalled)
             return Recover();
         if (problem?.Kind == ProblemKind.NoAnswer && (firstStart ?? IsFirstStart(TimeSpan.Zero)))
             return true;
 
-        problem ??= new(ProblemKind.Stalled, "the session's proxy was held up (stopped, or starved of CPU)");
+        problem ??= new(ProblemKind.Stalled, $"{_label} was held up (stopped, or starved of CPU)");
         // A stop whose agent was paused while the status was overdue began then.
         var stop = _stop ??= new Stop(overdueAt ?? _clock.GetTimestamp(), _startedAt);
         stop.Stalled |= stalled;
@@ -277,6 +332,7 @@ internal sealed class ProxyLiveness : IDisposable
         stop.Problem = problem.Kind == ProblemKind.NoAnswer && containers is not null
             ? DescribeNoAnswer(containers, stop.Baseline)
             : problem;
+        stop.Remounted |= stop.Problem.Kind == ProblemKind.Remount;
         Announce(stop);
         // A watcher scanning or catching up, after a large change or at the start, makes progress while the agent is
         // paused, so it has longer.
@@ -285,7 +341,7 @@ internal sealed class ProxyLiveness : IDisposable
             : _timing.PauseLimit;
         if (_clock.GetElapsedTime(stop.Started) > limit)
         {
-            End($"the session's proxy hasn't been ready for {Describe(limit)}, so the session is " +
+            End($"{_label} hasn't been ready for {Describe(limit)}, so the session is " +
                 $"ending: {stop.Problem.Text}", stop.Problem.Kind == ProblemKind.Unwatched
                     ? "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then " +
                         "start the session again"
@@ -293,7 +349,7 @@ internal sealed class ProxyLiveness : IDisposable
             return false;
         }
         if (problem.Kind == ProblemKind.NoAnswer && containers is not null)
-            return RestartIfDue(stop, containers.StatusOf(_session.ProxyContainer));
+            return RestartIfDue(stop, containers.StatusOf(_proxy));
         return true;
     }
 
@@ -340,7 +396,7 @@ internal sealed class ProxyLiveness : IDisposable
         if (IsWithinFirstStart(rest)
             && ReadContainers() is { } containers
             && IsWithinFirstStart(rest)
-            && containers.Find(_session.ProxyContainer) is { Status: "running", RestartCount: 0 } proxy)
+            && containers.Find(_proxy) is { Status: "running", RestartCount: 0 } proxy)
         {
             _startedAt ??= proxy.StartedAt;
             if (proxy.StartedAt == _startedAt)
@@ -366,11 +422,9 @@ internal sealed class ProxyLiveness : IDisposable
         {
             if (_paused.Contains(container, StringComparer.Ordinal))
                 continue;
-            MarkPaused();
-            if (Pause(container) is null)
+            if (_holds.Hold(this, container, Pause) is null)
                 _paused.Add(container);
         }
-        ClearPausedIfNone();
     }
 
     /// <summary>Asks the proxy for its status.</summary>
@@ -390,21 +444,22 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>Says why a proxy that answered isn't ready, from its components' readiness.</summary>
     /// <param name="components">The components, as the proxy reported them: data from the proxy container.</param>
-    internal static Problem Diagnose(IReadOnlyList<ComponentStatus> components)
+    /// <param name="label">What the proxy is called in messages.</param>
+    internal static Problem Diagnose(IReadOnlyList<ComponentStatus> components, string label = SessionProxyLabel)
     {
         Problem? found = null;
         foreach (var component in components)
         {
             if (component.State == "ready")
                 continue;
-            var problem = Diagnose(component);
+            var problem = Diagnose(component, label);
             if (found is null || problem.Kind < found.Kind)
                 found = problem;
         }
-        return found ?? new(ProblemKind.Starting, "the session's proxy is starting");
+        return found ?? new(ProblemKind.Starting, $"{label} is starting");
     }
 
-    private static Problem Diagnose(ComponentStatus component)
+    private static Problem Diagnose(ComponentStatus component, string label)
     {
         var detail = component.Detail ?? "";
         return component.Name switch
@@ -419,8 +474,8 @@ internal sealed class ProxyLiveness : IDisposable
             "watcher" when component.State == "starting" =>
                 new(ProblemKind.Scanning, "the proxy's watcher is scanning the project"),
             "watcher" => new(ProblemKind.Behind, "the proxy's watcher is catching up with changes in the project"),
-            _ when component.State == "starting" => new(ProblemKind.Starting, "the session's proxy is starting"),
-            _ => new(ProblemKind.Other, $"the session's proxy isn't ready: {Out.Field(component.Name)} is " +
+            _ when component.State == "starting" => new(ProblemKind.Starting, $"{label} is starting"),
+            _ => new(ProblemKind.Other, $"{label} isn't ready: {Out.Field(component.Name)} is " +
                 $"{Out.Field(component.State)}{(detail.Length > 0 ? $" ({Out.Field(detail)})" : "")}"),
         };
     }
@@ -432,7 +487,7 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="baseline">When the proxy's run that was ready last started, by Docker's clock.</param>
     private Problem DescribeNoAnswer(Containers containers, string? baseline)
     {
-        var proxy = _session.ProxyContainer;
+        var proxy = _proxy;
         var status = containers.StatusOf(proxy);
         var remount = status switch
         {
@@ -450,10 +505,10 @@ internal sealed class ProxyLiveness : IDisposable
         }
         return new(ProblemKind.NoAnswer, status switch
         {
-            "restarting" => "the session's proxy stopped, and is restarting",
-            "exited" or "dead" or "created" => "the session's proxy has stopped",
-            null => "the session's proxy was removed",
-            _ => "the session's proxy isn't answering",
+            "restarting" => $"{_label} stopped, and is restarting",
+            "exited" or "dead" or "created" => $"{_label} has stopped",
+            null => $"{_label} was removed",
+            _ => $"{_label} isn't answering",
         });
     }
 
@@ -475,23 +530,16 @@ internal sealed class ProxyLiveness : IDisposable
         {
             if (_paused.Contains(container, StringComparer.Ordinal))
                 continue;
-            MarkPaused();
-            if (Pause(container) is { } error)
+            if (_holds.Hold(this, container, Pause) is { } error)
                 failed.Add((container, error));
             else
                 _paused.Add(container);
         }
         containers = ReadContainers();
         if (containers is null)
-        {
-            ClearPausedIfNone(); // Docker can't say: the next look tries again
-            return true;
-        }
+            return true; // Docker can't say: the next look tries again
         if (containers.StatusOf(_session.Container) is not ("running" or "paused"))
-        {
-            ClearPausedIfNone();
             return false; // the agent has stopped: the session is ending
-        }
         // Unpaused by another since this paused it.
         foreach (var container in _paused)
         {
@@ -506,7 +554,9 @@ internal sealed class ProxyLiveness : IDisposable
             if (stop.Unanswered && stop.Restarted is null)
             {
                 Restart(stop);
-                retried = Pause(container);
+                retried = _paused.Contains(container, StringComparer.Ordinal)
+                    ? Pause(container)
+                    : _holds.Hold(this, container, Pause);
             }
             if (retried is null)
             {
@@ -521,10 +571,9 @@ internal sealed class ProxyLiveness : IDisposable
                 return false;
             if (now.StatusOf(container) != "running")
                 continue;
-            End($"couldn't pause the agent while the session's proxy isn't ready, so the session is ending: {retried}");
+            End($"couldn't pause the agent while {_label} isn't ready, so the session is ending: {retried}");
             return false;
         }
-        ClearPausedIfNone();
         return true;
     }
 
@@ -553,7 +602,7 @@ internal sealed class ProxyLiveness : IDisposable
         }
         var paused = stop.Said.Count > 0 ? "the agent stays paused" : "paused the agent";
         stop.Said.Add(kind);
-        Out.NoteBesideAgent($"{paused} until the session's proxy is ready again: {stop.Problem.Text}");
+        Out.NoteBesideAgent($"{paused} until {_label} is ready again: {stop.Problem.Text}");
     }
 
     /// <summary>Restarts a proxy that hasn't answered, when it's due: at once once it has exited for good, and
@@ -567,10 +616,10 @@ internal sealed class ProxyLiveness : IDisposable
         switch (status)
         {
             case null:
-                End("the session's proxy was removed, so the session is ending", "start the session again");
+                End($"{_label} was removed, so the session is ending", "start the session again");
                 return false;
             case "paused":
-                RunDocker(["unpause", _session.ProxyContainer], _timing.DockerTimeout);
+                RunDocker(["unpause", _proxy], _timing.DockerTimeout);
                 return true;
         }
         var exited = status is "exited" or "dead" or "created";
@@ -585,7 +634,7 @@ internal sealed class ProxyLiveness : IDisposable
     private void Restart(Stop stop)
     {
         stop.Restarted = _clock.GetTimestamp();
-        RunDocker(["restart", "-t", "0", _session.ProxyContainer], _timing.DockerTimeout);
+        RunDocker(["restart", "-t", "0", _proxy], _timing.DockerTimeout);
     }
 
     /// <summary>Ends the stop under way, if any, now that the proxy is ready: counts it, then unpauses what was
@@ -597,29 +646,43 @@ internal sealed class ProxyLiveness : IDisposable
         {
             if (_paused.Count > 0)
                 UnpauseAll();
-            _startedAt ??= ReadContainers()?.StartedAt(_session.ProxyContainer);
+            _startedAt ??= ReadContainers()?.StartedAt(_proxy);
             return true;
         }
         _stop = null;
-        var startedAt = ReadContainers()?.StartedAt(_session.ProxyContainer);
+        var startedAt = ReadContainers()?.StartedAt(_proxy);
         var counts = stop.Stalled || Counts(stop, startedAt);
-        _startedAt = startedAt ?? _startedAt;
-        if (counts && ++_counted >= _timing.Stops)
+        // In a docker session, containers the agent starts can take an export's mounts away as host Git can, from
+        // a non-recursive bind, so remounts count once there have been more than the session's share.
+        if (!counts && stop.Remounted && File.Exists(_session.DockerMarker)
+            && _holds.CountRemount() > _timing.FreeRemounts)
         {
-            End($"the session's proxy stopped {_timing.Stops} times, so the session is ending",
+            counts = true;
+        }
+        _startedAt = startedAt ?? _startedAt;
+        var counted = counts ? _holds.CountStop() : _holds.Stops;
+        if (counts && counted >= _timing.Stops)
+        {
+            End(_sharesStops
+                    ? $"the session's proxy and proxy-dind stopped {_timing.Stops} times between them, so the " +
+                        "session is ending"
+                    : $"{_label} stopped {_timing.Stops} times, so the session is ending",
                 "start the session again");
             return false;
         }
         UnpauseAll();
         if (counts)
         {
-            var left = _timing.Stops - _counted;
-            Out.NoteBesideAgent("the agent carries on: the session's proxy is ready again after it stopped, and pen " +
-                $"ends the session if that happens {left} more {(left == 1 ? "time" : "times")}");
+            var left = _timing.Stops - counted;
+            var times = $"{left} more {(left == 1 ? "time" : "times")}";
+            Out.NoteBesideAgent($"the agent carries on: {_label} is ready again after it stopped, and pen " +
+                (_sharesStops
+                    ? $"ends the session if the session's proxy and proxy-dind stop {times} between them"
+                    : $"ends the session if that happens {times}"));
         }
         else if (stop.Said.Count > 0)
         {
-            Out.NoteBesideAgent("the agent carries on: the session's proxy is ready again");
+            Out.NoteBesideAgent($"the agent carries on: {_label} is ready again");
         }
         return true;
     }
@@ -644,15 +707,25 @@ internal sealed class ProxyLiveness : IDisposable
         var failed = false;
         for (var i = _paused.Count - 1; i >= 0; i--)
         {
-            if (RunDocker(["unpause", _paused[i]], _timing.DockerTimeout) is { ExitCode: 0 })
+            if (_holds.Release(this, _paused[i], Unpause))
                 _paused.RemoveAt(i);
             else
                 failed = true;
         }
         if (failed && ReadContainers() is { } containers)
-            _paused.RemoveAll(container => containers.StatusOf(container) != "paused");
-        ClearPausedIfNone();
+        {
+            foreach (var container in _paused.Where(container => containers.StatusOf(container) != "paused").ToList())
+            {
+                _holds.Drop(this, container);
+                _paused.Remove(container);
+            }
+        }
     }
+
+    /// <summary>Unpauses a container within <see cref="ProxyLivenessTiming.DockerTimeout"/>.</summary>
+    /// <returns>Whether it's unpaused.</returns>
+    private bool Unpause(string container) =>
+        RunDocker(["unpause", container], _timing.DockerTimeout) is { ExitCode: 0 };
 
     /// <summary>Pauses a container within <see cref="ProxyLivenessTiming.DockerTimeout"/>.</summary>
     /// <returns>Null once it's paused; otherwise what docker said.</returns>
@@ -663,34 +736,6 @@ internal sealed class ProxyLiveness : IDisposable
             { } failed => Docker.DescribeFailure("pause", failed.Stderr),
             null => $"docker pause {container} didn't finish",
         };
-
-    /// <summary>Writes the marker pen ps and pen attach read while this holds the agent paused.</summary>
-    private void MarkPaused()
-    {
-        try
-        {
-            File.WriteAllBytes(_session.ProxyPausedMarker, []);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // Only pen ps's mark and pen attach's wording go without it.
-        }
-    }
-
-    /// <summary>Removes the marker once this holds nothing paused.</summary>
-    private void ClearPausedIfNone()
-    {
-        if (_paused.Count > 0)
-            return;
-        try
-        {
-            File.Delete(_session.ProxyPausedMarker);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            // As above.
-        }
-    }
 
     /// <summary>Says why the session ends, and removes the agent's container, which ends compose run and so the
     /// session: its teardown removes the rest.</summary>
@@ -708,7 +753,7 @@ internal sealed class ProxyLiveness : IDisposable
         var result = RunDocker(
             ["inspect", "--type", "container", "--format",
                 "{{.Name}} {{.State.Status}} {{.State.StartedAt}} {{.State.ExitCode}} {{.RestartCount}}",
-                _session.Container, _session.ProxyContainer, _session.DindContainer],
+                _session.Container, _proxy, _session.DindContainer],
             _timing.DockerTimeout);
         if (result is null)
             return null;
@@ -728,7 +773,7 @@ internal sealed class ProxyLiveness : IDisposable
     private List<int>? ReadExitStatuses(string since, string until)
     {
         var result = RunDocker(
-            ["events", "--since", since, "--until", until, "--filter", $"container={_session.ProxyContainer}",
+            ["events", "--since", since, "--until", until, "--filter", $"container={_proxy}",
                 "--filter", "event=die", "--format", "{{index .Actor.Attributes \"exitCode\"}}"],
             _timing.DockerTimeout);
         if (result is not ({ } done) || done.ExitCode != 0)
@@ -852,6 +897,19 @@ internal sealed class ProxyLiveness : IDisposable
 
         /// <summary>Gets or sets when pen last restarted the proxy in this stop.</summary>
         public long? Restarted { get; set; }
+
+        /// <summary>Gets or sets whether the proxy was mounting an export again in this stop.</summary>
+        public bool Remounted { get; set; }
+    }
+
+    /// <summary>A docker session's two checks, stopped together.</summary>
+    private sealed class Both(ProxyLiveness proxy, ProxyLiveness dind) : IDisposable
+    {
+        public void Dispose()
+        {
+            proxy.Dispose();
+            dind.Dispose();
+        }
     }
 
     /// <summary>One of the session's containers as docker inspect showed it.</summary>
@@ -915,6 +973,8 @@ internal sealed class ProxyLiveness : IDisposable
 /// as pen, or the host, having been held up.</param>
 /// <param name="LateGrace">How long after such a look neither a stall of the proxy nor a look it doesn't answer
 /// counts.</param>
+/// <param name="FreeRemounts">How many stops to mount an export again a docker session has before each counts, as
+/// containers the agent starts there can cause them.</param>
 internal sealed record ProxyLivenessTiming(
     TimeSpan Interval,
     TimeSpan RestartAfter,
@@ -925,7 +985,8 @@ internal sealed record ProxyLivenessTiming(
     TimeSpan DockerTimeout,
     TimeSpan FirstAnswerWithin,
     TimeSpan Late,
-    TimeSpan LateGrace)
+    TimeSpan LateGrace,
+    int FreeRemounts = 20)
 {
     /// <summary>Gets the timing sessions use.</summary>
     /// <remarks>Late matches the proxy's own threshold for a stall: a look held up that long means the host was.

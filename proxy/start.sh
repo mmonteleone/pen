@@ -7,9 +7,16 @@
 #   PEN_PROXY_USER      the host user, uid:gid (decimal)
 #   PEN_PROXY_FEATURES  the features to run, comma-separated (may be empty)
 #   PEN_PROXY_TARGET    git-filter only: the PID, in the shared PID namespace,
-#                       of the process whose mount namespace gets the mounts
-#                       (the init of the agent's or dind's container), which
-#                       this waits to have no capability the container lacks
+#                       of the init of the container whose mount namespace
+#                       gets the mounts (the agent's or dind's), which pen-proxy
+#                       watches; without PEN_PROXY_ANCHOR, also the process the
+#                       mounts are made through, which this waits to have no
+#                       capability the container lacks
+#   PEN_PROXY_ANCHOR    git-filter in dind's PID namespace only: uid:gid of the
+#                       anchor, a process of that user with no capabilities that
+#                       dind's init keeps running in its mount namespace; dind's
+#                       init has every capability, so the mounts are made
+#                       through the anchor, which this waits for
 #
 # pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG), and so
 # does this script, through `pen-proxy check`, for where to mount the git
@@ -21,7 +28,9 @@
 # device, inode and birth time pen-mount found at the export's root here as it
 # mounted the filter over it (device:inode:birth), or "-" where it mounted none. A target after
 # "pinned:" (a nested clone's .git) is mounted with pen-mount --pinned, only
-# over the fail-closed mount the session started with.
+# over the fail-closed mount the session started with; one after "read-only:",
+# which comes before any "pinned:", with pen-mount --read-only, which mounts
+# the filter read-only.
 
 set -euf
 
@@ -163,17 +172,85 @@ drop="$drop --inh-caps=-all --ambient-caps=-all --bounding-set=-all"
 drop="$drop --securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked"
 drop="$drop --no-new-privs"
 
+# Succeeds when /proc/$1/mountinfo shows one mount at "/", setting root_mount to
+# its ID.
+read_root_mount() {
+  root_mount=
+  [ -r "/proc/$1/mountinfo" ] || return 1
+  while read -r id _ _ _ point _; do
+    [ "$point" = / ] || continue
+    [ -z "$root_mount" ] || return 1
+    root_mount=$id
+  done 2>/dev/null <"/proc/$1/mountinfo" || return 1
+  [ -n "$root_mount" ]
+}
+
+# Succeeds when process $1 can be the anchor: it runs as PEN_PROXY_ANCHOR's user
+# and group alone, has no capabilities and no way to gain any, is a child of
+# the init, isn't exiting, and is in the init's mount namespace (its root is
+# the same mount as the init's, and mount IDs are never shared between
+# namespaces). pen-mount checks that last again once it has entered the
+# namespace, as the process could die and its PID go to another meanwhile.
+is_anchor() {
+  state='' ppid='' uids='' gids='' caps='' nnp=''
+  [ -r "/proc/$1/status" ] || return 1
+  while read -r name a b c d _; do
+    case $name in
+      State:) state=$a ;;
+      PPid:) ppid=$a ;;
+      Uid:) uids="$a $b $c $d" ;;
+      Gid:) gids="$a $b $c $d" ;;
+      CapPrm:) caps=$a ;;
+      NoNewPrivs:) nnp=$a ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status" || return 1
+  [ "$uids" = "$anchor_uid $anchor_uid $anchor_uid $anchor_uid" ] \
+    && [ "$gids" = "$anchor_gid $anchor_gid $anchor_gid $anchor_gid" ] \
+    && [ "$ppid" = "$PEN_PROXY_TARGET" ] && [ "$nnp" = 1 ] || return 1
+  case $state in Z | X | x | '') return 1 ;; esac
+  case $caps in '' | *[!0]*) return 1 ;; esac
+  read_root_mount "$1" && [ "$root_mount" = "$init_root_mount" ]
+}
+
+# Succeeds when an anchor runs, setting anchor to its PID: the lowest that
+# passes is_anchor.
+find_anchor() {
+  anchor=
+  read_root_mount "$PEN_PROXY_TARGET" || return 1
+  init_root_mount=$root_mount
+  set +f
+  for dir in /proc/[0-9]*; do
+    pid=${dir#/proc/}
+    [ "$pid" != "$PEN_PROXY_TARGET" ] || continue
+    if is_anchor "$pid" && { [ -z "$anchor" ] || [ "$pid" -lt "$anchor" ]; }; then
+      anchor=$pid
+    fi
+  done
+  set -f
+  [ -n "$anchor" ]
+}
+
 if [ -n "$git_filter" ]; then
   [ -n "${PEN_PROXY_TARGET:-}" ] || fail "PEN_PROXY_TARGET isn't set, and git-filter needs it"
   case $PEN_PROXY_TARGET in
     '' | *[!0-9]* | 0*) fail "PEN_PROXY_TARGET must be a PID" ;;
   esac
   [ ${#PEN_PROXY_TARGET} -le 10 ] || fail "PEN_PROXY_TARGET must be a PID"
+  anchored=
+  if [ -n "${PEN_PROXY_ANCHOR:-}" ]; then
+    case $PEN_PROXY_ANCHOR in
+      *:*) anchor_uid=${PEN_PROXY_ANCHOR%%:*} anchor_gid=${PEN_PROXY_ANCHOR#*:} ;;
+      *) fail "PEN_PROXY_ANCHOR must be uid:gid" ;;
+    esac
+    is_id "$anchor_uid" && is_id "$anchor_gid" && [ "$anchor_uid" != 0 ] \
+      || fail "PEN_PROXY_ANCHOR must be uid:gid, both decimal IDs, the user not root"
+    anchored=1
+  fi
 
   # Before anything is mounted, pen-proxy checks proxy.json, with every
   # privilege already dropped, and gives the mount targets on its output: each
-  # export's root, a line each (none holds a control character), a pinned
-  # one's after "pinned:". When it
+  # export's root, a line each (none holds a control character), a read-only
+  # one's after "read-only:" and a pinned one's after "pinned:". When it
   # refuses, its output is the log line saying why, passed on here.
   # shellcheck disable=SC2086 # $drop is split on purpose
   if ! targets=$(/bin/setpriv $drop -- /usr/local/bin/pen-proxy check); then
@@ -187,14 +264,29 @@ if [ -n "$git_filter" ]; then
   # session's agent starts as root with capabilities of its own (CHOWN) and
   # drops them all moments after its container starts, which is when pen starts
   # this one: so this waits for that, for up to target_wait seconds.
+  #
+  # In dind's PID namespace the mounts are made through the anchor instead,
+  # which dind's init starts again within a second whenever it ends: this waits
+  # for one, for as long.
   target_wait=60
   waited=0
-  until target_settled "$PEN_PROXY_TARGET"; do
-    [ "$waited" -lt $((target_wait * 10)) ] \
-      || fail "process $PEN_PROXY_TARGET still has capabilities this container lacks after $target_wait seconds, so the git filter can't be mounted in its mount namespace"
-    /bin/busybox sleep 0.1
-    waited=$((waited + 1))
-  done
+  mount_target=$PEN_PROXY_TARGET
+  if [ -n "$anchored" ]; then
+    until find_anchor; do
+      [ "$waited" -lt $((target_wait * 10)) ] \
+        || fail "no process of user $PEN_PROXY_ANCHOR with no capabilities runs in the mount namespace of process $PEN_PROXY_TARGET after $target_wait seconds, so the git filter can't be mounted there"
+      /bin/busybox sleep 0.1
+      waited=$((waited + 1))
+    done
+    mount_target=$anchor
+  else
+    until target_settled "$PEN_PROXY_TARGET"; do
+      [ "$waited" -lt $((target_wait * 10)) ] \
+        || fail "process $PEN_PROXY_TARGET still has capabilities this container lacks after $target_wait seconds, so the git filter can't be mounted in its mount namespace"
+      /bin/busybox sleep 0.1
+      waited=$((waited + 1))
+    done
+  fi
 
   # A missing /dev/fuse would make the opens below create a regular file.
   [ -c /dev/fuse ] || fail "/dev/fuse isn't a character device: the container needs the device /dev/fuse"
@@ -211,7 +303,17 @@ if [ -n "$git_filter" ]; then
   # directory is there again; for a pinned export, it exits 3 too where the
   # directory isn't the one the session started with, which is never mounted
   # over again. Once mounted, it prints the root's device, inode and birth time
-# here.
+  # here. Through the anchor, it also checks the anchor is still in the init's
+  # mount namespace once it has entered it.
+  mount_export() {
+    if [ -n "$anchored" ]; then
+      # shellcheck disable=SC2086 # $read_only and $pinned are no word or one, on purpose
+      /usr/local/bin/pen-mount $read_only $pinned --namespace-of "$PEN_PROXY_TARGET" "$mount_target" "$1" "$2"
+    else
+      # shellcheck disable=SC2086 # as above
+      /usr/local/bin/pen-mount $read_only $pinned "$mount_target" "$1" "$2"
+    fi
+  }
   fd=3
   fds=
   ids=
@@ -219,7 +321,11 @@ if [ -n "$git_filter" ]; then
   IFS='
 '
   for target in $targets; do
+    read_only=
     pinned=
+    case $target in
+      read-only:*) read_only=--read-only target=${target#read-only:} ;;
+    esac
     case $target in
       /*) ;;
       pinned:/*) pinned=--pinned target=${target#pinned:} ;;
@@ -227,8 +333,7 @@ if [ -n "$git_filter" ]; then
     esac
     while [ -e "/proc/$$/fd/$fd" ]; do fd=$((fd + 1)); done
     eval "exec $fd<>/dev/fuse"
-    # shellcheck disable=SC2086 # $pinned is no word or one, on purpose
-    if id=$(/usr/local/bin/pen-mount $pinned "$PEN_PROXY_TARGET" "$fd" "$target"); then
+    if id=$(mount_export "$fd" "$target"); then
       is_root_id "$id" || { IFS=$old_ifs; fail "pen-mount gave no device, inode and birth time for $target"; }
       fds=${fds:+$fds,}$fd
       ids=${ids:+$ids,}$id

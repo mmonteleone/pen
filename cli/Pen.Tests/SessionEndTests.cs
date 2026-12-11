@@ -163,8 +163,8 @@ public class SessionEndTests
         }
         var removals = File.ReadAllLines(Path.Combine(t.Path, "calls"))
             .Where(call => call.StartsWith("rm ", StringComparison.Ordinal)).ToList();
-        Assert.Equal(["rm -f " + session.Container, "rm -f " + session.DindContainer, "rm -f " + session.ProxyContainer],
-            removals);
+        Assert.Equal(["rm -f " + session.Container, "rm -f " + session.DindContainer,
+            "rm -f " + session.ProxyDindContainer, "rm -f " + session.ProxyContainer], removals);
         Assert.Equal(fail == "none",
             File.ReadAllLines(Path.Combine(t.Path, "calls")).Any(call => call.StartsWith("compose ", StringComparison.Ordinal)));
     }
@@ -239,7 +239,8 @@ public class SessionEndTests
         var session = new SessionDir(project.Key, Assert.Single(Directory.GetDirectories(Path.Combine(runtime, "sessions"))));
         var phases = File.ReadAllLines(Path.Combine(t.Path, "probes")).Select(line => line.Split(' ')[0]).Distinct().ToList();
         Assert.Equal(["run:" + session.ComposeProject, "rm:" + session.Container, "rm:" + session.DindContainer,
-            "rm:" + session.ProxyContainer, "down:" + session.ComposeProject], phases);
+            "rm:" + session.ProxyDindContainer, "rm:" + session.ProxyContainer, "down:" + session.ComposeProject],
+            phases);
         foreach (var phase in phases)
         {
             Assert.Equal([

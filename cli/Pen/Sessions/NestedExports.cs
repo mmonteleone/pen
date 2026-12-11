@@ -42,27 +42,6 @@ internal sealed class NestedExports
             .Select(clone => Check(projectDir, clone, gitlinks))]);
     }
 
-    /// <summary>Refuses a docker session in a project with repos cloned inside it.</summary>
-    /// <remarks>
-    /// Docker-in-Docker has no git filter, and the containers it runs can mount the project as they please, so a
-    /// nested clone's config and hooks would be theirs to change; and the session-end check, which would have to catch
-    /// that, leaves a served clone in place.
-    /// </remarks>
-    /// <param name="projectDir">The project dir, for the message.</param>
-    /// <param name="clones">The nested clones <see cref="RepoGuard.CheckAtStart"/> left to the git filter.</param>
-    /// <exception cref="PenException">There are some.</exception>
-    public static void RefuseWithDocker(string projectDir, IReadOnlyList<NestedRepo> clones)
-    {
-        if (clones.Count == 0)
-            return;
-        throw new PenException($"refusing to run in {Out.Field(projectDir)} with Docker-in-Docker: pen can't " +
-            "protect the repos cloned inside it from the containers Docker-in-Docker runs:",
-            details: CappedList.FormatLines(clones, RepoGuard.MaxListed,
-                clone => PathChecks.FormatPath(projectDir, clone.RepoDir)),
-            hint: "run without Docker-in-Docker (--docker, or docker in .pen/config.toml), or run pen with it in " +
-                "each of those repos instead");
-    }
-
     /// <summary>
     /// Makes the choice of what becomes of each nested repo in a check of the tree that runs with no session in it:
     /// one the git filter would serve now stays, as does any other .git dir by that name (the user's own clone,

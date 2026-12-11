@@ -29,6 +29,9 @@ namespace Pen.Sessions;
 /// missing proxy container was removed, not one still to be created.</param>
 /// <param name="timing">The deadlines and waits.</param>
 /// <param name="clock">The clock the wait for a restart is timed by.</param>
+/// <param name="service">The proxy's compose service: proxy, or in a docker session proxy-dind, whose container runs in
+/// dind's PID namespace (then <paramref name="agent"/> is dind's container, and <paramref name="proxyStartedMarker"/>
+/// <see cref="SessionDir.ProxyDindStartedMarker"/>).</param>
 internal sealed class ProxyControl(
     ComposeClient compose,
     string user,
@@ -36,9 +39,16 @@ internal sealed class ProxyControl(
     string agent,
     string proxyStartedMarker,
     ProxyControlTiming timing,
-    TimeProvider clock)
+    TimeProvider clock,
+    string service = ProxyControl.ProxyService)
     : IDisposable
 {
+    /// <summary>The session's proxy's compose service.</summary>
+    public const string ProxyService = "proxy";
+
+    /// <summary>The compose service of a docker session's proxy-dind.</summary>
+    public const string DindService = "proxy-dind";
+
     /// <summary>The most a container state check may print: one short word, with room to spare.</summary>
     private const int StateOutputLimit = 4096;
 
@@ -63,6 +73,20 @@ internal sealed class ProxyControl(
         ProxyControlTiming? timing = null) =>
         new(new ComposeClient(session, env), ReadUser(env), session.ComposeProject, session.Container,
             session.ProxyStartedMarker, timing ?? ProxyControlTiming.Default, clock);
+
+    /// <summary>Talks to a docker session's proxy-dind as the user it runs as.</summary>
+    /// <param name="session">The session.</param>
+    /// <param name="env">The env the session started with, from its session.env.</param>
+    /// <param name="clock">The clock.</param>
+    /// <param name="timing">The deadlines and waits; <see cref="ProxyControlTiming.Default"/> unless given.</param>
+    /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
+    public static ProxyControl ForDind(
+        SessionDir session,
+        IReadOnlyDictionary<string, string> env,
+        TimeProvider clock,
+        ProxyControlTiming? timing = null) =>
+        new(new ComposeClient(session, env), ReadUser(env), session.ComposeProject, session.DindContainer,
+            session.ProxyDindStartedMarker, timing ?? ProxyControlTiming.Default, clock, DindService);
 
     /// <summary>Reads the user the session's containers run as, uid:gid, from its env.</summary>
     /// <remarks>PEN_UID and PEN_GID, which Pen wrote to session.env in its runtime dir, where the agent can't write:
@@ -333,7 +357,7 @@ internal sealed class ProxyControl(
     private string? ReadState()
     {
         var result = Proc.CaptureBytes(
-            compose.CreateStartInfo(["ps", "--all", "--format", "{{.State}}", "proxy"]),
+            compose.CreateStartInfo(["ps", "--all", "--format", "{{.State}}", service]),
             limit: StateOutputLimit, timeout: timing.Exchange);
         return result is { End: CaptureEnd.Exited, ExitCode: 0 } ? Encoding.UTF8.GetString(result.Stdout).Trim() : null;
     }
@@ -355,7 +379,7 @@ internal sealed class ProxyControl(
     private ProcLink Open()
     {
         var bridge = Proc.StartLink(
-            compose.CreateStartInfo(["exec", "-T", "-u", user, "proxy", "pen-proxy", "control"]),
+            compose.CreateStartInfo(["exec", "-T", "-u", user, service, "pen-proxy", "control"]),
             ControlProtocol.MaxLineBytes);
         try
         {

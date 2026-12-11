@@ -91,26 +91,6 @@ internal sealed class WorktreeExports
         return plan;
     }
 
-    /// <summary>Refuses a docker session in a project with linked worktrees of repos outside it.</summary>
-    /// <remarks>
-    /// Docker-in-Docker has no git filter, and the containers it runs can mount the project as they please, so a
-    /// worktree's .git file would be theirs to change, and the session-end check leaves a served one in place.
-    /// </remarks>
-    /// <param name="projectDir">The project dir, for the message.</param>
-    /// <param name="worktrees">The worktrees <see cref="RepoGuard.CheckAtStart"/> left to the git filter.</param>
-    /// <exception cref="PenException">There are some.</exception>
-    public static void RefuseWithDocker(string projectDir, IReadOnlyList<LinkedWorktree> worktrees)
-    {
-        if (worktrees.Count == 0)
-            return;
-        throw new PenException($"refusing to run in {Out.Field(projectDir)} with Docker-in-Docker: pen can't " +
-            "protect the linked worktrees inside it, of repos outside it, from the containers Docker-in-Docker runs:",
-            details: CappedList.FormatLines(worktrees, RepoGuard.MaxListed,
-                worktree => PathChecks.FormatPath(projectDir, worktree.Dir)),
-            hint: "run without Docker-in-Docker (--docker, or docker in .pen/config.toml), or run pen with it in " +
-                "each of those worktrees instead");
-    }
-
     /// <summary>
     /// Refuses a common dir under a directory the agent's container has of its own (<see cref="FindContainerDir"/>),
     /// where pen-mount can't serve it.

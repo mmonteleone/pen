@@ -33,7 +33,7 @@ public class TrustGateTests
         case " $* " in
           *" run --rm "*)
             printf '%s' "${GH_TOKEN:-none}" >token-seen
-            find home -name proxy.json -exec cp {} proxy-seen \;
+            find home -path '*/proxy/proxy.json' -exec cp {} proxy-seen \;
             ;;
         esac
         exit 0

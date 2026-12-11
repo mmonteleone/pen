@@ -17,9 +17,18 @@ public class ProxyLivenessTests
     private const string Agent = Key + "-s1-agent";
     private const string Proxy = Key + "-s1-proxy";
     private const string Dind = Key + "-s1-dind";
+    private const string ProxyDind = Key + "-s1-proxy-dind";
 
     private const string Docker = """
         case "$*" in
+          *" exec -T -u 501:20 proxy-dind pen-proxy control")
+            while IFS= read -r line; do
+              case $line in
+                *'"type":"hello"'*) echo '{"type":"hello","version":1}' ;;
+                *'"type":"status"'*) cat dind-status ;;
+              esac
+            done
+            exit 0 ;;
           *" exec -T -u 501:20 proxy pen-proxy control")
             while IFS= read -r line; do
               case $line in
@@ -93,9 +102,9 @@ public class ProxyLivenessTests
 
         public Scene(
             bool docker = false, string? runningSince = "T1", bool readyOnce = true, bool baseline = true,
-            ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null)
+            ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null, bool withDind = false)
         {
-            _docker = new FakeDocker(_t, Docker);
+            _docker = new FakeDocker(_t, Docker, readyProxyDind: false);
             Clock = new(PathOf("took"));
             Session = new SessionDir(Key, _t.Sub("runtime", "sessions", "s1"));
             if (docker)
@@ -103,11 +112,26 @@ public class ProxyLivenessTests
             Containers(agent: "running", proxy: runningSince is null ? null : "running", started: runningSince,
                 dind: docker ? "running" : null);
             Status(Ready);
+            DindStatus(Ready);
             Console.SetError(_captured);
             var channel = new ProxyControl(
                 new ComposeClient(Session, new Dictionary<string, string>()), "501:20", "s1", Session.Container,
                 Session.ProxyStartedMarker, control ?? ControlTiming, Clock);
-            Liveness = new ProxyLiveness(Session, channel, timing ?? Timing, Clock);
+            var holds = new PauseHolds(Session.ProxyPausedMarker);
+            if (withDind)
+            {
+                Directory.CreateDirectory(Session.ProxyDindConfigDir);
+                File.WriteAllText(Session.ProxyDindConfigPath, "{}");
+            }
+            Liveness = new ProxyLiveness(Session, channel, timing ?? Timing, Clock, holds);
+            if (withDind)
+            {
+                var dindChannel = new ProxyControl(
+                    new ComposeClient(Session, new Dictionary<string, string>()), "501:20", "s1",
+                    Session.DindContainer, Session.ProxyDindStartedMarker, control ?? ControlTiming, Clock,
+                    ProxyControl.DindService);
+                DindLiveness = new ProxyLiveness(Session, dindChannel, timing ?? Timing, Clock, holds, dind: true);
+            }
             if (!baseline)
                 File.Move(PathOf("containers"), PathOf("containers.held"));
             Liveness.ReadBaseline();
@@ -122,6 +146,10 @@ public class ProxyLivenessTests
         public ManualClock Clock { get; }
 
         public ProxyLiveness Liveness { get; }
+
+        /// <summary>Gets the check of the session's proxy-dind, sharing what it holds paused with
+        /// <see cref="Liveness"/>, when the scene has one.</summary>
+        public ProxyLiveness? DindLiveness { get; }
 
         public string Stderr => _captured.ToString();
 
@@ -141,7 +169,7 @@ public class ProxyLivenessTests
             if (proxy is not null)
                 lines.Add($"/{Proxy} {proxy} {started} {proxyExit} {restarts}");
             if (dind is not null)
-                lines.Add($"/{Dind} {dind} T0 0 0");
+                lines.AddRange([$"/{Dind} {dind} T0 0 0", $"/{ProxyDind} running T1 0 0"]);
             File.WriteAllText(PathOf("containers"), string.Join("\n", lines) + "\n");
         }
 
@@ -150,6 +178,8 @@ public class ProxyLivenessTests
                 StringComparison.Ordinal)).Split(' ')[1];
 
         public void Status(string line) => File.WriteAllText(PathOf("status"), line + "\n");
+
+        public void DindStatus(string line) => File.WriteAllText(PathOf("dind-status"), line + "\n");
 
         public void Behind(string component, string state, string detail) =>
             Status($$$"""{"type":"status","ready":false,"components":[{"name":"{{{component}}}","state":"{{{state}}}","detail":"{{{detail}}}"}],"policyRevision":0,"counters":{}}""");
@@ -199,6 +229,7 @@ public class ProxyLivenessTests
 
         public void Dispose()
         {
+            DindLiveness?.Dispose();
             Liveness.Dispose();
             Console.SetError(_stderr);
             _docker.Dispose();
@@ -376,6 +407,82 @@ public class ProxyLivenessTests
             scene.Stderr, StringComparison.Ordinal);
         Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
         Assert.Equal("running", scene.StatusOf(Agent));
+    }
+
+    [Fact]
+    public void InADockerSession_RemountsCountOnceTheyExceedTheSessionsShare()
+    {
+        using var scene = new Scene(docker: true, timing: Timing with { FreeRemounts = 2 });
+        for (var stop = 1; stop <= 3; stop++)
+        {
+            scene.Behind("git-filter", "unhealthy", "lost /work/sub");
+            Assert.True(scene.Liveness.Check());
+            scene.Status(Ready);
+            Assert.True(scene.Liveness.Check());
+            if (stop < 3)
+                Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("ready again after it stopped, and pen ends the session if that happens 2 more times",
+            scene.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ADockerSessionsProxyDindNotReadyPausesTheAgentAndDind_AndTheyStayPausedWhileEitherProxyIsntReady()
+    {
+        using var scene = new Scene(docker: true, withDind: true);
+        var dind = scene.DindLiveness!;
+        Assert.True(dind.Check());
+
+        scene.DindStatus("""{"type":"status","ready":false,"components":[{"name":"git-filter","state":"unhealthy","detail":"lost /work/sub"}],"policyRevision":0,"counters":{}}""");
+        Assert.True(dind.Check());
+        Assert.Equal(["paused", "paused"], [scene.StatusOf(Agent), scene.StatusOf(Dind)]);
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(dind.Check());
+        Assert.Contains("pen: paused the agent until the session's proxy-dind is ready again: the git filter's mount " +
+            "at /work/sub is gone", scene.Stderr, StringComparison.Ordinal);
+
+        scene.Behind("watcher", "unhealthy", "behind: notifications are waiting");
+        Assert.True(scene.Liveness.Check());
+        scene.DindStatus(Ready);
+        Assert.True(dind.Check());
+        Assert.Equal(["paused", "paused"], [scene.StatusOf(Agent), scene.StatusOf(Dind)]);
+        Assert.True(File.Exists(scene.Session.ProxyPausedMarker));
+
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal(["running", "running"], [scene.StatusOf(Agent), scene.StatusOf(Dind)]);
+        Assert.False(File.Exists(scene.Session.ProxyPausedMarker));
+        Assert.Single(scene.Calls, call => call == $"pause {Agent}");
+        Assert.Single(scene.Calls, call => call == $"unpause {Agent}");
+    }
+
+    [Fact]
+    public void ADockerSessionsChecksCountTheirStopsTogether()
+    {
+        using var scene = new Scene(docker: true, withDind: true);
+        var dind = scene.DindLiveness!;
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(137);
+        Assert.True(scene.Liveness.Check());
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+
+        scene.DindStatus(ReadyWith(stalls: 1));
+        Assert.True(dind.Check());
+        scene.DindStatus(Ready);
+        Assert.True(dind.Check());
+
+        Assert.Contains("the agent carries on: the session's proxy-dind is ready again after it stopped, and pen " +
+            "ends the session if the session's proxy and proxy-dind stop 1 more time between them", scene.Stderr,
+            StringComparison.Ordinal);
+
+        scene.DindStatus(ReadyWith(stalls: 2));
+        Assert.True(dind.Check());
+        Assert.False(dind.Check());
+        Assert.Contains("pen: error: the session's proxy and proxy-dind stopped 3 times between them, so the session " +
+            "is ending", scene.Stderr, StringComparison.Ordinal);
     }
 
     [Fact]

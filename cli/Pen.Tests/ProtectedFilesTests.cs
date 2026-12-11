@@ -348,8 +348,8 @@ public class ProtectedFilesTests
     {
         var compose = Embedded.ReadText("compose.yaml");
         var agent = compose[compose.IndexOf("  agent:", StringComparison.Ordinal)..compose.IndexOf("  proxy:", StringComparison.Ordinal)];
-        var dind = compose[compose.IndexOf("  dind:\n", StringComparison.Ordinal)..compose.IndexOf("\nvolumes:\n", StringComparison.Ordinal)];
-        // Relative sources resolve in the session dir: only the proxy has any, and only its three files.
+        var dind = compose[compose.IndexOf("  dind:\n", StringComparison.Ordinal)..compose.IndexOf("  proxy-dind:\n", StringComparison.Ordinal)];
+        // Relative sources resolve in the session dir: only the proxies have any, and only their own files.
         Assert.DoesNotContain("source: ./", agent);
         Assert.DoesNotContain("source: ./", dind);
         Assert.DoesNotContain("source: .\n", compose);

@@ -1,10 +1,15 @@
 // pen-mount: mounts the git filter's FUSE connection over a directory in another process's mount namespace.
 //
-//   pen-mount [--pinned] TARGET FD MOUNT
+//   pen-mount [--read-only] [--pinned] [--namespace-of INIT] TARGET FD MOUNT
 //
-//   --pinned  MOUNT is a nested clone's .git: mount only over the fail-closed mount the session started with
-//   TARGET    a PID in this PID namespace, the init of the container whose mount namespace gets the mount (the
-//             agent's, or dind's)
+//   --read-only     mount the filter read-only, so the kernel refuses every change there (EROFS) before the filter
+//                   sees it: a linked worktree's common dir outside the project, served in dind
+//   --pinned        MOUNT is a nested clone's .git: mount only over the fail-closed mount the session started with
+//   --namespace-of  TARGET must be in the mount namespace of INIT, this PID namespace's init (dind's, whose every
+//                   capability keeps it from being the target itself): checked once TARGET's namespace is entered,
+//                   so a TARGET that died, and a process of another container that took its PID, is refused
+//   TARGET          a PID in this PID namespace whose mount namespace gets the mount: the init of the agent's
+//                   container, or a process with no capabilities in dind's (an anchor)
 //   FD        a descriptor open on /dev/fuse, which pen-proxy serves once start.sh has dropped every privilege
 //   MOUNT     an absolute path in TARGET's mount namespace: the export's root, reached there with no symlink on the way
 //
@@ -14,14 +19,15 @@
 // target's, which the agent may control.
 //
 // In order, it:
-//   1. checks FD is /dev/fuse;
+//   1. checks FD is /dev/fuse (and with --namespace-of, reads INIT's root mount from its mount table here);
 //   2. opens MOUNT in this container, where pen-proxy serves it, without following any symlink, and exits 3, mounting
 //      nothing, where no directory is there that way (the host removed it, or put something else there): pen-proxy
 //      leaves that export to the watcher, like the rest of the tree, until a directory is there again;
 //   3. opens TARGET's mount namespace as TARGET's user (its file system IDs), which needs no CAP_SYS_PTRACE: the
 //      kernel lets a process open another's namespaces when their user and group IDs match, the other is dumpable,
 //      and its capabilities are no more than the opener's;
-//   4. enters it;
+//   4. enters it, and with --namespace-of checks its root is INIT's root mount (mount IDs are never shared between
+//      namespaces, so only INIT's own namespace has that mount);
 //   5. opens MOUNT without following any symlink (openat2 with RESOLVE_NO_SYMLINKS), so the agent can't send the
 //      mount elsewhere; as TARGET's user if root can't: without CAP_DAC_READ_SEARCH, root can't search a directory
 //      on the way that only its owner can (a project of mode 0700, say), and TARGET can reach every one of them;
@@ -38,7 +44,8 @@
 //      whose server is gone answers ENOTCONN, or ECONNREFUSED if it never got as far as serving), never the
 //      fail-closed mount below them: a filter mount that still answers has a pen-proxy serving it, so it refuses
 //      rather than mount a second;
-//  10. mounts the filter there, nosuid and nodev, through the descriptor from step 5, and checks it's the top mount
+//  10. mounts the filter there, nosuid and nodev (and with --read-only, read-only), through the descriptor from step 5,
+//      and checks it's the top mount
 //      and that each directory from step 6 is still a mount's root, the same one.
 //
 // Session start makes the fail-closed mount, so step 7 finds nothing to do on the first run; step 6 binds the
@@ -132,6 +139,7 @@
 #define PEN_FSCONFIG_SET_FLAG 0
 #define PEN_FSCONFIG_SET_STRING 1
 #define PEN_FSCONFIG_CMD_CREATE 6
+#define PEN_MOUNT_ATTR_RDONLY 0x01
 #define PEN_MOUNT_ATTR_NOSUID 0x02
 #define PEN_MOUNT_ATTR_NODEV 0x04
 #define PEN_MOVE_MOUNT_F_EMPTY_PATH 0x04
@@ -183,6 +191,12 @@ static const char *mount_path;
 
 // Whether MOUNT is pinned (--pinned): mounted only over the fail-closed mount the session started with.
 static int pinned;
+
+// Whether the filter is mounted read-only (--read-only).
+static int filter_read_only;
+
+// With --namespace-of, the ID of INIT's root mount, read from its mount table before setns; otherwise -1.
+static long init_root_mount = -1;
 
 // This container's root, held across setns: the paths pen-proxy serves are resolved from it.
 static int proxy_root = -1;
@@ -468,6 +482,54 @@ static int find_mount(int id, struct mount_entry *entry) {
   return found;
 }
 
+// Reads the ID of the root mount of process pid's mount namespace from its mount table here, before setns: the one
+// mount there at "/". Anyone may read a process's mount table; one that shows no mount at "/", or more than one, isn't
+// a namespace this can vouch for.
+static long read_root_mount(const char *pid) {
+  char path[64];
+  snprintf(path, sizeof path, "/proc/%s/mountinfo", pid);
+  FILE *table = fopen(path, "re");
+  if (table == NULL)
+    die("can't read %s: %s", path, strerror(errno));
+  char *line = NULL;
+  size_t capacity = 0;
+  long root = -1;
+  int found = 0;
+  while (getline(&line, &capacity, table) >= 0) {
+    int id, offset;
+    if (sscanf(line, "%d %*d %*s %*s %n", &id, &offset) != 1)
+      continue;
+    if (strncmp(line + offset, "/ ", 2) != 0)
+      continue;
+    root = id;
+    found++;
+  }
+  free(line);
+  fclose(table);
+  if (found != 1)
+    die("process %s's mount table shows %d mounts at /, not one; refusing to mount", pid, found);
+  return root;
+}
+
+#define MNT_ID_MASK 0x1000  // STATX_MNT_ID (Linux 5.8)
+
+// Checks, once in the target's mount namespace, that its root is INIT's root mount (--namespace-of): the target is
+// in INIT's namespace, not another container's.
+static void check_namespace(const char *target) {
+  int root = open_in_target("/");
+  struct birth_statx stx;
+  memset(&stx, 0, sizeof stx);
+  if (syscall(SYS_statx, root, "", AT_EMPTY_PATH, MNT_ID_MASK, &stx) != 0)
+    die("can't stat the target's root: %s", strerror(errno));
+  // The kernel's stx_mnt_id is the first word after stx_dev_minor.
+  long id = (stx.mask & MNT_ID_MASK) ? (long)stx.spare[0] : mount_id_of(root);
+  close(root);
+  if (id != init_root_mount)
+    die("process %s isn't in the mount namespace of this PID namespace's init (its root is mount %ld, not %ld); "
+        "refusing to mount there",
+        target, id, init_root_mount);
+}
+
 // Tells whether a mount point as the mount table shows it (space, tab, newline and backslash escaped as \ooo) is
 // path.
 static int point_is(const char *escaped, const char *path) {
@@ -708,7 +770,8 @@ static int create_detached_mount(int fuse_fd) {
   }
   if (syscall(SYS_fsconfig, fs, PEN_FSCONFIG_CMD_CREATE, NULL, NULL, 0) != 0)
     die("can't create the git filter's file system: %s", strerror(errno));
-  int mount_fd = (int)syscall(SYS_fsmount, fs, PEN_FSMOUNT_CLOEXEC, PEN_MOUNT_ATTR_NOSUID | PEN_MOUNT_ATTR_NODEV);
+  unsigned attributes = PEN_MOUNT_ATTR_NOSUID | PEN_MOUNT_ATTR_NODEV | (filter_read_only ? PEN_MOUNT_ATTR_RDONLY : 0);
+  int mount_fd = (int)syscall(SYS_fsmount, fs, PEN_FSMOUNT_CLOEXEC, attributes);
   if (mount_fd < 0)
     die("can't make the git filter's mount: %s", strerror(errno));
   close(fs);
@@ -728,7 +791,8 @@ static void mount_on(int point, int fuse_fd) {
   char target[64], options[128];
   descriptor_path(target, sizeof target, point);
   snprintf(options, sizeof options, "fd=%d,rootmode=40000,user_id=0,group_id=0,allow_other", fuse_fd);
-  if (mount(FILTER_SOURCE, target, FILTER_TYPE, MS_NOSUID | MS_NODEV, options) != 0)
+  unsigned long flags = MS_NOSUID | MS_NODEV | (filter_read_only ? MS_RDONLY : 0);
+  if (mount(FILTER_SOURCE, target, FILTER_TYPE, flags, options) != 0)
     die("can't mount the git filter at %s: %s", mount_path, strerror(errno));
 }
 
@@ -740,13 +804,26 @@ static void detach(int point) {
 }
 
 int main(int argc, char **argv) {
-  if (argc == 5 && strcmp(argv[1], "--pinned") == 0) {
-    pinned = 1;
-    argv++;
-    argc--;
+  const char *init = NULL;
+  for (;;) {
+    if (argc > 1 && strcmp(argv[1], "--read-only") == 0 && !filter_read_only) {
+      filter_read_only = 1;
+      argv++;
+      argc--;
+    } else if (argc > 1 && strcmp(argv[1], "--pinned") == 0 && !pinned) {
+      pinned = 1;
+      argv++;
+      argc--;
+    } else if (argc > 2 && strcmp(argv[1], "--namespace-of") == 0 && init == NULL) {
+      init = argv[2];
+      argv += 2;
+      argc -= 2;
+    } else {
+      break;
+    }
   }
   if (argc != 4)
-    die("usage: pen-mount [--pinned] TARGET FD MOUNT");
+    die("usage: pen-mount [--read-only] [--pinned] [--namespace-of INIT] TARGET FD MOUNT");
   const char *target = argv[1];
   long fuse_fd = parse_number(argv[2], INT_MAX);
   mount_path = argv[3];
@@ -757,7 +834,12 @@ int main(int argc, char **argv) {
   if (mount_path[0] != '/' || strlen(mount_path) >= PATH_MAX)
     die("MOUNT must be an absolute path");
 
+  if (init != NULL && parse_number(init, INT_MAX) <= 0)
+    die("INIT must be a PID");
+
   check_fuse_device((int)fuse_fd);
+  if (init != NULL)
+    init_root_mount = read_root_mount(init);
   target_uid = read_id(target, "Uid:");
   target_gid = read_id(target, "Gid:");
 
@@ -790,6 +872,8 @@ int main(int argc, char **argv) {
   if (setns(ns, CLONE_NEWNS) != 0)
     die("can't enter process %s's mount namespace: %s", target, strerror(errno));
   close(ns);
+  if (init != NULL)
+    check_namespace(target);
 
   // Every path from here on is the target's, but for those opened from proxy_root.
   static struct mount_entry top, below;

@@ -5,14 +5,35 @@ internal sealed class FakeDocker : IDisposable
 {
     private readonly string? _path = Environment.GetEnvironmentVariable("PATH");
 
-    public FakeDocker(TempDir temp, string body)
+    /// <param name="temp">Where the fake docker and its calls go.</param>
+    /// <param name="body">What it does, after <see cref="ReadyProxyDind"/> unless <paramref name="readyProxyDind"/> is
+    /// false.</param>
+    /// <param name="readyProxyDind">Whether a docker session's proxy-dind answers ready before the body runs.</param>
+    public FakeDocker(TempDir temp, string body, bool readyProxyDind = true)
     {
         var bin = temp.Sub("bin");
         var script = Path.Combine(bin, "docker");
-        File.WriteAllText(script, "#!/bin/sh\nset -eu\ncd -- \"$(dirname -- \"$0\")/..\"\nprintf '%s\\n' \"$*\" >> calls\n" + body);
+        File.WriteAllText(script, "#!/bin/sh\nset -eu\ncd -- \"$(dirname -- \"$0\")/..\"\nprintf '%s\\n' \"$*\" >> calls\n" +
+            (readyProxyDind ? ReadyProxyDind : "") + body);
         File.SetUnixFileMode(script, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Environment.SetEnvironmentVariable("PATH", bin + ":" + _path);
     }
+
+    /// <summary>
+    /// What every fake docker does first: a docker session's proxy-dind, over its control channel, is ready.
+    /// </summary>
+    private const string ReadyProxyDind = """
+        case "$*" in *" exec -T -u "*" proxy-dind pen-proxy control")
+          while IFS= read -r line; do
+            case $line in
+              *'"type":"hello"'*) echo '{"type":"hello","version":1}' ;;
+              *'"type":"status"'*) echo '{"type":"status","ready":true,"components":[],"policyRevision":0,"counters":{}}' ;;
+            esac
+          done
+          exit 0 ;;
+        esac
+
+        """;
 
     /// <summary>
     /// A body's first lines, answering a session proxy's control channel (<c>compose exec … pen-proxy control</c>) as

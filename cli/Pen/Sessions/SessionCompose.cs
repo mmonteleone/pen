@@ -35,9 +35,9 @@ internal static class SessionCompose
     /// <para>It's JSON, which YAML reads as is, so any path is quoted correctly; $ is doubled, since compose
     /// interpolates it, everywhere but in PEN_DOCKER_SHARED, which leaves ${PROJECT_DIR} for compose to fill in.</para>
     /// <para>Dind gets the agent's mounts, so containers the agent starts with -v $PWD:… can't write what the agent
-    /// can't. Where the proxy's git filter serves the git dir, the agent instead gets an empty read-only directory
-    /// over it, which the filter is mounted over once the proxy starts, and none of the mounts inside it; dind keeps
-    /// them all.</para>
+    /// can't. Where the proxy's git filter serves a directory, both instead get an empty read-only directory over it,
+    /// which the filter is mounted over once the proxy (and in dind, proxy-dind) starts, and none of the mounts inside
+    /// it; proxy-dind gets the proxy's binds outside the project, read-only.</para>
     /// <para>The agent's /tmp and /var/tmp are tmpfs mounts of its own, or in a docker session tmpfs-backed volumes
     /// that dind mounts at the same paths, so the agent's temp files can be bind-mounted into its containers.</para>
     /// <para>Forwarded ports need a service of their own because the agent's network is internal and Docker
@@ -60,12 +60,20 @@ internal static class SessionCompose
             writer.WriteString("x-pen",
                 "this session's mounts over the project mount and its services, written by pen");
             writer.WriteStartObject("services");
-            WriteAgentService(writer, files.SelectAgentMounts(mounts), readOnlyRoot, dind,
-                ports, files.Plan.FilterRoots);
+            var agentMounts = files.SelectAgentMounts(mounts);
+            WriteAgentService(writer, agentMounts, readOnlyRoot, dind, ports, files.Plan.FilterRoots);
             if (files.Plan.ProxyMounts is { Count: > 0 } proxyMounts)
-                WriteProxyService(writer, proxyMounts);
+            {
+                WriteProxyService(writer, "proxy", proxyMounts);
+                // Read-only: containers in dind that can trace proxy-dind reach its files through /proc.
+                if (dind is not null)
+                {
+                    WriteProxyService(writer, "proxy-dind",
+                        [.. proxyMounts.Select(mount => mount with { ReadOnly = true })]);
+                }
+            }
             if (dind is not null)
-                WriteDindService(writer, mounts, dind);
+                WriteDindService(writer, agentMounts, dind);
             if (ports is not null)
                 WritePortsService(writer, ports);
             writer.WriteEndObject();
@@ -164,13 +172,14 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes the proxy service's binds outside the project (<see cref="ProxyFilePlan.ProxyMounts"/>), each at the same
+    /// Writes a proxy service's binds outside the project (<see cref="ProxyFilePlan.ProxyMounts"/>), each at the same
     /// path: the common dirs of linked worktrees the git filter serves, read-write, or the git dir the watcher follows
-    /// a linked worktree's .git file into, read-only.
+    /// a linked worktree's .git file into, read-only. proxy-dind serves the same directories in dind as the proxy does
+    /// in the agent's container, from binds that are all read-only.
     /// </summary>
-    private static void WriteProxyService(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts)
+    private static void WriteProxyService(Utf8JsonWriter writer, string service, IReadOnlyList<Mount> mounts)
     {
-        writer.WriteStartObject("proxy");
+        writer.WriteStartObject(service);
         WriteMounts(writer, mounts, sharedTemp: false);
         writer.WriteEndObject();
     }

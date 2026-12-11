@@ -217,7 +217,10 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
 
     /// <summary>Describes the git filter's settings for proxy.json, or null when it doesn't run: the exports in
     /// <see cref="FilterRoots"/>' order.</summary>
-    public ProxyConfigFile.GitFilterSettings? ToGitFilterSettings()
+    /// <param name="forDind">Whether they're proxy-dind's, which serves the common dirs outside the project read-only:
+    /// containers in dind can trace it, and so reach what its container binds, which for those dirs is read-only too.
+    /// </param>
+    public ProxyConfigFile.GitFilterSettings? ToGitFilterSettings(bool forDind = false)
     {
         if (FilterRoots.Count == 0)
             return null;
@@ -232,7 +235,7 @@ internal sealed record ProxyFilePlan(string Tree, string? GitDir, string? Filter
         // session started with.
         exports.AddRange(Worktrees.CommonDirs.Select(common =>
             new ProxyConfigFile.ExportSettings(common.Dir.Path, Pinned: true, Worktrees: common.Entries,
-                MainWorktree: false)));
+                MainWorktree: false, ReadOnly: forDind ? true : null)));
         return new(exports);
     }
 }

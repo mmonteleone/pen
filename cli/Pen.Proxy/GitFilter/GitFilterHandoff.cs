@@ -34,6 +34,11 @@ internal static class GitFilterHandoff
     /// with.</summary>
     public const string PinnedPrefix = "pinned:";
 
+    /// <summary>What starts a mount target's line for a read-only export (<see cref="FormatMountTargets"/>), before
+    /// any <see cref="PinnedPrefix"/>: start.sh runs pen-mount with <c>--read-only</c> for it, which mounts the filter
+    /// read-only.</summary>
+    public const string ReadOnlyPrefix = "read-only:";
+
     /// <summary>The environment variable naming the PID whose mount namespace start.sh mounted the exports in.
     /// </summary>
     public const string TargetVariable = "PEN_PROXY_TARGET";
@@ -43,7 +48,8 @@ internal static class GitFilterHandoff
     public const string NotMounted = "-";
 
     /// <summary>Formats the mount targets <c>pen-proxy check</c> gives start.sh: each export's root, a line each, in
-    /// proxy.json's order, a pinned export's after <see cref="PinnedPrefix"/>.</summary>
+    /// proxy.json's order, a read-only export's after <see cref="ReadOnlyPrefix"/> and a pinned export's after
+    /// <see cref="PinnedPrefix"/>, in that order.</summary>
     /// <param name="options">The options loaded from proxy.json, whose export roots hold no control character.
     /// </param>
     /// <returns>The lines, or empty without the git filter.</returns>
@@ -53,7 +59,10 @@ internal static class GitFilterHandoff
             return "";
         var targets = new StringBuilder();
         foreach (var export in options.GitFilter.Exports)
-            targets.Append(export.Pinned ? PinnedPrefix : "").Append(export.Root).Append('\n');
+        {
+            targets.Append(export.ReadOnly ? ReadOnlyPrefix : "").Append(export.Pinned ? PinnedPrefix : "")
+                .Append(export.Root).Append('\n');
+        }
         return targets.ToString();
     }
 

@@ -292,11 +292,15 @@ public sealed class ProxyGitFilterMountTests
         // As a session's agent has: read-only where it runs as root, under rootless Docker. The shapes that change
         // the directory above the export need a writable root file system, which a target that isn't root may have.
         var changesAbove = shape is "world-writable" or "agent-owned";
-        scene.StartAgent(scene.Project, user: shape == "root" ? "0:0" : null, ownTmp: shape == "tmp",
+        // Under rootless Docker the agent is root, which the rule refuses on a writable root file system before it
+        // looks at the directories: those shapes take a target that isn't root there, as dind's anchor is, so the
+        // ownership check is what refuses.
+        var user = shape == "root" ? "0:0" : changesAbove && User == "0:0" ? "1000:1000" : User;
+        scene.StartAgent(scene.Project, user: user, ownTmp: shape == "tmp",
             closed: [scene.GitDir, export], readOnlyRoot: shape != "root" && !changesAbove);
         if (changesAbove)
         {
-            string[] change = shape == "agent-owned" ? ["chown", User, above] : ["chmod", "0777", above];
+            string[] change = shape == "agent-owned" ? ["chown", user, above] : ["chmod", "0777", above];
             Docker.Run(["exec", "--privileged", "-u", "0", scene.Agent, "/agent/busybox", .. change])
                 .RequireSuccess();
         }
@@ -322,6 +326,32 @@ public sealed class ProxyGitFilterMountTests
         };
         Assert.Contains(refusal, logs, StringComparison.Ordinal);
         Assert.DoesNotContain(scene.FilterMounts(), line => line.Contains($" {export} ", StringComparison.Ordinal));
+    }
+
+    [Fact(DisplayName = "a read-only export is mounted read-only: the target reads it, its writes get EROFS from the " +
+        "kernel, and pen-proxy stays ready")]
+    public void ServesAReadOnlyExportReadOnly()
+    {
+        // Bound read-write here, unlike in proxy-dind, so only the mount refuses the write (docker cp, which starts
+        // the proxy's container, can't copy into one with a read-only bind under rootless Docker).
+        using var scene = new Scene();
+        var outside = Git.Repo(Path.Combine(scene.Root, "outside"));
+        var export = $"/srv/pen-it-{Guid.NewGuid():N}"[..20] + "/.git";
+        scene.StartAgent(scene.Project, closed: [scene.GitDir, export], readOnlyRoot: true);
+        scene.StartProxy([(scene.GitDir, "GitDir"), (export, "GitDir")], pinned: [export],
+            binds: [(Path.Combine(outside, ".git"), export)], readOnly: [export]);
+        scene.WaitUntilReady();
+
+        var head = scene.InAgent($"cat {export}/HEAD");
+        Assert.Equal("ref: refs/heads/main", head.RequireSuccess().CapturedStdout);
+        var write = scene.InAgent($"touch {export}/planted");
+        Assert.NotEqual(0, write.ExitCode);
+        Assert.Contains("Read-only file system", write.Stderr, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(outside, ".git", "planted")));
+        var mounts = scene.FilterMounts();
+        Assert.Contains(mounts, line => line.Contains($" {export} ro,", StringComparison.Ordinal));
+        Assert.Contains(mounts, line => line.Contains($" {scene.GitDir} rw,", StringComparison.Ordinal));
+        Assert.Contains("\"ready\":true", scene.WaitUntilReady(), StringComparison.Ordinal);
     }
 
     [Fact(DisplayName = "pen-mount refuses a target that has another directory than pen-proxy at the project's path")]
@@ -522,6 +552,50 @@ public sealed class ProxyGitFilterMountTests
         Assert.Equal("ref: refs/heads/main", head.RequireSuccess().CapturedStdout);
     }
 
+    [Theory(DisplayName = "pen-mount --namespace-of mounts through a target in the init's mount namespace, and " +
+        "refuses one in another")]
+    [InlineData("init")]
+    [InlineData("other")]
+    public void TheHelperChecksTheTargetIsInTheInitsMountNamespace(string target)
+    {
+        using var scene = new Scene();
+        scene.StartAgent(scene.Project);
+        // A process of the target's user with no capabilities, in the target's PID namespace but its own container's
+        // mount namespace, as a container the agent starts in dind with --pid=host can be.
+        var other = ProxyContainers.CreateName("other");
+        // Its busybox is readable, as the target's is, so it's dumpable.
+        Docker.Run("run", "-d", "--name", other, "-u", User, "--cap-drop=ALL", "--pid", $"container:{scene.Agent}",
+            "--network", "none", "--mount", $"type=bind,source={scene.Bin},target=/agent,readonly",
+            "--entrypoint", "/agent/busybox", ProxyContainers.Image, "sleep", "3601").RequireSuccess();
+        try
+        {
+            var pid = target == "init" ? "1" : "$(/bin/busybox pgrep -f 'sleep 360[1]')";
+            var result = Docker.Run(
+            [
+                "run", "--rm", .. ProxyContainers.Capabilities, "--cap-add=SYS_ADMIN", "--cap-add=SYS_CHROOT",
+                "--device", "/dev/fuse", "--security-opt", "apparmor=unconfined", "--pid",
+                $"container:{scene.Agent}", "--network", "none", "--mount",
+                $"type=bind,source={scene.Project},target={scene.Project}", "--entrypoint", "/bin/busybox",
+                ProxyContainers.Image, "sh", "-c",
+                $"exec 3<>/dev/fuse; /usr/local/bin/pen-mount --namespace-of 1 {pid} 3 {scene.GitDir}",
+            ]);
+
+            if (target == "init")
+            {
+                Assert.True(result.ExitCode == 0, result.Describe());
+                return;
+            }
+            Assert.True(result.ExitCode == 1, result.Describe());
+            Assert.Contains("isn't in the mount namespace of this PID namespace's init", result.Stderr,
+                StringComparison.Ordinal);
+            Assert.Empty(scene.FilterMounts());
+        }
+        finally
+        {
+            Docker.Run("rm", "-f", other);
+        }
+    }
+
     [Theory(DisplayName = "start.sh refuses a container without /dev/fuse as a character device")]
     [InlineData(false)]
     [InlineData(true)]
@@ -676,7 +750,8 @@ public sealed class ProxyGitFilterMountTests
             bool restart = false,
             IReadOnlyList<string>? device = null,
             IReadOnlyList<string>? pinned = null,
-            IReadOnlyList<(string Source, string Target)>? binds = null)
+            IReadOnlyList<(string Source, string Target)>? binds = null,
+            IReadOnlyList<string>? readOnly = null)
         {
             var config = JsonSerializer.Serialize(new
             {
@@ -689,6 +764,7 @@ public sealed class ProxyGitFilterMountTests
                             export.Root,
                             export.Kind,
                             Pinned = pinned?.Contains(export.Root) ?? false,
+                            ReadOnly = readOnly?.Contains(export.Root) ?? false,
                         }).ToArray(),
                 },
             });

@@ -127,7 +127,7 @@ public class ProxyFilePlanTests
     }
 
     [Fact]
-    public void TheAgentGetsTheEmptyDirOverTheServedGitDir_InPlaceOfTheMountsInIt_WhileDindKeepsThem()
+    public void TheAgentAndDindGetTheEmptyDirOverTheServedGitDir_InPlaceOfTheMountsInIt()
     {
         Mount[] mounts =
         [
@@ -147,10 +147,10 @@ public class ProxyFilePlanTests
         Assert.Equal("/p/.git", agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
         Assert.Equal("tcp://dind-0011aabb:2375",
             agent.GetProperty("environment").GetProperty("DOCKER_HOST").GetString());
-        Assert.Equal(
-            ["/p/.git", "/p/.git/config", "/p/.git/hooks", "/p/.gitinc", "/p/.github", "/p/.pen"],
-            Volumes(services.GetProperty("dind")).Select(volume => volume.Target).Take(6));
+        // dind gets the agent's mounts, the empty dir over the git dir too, where proxy-dind mounts the filter.
+        Assert.Equal(Volumes(agent), Volumes(services.GetProperty("dind")));
         Assert.False(services.TryGetProperty("proxy", out _));
+        Assert.False(services.TryGetProperty("proxy-dind", out _));
     }
 
     [Fact]
@@ -181,12 +181,9 @@ public class ProxyFilePlanTests
             Volumes(agent).Where(volume => volume.Source != "tmp" && volume.Source != "var-tmp"));
         Assert.Equal(
             string.Join('\n', served), agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
-        Assert.Equal(
-            [git, Path.Combine(git, "config"), Path.Combine(repo, ".pen")],
-            Volumes(services.GetProperty("dind")).Select(volume => volume.Target).Take(3));
-        Assert.DoesNotContain(
-            Volumes(services.GetProperty("dind")), volume => volume.Target!.StartsWith(Path.Combine(repo, "libs"),
-                StringComparison.Ordinal));
+        Assert.Equal(Volumes(agent), Volumes(services.GetProperty("dind")));
+        Assert.DoesNotContain(Volumes(services.GetProperty("dind")),
+            volume => volume.Target == Path.Combine(repo, "libs") || volume.Target == Path.Combine(repo, "libs", "deep"));
     }
 
     [Fact]

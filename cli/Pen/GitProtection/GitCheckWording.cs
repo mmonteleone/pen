@@ -139,6 +139,37 @@ internal static class GitCheckWording
         ]);
     }
 
+    /// <summary>
+    /// Words the warning for repos outside the project that a docker session served (linked worktrees' common dirs)
+    /// whose git dirs have what can make git run a program and wasn't there at the session's start, or that couldn't
+    /// be checked: each repo named, with what was found in it, and to keep git out of all its worktrees.
+    /// </summary>
+    /// <param name="repos">The repos, each with what was found, which is left where it is.</param>
+    public static MessageParts OutsideReposWarning(IReadOnlyList<OutsideRepo> repos)
+    {
+        var one = repos.Count == 1;
+        List<string> details = [];
+        foreach (var repo in repos)
+        {
+            details.Add($"{Out.Field(NameRepo(repo.GitDir))} (its git dir {Out.Field(repo.GitDir)}):");
+            details.AddRange(CappedList.FormatLines(repo.Findings, RepoGuard.MaxListed, finding => Nested + finding));
+        }
+        details.Add("A privileged container in Docker-in-Docker could have changed what git on this machine runs " +
+            "there. Pen can't take a setting out of a config file without the rest of it, so it leaves what's named " +
+            "above in place, and git runs it in any worktree of the repo: keep your shell prompt, IDE and scripts " +
+            "out of all of them until it's gone.");
+        return new(one
+                ? "don't run git in this repo outside the project, or in any of its worktrees."
+                : $"don't run git in these {repos.Count} repos outside the project, or in any of their worktrees.",
+            details,
+            "Inspect each one's config, its config.worktree files and what they include, and remove the lines you " +
+                "didn't add.");
+    }
+
+    /// <summary>Names a repo by its git dir: the directory holding a .git, or the git dir itself.</summary>
+    private static string NameRepo(string gitDir) =>
+        Path.GetFileName(gitDir) == ".git" ? Paths.GetParent(gitDir) : gitDir;
+
     /// <summary>Words the warning for a check that couldn't vouch for <paramref name="dir"/>.</summary>
     public static MessageParts NotCheckedWarning(string dir, string why) =>
         new($"git wasn't checked: don't run git here ({Out.Field(dir)}).",

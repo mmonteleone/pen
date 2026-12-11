@@ -7,7 +7,8 @@ internal static class GitCheckReport
 {
     /// <summary>
     /// Prints what a check found: first what it renamed, put back and made listable, then any paused operations,
-    /// then that it didn't finish. Paths are shown relative to the directory checked.
+    /// then that it didn't finish, then what it left in repos outside the directory. Paths are shown relative to the
+    /// directory checked, or in those repos, to their git dirs.
     /// </summary>
     /// <param name="dir">The directory checked.</param>
     /// <param name="check">What the check found and changed.</param>
@@ -31,5 +32,7 @@ internal static class GitCheckReport
             Out.Warning(PausedGit.Warning(dir, check.Paused));
         if (check.Failure is not null)
             Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
+        if (check.OutsideRepos.Count > 0)
+            Out.Warning(GitCheckWording.OutsideReposWarning(check.OutsideRepos));
     }
 }

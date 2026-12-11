@@ -52,18 +52,19 @@ internal static class SessionTeardown
         return check.Result;
     }
 
-    /// <summary>Removes the agent's container, in a docker session dind's, and then the proxy's.</summary>
+    /// <summary>Removes the agent's container, in a docker session dind's and proxy-dind's, and then the proxy's.
+    /// </summary>
     /// <remarks>
     /// <para>The proxy shares the agent's PID namespace, so it dies with the agent's container, but Docker may restart
     /// it meanwhile, and compose down has been seen to leave it after a restart, so it's removed by name and its
-    /// absence confirmed like the others'.</para>
+    /// absence confirmed like the others'; and so is proxy-dind, which shares dind's and binds the project.</para>
     /// <para>Any failure throws once all were tried: the session is kept for a retry, and Git isn't checked.</para>
     /// </remarks>
     private static void RemoveWriters(SessionDir session)
     {
         var containers = new List<string> { session.Container };
         if (File.Exists(session.DockerMarker))
-            containers.Add(session.DindContainer);
+            containers.AddRange([session.DindContainer, session.ProxyDindContainer]);
         containers.Add(session.ProxyContainer);
         var failures = new List<string>();
         foreach (var container in containers)
@@ -120,8 +121,11 @@ internal static class SessionTeardown
             }
             var check = GitCheck.RunAtSessionEnd(projectDir, session);
             GitCheckReport.Print(projectDir, check, afterSession: true);
-            var isClean = check.Failure is null && check.Moved.Count == 0 && check.Restored.Count == 0;
-            var result = new SessionEndResult(check.Failure is null, isClean ? projectDir : null);
+            // What's left in a repo outside the project leaves the check unfinished too: the project's worktrees of
+            // that repo run it.
+            var finished = check.Failure is null && check.OutsideRepos.Count == 0;
+            var isClean = finished && check.Moved.Count == 0 && check.Restored.Count == 0;
+            var result = new SessionEndResult(finished, isClean ? projectDir : null);
             if (check.RestoreIncomplete)
                 Out.Note(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
             return new(result, check.RestoreIncomplete);

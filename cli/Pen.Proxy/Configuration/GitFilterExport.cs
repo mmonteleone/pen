@@ -29,4 +29,9 @@ internal sealed class GitFilterExport
     /// export's root may change: false where the export is a linked worktree's common dir, served to a session that
     /// doesn't have the main worktree.</summary>
     public bool MainWorktree { get; set; } = true;
+
+    /// <summary>Gets or sets whether the filter is mounted read-only over the export, so the kernel refuses every
+    /// change there (EROFS) before the filter sees it: a linked worktree's common dir outside the project, which a
+    /// docker session's proxy-dind serves to the containers in dind read-only, from a read-only bind.</summary>
+    public bool ReadOnly { get; set; }
 }

@@ -10,14 +10,14 @@ namespace Pen.Shared.Control;
 /// </remarks>
 /// <param name="Features">The features to run (<see cref="ForSession"/>).</param>
 /// <param name="Egress">Where the egress proxy listens.</param>
-/// <param name="Events">Where the event log writes.</param>
+/// <param name="Events">Where the event log writes; null (left out) for none.</param>
 /// <param name="Policy">The egress policy to start with.</param>
 /// <param name="Watcher">The working tree the watcher keeps free of planted repos, or null when it doesn't run.</param>
 /// <param name="GitFilter">What the git filter serves, or null when it doesn't run.</param>
 internal sealed record ProxyConfigFile(
     IReadOnlyList<string> Features,
     ProxyConfigFile.EgressSettings Egress,
-    ProxyConfigFile.EventSettings Events,
+    ProxyConfigFile.EventSettings? Events,
     ProxyConfigFile.PolicySettings Policy,
     ProxyConfigFile.WatcherSettings? Watcher = null,
     ProxyConfigFile.GitFilterSettings? GitFilter = null)
@@ -74,6 +74,14 @@ internal sealed record ProxyConfigFile(
             gitFilter);
     }
 
+    /// <summary>Makes the proxy.json of a docker session's proxy-dind: the control channel and the git filter alone,
+    /// serving what the session's proxy serves, with no event log and no policy, as it runs no egress proxy.</summary>
+    /// <param name="gitFilter">What the git filter serves: the session's proxy's exports, with the common dirs outside
+    /// the project read-only.</param>
+    public static ProxyConfigFile ForDind(GitFilterSettings gitFilter) =>
+        new([ControlFeature, GitFilterFeature], new(InternalNetwork), Events: null, new(0, [], false, [], []),
+            GitFilter: gitFilter);
+
     /// <summary>Where the egress proxy listens.</summary>
     /// <param name="ListenAddress">An IP address, or <see cref="InternalNetwork"/>.</param>
     internal sealed record EgressSettings(string ListenAddress);
@@ -120,12 +128,15 @@ internal sealed record ProxyConfigFile(
     /// the entry rules: the session's own linked worktrees'. Null (left out) for none.</param>
     /// <param name="MainWorktree">False where the git dir is a linked worktree's common dir served without its main
     /// worktree, whose own state is then read-only; null (left out) otherwise.</param>
+    /// <param name="ReadOnly">True where the filter is mounted read-only over the export: a linked worktree's common
+    /// dir outside the project, as proxy-dind serves it; null (left out) otherwise.</param>
     internal sealed record ExportSettings(
         string Root,
         string Kind = GitDirKind,
         bool? Pinned = null,
         IReadOnlyList<string>? Worktrees = null,
-        bool? MainWorktree = null);
+        bool? MainWorktree = null,
+        bool? ReadOnly = null);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

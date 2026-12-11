@@ -134,21 +134,6 @@ public class NestedExportsTests
     }
 
     [Fact]
-    public void ADockerSessionWithClones_IsRefused_NamingThem()
-    {
-        using var t = new TempDir();
-        var repo = Git.Repo(t.Sub("repo"));
-        NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo).Clones);
-        Git.Repo(Path.Combine(repo, "vendor", "lib"));
-
-        var message = Assert.Throws<PenException>(
-            () => NestedExports.RefuseWithDocker(repo, RepoGuard.CheckAtStart(repo).Clones)).Text();
-
-        Assert.Contains("with Docker-in-Docker: pen can't protect the repos cloned inside it", message);
-        Assert.Contains("\n  vendor/lib\n", message);
-    }
-
-    [Fact]
     public void ACloneInDotPen_IsRefused()
     {
         using var t = new TempDir();
@@ -214,6 +199,91 @@ public class NestedExportsTests
         Assert.False(Directory.Exists(Path.Combine(b, ".git")));
         Assert.False(Directory.Exists(Path.Combine(c, ".git")));
         Assert.Equal(2, check.Moved.Count);
+    }
+
+    [Fact]
+    public void ADockerSessionsEndCheck_ChecksEachServedCloneItKeeps_AsTheProjectsOwnGitDir()
+    {
+        using var t = new TempDir();
+        var workspace = t.Sub("workspace");
+        var a = Git.Repo(Path.Combine(workspace, "a"));
+        var b = Git.Repo(Path.Combine(workspace, "b"));
+        var session = new SessionDir("key", t.Sub("runtime", "sessions", "s1"));
+        session.WriteServedRepos(Plan(workspace).GitDirs);
+        // What a container in dind could write through a non-recursive bind of the project.
+        File.WriteAllText(Path.Combine(a, ".git", "commondir"), "../../b/.git\n");
+        Git.Run(a, "init", "-q", ".git/planted");
+        Directory.CreateDirectory(Path.Combine(b, ".git", "rebase-merge"));
+        File.WriteAllText(Path.Combine(b, ".git", "rebase-merge", "msgnum"), "$(touch PWNED)\n");
+
+        var plain = GitCheck.RunAtSessionEnd(workspace, session);
+        Assert.Empty(plain.Moved);
+        File.WriteAllText(session.DockerMarker, "");
+        var check = GitCheck.RunAtSessionEnd(workspace, session);
+
+        Assert.Null(check.Failure);
+        Assert.True(Directory.Exists(Path.Combine(a, ".git")) && Directory.Exists(Path.Combine(b, ".git")));
+        Assert.False(File.Exists(Path.Combine(a, ".git", "commondir")));
+        Assert.False(Directory.Exists(Path.Combine(a, ".git", "planted", ".git")));
+        Assert.False(File.Exists(Path.Combine(b, ".git", "rebase-merge", "msgnum")));
+        Assert.Equal(3, check.Moved.Count);
+    }
+
+    [Fact]
+    public void ADockerSessionsEndCheck_MovesAsideTheHooksMadeOrChangedInTheProjectsGitDirAndEachServedClones()
+    {
+        using var t = new TempDir();
+        var project = Git.Repo(t.Sub("project"));
+        var lib = Git.Repo(Path.Combine(project, "lib"));
+        string[] gitDirs = [Path.Combine(project, ".git"), Path.Combine(lib, ".git")];
+        var own = Path.Combine(gitDirs[0], "hooks", "pre-commit");
+        File.WriteAllText(own, "#!/bin/sh\nexit 0\n");
+        var changed = Path.Combine(gitDirs[1], "hooks", "pre-push");
+        File.WriteAllText(changed, "#!/bin/sh\nexit 0\n");
+        var session = new SessionDir("key", t.Sub("runtime", "sessions", "s1"));
+        File.WriteAllText(session.StartedWithGit, gitDirs[0] + "\n");
+        session.WriteServedRepos(Plan(project).GitDirs);
+        session.WriteServedHooks(gitDirs);
+        // What a container in dind could write through a non-recursive bind of the project.
+        var planted = Path.Combine(gitDirs[0], "hooks", "post-checkout");
+        File.WriteAllText(planted, "#!/bin/sh\ntouch PWNED\n");
+        var clonePlanted = Path.Combine(gitDirs[1], "hooks", "post-merge");
+        File.WriteAllText(clonePlanted, "#!/bin/sh\ntouch PWNED\n");
+        File.AppendAllText(changed, "touch PWNED\n");
+        // Git never runs a sample.
+        File.WriteAllText(Path.Combine(gitDirs[1], "hooks", "post-merge.sample"), "#!/bin/sh\n");
+
+        var plain = GitCheck.RunAtSessionEnd(project, session);
+        Assert.Empty(plain.Moved);
+        File.WriteAllText(session.DockerMarker, "");
+        var check = GitCheck.RunAtSessionEnd(project, session);
+
+        Assert.Null(check.Failure);
+        Assert.Equal(new[] { planted, changed, clonePlanted }.Order(StringComparer.Ordinal),
+            check.Moved.Select(moved => moved.From).Order(StringComparer.Ordinal));
+        Assert.True(File.Exists(own));
+        Assert.True(File.Exists(Path.Combine(gitDirs[1], "hooks", "post-merge.sample")));
+        Assert.True(File.Exists(planted + GitQuarantine.Suffix));
+    }
+
+    [Fact]
+    public void InADockerSession_AServedClonesConfigFilesAreSavedForTheEndCheck()
+    {
+        using var t = new TempDir();
+        var workspace = t.Sub("workspace");
+        var lib = Git.Repo(Path.Combine(workspace, "vendor", "lib"));
+        var gitDir = Path.Combine(lib, ".git");
+        File.WriteAllText(Path.Combine(gitDir, "config.worktree"), "");
+        var clones = Plan(workspace).GitDirs.Select(clone => clone.Path).ToList();
+
+        var plain = new MountPlanner(workspace, t.Sub("home"), clones).EnsureTargetsAndPlan();
+        var docker = new MountPlanner(workspace, t.Sub("home"), clones, verifyServed: true).EnsureTargetsAndPlan();
+
+        Assert.DoesNotContain(plain, mount => PathChecks.IsInside(gitDir, mount.Path));
+        Assert.Equal(
+            [new(Path.Combine(gitDir, "config"), ReadOnly: true, Verify: true),
+                new Mount(Path.Combine(gitDir, "config.worktree"), ReadOnly: true, Verify: true)],
+            docker.Where(mount => PathChecks.IsInside(gitDir, mount.Path)));
     }
 
     [Fact]

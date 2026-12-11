@@ -25,6 +25,18 @@ public class GitFilterHandoffTests
     }
 
     [Fact]
+    public void AReadOnlyExportsMountTargetSaysSo_BeforeItsPin()
+    {
+        var options = Filtering("/w/p/.git", "/w/r/.git", "/w/s/.git");
+        options.GitFilter.Exports[1].ReadOnly = true;
+        options.GitFilter.Exports[1].Pinned = true;
+        options.GitFilter.Exports[2].ReadOnly = true;
+
+        Assert.Equal("/w/p/.git\nread-only:pinned:/w/r/.git\nread-only:/w/s/.git\n",
+            GitFilterHandoff.FormatMountTargets(options));
+    }
+
+    [Fact]
     public void ThePinsAreTheRootsPenMountMountedThePinnedExportsOver()
     {
         var options = Filtering("/w/p/.git", "/w/p/a/.git", "/w/p/b/.git");

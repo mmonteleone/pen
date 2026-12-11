@@ -61,6 +61,25 @@ internal sealed class SessionDir(string projectKey, string path)
     /// (<see cref="ProxyConfigFile"/>).</summary>
     public string ProxyConfigPath => System.IO.Path.Combine(ProxyConfigDir, "proxy.json");
 
+    /// <summary>Gets the name of the container of dind's git filter, in a docker session (proxy-dind).</summary>
+    public string ProxyDindContainer => $"{ComposeProject}-proxy-dind";
+
+    /// <summary>
+    /// Gets the path of the dir holding proxy-dind's proxy.json, which its container mounts read-only at
+    /// /etc/pen-proxy: there only in a docker session whose proxy runs the git filter.
+    /// </summary>
+    public string ProxyDindConfigDir => GetPath("proxy-dind");
+
+    /// <summary>Gets the path of proxy-dind's proxy.json (<see cref="ProxyConfigFile.ForDind"/>).</summary>
+    public string ProxyDindConfigPath => System.IO.Path.Combine(ProxyDindConfigDir, "proxy.json");
+
+    /// <summary>Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started proxy-dind.
+    /// </summary>
+    public string ProxyDindStartedMarker => GetPath("proxy-dind-started");
+
+    /// <summary>Tells whether the session runs proxy-dind: a docker session whose proxy runs the git filter.</summary>
+    public bool HasProxyDind => File.Exists(DockerMarker) && File.Exists(ProxyDindConfigPath);
+
     /// <summary>
     /// Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started the session's proxy.
     /// </summary>
@@ -109,6 +128,12 @@ internal sealed class SessionDir(string projectKey, string path)
             JsonSerializer.SerializeToUtf8Bytes(config, ProxyConfigJson.Default.ProxyConfigFile));
         File.Move(temporary, ProxyConfigPath, overwrite: true);
     }
+
+    /// <summary>Writes proxy-dind's proxy.json, once, at the start: it holds no policy, so nothing changes it.
+    /// </summary>
+    public void WriteProxyDindConfig(ProxyConfigFile config) =>
+        File.WriteAllBytes(ProxyDindConfigPath,
+            JsonSerializer.SerializeToUtf8Bytes(config, ProxyConfigJson.Default.ProxyConfigFile));
 
     /// <summary>Reads what the session's proxy enforces now, from its proxy.json.</summary>
     /// <returns>
@@ -222,6 +247,27 @@ internal sealed class SessionDir(string projectKey, string path)
     /// leaves one that still holds just that where it is.
     /// </remarks>
     public string ServedWorktreesFile => GetPath("served-worktrees");
+
+    /// <summary>
+    /// Gets the path of what could make host Git run a program in each common dir outside the project a docker session
+    /// serves, at its start (<see cref="CommonDirScan"/>), for its end check to report what's new.
+    /// </summary>
+    /// <remarks>
+    /// The host user's home, NUL-terminated; then for each common dir its path, NUL-terminated, and its items'
+    /// fingerprints (<see cref="CommonDirScan.Fingerprint"/>), separated by spaces, NUL-terminated.
+    /// </remarks>
+    public string ServedCommonDirsFile => GetPath("served-common-dirs");
+
+    /// <summary>
+    /// Gets the path of the hooks in each git dir inside the project that a docker session's containers in dind can
+    /// reach past the git filter (its own .git and each served clone's), and in their module repos, at its start
+    /// (<see cref="CommonDirScan.TakeHooks"/>), for its end check to move aside what's new or changed.
+    /// </summary>
+    /// <remarks>
+    /// For each git dir its path, NUL-terminated, and its hooks' fingerprints
+    /// (<see cref="CommonDirScan.Fingerprint"/>), separated by spaces, NUL-terminated.
+    /// </remarks>
+    public string ServedHooksFile => GetPath("served-hooks");
 
     /// <summary>
     /// Gets the path of the copies of the symlinks linked worktrees' gitdirs go through, a directory for each directory
@@ -356,6 +402,52 @@ internal sealed class SessionDir(string projectKey, string path)
         for (var i = 0; i + 1 < fields.Length; i += 2)
             served[fields[i]] = fields[i + 1];
         return served;
+    }
+
+    /// <summary>Writes what could make host Git run a program in each common dir the session serves, now.</summary>
+    /// <param name="home">The host user's home, which the end check expands includes of ~/ paths with too.</param>
+    /// <param name="commonDirs">The common dirs, real paths.</param>
+    public void WriteServedCommonDirs(string home, IEnumerable<string> commonDirs) =>
+        File.WriteAllText(ServedCommonDirsFile, home + "\0" + string.Concat(commonDirs.Select(dir =>
+            $"{dir}\0{string.Join(' ', CommonDirScan.Take(dir, home).Items.Select(CommonDirScan.Fingerprint))}\0")));
+
+    /// <summary>Reads what the session recorded of the common dirs it served at its start.</summary>
+    /// <returns>Each common dir with its record; none for a session that recorded none.</returns>
+    public IReadOnlyList<CommonDirBaseline> ReadServedCommonDirs()
+    {
+        if (!File.Exists(ServedCommonDirsFile))
+            return [];
+        var fields = File.ReadAllText(ServedCommonDirsFile).Split('\0');
+        List<CommonDirBaseline> baselines = [];
+        for (var i = 1; i + 1 < fields.Length; i += 2)
+        {
+            baselines.Add(new(fields[i], fields[0],
+                fields[i + 1].Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal)));
+        }
+        return baselines;
+    }
+
+    /// <summary>Writes the hooks in each git dir inside the project that containers in dind can reach past the git
+    /// filter, now.</summary>
+    /// <param name="gitDirs">The git dirs, real paths.</param>
+    public void WriteServedHooks(IEnumerable<string> gitDirs) =>
+        File.WriteAllText(ServedHooksFile, string.Concat(gitDirs.Select(dir =>
+            $"{dir}\0{string.Join(' ', CommonDirScan.TakeHooks(dir).Items.Select(CommonDirScan.Fingerprint))}\0")));
+
+    /// <summary>Reads what the session recorded of the hooks in the git dirs inside the project at its start.</summary>
+    /// <returns>Each git dir's hooks' fingerprints; none for a session that recorded none.</returns>
+    public IReadOnlyDictionary<string, IReadOnlySet<string>> ReadServedHooks()
+    {
+        Dictionary<string, IReadOnlySet<string>> hooks = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedHooksFile))
+            return hooks;
+        var fields = File.ReadAllText(ServedHooksFile).Split('\0');
+        for (var i = 0; i + 1 < fields.Length; i += 2)
+        {
+            hooks[fields[i]] =
+                fields[i + 1].Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        }
+        return hooks;
     }
 
     public void WriteStarted(DateTime utc) =>

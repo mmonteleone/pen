@@ -55,6 +55,34 @@ internal sealed class GitCheck
     /// <summary>The nested repos left as <see cref="NestedChoice.Leave"/>, which fail the check.</summary>
     private readonly List<NestedRepo> _leftNested = [];
 
+    /// <summary>Whether the .git of each clone a docker session served, and kept, is checked as the project's own is:
+    /// containers the agent started in dind could reach it past the git filter.</summary>
+    private bool _checkKeptClones;
+
+    /// <summary>The .git dirs of the served clones kept, in the order kept, each once.</summary>
+    private readonly List<string> _keptClones = [];
+
+    /// <summary>The common dirs outside the project a docker session served, with what could make git run a program
+    /// in each at its start; none otherwise.</summary>
+    private IReadOnlyList<CommonDirBaseline> _commonDirs = [];
+
+    /// <summary>Those common dirs with what's new in them that's reported rather than moved, or why they couldn't be
+    /// checked.</summary>
+    private readonly List<OutsideRepo> _outsideRepos = [];
+
+    /// <summary>The moves that failed in those common dirs, which their repos' findings name, not the project's
+    /// failure.</summary>
+    private readonly HashSet<Quarantined> _outsideFailedMoves = new(ReferenceEqualityComparer.Instance);
+
+    /// <summary>The hooks of each git dir inside the project a docker session served past the filter (its own .git and
+    /// each served clone's), by git dir, at its start (<see cref="CommonDirScan.TakeHooks"/>); none otherwise.
+    /// </summary>
+    private IReadOnlyDictionary<string, IReadOnlySet<string>> _hooksAtStart =
+        new Dictionary<string, IReadOnlySet<string>>();
+
+    /// <summary>The hooks dirs and hooks in those git dirs that couldn't be read, with why.</summary>
+    private readonly List<string> _unreadHooks = [];
+
     /// <summary>
     /// The records of the worktree entries pen worktree add made, which vouch for Git's copy of a config.worktree,
     /// at a session's end; null otherwise.
@@ -151,16 +179,36 @@ internal sealed class GitCheck
     /// </para>
     /// <para>
     /// The nested clones the session's git filter served stay, each while it's still the directory it was at the
-    /// start: the filter refused every hazardous write to them, and the watcher moved aside one the host replaced.
+    /// start: the filter refused every hazardous write to them, and the watcher moved aside one the host replaced. In
+    /// a docker session, whose containers in dind could reach a clone's .git past the filter (through a non-recursive
+    /// bind), each one kept is then checked as the project's own .git is, its saved config files having been put back
+    /// with the rest.
+    /// </para>
+    /// <para>
+    /// In a docker session, the hooks of the project's own .git and of each served clone kept, which containers in
+    /// dind can reach past the filter too, are checked against what the session recorded at its start: a hook that's
+    /// new or changed is moved aside.
+    /// </para>
+    /// <para>
+    /// A docker session's proxy-dind serves each linked worktree's common dir outside the project to containers in
+    /// dind read-only, from a read-only bind, but a privileged container can still write it, so each is checked
+    /// against what the session recorded at its start (<see cref="CheckServedCommonDir"/>), whatever becomes of the
+    /// project's own check, and reported in <see cref="CheckResult.OutsideRepos"/>.
     /// </para>
     /// </remarks>
-    public static CheckResult RunAtSessionEnd(string dir, SessionDir session) =>
+    public static CheckResult RunAtSessionEnd(string dir, SessionDir session)
+    {
+        var docker = File.Exists(session.DockerMarker);
         // A session from a Pen that didn't record its module repos keeps none.
-        new GitCheck(dir, mayChangeModes: true)
+        return new GitCheck(dir, mayChangeModes: true)
         {
             _chooseNested = KeepsServed(session.ReadServedRepos(), session.ReadServedWorktrees()),
+            _checkKeptClones = docker,
+            _commonDirs = docker ? session.ReadServedCommonDirs() : [],
+            _hooksAtStart = docker ? session.ReadServedHooks() : new Dictionary<string, IReadOnlySet<string>>(),
         }
             .Run(session, session.ReadGit, () => session.ReadModules() ?? []);
+    }
 
     /// <summary>Makes the check that keeps the nested clones a session served, while each is the same directory: the
     /// same device, inode and birth time (<see cref="PinnedDir.IsSame"/>); and the linked worktrees' .git files it
@@ -209,12 +257,17 @@ internal sealed class GitCheck
         {
             stopped = Out.Describe(exception);
         }
+        // After the project's check, which may move a module repo of a linked worktree's common dir aside whole, and
+        // whatever stopped it: these repos are checked apart from the project.
+        foreach (var baseline in _commonDirs)
+            CheckOutsideRepo(baseline);
         return Summarize(stopped) with
         {
             ModeChanges = [.. _changes.ModeChanges],
             Restored = [.. _changes.Restored],
             RestoreIncomplete = !_restoreDone,
             RestoreBlocked = [.. _changes.Blocked.Distinct(StringComparer.Ordinal)],
+            OutsideRepos = [.. _outsideRepos],
         };
     }
 
@@ -237,10 +290,18 @@ internal sealed class GitCheck
                 + "this machine can still enter them and run what's there (shown with octal escapes): "
                 + string.Join(", ", RepoGuard.FormatBadNames(_dir, badNames)));
         }
-        if (_changes.Moved.Any(quarantined => quarantined is Quarantined.Failed))
+        if (_changes.Moved.Any(quarantined =>
+                quarantined is Quarantined.Failed && !_outsideFailedMoves.Contains(quarantined)))
+        {
             failures.Add("a file named above couldn't be moved out of git's way, removed or restored");
+        }
         if (_leftNested.Count > 0)
             failures.Add(DescribeLeftNested());
+        if (_unreadHooks.Count > 0)
+        {
+            failures.Add("pen couldn't read these hooks, which containers in Docker-in-Docker could reach, so it " +
+                $"can't tell whether they changed: {CappedList.Join(_unreadHooks, RepoGuard.MaxListed)}");
+        }
         var failure = failures.Count == 0 ? null : string.Join("; ", failures);
         return new() { Moved = [.. _changes.Moved], Failure = failure, Paused = [.. _paused] };
     }
@@ -351,8 +412,12 @@ internal sealed class GitCheck
             QuarantineGitDirRepos(git, known);
         }
 
+        if (startedWithGit)
+            CheckHooks(git);
         if (_scanTree)
             QuarantineNestedRepos(git, known);
+        foreach (var clone in _keptClones)
+            CheckKeptClone(clone, atStart);
 
         // Last, so what was just quarantined isn't looked through.
         if (startedWithGit)
@@ -360,6 +425,123 @@ internal sealed class GitCheck
             SweepHazards(git, atStart);
             _paused.AddRange(PausedGit.Find(git));
         }
+    }
+
+    /// <summary>Checks the .git of a clone a docker session served, as the project's own is: its commondir, its module
+    /// repos (a served clone had none), repos in it, its hooks, what a shell prompt would run and its paused
+    /// operations.</summary>
+    private void CheckKeptClone(string git, ProtectedManifest? atStart)
+    {
+        var known = CheckGitDir(git, modulesAtStart: []);
+        QuarantineGitDirRepos(git, known);
+        CheckHooks(git);
+        SweepHazards(git, atStart);
+        _paused.AddRange(PausedGit.Find(git));
+    }
+
+    /// <summary>
+    /// Moves aside the hooks in <paramref name="gitDir"/> and its module repos that are new or changed since a docker
+    /// session's start, when the session recorded them (<see cref="_hooksAtStart"/>): containers in dind can reach
+    /// them past the git filter, through a non-recursive bind of the project.
+    /// </summary>
+    private void CheckHooks(string gitDir)
+    {
+        if (!_hooksAtStart.TryGetValue(gitDir, out var atStart))
+            return;
+        var now = CommonDirScan.TakeHooks(gitDir);
+        foreach (var problem in now.Problems)
+            _unreadHooks.Add($"{PathChecks.FormatPath(_dir, problem.Path)} {problem.Why}");
+        foreach (var item in now.Items.Where(item => !atStart.Contains(CommonDirScan.Fingerprint(item))))
+        {
+            Quarantine(item.Path, item.Kind == CommonDirItemKind.Hook
+                ? "a hook that wasn't there at the session's start, or has changed since, which containers in " +
+                    "Docker-in-Docker could write past the git filter: git on this machine runs it"
+                : "a symlink where git keeps hooks, which containers in Docker-in-Docker could make past the git " +
+                    "filter: it points git at hooks in another directory", breakLayout: false);
+        }
+    }
+
+    /// <summary>Checks a common dir outside the project that a docker session served
+    /// (<see cref="CheckServedCommonDir"/>), noting in <see cref="_outsideRepos"/> what it leaves there, or that the
+    /// check stopped.</summary>
+    private void CheckOutsideRepo(CommonDirBaseline baseline)
+    {
+        List<string> findings = [];
+        var movedBefore = _changes.Moved.Count;
+        try
+        {
+            CheckServedCommonDir(baseline, findings);
+        }
+        catch (Exception exception)
+        {
+            findings.Add($"pen couldn't finish checking it: {Out.Describe(exception)}");
+        }
+        foreach (var failed in _changes.Moved.Skip(movedBefore).OfType<Quarantined.Failed>())
+        {
+            _outsideFailedMoves.Add(failed);
+            findings.Add($"{PathChecks.FormatPath(baseline.Dir, failed.From)} couldn't be moved out of git's way");
+        }
+        if (findings.Count > 0)
+            _outsideRepos.Add(new(baseline.Dir, findings));
+    }
+
+    /// <summary>
+    /// Checks a common dir outside the project that a docker session served, against what it held at the start: moves
+    /// aside the hooks that are new or changed, what's never Git's own doing (a commondir that doesn't lead back) and
+    /// what a shell prompt would run, and adds to <paramref name="findings"/> the settings that are new and what it
+    /// couldn't look at.
+    /// </summary>
+    /// <remarks>
+    /// Host Git and other sessions change the dir as the session runs, so nothing is put back as it was, and a setting
+    /// Git writes in everyday use isn't looked at (<see cref="CommonDirScan.IsEveryday"/>). A setting can't be moved
+    /// without the rest of its file, so it's reported, with what it couldn't look at, in a warning that says not to
+    /// run git in the repo.
+    /// </remarks>
+    private void CheckServedCommonDir(CommonDirBaseline baseline, List<string> findings)
+    {
+        var dir = baseline.Dir;
+        if (!Directory.Exists(dir))
+        {
+            findings.Add("isn't there any more or can't be reached, so pen couldn't check it");
+            return;
+        }
+        var now = CommonDirScan.Take(dir, baseline.Home);
+        foreach (var problem in now.Problems)
+        {
+            if (problem.Move)
+                Quarantine(problem.Path, problem.Why, breakLayout: false);
+            else
+                findings.Add($"{PathChecks.FormatPath(dir, problem.Path)} {problem.Why}");
+        }
+        foreach (var item in now.Items.Where(item => !baseline.Fingerprints.Contains(CommonDirScan.Fingerprint(item))))
+        {
+            if (item.Kind == CommonDirItemKind.Hook)
+            {
+                Quarantine(item.Path, "a hook that wasn't there at the session's start, or has changed since, in the " +
+                    "git dir of a repo outside the project that a privileged container in Docker-in-Docker could " +
+                    "reach: git on this machine runs it. If you added or changed it yourself, put it back",
+                    breakLayout: false);
+            }
+            else
+            {
+                findings.Add($"{PathChecks.FormatPath(dir, item.Path)} {item.What}");
+            }
+        }
+        var scan = new PromptHazardScan(dir, tryMakeListable: null, atStart: null);
+        try
+        {
+            scan.Run();
+        }
+        finally
+        {
+            foreach (var unreachable in scan.UnreachableDirs)
+            {
+                findings.Add($"{PathChecks.FormatPath(dir, unreachable)} can't be listed, so pen can't check " +
+                    "what's in it");
+            }
+        }
+        foreach (var hazard in scan.Hazards)
+            MoveHazard(hazard);
     }
 
     /// <summary>Quarantines a .git made in a dir that the session started without one.</summary>
@@ -424,6 +606,10 @@ internal sealed class GitCheck
                     break;
                 case NestedChoice.Leave:
                     _leftNested.Add(repo);
+                    break;
+                case NestedChoice.Keep when _checkKeptClones && repo.Kind == NestedKind.GitDir
+                    && !_keptClones.Contains(repo.Path, StringComparer.Ordinal):
+                    _keptClones.Add(repo.Path);
                     break;
             }
         }

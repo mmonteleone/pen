@@ -162,7 +162,6 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
 
     [Theory(DisplayName = "pen refuses what it can't serve")]
     [InlineData("insidelink", "w (a .git file that isn't one of this repo's worktrees or submodules)")]
-    [InlineData("docker", "pen can't protect the linked worktrees inside it")]
     public void Refusals(string name, string message) => IntegrationAssert.Refused(fixture.Refusals[name], message);
 
     /// <summary>The result of the two sessions that share r1's git dir.</summary>
@@ -535,7 +534,7 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
         }
 
         /// <summary>Runs pen in a folder whose worktree's gitdir goes through a symlink inside it, which the agent
-        /// could repoint, and with --docker in the workspace.</summary>
+        /// could repoint.</summary>
         private void RunRefusals()
         {
             var dir = CreateScratchProject("refused-insidelink").Dir;
@@ -545,7 +544,6 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
             File.CreateSymbolicLink(Path.Combine(dir, "link"), Path.Combine(main, ".git", "worktrees", "w"));
             File.WriteAllText(Path.Combine(worktree, ".git"), $"gitdir: {Path.Combine(dir, "link")}\n");
             Refusals["insidelink"] = Cli.WithWorkingDirectory(dir).Run("run", "true");
-            Refusals["docker"] = Cli.WithWorkingDirectory(_ws).Run("--docker", "run", "true");
         }
     }
 }

@@ -81,6 +81,33 @@ public class MessageLayoutTests
     }
 
     [Fact]
+    public void TheOutsideReposWarning_NamesEachRepo_WithWhatWasFoundThereNested()
+    {
+        var warning = GitCheckWording.OutsideReposWarning(
+        [
+            new("/m/r1/.git", ["config sets core.fsmonitor", "hooks can't be listed"]),
+            new("/m/bare.git", ["pen couldn't finish checking it: busy"]),
+        ]);
+
+        Assert.Equal(
+            "pen: warning: don't run git in these 2 repos outside the project, or in any of their worktrees.\n" +
+                "  /m/r1 (its git dir /m/r1/.git):\n" +
+                "    config sets core.fsmonitor\n" +
+                "    hooks can't be listed\n" +
+                "  /m/bare.git (its git dir /m/bare.git):\n" +
+                "    pen couldn't finish checking it: busy\n" +
+                "  A privileged container in Docker-in-Docker could have changed what git on this machine runs " +
+                "there. Pen can't take a setting out of a config file without the rest of it, so it leaves what's " +
+                "named above in place, and git runs it in any worktree of the repo: keep your shell prompt, IDE and " +
+                "scripts out of all of them until it's gone.\n" +
+                "  hint: Inspect each one's config, its config.worktree files and what they include, and remove the " +
+                "lines you didn't add.",
+            warning.Format(MessageLevel.Warning));
+        Assert.StartsWith("don't run git in this repo outside the project",
+            GitCheckWording.OutsideReposWarning([new("/m/r1/.git", ["x"])]).Headline);
+    }
+
+    [Fact]
     public void TheKeptCopiesAdvice_IsANote_WithTheCommandOnItsHeadline()
     {
         var advice = GitCheckWording.KeptCopiesAdvice(new SessionDir("k", "/s/1"), ["/p/a b"]);

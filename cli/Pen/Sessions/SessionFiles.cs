@@ -206,13 +206,16 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>Builds the env compose runs with, which compose.yaml interpolates.</summary>
-    private Dictionary<string, string> BuildEnv(SessionDir session, Preparation prepared) =>
-        new(StringComparer.Ordinal)
+    private Dictionary<string, string> BuildEnv(SessionDir session, Preparation prepared)
+    {
+        var uid = prepared.Rootless ? "0" : host.Uid.ToString(CultureInfo.InvariantCulture);
+        var gid = prepared.Rootless ? "0" : host.Gid.ToString(CultureInfo.InvariantCulture);
+        return new(StringComparer.Ordinal)
         {
             ["PROJECT_DIR"] = project.Dir,
             ["PEN_PROJECT"] = project.Key,
-            ["PEN_UID"] = prepared.Rootless ? "0" : host.Uid.ToString(),
-            ["PEN_GID"] = prepared.Rootless ? "0" : host.Gid.ToString(),
+            ["PEN_UID"] = uid,
+            ["PEN_GID"] = gid,
             ["NUGET_PACKAGES"] = host.NuGetPackages,
             ["PEN_IMAGE"] = prepared.Image,
             ["PEN_SEED"] = session.SeedDir,
@@ -222,7 +225,14 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_DIND_VOLUME"] = SessionRunner.GetDindVolumeName(project),
             ["PEN_PROXY_IMAGE"] = prepared.ProxyImage,
             ["PEN_PROXY_FEATURES"] = string.Join(',', CreateProxyConfig(prepared).Features),
+            ["PEN_DIND_ANCHOR"] = ChooseDindAnchor(uid, gid),
         };
+    }
+
+    /// <summary>Chooses the user of dind's anchor, uid:gid: the agent's, unless that's root, which the anchor can't be
+    /// without capabilities (rootless Docker's container root, which is the host user, needs no user of its own to
+    /// reach the project).</summary>
+    internal static string ChooseDindAnchor(string uid, string gid) => uid == "0" ? "65534:65534" : $"{uid}:{gid}";
 
     /// <summary>Makes the session's proxy.json, with the policy it starts with.</summary>
     private static ProxyConfigFile CreateProxyConfig(Preparation prepared) =>
@@ -249,6 +259,27 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         session.WriteServedRepos(prepared.Files.Nested.GitDirs);
         // And the linked worktrees' .git files, which it leaves while each holds what it held at the start.
         session.WriteServedWorktrees(prepared.Files.Worktrees.Worktrees);
+        // In a docker session, what could make host Git run a program in each common dir outside the project, which
+        // proxy-dind binds read-only but a privileged container in dind can still write: the end check reports what's
+        // new. Before compose up, so before any of those containers.
+        if (request.Docker && prepared.Files.Worktrees.CommonDirs.Count > 0)
+        {
+            session.WriteServedCommonDirs(host.Home,
+                prepared.Files.Worktrees.CommonDirs.Select(common => common.Dir.Path));
+        }
+        // And the hooks of the git dirs inside the project, which those containers reach past the filter through a
+        // non-recursive bind of the project: a main checkout's .git and each served clone's.
+        if (request.Docker)
+        {
+            var git = Path.Combine(project.Dir, ".git");
+            string[] gitDirs =
+            [
+                .. Directory.Exists(git) && !PathChecks.IsLink(git) ? [git] : Array.Empty<string>(),
+                .. prepared.Files.Nested.GitDirs.Select(gitDir => gitDir.Path),
+            ];
+            if (gitDirs.Length > 0)
+                session.WriteServedHooks(gitDirs);
+        }
         // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
         File.WriteAllText(session.AttachGateFile, "");
         Directory.CreateDirectory(session.AttachDir, Dir700);
@@ -285,9 +316,9 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Writes the stack's files: proxy.json, the mask files, the empty dir over the git dir the git filter serves, the
-    /// copies of the symlinks linked worktrees' gitdirs go through, the override, the proxy's events dir and
-    /// compose.yaml.
+    /// Writes the stack's files: proxy.json (and proxy-dind's), the mask files, the empty dir over the git dir the git
+    /// filter serves, the copies of the symlinks linked worktrees' gitdirs go through, the override, the proxy's events
+    /// dir and compose.yaml.
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
@@ -299,6 +330,13 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         // dirs stay the host user's alone.
         Directory.CreateDirectory(session.ProxyConfigDir, Dir700);
         session.WriteProxyConfig(CreateProxyConfig(prepared));
+        // In a docker session, proxy-dind serves dind what the proxy serves the agent, but the common dirs outside the
+        // project read-only.
+        if (dind is not null && prepared.Files.ToGitFilterSettings(forDind: true) is { } gitFilter)
+        {
+            Directory.CreateDirectory(session.ProxyDindConfigDir, Dir700);
+            session.WriteProxyDindConfig(ProxyConfigFile.ForDind(gitFilter));
+        }
         var ports = new PortForward(forwarded, session.PortsContainer, session.Container);
         // The mask plan was made before the image was ensured, and Docker would create a mount point that's gone since.
         prepared.Masks.ThrowIfChanged();

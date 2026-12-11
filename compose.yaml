@@ -23,6 +23,8 @@
 #                   PEN_PROXY_IMAGE names it (never anything from .pen/)
 #   PEN_PROXY_FEATURES
 #                   the features pen-proxy runs, as the session's proxy.json lists them
+#   PEN_DIND_ANCHOR the user of dind's anchor, uid:gid (see dind): PEN_UID:PEN_GID,
+#                   or 65534:65534 where that's root (as under rootless Docker)
 #
 # The CLI sets PEN_PROJECT too, the project key (pen-<dir>-<hash>), which
 # nothing here uses.
@@ -38,11 +40,12 @@
 # through, where the directories holding them are; the agent's /tmp and /var/tmp
 # as tmpfs mounts, or in docker sessions as tmpfs-backed volumes that dind
 # mounts too; in docker sessions (--profile docker), dind's container name and
-# its alias dind-<hash of the session's dir>, and the agent's DOCKER_HOST
-# naming that alias, PEN_DOCKER_SHARED listing the paths dind shares, NO_PROXY
-# with the alias added and depends_on dind; and with forwarded ports, a socat
-# "ports" service on sandbox and a non-internal "ports" network, publishing
-# them on the host's 127.0.0.1.
+# its alias dind-<hash of the session's dir>, dind's mounts, which are the
+# agent's, proxy-dind's binds, which are the proxy's made read-only, and the
+# agent's DOCKER_HOST naming that alias, PEN_DOCKER_SHARED listing the paths
+# dind shares, NO_PROXY with the alias added and depends_on dind; and with
+# forwarded ports, a socat "ports" service on sandbox and a non-internal "ports"
+# network, publishing them on the host's 127.0.0.1.
 
 # NO_PROXY matches SessionCompose.NoProxy, to which a docker session's agent
 # adds its dind's alias.
@@ -207,14 +210,55 @@ services:
   # the internal network only, TLS off: port 2375 is reachable from this
   # session's sandbox network alone. --tls=false must be explicit, or dockerd
   # sleeps 15 s at startup to show its insecure-TCP warning.
+  #
+  # Its init is this script, not dockerd: it starts dockerd (through the image's
+  # entrypoint) and keeps an anchor running beside it, a sleep as the user
+  # PEN_DIND_ANCHOR names (never root) with no capabilities and no way to gain
+  # any, which it starts again within a second whenever it ends. proxy-dind
+  # mounts the git filter in dind's mount namespace through the anchor: dind's
+  # own processes have every capability, so pen-mount, which has fewer and no
+  # CAP_SYS_PTRACE, can't open their namespaces. Containers the agent starts in
+  # dind can kill the anchor, but not its init, which ignores their signals
+  # but SIGTERM and SIGINT (it passes those to dockerd, ending dind). It stops
+  # when dockerd does.
   dind:
     image: docker:dind
     profiles: [docker]
     privileged: true
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        anchor_uid=$${PEN_DIND_ANCHOR%%:*} anchor_gid=$${PEN_DIND_ANCHOR#*:}
+        dockerd-entrypoint.sh "$$@" &
+        daemon=$$!
+        trap 'kill -TERM "$$daemon" 2>/dev/null' TERM INT
+        anchor=
+        alive() {
+          [ -n "$$anchor" ] || return 1
+          state='' ppid='' uid=''
+          while read -r key value _; do
+            case $$key in State:) state=$$value ;; PPid:) ppid=$$value ;; Uid:) uid=$$value ;; esac
+          done 2>/dev/null <"/proc/$$anchor/status" || return 1
+          [ "$$state" != Z ] && [ "$$ppid" = 1 ] && [ "$$uid" = "$$anchor_uid" ]
+        }
+        while kill -0 "$$daemon" 2>/dev/null; do
+          if ! alive; then
+            nsenter -S "$$anchor_uid" -G "$$anchor_gid" -- setpriv --nnp sleep 2147483647 &
+            anchor=$$!
+          fi
+          sleep 1
+        done
+        wait "$$daemon"
+      - pen-dind
     command: ["dockerd", "--host=tcp://0.0.0.0:2375", "--tls=false"]
     environment:
       <<: *proxy-env
       DOCKER_TLS_CERTDIR: ""
+      PEN_DIND_ANCHOR: ${PEN_DIND_ANCHOR:?PEN_DIND_ANCHOR is required}
+      # docker-init, which the image's entrypoint runs dockerd under when it
+      # isn't the init, reaps dockerd's orphans then.
+      TINI_SUBREAPER: "1"
     pids_limit: 16384
     # Containers inside inherit the daemon's limits; no core dumps in the project.
     ulimits:
@@ -235,6 +279,66 @@ services:
       retries: 3
       start_period: 60s
       start_interval: 100ms
+
+  # The git filter in dind, for docker sessions whose proxy runs it: pen-proxy
+  # with the git filter and the control channel only, in dind's PID namespace,
+  # serving the same directories the session's proxy serves the agent, mounted
+  # in dind's mount namespace over the same empty read-only directories, so
+  # containers the agent starts with the project bound in (recursively, as
+  # docker run -v does) find the filter, or no repo, never the real one. The
+  # CLI starts it once dind is healthy and waits for it to be ready before the
+  # agent starts, then watches it as it does the session's proxy, pausing the
+  # agent and dind while it isn't ready. start.sh mounts the filter through
+  # dind's anchor (see dind), checking it's in dind's mount namespace, and
+  # pen-proxy watches dind's init (PEN_PROXY_TARGET) for the mounts and for
+  # dind's end, which ends it too. No network: it serves nothing over one. The
+  # linked worktrees' common dirs outside the project are bound read-only here,
+  # and the filter is mounted read-only over each in dind (ReadOnly in its
+  # proxy.json): containers in dind can read those repos, never write them.
+  #
+  # Its hardening is the proxy's, for the same reasons, but here they protect
+  # less: dind's own processes, privileged containers the agent starts in dind,
+  # and any it starts with CAP_SYS_PTRACE and dind's PID namespace (docker run
+  # --pid=host --cap-add SYS_PTRACE), have that capability in its PID
+  # namespace, so they can reach anything in this container through
+  # /proc/<pid>/root, the common dirs it binds read-only included, as
+  # privileged ones can undo dind's mounts and this container's, and so write
+  # those common dirs. The CLI's session-end check reports what's new in them.
+  # Without that, the containers the agent starts can kill it (Docker restarts
+  # it, and the CLI pauses the agent and dind meanwhile), not read it.
+  proxy-dind:
+    image: ${PEN_PROXY_IMAGE:?PEN_PROXY_IMAGE is required}
+    profiles: [docker]
+    container_name: ${COMPOSE_PROJECT_NAME}-proxy-dind
+    pid: "container:${COMPOSE_PROJECT_NAME}-dind"
+    restart: on-failure
+    init: false
+    network_mode: none
+    environment:
+      PEN_PROXY_USER: ${PEN_UID}:${PEN_GID}
+      PEN_PROXY_FEATURES: control,git-filter
+      PEN_PROXY_TARGET: "1"
+      PEN_PROXY_ANCHOR: ${PEN_DIND_ANCHOR:?PEN_DIND_ANCHOR is required}
+    cap_drop: [ALL]
+    cap_add: [SETUID, SETGID, SETPCAP, SYS_ADMIN, SYS_CHROOT]
+    devices: [/dev/fuse]
+    security_opt: ["no-new-privileges:true", "apparmor=unconfined"]
+    read_only: true
+    pids_limit: 512
+    ulimits:
+      core: 0
+    stop_grace_period: 10s
+    tmpfs:
+      - /run/pen-proxy:size=64k,mode=0700,uid=${PEN_UID},gid=${PEN_GID}
+    volumes:
+      # Its proxy.json, written once at the start.
+      - type: bind
+        source: ./proxy-dind
+        target: /etc/pen-proxy
+        read_only: true
+      - type: bind
+        source: ${PROJECT_DIR}
+        target: ${PROJECT_DIR}
 
 # One per dir (the main checkout or a linked worktree), used by that dir's
 # docker sessions one at a time, so it's external: each session is its own

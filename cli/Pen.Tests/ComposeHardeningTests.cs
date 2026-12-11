@@ -13,6 +13,10 @@ public class ComposeHardeningTests
 
     private static IReadOnlyDictionary<string, string> Agent => Services["agent"];
 
+    private static IReadOnlyDictionary<string, string> ProxyDind => Services["proxy-dind"];
+
+    private static IReadOnlyDictionary<string, string> Dind => Services["dind"];
+
     [Fact]
     public void TheProxyDropsEveryCapability_AddingOnlyWhatItsStartNeedsToMountAndDropToTheHostUser()
     {
@@ -75,9 +79,39 @@ public class ComposeHardeningTests
     }
 
     [Fact]
-    public void OnlyTheProxySharesAPidNamespace_TheAgents()
+    public void OnlyTheProxiesShareAPidNamespace_TheAgentsAndDinds()
     {
-        Assert.Equal(["proxy"], Services.Where(service => service.Value.ContainsKey("pid")).Select(s => s.Key));
+        Assert.Equal(["proxy", "proxy-dind"],
+            Services.Where(service => service.Value.ContainsKey("pid")).Select(s => s.Key));
+        Assert.Equal("\"container:${COMPOSE_PROJECT_NAME}-dind\"", ProxyDind["pid"]);
+    }
+
+    [Fact]
+    public void ProxyDindIsHardenedAsTheProxyIs_ForDockerSessionsOnly_WithNoNetwork()
+    {
+        foreach (var key in new[] { "image", "cap_drop", "cap_add", "devices", "security_opt", "read_only", "init",
+            "pids_limit", "ulimits", "stop_grace_period", "tmpfs", "restart" })
+        {
+            Assert.Equal(Proxy[key], ProxyDind[key]);
+        }
+        Assert.Equal("[docker]", ProxyDind["profiles"]);
+        Assert.Equal("none", ProxyDind["network_mode"]);
+        Assert.False(ProxyDind.ContainsKey("networks"));
+        Assert.Equal("${COMPOSE_PROJECT_NAME}-proxy-dind", ProxyDind["container_name"]);
+    }
+
+    [Fact]
+    public void ProxyDindRunsTheGitFilterAndTheControlChannelOnly_ThroughDindsAnchor()
+    {
+        Assert.Contains("\nPEN_PROXY_FEATURES: control,git-filter", ProxyDind["environment"], StringComparison.Ordinal);
+        Assert.Contains("\nPEN_PROXY_TARGET: \"1\"", ProxyDind["environment"], StringComparison.Ordinal);
+        Assert.Contains("\nPEN_PROXY_ANCHOR: ${PEN_DIND_ANCHOR:?PEN_DIND_ANCHOR is required}",
+            ProxyDind["environment"], StringComparison.Ordinal);
+        Assert.Contains("\nPEN_DIND_ANCHOR: ${PEN_DIND_ANCHOR:?PEN_DIND_ANCHOR is required}", Dind["environment"],
+            StringComparison.Ordinal);
+        // The anchor: no capabilities, no new privileges, started again while dockerd runs.
+        Assert.Contains("nsenter -S \"$$anchor_uid\" -G \"$$anchor_gid\" -- setpriv --nnp sleep 2147483647 &",
+            Dind["entrypoint"], StringComparison.Ordinal);
     }
 
     [Fact]
@@ -86,7 +120,7 @@ public class ComposeHardeningTests
         // A process there with CAP_SYS_PTRACE in the proxy's user namespace could open the proxy's files whatever
         // their dumpability.
         Assert.Equal(["ALL"], ReadList(Agent["cap_drop"]));
-        foreach (var service in new[] { Agent, Proxy })
+        foreach (var service in new[] { Agent, Proxy, ProxyDind })
         {
             Assert.DoesNotContain("SYS_PTRACE", ReadList(service["cap_add"]));
             Assert.DoesNotContain("ALL", ReadList(service["cap_add"]));
@@ -112,7 +146,7 @@ public class ComposeHardeningTests
     [Fact]
     public void TheReaderSeesTheServicesAndTheirKeys()
     {
-        Assert.Equal(["agent", "proxy", "dind"], Services.Keys);
+        Assert.Equal(["agent", "proxy", "dind", "proxy-dind"], Services.Keys);
         Assert.Equal("${PEN_PROXY_IMAGE:?PEN_PROXY_IMAGE is required}", Proxy["image"]);
         Assert.Equal("512", Proxy["pids_limit"]);
     }

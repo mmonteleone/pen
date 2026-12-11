@@ -49,17 +49,12 @@ internal sealed class SessionPreparer(
     {
         using (TakeAdminLock())
             _start = RepoGuard.CheckAtStart(Project.Dir);
-        if (request.Docker)
-        {
-            NestedExports.RefuseWithDocker(Project.Dir, _start.Clones);
-            WorktreeExports.RefuseWithDocker(Project.Dir, _start.Worktrees);
-        }
         var flagTools = AddImpliedAgent(request);
         // Tools that can't go together stop the session, whatever's approved.
         var tools = ToolSpec.Merge(catalog, context.User.Tools, context.ProjectConfig.Tools, flagTools);
         // Before anything below uses a setting from .pen/.
         var trust = new TrustGate(context, answers, catalog, clock).RequireForSession(flagTools);
-        var (mounts, cloneIncludes, files, masks, modules) = Plan();
+        var (mounts, cloneIncludes, files, masks, modules) = Plan(request.Docker);
         var image = EnsureImage(tools);
         // From pen's build or the host's environment, never from .pen/; pulled before compose run, which would
         // otherwise pull it quietly.
@@ -91,8 +86,9 @@ internal sealed class SessionPreparer(
     /// Plans the git-protection mounts, what the proxy watches and serves, what's hidden and replaced, and which module
     /// repos the session takes as the submodules' own, holding worktree-admin.lock shared.
     /// </summary>
+    /// <param name="docker">Whether it's a docker session, whose end check also checks the clones it serves.</param>
     private (IReadOnlyList<Mount> Mounts, IReadOnlyList<string> CloneIncludes, ProxyFilePlan Files, MaskPlan Masks,
-        ModuleChoice Modules) Plan()
+        ModuleChoice Modules) Plan(bool docker)
     {
         using var adminLock = TakeAdminLock();
         // The git filter serves a main checkout's .git, or a linked worktree's common dir, and the submodules'
@@ -113,7 +109,7 @@ internal sealed class SessionPreparer(
         // the filter serves.
         var planner = new MountPlanner(Project.Dir, context.Host.Home,
             [.. nested.GitDirs.Select(gitDir => gitDir.Path)],
-            [.. worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")]);
+            [.. worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")], verifyServed: docker);
         var mounts = planner.EnsureTargetsAndPlan();
         var submodules = isMainCheckout || own is not null
             ? SubmoduleExports.Plan(Project.Dir, gitlinks)

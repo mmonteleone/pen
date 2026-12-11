@@ -54,7 +54,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
         var session = NewSession(t);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals)
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System)
             .Run(["true"], "tok_secret", [new("FOO", "foo_secret")]);
 
         Assert.Equal(0, exit);
@@ -95,7 +95,7 @@ public class AgentRunnerTests
         try
         {
             var (exit, stderr) = RunCapturingStderr(() =>
-                new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
+                new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
             Assert.Equal(1, exit);
             Assert.Equal("pen: error: docker not found: is it installed and on PATH?\n", stderr);
@@ -133,13 +133,40 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(1, exit);
         Assert.Equal(proxyFailed
             ? "pen: the session's proxy reported:\n  pen-proxy start failed: bad\n"
                 + "  pen-proxy start: fs.suid_dumpable is 1 on the host; it must be 0 or 2\n"
             : "", stderr);
+    }
+
+    [Fact]
+    public void AFailedDockerRunReportsTheErrorsProxyDindLoggedToo()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.CreateDirectory(session.ProxyDindConfigDir);
+        File.WriteAllText(session.ProxyDindConfigPath, "{}");
+        const string Failed = """echo '{"EventId":4,"LogLevel":"Error","Message":"lost /repo/.git"}'""";
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*) exit 1 ;;
+              " logs --tail 50 {{session.ProxyContainer}} ") {{Failed}} ;;
+              " logs --tail 50 {{session.ProxyDindContainer}} ") {{Failed}} ;;
+            esac
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+        var env = new Dictionary<string, string> { ["PEN_UID"] = "501", ["PEN_GID"] = "20" };
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, env, signals, TimeProvider.System).Run(["true"], null, []));
+
+        Assert.Equal(1, exit);
+        Assert.Equal("pen: the session's proxy reported:\n  lost /repo/.git\n"
+            + "pen: the session's proxy-dind reported:\n  lost /repo/.git\n", stderr);
     }
 
     [Fact]
@@ -174,7 +201,7 @@ public class AgentRunnerTests
             """);
         using var signals = new SessionSignals(TimeProvider.System);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(0, exit);
         Assert.Equal("3", File.ReadAllText(Path.Combine(t.Path, "polls")).Trim());
@@ -204,7 +231,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(137, exit);
         Assert.StartsWith(
@@ -231,7 +258,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(137, exit);
         Assert.StartsWith("pen: error: couldn't start the session's proxy, so the session is ending: Error response from daemon: no such image\n",
@@ -263,11 +290,43 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(1, exit);
         Assert.DoesNotContain("proxy", stderr, StringComparison.Ordinal);
         Assert.DoesNotContain($"rm -f {session.Container}", ReadCallLines(t));
+    }
+
+    [Fact]
+    public void AStopWhileProxyDindStartsEndsTheSessionWithoutAnError()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.CreateDirectory(session.ProxyDindConfigDir);
+        File.WriteAllText(session.ProxyDindConfigPath, "{}");
+        using var fake = new FakeDocker(t, """
+            case " $* " in
+              *" up -d --wait --no-deps dind "*) exit 0 ;;
+              *" up -d --no-deps proxy-dind "*) sleep 1; echo boom >&2; exit 1 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+        var env = new Dictionary<string, string> { ["PEN_UID"] = "501", ["PEN_GID"] = "20" };
+        var stop = new Thread(() =>
+        {
+            Thread.Sleep(300);
+            signals.RequestStop();
+        });
+        stop.Start();
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, env, signals, TimeProvider.System).Run(["true"], null, []));
+        stop.Join();
+
+        Assert.Equal(1, exit);
+        Assert.Equal("pen: stopped before the session started\n", stderr);
     }
 
     [Fact]
@@ -279,7 +338,7 @@ public class AgentRunnerTests
         signals.RequestStop();
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
         Thread.Sleep(Settle);
 
         Assert.Equal(1, exit);
@@ -305,7 +364,7 @@ public class AgentRunnerTests
         });
         stopper.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         stopper.Join();
 
         Assert.True(File.Exists(running), "the agent never started");
@@ -320,7 +379,7 @@ public class AgentRunnerTests
         using var fake = new FakeDocker(t, Docker);
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
-        var exit = new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         signals.RequestStop(); // a hangup during teardown, say
         Thread.Sleep(Settle);
 
@@ -368,7 +427,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(5, exit);
         Assert.Equal("", stderr);
@@ -390,7 +449,7 @@ public class AgentRunnerTests
         using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(0, exit);
         Assert.Contains($"wait {session.Container}", ReadCallLines(t));
@@ -428,7 +487,7 @@ public class AgentRunnerTests
         });
         unpauser.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         unpauser.Join();
 
         Assert.False(execWhilePaused, "the agent was stopped while the session was paused");
@@ -448,7 +507,7 @@ public class AgentRunnerTests
         File.WriteAllText(session.AttachGateFile, "");
         using var signals = new SessionSignals(TimeProvider.System);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(129, exit);
         Assert.False(signals.Stopping);
@@ -469,7 +528,7 @@ public class AgentRunnerTests
         using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
         using var signals = new SessionSignals(TimeProvider.System);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(129, exit);
         Assert.False(signals.Stopping);
@@ -489,7 +548,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(129, exit);
         Assert.Equal("", stderr);
@@ -522,7 +581,7 @@ public class AgentRunnerTests
         });
         stopper.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         stopper.Join();
 
         Assert.False(removedAfterFirst, "the first stop removed the container");

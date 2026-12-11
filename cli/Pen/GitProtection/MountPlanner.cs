@@ -30,12 +30,18 @@ namespace Pen.GitProtection;
 /// outside it (<paramref name="worktrees"/>) too: each worktree's .git file is mounted read-only, and what the common
 /// dir's config includes gets the same protection as a clone's.
 /// </para>
+/// <para>
+/// In a docker session (<paramref name="verifyServed"/>) the clones' own config files are saved too, as a main
+/// checkout's are: a container the agent starts in dind can bind the project without the filter's mounts (a
+/// non-recursive bind) and reach them, so the session-end check puts them back.
+/// </para>
 /// </remarks>
 internal sealed class MountPlanner(
     string dir,
     string hostHome,
     IReadOnlyList<string>? clones = null,
-    IReadOnlyList<ServedWorktree>? worktrees = null)
+    IReadOnlyList<ServedWorktree>? worktrees = null,
+    bool verifyServed = false)
 {
     /// <summary>The .git dirs of the clones the git filter serves, where no mount can be made.</summary>
     private readonly IReadOnlyList<string> _clones = clones ?? [];
@@ -74,7 +80,11 @@ internal sealed class MountPlanner(
         else if (File.Exists(git))
             PlanLinkedWorktree(git);
         foreach (var clone in _clones)
+        {
             ProtectClone(clone);
+            if (verifyServed)
+                VerifyClone(clone);
+        }
         foreach (var worktree in _worktrees)
         {
             // The .git file names the git dir, so the agent must not repoint it. Not verified: host Git removes it
@@ -243,6 +253,27 @@ internal sealed class MountPlanner(
         {
             if (!_cloneIncludes.Contains(mount.Path, StringComparer.Ordinal))
                 _cloneIncludes.Add(mount.Path);
+        }
+    }
+
+    /// <summary>
+    /// Saves, for the session-end check, the files in a served clone's .git that host Git reads as config or follows
+    /// to another git dir: its config and config.worktree, and each worktree entry's commondir and config.worktree,
+    /// where there's one. Nothing is mounted for them: the git filter serves the .git.
+    /// </summary>
+    private void VerifyClone(string gitDir)
+    {
+        List<string> files = [Path.Combine(gitDir, "config"), Path.Combine(gitDir, "config.worktree")];
+        var worktrees = Path.Combine(gitDir, "worktrees");
+        if (Directory.Exists(worktrees))
+        {
+            foreach (var entry in Directory.EnumerateDirectories(worktrees).Order(StringComparer.Ordinal))
+                files.AddRange([Path.Combine(entry, "commondir"), Path.Combine(entry, "config.worktree")]);
+        }
+        foreach (var file in files.Where(File.Exists))
+        {
+            RequireNotLink(dir, file);
+            _mounts.Add(new(file, ReadOnly: true, Verify: true));
         }
     }
 

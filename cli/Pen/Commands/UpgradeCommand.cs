@@ -150,6 +150,7 @@ internal sealed class UpgradeCommand(
             ["PEN_NUGET"] = "/nonexistent",
             ["PEN_NUGET_SCRATCH"] = "/nonexistent",
             ["PEN_DIND_VOLUME"] = "pen-upgrade_dind",
+            ["PEN_DIND_ANCHOR"] = "1:1",
         };
         var startInfo = Proc.CreateStartInfo("docker",
             ["compose", "--profile", "docker", "-f", "-", "-p", "pen-upgrade", "pull", "dind"], env);
