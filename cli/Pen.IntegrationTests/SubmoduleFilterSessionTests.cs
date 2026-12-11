@@ -314,9 +314,10 @@ public sealed class SubmoduleFilterSessionTests(SubmoduleFilterSessionTests.Fixt
             var end = Path.Combine(Project.Dir, "restart-end");
             var agent = Cli.Start("run", "bash", "-c", $$"""
                 {{Served}}
+                {{AgentScripts.SignalFunctions}}
                 proxy() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] && echo ${d#/proc/}; done; }
                 all() { served .git && served sub && served libs/foo && served lib; }
-                old=$(proxy); kill -9 $old
+                old=$(proxy); signal_proxy 9 $old
                 for i in $(seq 600); do
                   new=$(proxy)
                   [ -n "$new" ] && [ "$new" != "$old" ] && all && git -C sub status --short > /dev/null 2>&1 \

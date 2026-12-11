@@ -230,7 +230,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
             // The watcher breaks a bare repo's layout as it's made: the agent stops pen-proxy first, and exits before
             // Pen pauses it.
             NestedBareRepo = RunQuarantine(TreeEndCheckSessionTests.Fixture.ServerFunction +
-                "kill -STOP $(server) && git init -q --bare sub2", "sub2/HEAD", "sub2/HEAD.pen-quarantine",
+                "signal_proxy STOP $(server) && git init -q --bare sub2", "sub2/HEAD", "sub2/HEAD.pen-quarantine",
                 docker: true);
             AfterQuarantines = Cli.Run("run", "true");
             Files.DeleteTree(Path.Combine(Project.Dir, "sub"));
@@ -307,8 +307,8 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
             var running = Path.Combine(Project.Dir, "running-killed");
             var session = Track(Cli.Start("--docker", "run", "bash", "-c",
                 TreeEndCheckSessionTests.Fixture.ServerFunction + "touch running-killed; " +
-                "while [ ! -e go-killed ]; do sleep 0.1; done; kill -STOP $(server) && git init -q --bare killed; " +
-                "sleep 120"));
+                "while [ ! -e go-killed ]; do sleep 0.1; done; " +
+                "signal_proxy STOP $(server) && git init -q --bare killed; sleep 120"));
             if (!Polling.WaitUntil(() => File.Exists(running), TimeSpan.FromSeconds(180)))
                 throw new InvalidOperationException($"the agent's command didn't run: {session.OutputSoFar}");
             File.Delete(running);

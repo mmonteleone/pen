@@ -113,7 +113,7 @@ public sealed class ProxyGitFilterMountTests
             $"while [ ! -e /tmp/stop ]; do stat -f -c %t {scene.GitDir}/HEAD >> /tmp/seen 2>&1; done");
         Assert.True(watcher.ExitCode == 0, watcher.Describe());
         Thread.Sleep(TimeSpan.FromMilliseconds(500));
-        var killed = scene.InAgent($"kill -9 {scene.ProxyPid()}");
+        var killed = scene.KillProxy(scene.ProxyPid());
         Assert.True(killed.ExitCode == 0, killed.Describe());
 
         var restarted = Polling.WaitUntil(
@@ -209,7 +209,7 @@ public sealed class ProxyGitFilterMountTests
         scene.StartProxy([(scene.GitDir, "GitDir"), (sub, "WorkingTree"), (foo, "WorkingTree")], restart: true);
         scene.WaitUntilReady();
 
-        scene.InAgent($"kill -9 {scene.ProxyPid()}").RequireSuccess();
+        scene.KillProxy(scene.ProxyPid()).RequireSuccess();
         var restarted = Polling.WaitUntil(
             () => Docker.Run("inspect", "--format", "{{.RestartCount}}", scene.Proxy).Stdout.Trim() is not ("0" or ""),
             ProxyContainers.StartTimeout);
@@ -818,10 +818,18 @@ public sealed class ProxyGitFilterMountTests
             }
         }
 
-        /// <summary>Kills pen-proxy, if it's running.</summary>
+        /// <summary>Kills pen-proxy, if it's running, as <see cref="KillProxy(string)"/> does.</summary>
         public void KillProxy() =>
-            _ = InAgent("for d in /proc/[0-9]*; do " +
-                "if [ \"$(cat $d/comm 2>/dev/null)\" = pen-proxy ]; then kill -9 ${d#/proc/}; fi; done");
+            _ = InProxy("for d in /proc/[0-9]*; do if [ \"$(/bin/busybox cat $d/comm 2>/dev/null)\" = pen-proxy ]; " +
+                "then /bin/busybox kill -9 ${d#/proc/}; fi; done");
+
+        /// <summary>Kills pen-proxy, by its PID, as the target's user from the proxy's container.</summary>
+        /// <remarks>Not from the target: where Docker applies AppArmor, the target's docker-default profile refuses its
+        /// kill(2) to the unconfined proxy, even from a privileged exec, which keeps the container's profile. An
+        /// agent still reaches pen-proxy by a signal a file delivers (F_SETSIG), which busybox can't send; a process
+        /// in the proxy's container is unconfined, and the proxy's user may signal its own processes.</remarks>
+        public CommandResult KillProxy(string pid) =>
+            Docker.Run("exec", "-u", User, Proxy, "/bin/busybox", "kill", "-9", pid);
 
         /// <summary>Gets how many times Docker has restarted the proxy.</summary>
         public int RestartCount() =>
@@ -863,6 +871,11 @@ public sealed class ProxyGitFilterMountTests
 
         /// <summary>Runs a busybox shell script in the target, as its user.</summary>
         public CommandResult InAgent(string script) => Docker.Run("exec", Agent, "sh", "-c", script);
+
+        /// <summary>Runs a busybox shell script in the proxy's container, as the proxy's user, calling each applet
+        /// through /bin/busybox, which has no applet links there.</summary>
+        private CommandResult InProxy(string script) =>
+            Docker.Run("exec", "-u", User, Proxy, "/bin/busybox", "sh", "-c", script);
 
         /// <summary>Lists the target's filter mounts, from its mount table.</summary>
         public IReadOnlyList<string> FilterMounts()

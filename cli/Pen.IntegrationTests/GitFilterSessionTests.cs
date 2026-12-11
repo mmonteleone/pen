@@ -458,10 +458,11 @@ public sealed partial class GitFilterSessionTests(GitFilterSessionTests.Fixture 
             var done = Path.Combine(Project.Dir, "restart-done");
             var end = Path.Combine(Project.Dir, "restart-end");
             var agent = Cli.Start("run", "bash", "-c", $$"""
+                {{AgentScripts.SignalFunctions}}
                 proxy() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] && echo ${d#/proc/}; done; }
                 ( while [ ! -e /tmp/stop ]; do stat -f -c %t .git/HEAD >> /tmp/seen 2>&1; done ) &
                 sleep 0.5
-                old=$(proxy); kill -9 $old
+                old=$(proxy); signal_proxy 9 $old
                 for i in $(seq 600); do
                   new=$(proxy)
                   [ -n "$new" ] && [ "$new" != "$old" ] && [ "$(stat -f -c %t .git/HEAD 2>/dev/null)" = {{FuseType}} ] \

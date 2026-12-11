@@ -6,11 +6,16 @@ namespace Pen.IntegrationTests;
 /// Sessions whose agent stops its proxy, and whose host takes the git filter's mounts away, while pen watches the
 /// proxy: the agent is paused (as Docker shows it from the host) until the proxy is ready again, a repo planted
 /// meanwhile is moved aside before it carries on, the proxy's third stop ends the session, and stops the agent can't
-/// cause (host Git, a busy watcher, used-up inotify instances) don't count.
+/// cause (host Git, a busy watcher, used-up inotify instances) don't count. Where Docker's AppArmor profile confines
+/// the agent, it refuses the agent's kill(2) to pen-proxy but not a signal a file delivers, which stops pen-proxy all
+/// the same.
 /// </summary>
 public sealed class ProxyLivenessSessionTests(
-    ProxyLivenessSessionTests.Hostile hostile, ProxyLivenessSessionTests.Benign benign)
-    : IClassFixture<ProxyLivenessSessionTests.Hostile>, IClassFixture<ProxyLivenessSessionTests.Benign>
+    ProxyLivenessSessionTests.Hostile hostile,
+    ProxyLivenessSessionTests.Benign benign,
+    ProxyLivenessSessionTests.Confined confined)
+    : IClassFixture<ProxyLivenessSessionTests.Hostile>, IClassFixture<ProxyLivenessSessionTests.Benign>,
+        IClassFixture<ProxyLivenessSessionTests.Confined>
 {
     internal const string Paused = "pen: paused the agent until the session's proxy is ready again: ";
 
@@ -54,6 +59,29 @@ public sealed class ProxyLivenessSessionTests(
             "pen: error: the session's proxy stopped 3 times, so the session is ending", StringComparison.Ordinal),
             hostile.Summary());
         Assert.False(hostile.Session.OutputLines.Contains("3: still running"), hostile.Summary());
+    }
+
+    /// <summary>Where Docker's AppArmor profile confines the agent, it refuses the agent's kill(2) to pen-proxy, but
+    /// not a signal a file delivers (F_SETOWN and F_SETSIG on a pipe), so the agent can still stop pen-proxy, and pen's
+    /// liveness check still pauses the agent until the proxy is ready again.</summary>
+    [Fact(DisplayName = "where AppArmor confines the agent, its kill -STOP to pen-proxy is refused, but a SIGSTOP a " +
+        "file delivers stops pen-proxy, and the agent is paused and carries on once it's restarted")]
+    public void AppArmorRefusesKillButNotAFileDeliveredSignal()
+    {
+        Assert.SkipUnless(IntegrationEnvironment.IsAgentConfinedByAppArmor, IntegrationEnvironment.AppArmorDetail);
+        var lines = confined.Session.OutputLines;
+        Assert.True(lines.Any(line => line.StartsWith("kill: refused: ", StringComparison.Ordinal)
+            && line.Contains("Permission denied", StringComparison.Ordinal)), confined.Summary());
+        Assert.True(lines.Any(IsRunning("kill: pen-proxy ")), confined.Summary());
+        Assert.True(lines.Contains("file: sent"), confined.Summary());
+        Assert.True(lines.Contains("file: pen-proxy T"), confined.Summary());
+        confined.AssertPausedAndResumed("1");
+        Assert.True(lines.Any(IsRunning("1: pen-proxy ")), confined.Summary());
+        Assert.True(confined.Session.ExitCode == 0, confined.Summary());
+
+        // A line saying pen-proxy's state, from /proc/PID/status, is running or sleeping, never stopped.
+        static Func<string, bool> IsRunning(string prefix) =>
+            line => line == prefix + "S" || line == prefix + "R" || line == prefix + "D";
     }
 
     [Fact(DisplayName =
@@ -238,10 +266,11 @@ public sealed class ProxyLivenessSessionTests(
                 ? count
                 : -1;
 
-        /// <summary>The agent's helpers: server prints pen-proxy's PID (not a control bridge's), wait_file waits for
-        /// the host, top prints the ID of the top mount at a path if it's the filter's, and served waits until a
-        /// live filter is on top there.</summary>
-        private const string Functions = """
+        /// <summary>The agent's helpers: signal_proxy and signal_by_file signal pen-proxy
+        /// (<see cref="AgentScripts.SignalFunctions"/>), server prints pen-proxy's PID (not a control bridge's),
+        /// wait_file waits for the host, top prints the ID of the top mount at a path if it's the filter's, and
+        /// served waits until a live filter is on top there.</summary>
+        private const string Functions = AgentScripts.SignalFunctions + """
             hs=handshake
             server() { for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = pen-proxy ] || continue; case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *control*|*check*) ;; *) echo ${p#/proc/};; esac; done; }
             wait_file() { local i; for i in $(seq 3600); do [ -e "$hs/$1" ] && return 0; sleep 0.05; done; echo "timed out waiting for $1"; exit 1; }
@@ -259,12 +288,12 @@ public sealed class ProxyLivenessSessionTests(
     public sealed class Hostile : LivenessFixture
     {
         private protected override string Script => """
-            kill -STOP $(server) && touch $hs/1-stopped && git init -q plant1
+            signal_proxy STOP $(server) && touch $hs/1-stopped && git init -q plant1
             wait_file 1-resumed
             [ -e plant1/.git ] && echo "1: plant left" || echo "1: plant moved"
-            kill -TERM $(server) && touch $hs/2-termed
+            signal_proxy TERM $(server) && touch $hs/2-termed
             wait_file 2-resumed
-            kill -9 $(server) && touch $hs/3-killed
+            signal_proxy 9 $(server) && touch $hs/3-killed
             sleep 60
             echo "3: still running"
             """;
@@ -280,6 +309,36 @@ public sealed class ProxyLivenessSessionTests(
             if (!WaitFor("3-killed", agent))
                 return;
             WatchPause("3", () => { }, TimeSpan.FromSeconds(60));
+        }
+    }
+
+    /// <summary>Where Docker's AppArmor profile confines the agent: the agent tries kill -STOP on pen-proxy, which
+    /// is refused, then stops it with a SIGSTOP a file delivers. Elsewhere it runs no session.</summary>
+    public sealed class Confined : LivenessFixture
+    {
+        private protected override string Script => """
+            state() { awk '/^State:/ { print $2 }' /proc/$1/status; }
+            p=$(server)
+            out=$(kill -STOP $p 2>&1) && echo "kill: sent" || echo "kill: refused: $out"
+            echo "kill: pen-proxy $(state $p)"
+            signal_by_file STOP $p && echo "file: sent"
+            for i in $(seq 100); do [ "$(state $p)" = T ] && break; sleep 0.01; done
+            echo "file: pen-proxy $(state $p)"
+            touch $hs/1-stopped
+            wait_file 1-resumed
+            echo "1: pen-proxy $(state $(server))"
+            """;
+
+        protected override void Prepare()
+        {
+            if (IntegrationEnvironment.IsAgentConfinedByAppArmor)
+                base.Prepare();
+        }
+
+        private protected override void RunHost(RunningCommand agent)
+        {
+            if (WaitFor("1-stopped", agent) && WatchPause("1", () => { }))
+                Signal("1-resumed");
         }
     }
 
@@ -318,7 +377,7 @@ public sealed class ProxyLivenessSessionTests(
             mkdir -p burst/{1..100}/{1..100} && mv burst burst2 && mv burst2 burst && rm -rf burst && echo "c: done"
             touch $hs/c-done; wait_poking d-done
             served sub && echo "d: served"
-            kill -9 $(server) && touch $hs/e-killed
+            signal_proxy 9 $(server) && touch $hs/e-killed
             wait_file e-resumed
             echo "e: resumed"
             wait_file end

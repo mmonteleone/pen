@@ -157,8 +157,10 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
     /// before its agent plants a repo, then the next pen; and host git status in each place after.</summary>
     public sealed class Fixture : IntegrationFixture
     {
-        /// <summary>The agent's function server, which prints pen-proxy's PID (not a control bridge's).</summary>
-        internal const string ServerFunction = """
+        /// <summary>The agent's functions signal_proxy and signal_by_file, which signal pen-proxy
+        /// (<see cref="AgentScripts.SignalFunctions"/>), and server, which prints pen-proxy's PID (not a control
+        /// bridge's).</summary>
+        internal const string ServerFunction = AgentScripts.SignalFunctions + """
             server() { for p in /proc/[0-9]*; do [ "$(cat $p/comm 2>/dev/null)" = pen-proxy ] || continue; case "$(tr '\0' ' ' < $p/cmdline 2>/dev/null)" in *control*|*check*) ;; *) echo ${p#/proc/};; esac; done; }
 
             """;
@@ -243,7 +245,7 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
             try
             {
                 ShutRoot = Cli.Run("run", "bash", "-c", Functions +
-                    "kill -STOP $(server) && git init -q closed && " +
+                    "signal_proxy STOP $(server) && git init -q closed && " +
                     "git -C closed config core.fsmonitor 'touch fsmonitor-ran' && chmod 000 .");
                 ShutRootModeAfter = File.GetUnixFileMode(Project.Dir);
             }
@@ -259,7 +261,7 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
         private void RunBackdated()
         {
             Backdated = Cli.Run("run", "bash", "-c", Functions +
-                "kill -STOP $(server) && git init -q dated && " +
+                "signal_proxy STOP $(server) && git init -q dated && " +
                 "git -C dated config core.fsmonitor 'touch fsmonitor-ran' && touch -d 1990-01-01 .");
             DatedStatusRan = Status("dated");
             AfterBackdate = Cli.Run("run", "true");
@@ -275,7 +277,8 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
             try
             {
                 Unfinished = Cli.Run("run", "bash", "-c", Functions +
-                    "kill -STOP $(server) && git init -q held && git -C held config core.fsmonitor 'touch fsmonitor-ran'");
+                    "signal_proxy STOP $(server) && git init -q held && " +
+                    "git -C held config core.fsmonitor 'touch fsmonitor-ran'");
                 WhileBlocked = Cli.Run("run", "true");
                 HeldRepoWhileBlocked = Directory.Exists(At("held/.git"));
                 ContainersWhileBlocked = Docker.CountContainers(Key);
@@ -301,7 +304,8 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
         private void RunStopped()
         {
             Stopped = Cli.Run("run", "bash", "-c", Functions +
-                "kill -STOP $(server) && git init -q sub && git -C sub config core.fsmonitor 'touch fsmonitor-ran'");
+                "signal_proxy STOP $(server) && git init -q sub && " +
+                "git -C sub config core.fsmonitor 'touch fsmonitor-ran'");
             SubStatusRan = Status("sub");
         }
 
@@ -319,7 +323,7 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
         /// </summary>
         private void RunStoppedBare()
         {
-            StoppedBare = Cli.Run("run", "bash", "-c", Functions + "kill -STOP $(server) && bare stopped");
+            StoppedBare = Cli.Run("run", "bash", "-c", Functions + "signal_proxy STOP $(server) && bare stopped");
             StoppedStatusRan = Status("stopped/lib");
         }
 
@@ -333,8 +337,8 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
             var handshake = At("handshake");
             Directory.CreateDirectory(handshake);
             var session = Track(Cli.Start("run", "bash", "-c", Functions +
-                "touch handshake/running; while [ ! -e handshake/go ]; do sleep 0.1; done; kill -STOP $(server) && " +
-                "git init -q killed && touch handshake/planted; sleep 120"));
+                "touch handshake/running; while [ ! -e handshake/go ]; do sleep 0.1; done; " +
+                "signal_proxy STOP $(server) && git init -q killed && touch handshake/planted; sleep 120"));
             if (!Polling.WaitUntil(() => File.Exists(Path.Combine(handshake, "running")), TimeSpan.FromSeconds(120)))
                 throw new InvalidOperationException($"the agent's command didn't run: {session.OutputSoFar}");
             session.Signal("KILL");

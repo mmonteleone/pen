@@ -444,9 +444,10 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
                 {{Identity}}
                 {{Served}}
                 mains='{{_mains}}'
+                {{AgentScripts.SignalFunctions}}
                 proxy() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] && echo ${d#/proc/}; done; }
                 all() { for r in r1 r2 r4; do served "$mains/$r/.git" || return 1; done; }
-                old=$(proxy); kill -9 $old
+                old=$(proxy); signal_proxy 9 $old
                 for i in $(seq 600); do
                   new=$(proxy)
                   [ -n "$new" ] && [ "$new" != "$old" ] && all && git -C r1 status --short > /dev/null 2>&1 \

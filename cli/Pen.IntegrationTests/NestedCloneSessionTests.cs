@@ -385,9 +385,10 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
             var end = Path.Combine(Handshake, "restart-end");
             var agent = Cli.Start("run", "bash", "-c", $$"""
                 {{Served}}
+                {{AgentScripts.SignalFunctions}}
                 proxy() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] && echo ${d#/proc/}; done; }
                 all() { served .git && served vendor/lib/.git && served vendor/lib/deep/inner/.git && served vendor/other/.git; }
-                old=$(proxy); kill -9 $old
+                old=$(proxy); signal_proxy 9 $old
                 for i in $(seq 600); do
                   new=$(proxy)
                   [ -n "$new" ] && [ "$new" != "$old" ] && all && git -C vendor/lib status --short > /dev/null 2>&1 \

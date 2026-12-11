@@ -58,7 +58,7 @@ public sealed class ProxyLivenessLoopSessionTests(
     /// answer pen.</summary>
     public sealed class KilledFromTheStart : LoopFixture
     {
-        private protected override string Turn => "kill -9 $(server) 2> /dev/null; sleep 0.02";
+        private protected override string Turn => "signal_proxy 9 $(server) 2> /dev/null; sleep 0.02";
 
         private protected override int Turns => 1500;
     }
@@ -68,7 +68,7 @@ public sealed class ProxyLivenessLoopSessionTests(
     public sealed class StoppedBriefly : LoopFixture
     {
         private protected override string Turn =>
-            "p=$(server); kill -STOP $p 2> /dev/null; sleep 0.8; kill -CONT $p 2> /dev/null; sleep 0.25";
+            "p=$(server); signal_proxy STOP $p 2> /dev/null; sleep 0.8; signal_proxy CONT $p 2> /dev/null; sleep 0.25";
 
         private protected override int Turns => 200;
     }
