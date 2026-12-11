@@ -35,11 +35,19 @@ Each session runs Pen's proxy image, which Pen pulls when Docker doesn't have it
 
 ### Pen says it couldn't start the session's proxy
 
-`couldn't start the session's proxy, so the session is ending: …` means Docker couldn't create or start the proxy's container. The rest of the message is Docker's reason. Check that Docker is running and has room, then start the session again.
+`couldn't start the session's proxy, so the session is ending: …` means Docker couldn't create or start the proxy's container. The rest of the message is Docker's reason. Check that Docker is running and has room, then start the session again. A reason that names `/dev/fuse` means the machine that runs Docker has no FUSE: on Linux, load it with `sudo modprobe fuse`. See [platforms](sessions.md#platforms).
 
 ### The session ends because its proxy didn't start
 
-`pen-entrypoint: the session's proxy didn't start within 60 seconds, so the session can't reach the network: ending it` means the proxy's container started but the proxy didn't accept connections in time. Pen prints what the proxy logged under `the session's proxy reported:`. Lines starting `pen-proxy start:` say why it refused to start, as in the next entry.
+`pen-entrypoint: the session's proxy didn't start within 60 seconds, so the session can't reach the network: ending it` means the proxy's container started but the proxy didn't accept connections in time. Pen prints what the proxy logged under `the session's proxy reported:`. Lines starting `pen-proxy start:` say why it refused to start, as in the next entry, and lines starting `pen-mount:` why it couldn't mount its git filter, such as a kernel older than Linux 5.6.
+
+### The session ends because its proxy didn't mount its git filter
+
+`the session's proxy didn't mount its git filter at <path> within 60 seconds, so git can't be used there: ending it` means the proxy ran but couldn't mount its git filter over a repo's `.git`. Pen prints what the proxy logged under `the session's proxy reported:`, and lines starting `pen-mount:` say why, such as a kernel older than Linux 5.6, or a repo on an overlay file system. See [platforms](sessions.md#platforms).
+
+### The session ends because Pen couldn't pause the agent
+
+`couldn't pause the agent while the session's proxy isn't ready, so the session is ending: …` means Docker failed to pause the agent's container while the proxy was starting or catching up. Under rootless Docker this happens when Docker has no cgroup v2, which pausing needs. See [platforms](sessions.md#platforms).
 
 ### Linux: the proxy reports `fs.suid_dumpable is 1 on the host`
 
@@ -54,6 +62,14 @@ The proxy probably blocked it. On the host, in the same project directory, run `
 ### `pen allow` says the session's proxy has stopped
 
 The session has no network: its proxy stopped and nothing restarted it. Docker restarts it only when it exits with an error, and the session's own Pen restarts it otherwise, so this happens when the session's Pen was killed and the proxy was stopped or killed with `docker stop` or `docker kill`, or was removed. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
+
+### Git in the sandbox says `Permission denied` or `Stale file handle`
+
+`Permission denied` from the agent's Git, for a file in `.git`, means Pen's proxy refused a write that could make host Git run the agent's code, such as a change to config or hooks or a `git rebase --exec`. Make such changes on the host. `Stale file handle` means host Git replaced a file in `.git` just as the agent's Git read it: run the command again. See [Git in the sandbox](sessions.md#git-in-the-sandbox).
+
+### The agent stops responding for a moment
+
+Pen pauses the agent while the session's proxy isn't ready, and says why, except for a pause of a few seconds while the proxy catches up with changes, as after a large `npm install`. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
 
 ### The agent asks me to log in in every repo
 

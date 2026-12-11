@@ -6,6 +6,7 @@ This page covers starting agents, working beside them, and the Git workflow arou
 - [Attaching to a running session](#attaching-to-a-running-session)
 - [Git in the sandbox](#git-in-the-sandbox): [signing](#commit-signing), [worktrees](#worktrees), [submodules](#submodules), [repos cloned inside the project](#repos-cloned-inside-the-project)
 - [Tools](#tools), [dev servers](#dev-servers) and [Docker-in-Docker](#docker-in-docker)
+- [Pen's proxy](#pens-proxy): [privileges](#the-proxys-privileges), [its image](#the-proxys-image), [offline use](#offline-use) and [platforms](#platforms)
 - [Differences from running on the host](#differences-from-running-on-the-host)
 
 ## Running a session
@@ -28,13 +29,13 @@ Each `pen` starts a new sandbox. To work beside a running agent in its sandbox, 
 
 **Project files are live and agents run with permission prompts off.** Host Git, IDE Git integrations and Git-aware prompts can run in the checkout while sessions run, as Pen's proxy refuses the agent's hazardous writes to `.git` as they're made and moves aside a repo the agent makes, within moments and again at the session's end. With [`--docker`](#docker-in-docker), keep them out of the checkout and all its worktrees until every `--docker` session ends. See [what Pen protects](limitations.md#git-during-and-after-a-session).
 
-Ctrl-C goes to the program inside the sandbox. When the program exits, Pen ends the session and reports blocked domains, and after a `--docker` session Git warnings. Warnings start with `pen: warning:`, with any paths and commands indented below. Read them before you review files or commits on the host.
+Ctrl-C goes to the program inside the sandbox. When the program exits, Pen ends the session and reports blocked domains and any repo the agent left in the project that it moved aside, and after a `--docker` session the warnings of its Git check. Warnings start with `pen: warning:`, with any paths and commands indented below. Read them before you review files or commits on the host.
 
 ### When Pen pauses the agent
 
 Each session's proxy also watches the project, moving aside any `.git` the agent makes, and serves the repo's `.git`, its submodules' checkouts and the `.git` of each [repo cloned inside the project](#repos-cloned-inside-the-project). While the session runs, its Pen checks about once a second that the proxy answers and keeps up. When it doesn't answer within a second, when it was held up since the last check (stopped, or starved of CPU, for more than half a second), when its watcher is starting, behind or can't watch the whole project, or when it's mounting a submodule's checkout again after host Git replaced it, Pen pauses the agent, and the Docker-in-Docker daemon in a `--docker` session, and says why. In a `--docker` session Pen checks the daemon's own proxy, proxy-dind, which [serves the repo to the daemon's containers](#docker-in-docker), the same way, and pauses both for either. The agent carries on where it was once the proxy is ready again, which Pen also says. A restarted proxy scans the whole project first. Pen doesn't mention a pause of a few seconds while the watcher catches up, as after a large `npm install`.
 
-Pen restarts a proxy that has exited, and one that still doesn't answer at its first check once the agent has been paused for 3 seconds, usually 5 to 6 seconds after it stopped answering. While the agent is paused, its terminal doesn't respond, `pen ps` marks the session `(paused)`, and `pen attach`, `pen worktree add` and `pen worktree remove` refuse until it carries on.
+Pen restarts a proxy that has exited, and one that still doesn't answer at its first check once the agent has been paused for 3 seconds, usually 5 to 6 seconds after it stopped answering. While the agent is paused, its terminal doesn't respond, `pen ps` marks the session `(paused)`, and `pen attach` waits, and in a `--docker` session `pen worktree add` and `pen worktree remove` refuse, until it carries on.
 
 The session ends, saying why, after its proxy (and in a `--docker` session its proxy-dind, the two counted together) has stopped 3 times, or when the agent has been paused for 2 minutes, or for 10 minutes while the watcher scans or catches up. A stop counts when the proxy didn't answer within 2 seconds, was held up, or exited, which something in the sandbox can cause by killing or stopping the proxy or the processes Pen talks to it through. Restarts to protect a submodule's checkout again after host Git, a watcher catching up, and a watcher that can't watch don't count (in a `--docker` session, restarts to protect a checkout again count once there have been 20, since containers the agent starts can cause them too), and neither does a stop just after Pen's own check came late, as when the computer wakes from sleep. A watcher that can't watch has run out of inotify instances or watches: raise `fs.inotify.max_user_instances` and `fs.inotify.max_user_watches` on the machine that runs Docker (Docker Desktop's or OrbStack's VM on macOS). See [what this leaves uncovered](limitations.md#when-the-proxy-stops).
 
@@ -113,6 +114,17 @@ If `pen attach` is killed outright (SIGKILL), whatever it started keeps running 
 
 Agents can fetch, commit, branch, merge and rebase. Pen's proxy keeps Git config and hooks read-only to them, so set up remotes, hooks and submodules on the host. That includes commands such as `git remote add` and hook installers. Use [`pen worktree add` and `pen worktree remove`](#worktrees) to manage checkouts while sessions run. Pen refuses to start in a repo with a split or sparse index (`core.splitIndex`, `index.sparse`), which it can't read: set both to `false` and run `git status` on the host first.
 
+[Pen's proxy](#pens-proxy) refuses a write as the agent's Git makes it, so the Git command fails, usually with `Permission denied`, and nothing reaches the host. Besides changes to config and hooks, it refuses:
+
+- `git rebase --exec`, and `exec` lines in an interactive rebase's todo list, which continuing the rebase on the host would run there;
+- a rebase, cherry-pick or revert with a merge strategy that isn't one of Git's own, which Git runs as a program;
+- `git am` and `git rebase --apply` options other than whitespace handling, context (`-C`), path depth (`-p`) and `--reject`, some of which write anywhere;
+- rebase state files that a shell prompt prints, such as `head-name`, holding text Git wouldn't write there.
+
+Writing many objects at once is slower through the proxy: on macOS with OrbStack, `git add` of 5,000 new files takes about 5 seconds, about three times as long as without it (on Linux with rootless Docker, about 2 seconds, five to six times as long), while everyday commits, switches and `git status` take a few tens of milliseconds longer. Working-tree files don't go through the proxy, except in submodules' checkouts. When host Git replaces a file in `.git` just as the agent's Git reads it, as a `git gc` on the host can, the agent's command may fail with `Stale file handle`: run it again.
+
+A submodule you add or initialize on the host while a session runs is read-only to that session's agent: its Git can read the submodule's repo but not commit there until the next session. Nor does Pen protect the checkout of one you add then, as it does the others: the agent can move or remove it.
+
 When the agent's work is done:
 
 1. After a `--docker` session, read Pen's warnings.
@@ -170,7 +182,7 @@ Pen serves only plain clones: a `.git` directory, outside every submodule's chec
 - a repo inside a submodule's checkout, or a submodule with its own `.git` directory: run `git submodule absorbgitdirs` on the host for the latter;
 - a `.git` symlink, a `.git` file that isn't one of the project's own worktrees or submodules or a [linked worktree of a repo outside the project](#linked-worktrees-of-repos-outside-the-project), or a bare repo;
 - a clone whose `.git` has a `commondir`, a repo inside it, a split or sparse index, or a `config`, `config.worktree`, `hooks`, `worktrees` directory or worktree entry that's a symlink;
-- a clone on a filesystem that doesn't record when a directory was made (most do), since Pen pins each clone's `.git` by its device, inode and creation time to tell it from another made in its place.
+- a clone on a filesystem that doesn't record when a directory was made (most do), or on an overlay file system (see [platforms](#platforms)), since Pen pins each clone's `.git` by its device, inode and creation time to tell it from another made in its place.
 
 With [Docker-in-Docker](#docker-in-docker), the daemon's containers find each clone's `.git` served the same way, with the gaps that section lists, and the session-end check checks each clone's `.git` as it does the project's own, restoring its `config` and moving aside its hooks that are new or changed.
 
@@ -186,7 +198,7 @@ The refs an agent can move include each repo's shared branches and remote-tracki
 
 Host Git can add and remove worktrees of those repos while sessions run, as such scripts do, and sessions in the repos and in their worktrees can run at once. A worktree added inside the folder while a session runs there stays if it's of a repo the session serves, through the same directory of symlinks or none; the session's agent can't use it until the next session. A worktree removed on the host while a session serves it is gone for the agent's Git too. See [limitations](limitations.md#git-during-and-after-a-session) for worktrees added during a session and other gaps.
 
-Pen refuses to start in a folder with a worktree whose `.git` file goes through a symlink inside the project, more than one symlink, a `.` or `..` after another name in its path or the symlink's target, or one in a directory that holds the project; a worktree of a bare repo; one with submodules, unless the project is that worktree; a repo whose `.git` is under a directory the sandbox has of its own, such as `/tmp` or `/var/tmp` on Linux; and, as for clones, a repo whose `.git` has a `commondir` or a repo inside it, or is on a filesystem that doesn't record when a directory was made.
+Pen refuses to start in a folder with a worktree whose `.git` file goes through a symlink inside the project, more than one symlink, a `.` or `..` after another name in its path or the symlink's target, or one in a directory that holds the project; a worktree of a bare repo; one with submodules, unless the project is that worktree; a repo whose `.git` is under a directory the sandbox has of its own, such as `/tmp` or `/var/tmp` on Linux; and, as for clones, a repo whose `.git` has a `commondir` or a repo inside it, or is on a filesystem that doesn't record when a directory was made or an overlay file system (see [platforms](#platforms)).
 
 ## Tools
 
@@ -236,6 +248,49 @@ Pen sets `DOCKER_HOST` and configures the Docker client so child containers and 
 - Add service names to `NO_PROXY` when containers need to talk to each other.
 - On rootful Linux, pass `--user` when child containers need to write to the checkout as you.
 - Except under rootless Docker, also pass `--user` when child containers write under `/tmp` or `/var/tmp`. The agent can't remove or replace what a root container leaves there, except directly inside a directory the agent created.
+
+## Pen's proxy
+
+Each session runs Pen's proxy in a container of its own beside the agent's, named after the session with `-proxy` at the end. It runs `pen-proxy`, which:
+
+- **Carries the agent's network traffic.** It's the agent's only route out, and lets through only the domains you allow (see [network](network.md)).
+- **Serves the repo's git dirs** through its git filter, a FUSE file system it mounts over each in the agent's container: the project's `.git`, its submodules' checkouts, the `.git` of each [repo cloned inside the project](#repos-cloned-inside-the-project) and the repos of [linked worktrees](#linked-worktrees-of-repos-outside-the-project) outside it. The agent's Git works as usual, but the filter refuses, as they're made, the writes that would make host Git run the agent's code. Where the filter isn't mounted, the agent finds an empty read-only directory, which Git takes for no repo, never the real one.
+- **Watches the project** and moves aside a `.git` the agent makes, within moments.
+- **Answers Pen** over a control channel Pen reaches through Docker, for live [`pen allow` and `pen deny`](network.md) updates and the checks that [pause the agent](#when-pen-pauses-the-agent) while the proxy isn't ready.
+
+The proxy shares the agent's process namespace, so the agent can see its processes and signal them (see [when the proxy stops](limitations.md#when-the-proxy-stops)), and it ends with the agent's container. In a project with no repo it runs no git filter. In a `--docker` session whose proxy runs the git filter, a second one, proxy-dind, runs in the process namespace of the session's Docker daemon, with the git filter and the control channel alone and no network, to [serve the same repos to the daemon's containers](#docker-in-docker).
+
+### The proxy's privileges
+
+Mounting the filter in the agent's container takes privileges that nothing else in the proxy needs, so the proxy starts with them and drops them before it serves anything:
+
+- The container starts as root with every capability dropped except the five its start script uses: `SETUID`, `SETGID` and `SETPCAP` to become your user, and `SYS_ADMIN` and `SYS_CHROOT` to mount the filter. It also gets `/dev/fuse`, a read-only root file system and `no-new-privileges`.
+- The start script mounts the filter through `pen-mount`, a small static helper that enters the agent's mount namespace (or the daemon's, for proxy-dind) as an unprivileged user and mounts only over the directories Pen planned, refusing a path with a symlink on the way or a directory that isn't the one the proxy serves. The script then becomes your user, with no capabilities, no supplementary groups and no way to gain privileges, and starts `pen-proxy`. A restarted proxy does the same again. Under rootless Docker, the processes Pen starts in the container to reach the control channel run as root there with the same capabilities, but they only relay Pen's messages, and they're as closed to the agent as the rest.
+- The proxy runs without an AppArmor profile, because Docker's default profile refuses the FUSE mount on hosts that use AppArmor, such as Ubuntu and Debian. The agent's container keeps Docker's default profile.
+- Every program in the image is executable but not readable, which keeps the agent, even running as the same user, from tracing them or reading their memory, environment or files through `/proc`. That needs the kernel setting `fs.suid_dumpable` at 0 or 2: the proxy [refuses to start](troubleshooting.md#linux-the-proxy-reports-fssuid_dumpable-is-1-on-the-host) otherwise.
+
+The proxy binds the project read-write, as the agent's container does, and the repos of linked worktrees outside the project, so that its filter and watcher can act on them. proxy-dind binds the same directories, and those outside the project read-only.
+
+### The proxy's image
+
+A release of Pen names the image it runs by digest, `ghcr.io/mmonteleone/pen-proxy@sha256:…`, which the same release builds for `linux/amd64` and `linux/arm64` and publishes with a build provenance attestation (see [Releasing](../CONTRIBUTING.md#releasing) for how to verify it). The release notes name the digest. When Docker doesn't have the image, the next session or `pen upgrade` pulls it, saying `pulling Pen's proxy image …`. A Pen built from source runs the image `cli/install.sh` built for it, which it never pulls.
+
+Only Pen's build chooses the image, or `PEN_PROXY_IMAGE` in the environment you start `pen` in, never `.pen/` or your user config. See [troubleshooting](troubleshooting.md#pen-cant-get-its-proxy-image) if Pen can't get it.
+
+### Offline use
+
+A session needs its images in Docker before it starts: Pen's base image, the tools image for the tools you select, the project layer from a `.pen/Dockerfile`, the proxy image and, with `--docker`, the Docker-in-Docker image. Pen builds or pulls each the first time it's needed, which takes the network. To work offline, start a session with the same tools (and `--docker`, if you use it) while you're online, after installing or updating Pen. `docker image prune -a` removes images no container is using, the proxy image among them, so avoid it before going offline.
+
+### Platforms
+
+Pen is tested on macOS with OrbStack, and on Linux with rootful and with rootless Docker. Docker Desktop and other runtimes haven't been tested. Each needs, on the machine or VM that runs Docker:
+
+- Linux 5.6 or later, with FUSE (`/dev/fuse`), which the git filter's mount needs.
+- `fs.suid_dumpable` at 0 or 2, as [above](#the-proxys-privileges).
+- Under rootless Docker, cgroup v2: without it Docker can't pause containers, and Pen ends a session the first time it would [pause the agent](#when-pen-pauses-the-agent), usually as it starts, while the proxy scans the project.
+- Enough inotify instances and watches for the proxy to watch the whole project, as [pausing the agent](#when-pen-pauses-the-agent) describes.
+
+Pen has been tested with projects on APFS (through OrbStack's file sharing) and on Linux disk file systems such as ext4. Docker's storage driver doesn't matter, since both containers bind the project from the host. Repos [cloned inside the project](#repos-cloned-inside-the-project) and [linked worktrees' repos outside it](#linked-worktrees-of-repos-outside-the-project) need a file system that records when a directory was made, as those sections say. They can't be on an overlay file system, as when the machine's root is one: copying a directory up gives it a new creation time, so the agent's Git there fails with `Stale file handle` and Pen moves the repo's `.git` aside. Pen's warning names each repo it moved aside and the `mv` command that puts it back.
 
 ## Differences from running on the host
 

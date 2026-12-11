@@ -79,7 +79,7 @@ Run from the main checkout or any linked worktree. The destination must not exis
 
 The checkout differs from plain `git worktree add` in these ways:
 
-- **No tracking setup.** Even a branch created from a remote branch has no upstream. Set one with `git branch --set-upstream-to` after all sessions end.
+- **No tracking setup.** Even a branch created from a remote branch has no upstream. Set one with `git branch --set-upstream-to` after every `--docker` session ends.
 - **No filters or submodule checkout.** To download LFS files, run `git lfs pull` in a session in the new worktree. Until then they stay pointers. Initialize submodules on the host between sessions.
 - **No host fetches.** A partial (blobless) clone must already have the objects the checkout needs. Otherwise fetch them, or use plain `git worktree add`, between sessions.
 
