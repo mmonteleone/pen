@@ -201,11 +201,13 @@ public sealed class SubmoduleRemountSessionTests(SubmoduleRemountSessionTests.Fi
                 deadline=$((SECONDS + 60)); m=$was
                 while [ $SECONDS -lt $deadline ]; do m=$(top libs/foo); [ "$m" != "$was" ] && break; done
                 t=$(now)
-                if [ -z "$m" ]; then
-                  printf 'gitdir: %s\n' "$PWD/evil.git" > libs/foo/.git && echo "c: planted in the window"
-                else
-                  echo "c: no window"
-                fi
+                planted=
+                # The host removes libs/foo and makes it again, so a write can fail while the mount's still gone.
+                while [ -z "$m" ] && [ $SECONDS -lt $deadline ]; do
+                  printf 'gitdir: %s\n' "$PWD/evil.git" 2>/dev/null > libs/foo/.git && { planted=1; break; }
+                  m=$(top libs/foo)
+                done
+                [ -n "$planted" ] && echo "c: planted in the window" || echo "c: no window"
                 touch $hs/c-window
                 wait_served libs/foo "$was" "$t" c:
                 touch $hs/c-checked

@@ -8,7 +8,8 @@ internal static class AgentScripts
     /// SIG to that PID as signal_by_file does instead. It succeeds only if every PID got SIG, and otherwise prints
     /// kill's error for each that didn't and fails as kill does. signal_by_file SIG PID has the kernel send SIG as it
     /// sends a file's owner SIGIO: it makes PID the owner of a pipe's read end (F_SETOWN), with SIG as its signal
-    /// (F_SETSIG), turns on O_ASYNC there and writes to the pipe.</summary>
+    /// (F_SETSIG), turns on O_ASYNC there and writes to the pipe. It sends SIG once: it turns O_ASYNC off and closes
+    /// the read end before the write end, whose release would otherwise signal the owner again.</summary>
     /// <remarks>
     /// Where rootful Docker applies AppArmor, the agent's container keeps Docker's docker-default profile, which
     /// refuses its kill(2) to pen-proxy, whose container runs unconfined, with EACCES. AppArmor doesn't mediate a
@@ -25,7 +26,10 @@ internal static class AgentScripts
         fcntl.fcntl(r, fcntl.F_SETOWN, pid)
         fcntl.fcntl(r, getattr(fcntl, "F_SETSIG", 10), number)
         fcntl.fcntl(r, fcntl.F_SETFL, fcntl.fcntl(r, fcntl.F_GETFL) | os.O_ASYNC)
-        os.write(w, b"x")' "$1" "$2"; }
+        os.write(w, b"x")
+        fcntl.fcntl(r, fcntl.F_SETFL, fcntl.fcntl(r, fcntl.F_GETFL) & ~os.O_ASYNC)
+        os.close(r)
+        os.close(w)' "$1" "$2"; }
         signal_proxy() {
           local err status line pid
           { err=$(kill -s "$1" "${@:2}" 2>&1 1>&3); } 3>&1 && return 0

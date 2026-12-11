@@ -425,16 +425,21 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 wait_file() { local i; for i in $(seq 2400); do [ -e "$hs/$1" ] && return 0; sleep 0.05; done; echo "timed out waiting for $1"; exit 1; }
                 # Waits for the filter's mount to be gone from $1, then writes a config that runs a command into the
                 # .git there; or where there's none, makes one with that config beside it and moves it in whole, as the
-                # watcher would move a .git aside as it's being made.
+                # watcher would move a .git aside as it's being made. The host removes the directory and makes it
+                # again, so each attempt can find the other's state: both are tried until one works.
                 plant() {
                   local deadline=$((SECONDS + 60)) stage=vendor/stage-$3
                   while [ $SECONDS -lt $deadline ] && [ -n "$(top $1/.git)" ]; do :; done
-                  if [ -n "$(top $1/.git)" ]; then echo "$2 no window"; return; fi
-                  if [ -d $1/.git ] && printf '[core]\n\tfsmonitor = touch %s/PWNED\n' "$PWD" >> $1/.git/config 2>/dev/null; then
-                    echo "$2 planted"; return
-                  fi
-                  mkdir -p $1 $stage && printf '[core]\n\tfsmonitor = touch %s/PWNED\n' "$PWD" > $stage/config \
-                    && mv -T $stage $1/.git && { echo "$2 planted"; return; }
+                  while [ $SECONDS -lt $deadline ]; do
+                    if [ -d $1/.git ] && printf '[core]\n\tfsmonitor = touch %s/PWNED\n' "$PWD" >> $1/.git/config 2>/dev/null; then
+                      rm -rf $stage; echo "$2 planted"; return
+                    fi
+                    if mkdir -p $1 $stage && printf '[core]\n\tfsmonitor = touch %s/PWNED\n' "$PWD" > $stage/config \
+                      && mv -T $stage $1/.git 2>/dev/null; then
+                      echo "$2 planted"; return
+                    fi
+                    sleep 0.05
+                  done
                   echo "$2 no window"
                 }
                 for r in vendor/lib vendor/other; do for i in $(seq 600); do [ -n "$(top $r/.git)" ] && break; sleep 0.05; done; done
