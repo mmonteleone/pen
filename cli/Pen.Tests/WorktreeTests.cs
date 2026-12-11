@@ -519,12 +519,12 @@ public class WorktreeTests
         Git.Run(repo, "worktree", "add", "-q", Path.Combine(wt, ".claude", "worktrees", "y"));
         RepoGuard.CheckAtStart(wt);
 
-        Git.Run(wt, "init", "-q", "libs/sub");
+        Git.Run(wt, "init", "-q", "--bare", "libs/sub");
         Assert.Contains("libs/sub", Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(wt)).Text());
     }
 
     private static List<(string, bool)> Mounts(string dir) =>
-        new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan().Select(m => (m.Path, m.ReadOnly)).ToList();
+        new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan().Select(m => (m.Path, m.ReadOnly)).ToList();
 
     [Fact]
     public void MountsForAWorktree()
@@ -558,7 +558,7 @@ public class WorktreeTests
     {
         using var t = new TempDir();
         var (repo, wt, _) = RepoWithWorktree(t);
-        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home").EnsureTargetsAndPlan(), readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null);
+        var yaml = SessionCompose.GenerateOverride(new MountPlanner(wt, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null, files: ProxyTestFiles.NoFilter);
         var dind = yaml[yaml.IndexOf("\"dind\"", StringComparison.Ordinal)..];
         Assert.Contains($"\"source\": \"{Path.Combine(repo, ".git")}\"", dind);
         Assert.Contains($"\"source\": \"{Path.Combine(wt, ".git")}\"", dind);

@@ -7,6 +7,10 @@ namespace Pen.Shared.Control;
 [JsonPolymorphic(TypeDiscriminatorPropertyName = "kind")]
 [JsonDerivedType(typeof(PolicyApplied), "policy-applied")]
 [JsonDerivedType(typeof(EgressDecided), "egress")]
+[JsonDerivedType(typeof(SnapshotIncomplete), "snapshot-incomplete")]
+[JsonDerivedType(typeof(GitChangeRefused), "git-change-refused")]
+[JsonDerivedType(typeof(GitMovedAside), "git-moved-aside")]
+[JsonDerivedType(typeof(GitNotMovedAside), "git-not-moved-aside")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -34,3 +38,48 @@ internal sealed record EgressDecided(
     int Port,
     EgressOutcome Decision,
     EgressReason Reason) : ProxyEvent;
+
+/// <summary>
+/// The git filter's patience ran out reading a file Git replaces by rename: the file still didn't look whole, or kept
+/// changing while it was read, and the filter went on with what it found.
+/// </summary>
+/// <param name="Time">When the patience ran out.</param>
+/// <param name="Export">The export's root, as the proxy container sees it.</param>
+/// <param name="Path">The file's path relative to <paramref name="Export"/>, with '/' between names.</param>
+/// <param name="WaitedMilliseconds">How long the lookup kept reading it.</param>
+internal sealed record SnapshotIncomplete(DateTimeOffset Time, string Export, string Path, long WaitedMilliseconds)
+    : ProxyEvent;
+
+/// <summary>The git filter refused a change the agent asked for, by its export's rules.</summary>
+/// <param name="Time">When it refused.</param>
+/// <param name="Export">The export's root, as the proxy container sees it.</param>
+/// <param name="Operation">What the agent asked for.</param>
+/// <param name="Path">The path refused, relative to <paramref name="Export"/>, with '/' between names; empty for the
+/// root.</param>
+/// <param name="Reason">Why, worded to follow the path.</param>
+internal sealed record GitChangeRefused(
+    DateTimeOffset Time, string Export, GitChange Operation, string Path, string Reason) : ProxyEvent;
+
+/// <summary>
+/// The working-tree watcher found a .git, in any spelling, that the session didn't start with and that isn't the
+/// repository's own, and moved it aside under a name Git doesn't look for, so Git on the host never finds it; or found
+/// a directory laid out as a git dir, and moved its HEAD aside, so Git doesn't take the directory for one.
+/// </summary>
+/// <param name="Time">When it moved it.</param>
+/// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
+/// <param name="Path">Where the .git (or HEAD) was, relative to <paramref name="Tree"/>, with '/' between names. A
+/// path that isn't UTF-8, or starts with a double quote, is between double quotes as Git quotes one: each byte that
+/// isn't UTF-8 and each control character as a backslash and three octal digits, and a backslash or double quote after
+/// a backslash.</param>
+/// <param name="MovedTo">Where it is now, in the same form: in the same directory, so renaming it back restores it.
+/// </param>
+internal sealed record GitMovedAside(DateTimeOffset Time, string Tree, string Path, string MovedTo) : ProxyEvent;
+
+/// <summary>The working-tree watcher found a .git (or a git dir layout's HEAD) it would move aside, but couldn't: it's
+/// still there, and the watcher keeps trying. Published once each time one first can't be moved.</summary>
+/// <param name="Time">When moving it failed.</param>
+/// <param name="Tree">The working tree's root, as the proxy container sees it.</param>
+/// <param name="Path">Where the .git is, relative to <paramref name="Tree"/>, in <see cref="GitMovedAside"/>'s form.
+/// </param>
+/// <param name="Reason">Why, worded to follow the path.</param>
+internal sealed record GitNotMovedAside(DateTimeOffset Time, string Tree, string Path, string Reason) : ProxyEvent;

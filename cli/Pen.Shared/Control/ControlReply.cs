@@ -40,12 +40,15 @@ internal abstract record ControlReply
     /// <param name="Counters">Each counter's total since the server started, by name.</param>
     /// <param name="Dumpable">Whether the server process is dumpable, which on Linux it never should be; null
     /// elsewhere.</param>
+    /// <param name="Stalls">How many times the server process was held up since it started (stopped, or starved of
+    /// CPU), one in progress included.</param>
     public sealed record Status(
         bool Ready,
         IReadOnlyList<ComponentStatus> Components,
         long PolicyRevision,
         IReadOnlyDictionary<string, long> Counters,
-        bool? Dumpable = null) : ControlReply;
+        bool? Dumpable = null,
+        long Stalls = 0) : ControlReply;
 
     /// <summary>Events follow on this connection until the client closes it.</summary>
     public sealed record Subscribed : ControlReply;

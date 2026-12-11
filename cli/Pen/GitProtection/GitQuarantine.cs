@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Pen.Platform;
+using Pen.Shared.Git;
 using Pen.Shared.Text;
 
 namespace Pen.GitProtection;
@@ -14,27 +16,59 @@ internal static class GitQuarantine
     public const string Suffix = ".pen-quarantine";
 
     /// <summary>
-    /// Renames <paramref name="path"/> to a free "….pen-quarantine" name. <paramref name="breakLayout"/> is for a .git
-    /// directory, whose HEAD goes too: renamed, it would still look like a bare repo to git.
+    /// Picks the root to reach <paramref name="path"/> from for <see cref="Move"/> and
+    /// <see cref="FileModes.TryMakeListable"/>: the deepest of <paramref name="roots"/>, directories Pen trusts, that
+    /// holds it, or else its parent, opened as named as a rename by path would.
     /// </summary>
+    internal static TrustedRoot RootFor(IEnumerable<TrustedRoot> roots, string path)
+    {
+        TrustedRoot? found = null;
+        foreach (var root in roots)
+        {
+            if (root.Path != path && PathChecks.IsInside(root.Path, path)
+                && (found is null || root.Path.Length > found.Path.Length))
+            {
+                found = root;
+            }
+        }
+        return found ?? TrustedRoot.AsNamed(Paths.GetParent(path));
+    }
+
+    /// <summary>
+    /// Renames <paramref name="path"/>, below <paramref name="root"/>, to a free "….pen-quarantine" name.
+    /// <paramref name="breakLayout"/> is for a .git directory, whose HEAD goes too: renamed, it would still look like a
+    /// bare repo to git.
+    /// </summary>
+    /// <param name="root">A directory Pen trusts, holding <paramref name="path"/>.</param>
+    /// <param name="path">What to rename.</param>
+    /// <param name="why">Why, for the warning.</param>
+    /// <param name="breakLayout">Whether to rename the HEAD inside it too.</param>
     /// <returns>
     /// The rename made, or a <see cref="Quarantined.Failed"/> whose Why says it couldn't be moved.
     /// </returns>
     /// <remarks>
-    /// This is never fatal: the rest still gets checked, and the warning names what couldn't be moved.
+    /// <para>
+    /// The rename, and the HEAD's, happen in the directory reached from <paramref name="root"/> without following a
+    /// symlink (<see cref="Native.OpenParentBelow"/>): another session's agent in the same tree could swap a
+    /// directory on the way for a symlink after the walk that found the path, and a rename by path would then move
+    /// whatever that leads to, outside the project. Where a directory on the way is a symlink now, it fails.
+    /// </para>
+    /// <para>This is never fatal: the rest still gets checked, and the warning names what couldn't be moved.</para>
     /// </remarks>
-    internal static Quarantined Move(string path, string why, bool breakLayout)
+    internal static Quarantined Move(TrustedRoot root, string path, string why, bool breakLayout)
     {
         try
         {
-            var to = FreeName(path);
-            Native.Rename(path, to);
-            var inner = breakLayout ? MoveHeadAside(to) : null;
+            using var parent = root.OpenParentBelow(path);
+            var name = Path.GetFileName(path);
+            var toName = RenameToFreeName(parent, name);
+            var to = Path.Combine(Paths.GetParent(path), toName);
+            var inner = breakLayout ? MoveHeadAside(parent, toName, to) : null;
             return new Quarantined.Moved(path, to, why, inner);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // Native.Rename's message is strerror's.
+            // Native.RenameIn's message is strerror's.
             var reason = exception is UnauthorizedAccessException denied
                 ? Out.DescribePermissionDenied(denied)
                 : exception.Message;
@@ -44,8 +78,8 @@ internal static class GitQuarantine
     }
 
     /// <summary>
-    /// Removes the symlink <paramref name="path"/>, below the project dir <paramref name="root"/>, keeping what it held
-    /// for the warning.
+    /// Removes the symlink <paramref name="path"/>, below <paramref name="root"/>, the project dir, keeping what it
+    /// held for the warning.
     /// </summary>
     /// <returns>
     /// The removal made, or a <see cref="Quarantined.Failed"/> whose Why says it couldn't be removed.
@@ -57,11 +91,11 @@ internal static class GitQuarantine
     /// that leads elsewhere. Anything but a symlink there now is left, and the removal fails. Like
     /// <see cref="Move"/>, this is never fatal.
     /// </remarks>
-    internal static Quarantined RemoveLink(string root, string path, string why)
+    internal static Quarantined RemoveLink(TrustedRoot root, string path, string why)
     {
         try
         {
-            var target = Native.RemoveSymlink(root, path);
+            var target = root.RemoveSymlink(path);
             return StrictUtf8.DecodeOrNull(target) is { } text
                 ? new Quarantined.LinkRemoved(path, why, text)
                 : new Quarantined.LinkRemoved(path, why, EscapeTarget(target), LinkTargetEscaped: true);
@@ -90,27 +124,62 @@ internal static class GitQuarantine
         return text.ToString();
     }
 
-    /// <summary>Renames the HEAD inside a .git directory that was just moved to <paramref name="moved"/>.</summary>
-    /// <returns>The rename made, or null if it isn't a real directory or has no HEAD.</returns>
-    private static InnerRename? MoveHeadAside(string moved)
+    /// <summary>
+    /// Renames the HEAD inside a .git directory that was just moved to <paramref name="movedName"/> in
+    /// <paramref name="parent"/>, whose path is <paramref name="moved"/>.
+    /// </summary>
+    /// <returns>The rename made, or null if it isn't a real directory, can't be searched or has no HEAD.</returns>
+    private static InnerRename? MoveHeadAside(SafeHandle parent, string movedName, string moved)
     {
-        if (!Directory.Exists(moved) || PathChecks.IsLink(moved))
+        using var directory = Native.OpenDirectoryIn(parent, movedName);
+        if (directory is null || Native.StatIn(directory, "HEAD") is null)
             return null;
-        var head = Path.Combine(moved, "HEAD");
-        if (!PathChecks.ExistsOrIsLink(head))
-            return null;
-        var headTo = FreeName(head);
-        Native.Rename(head, headTo);
-        return new(head, headTo);
+        var headTo = RenameToFreeName(directory, "HEAD");
+        return new(Path.Combine(moved, "HEAD"), Path.Combine(moved, headTo));
+    }
+
+    /// <summary>Renames <paramref name="name"/> in <paramref name="directory"/> to a free name beside it.</summary>
+    /// <returns>
+    /// name.pen-quarantine, or the first of name.pen-quarantine-2, -3, … that nothing had, with dotgit for name where
+    /// that would still be a spelling of .git (<see cref="NameToQuarantine"/>).
+    /// </returns>
+    /// <exception cref="IOException">The rename failed for another reason than the name being taken.</exception>
+    /// <remarks>
+    /// Each rename refuses to replace what has the name (<see cref="Native.TryRenameNoReplaceIn"/>), so something made
+    /// with a name between the look and the rename isn't lost: the next name is tried.
+    /// </remarks>
+    private static string RenameToFreeName(SafeHandle directory, string name)
+    {
+        var start = NameToQuarantine(name);
+        var to = start + Suffix;
+        var next = 2;
+        while (Native.StatIn(directory, to) is not null || !Native.TryRenameNoReplaceIn(directory, name, to))
+            to = $"{start}{Suffix}-{next++}";
+        return to;
     }
 
     /// <summary>Finds a name beside <paramref name="path"/> to quarantine it under.</summary>
-    /// <returns>path.pen-quarantine, or the first of path.pen-quarantine-2, -3, … that nothing has.</returns>
+    /// <returns>
+    /// path.pen-quarantine, or the first of path.pen-quarantine-2, -3, … that nothing has, as
+    /// <see cref="RenameToFreeName"/> names it.
+    /// </returns>
     internal static string FreeName(string path)
     {
-        var to = path + Suffix;
+        var start = Path.Combine(Paths.GetParent(path), NameToQuarantine(Path.GetFileName(path)));
+        var to = start + Suffix;
         for (var i = 2; PathChecks.ExistsOrIsLink(to); i++)
-            to = $"{path}{Suffix}-{i}";
+            to = $"{start}{Suffix}-{i}";
         return to;
     }
+
+    /// <summary>Gives the start of the name <paramref name="name"/> is quarantined under.</summary>
+    /// <returns>
+    /// <paramref name="name"/>, or dotgit where it with <see cref="Suffix"/> would still be a spelling of .git.
+    /// </returns>
+    /// <remarks>
+    /// NTFS's rules read ".git" before a ':' or '\' as .git whatever follows (<see cref="DotGit"/>), so .git:x moved to
+    /// .git:x.pen-quarantine would still be a repo to every check, and the next start would refuse it. The proxy's
+    /// watcher names those dotgit too.
+    /// </remarks>
+    internal static string NameToQuarantine(string name) => DotGit.IsDotGit(name + Suffix) ? "dotgit" : name;
 }

@@ -13,11 +13,11 @@ Commands, options and output conventions, plus upgrading and cleaning up. Run `p
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](sessions.md#attaching-to-a-running-session) |
-| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects, marking paused sessions and those with attached shells |
+| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects, marking paused sessions and those with attached shells, and warn of a session whose end couldn't check all of its project |
 | `pen home` | Print the path of this repo's [sandbox home](configuration.md#sandbox-home) on the host and warn about Git repos in it |
 | `pen worktree list`, `pen worktree ls` | List this repo's main checkout and [worktrees](sessions.md#worktrees), with each one's branch and whether a session runs there |
-| `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](sessions.md#worktrees), pausing the repo's sessions for the Git calls |
-| `pen worktree remove <path> [--force]`, `pen worktree rm` | Remove a linked [worktree](sessions.md#worktrees) and its Docker-in-Docker volume and approvals, pausing the repo's sessions for the Git call |
+| `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](sessions.md#worktrees), pausing the repo's `--docker` sessions for the Git calls |
+| `pen worktree remove <path> [--force]`, `pen worktree rm` | Remove a linked [worktree](sessions.md#worktrees) and its Docker-in-Docker volume and approvals, pausing the repo's `--docker` sessions for the Git call |
 | `pen tools` | List available tools, agents and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |
@@ -27,7 +27,7 @@ Commands, options and output conventions, plus upgrading and cleaning up. Run `p
 | `pen deny <domain…> [--global]` | Save and apply deny rules |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | Sign unpushed commits with your host key |
-| `pen upgrade [--no-cache]` | Rebuild the base, agent and tool images |
+| `pen upgrade [--no-cache]` | Rebuild the base, agent and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
 | `pen clean [--stale]` | Reset this sandbox or clear stale state across projects |
 
 ## Options
@@ -89,10 +89,10 @@ Before running `pen clean --stale`, mount any external drives that hold projects
 
 #### Projects with an unfinished session
 
-`pen clean --stale` skips a moved or deleted project whose session hasn't ended, because its saved copies of protected Git files may be the only good ones. **Keep its session files until you've recovered those copies.**
+`pen clean --stale` skips a moved or deleted project whose session hasn't ended, because a `--docker` session's saved copies of protected Git files may be the only good ones. **Keep its session files until you've recovered those copies.**
 
 1. Exit the agent if it's still running.
 2. If possible, restore the project to its recorded path and run `pen clean` there to finish recovery. Decline the cleanup prompt if you want to keep the sandbox.
-3. If you can't put the project back, use the paths Pen prints to save the protected copies and compare them with the project's Git files. Then follow the printed cleanup steps. This manual path skips Pen's Git check.
+3. If you can't put the project back, use the paths Pen prints to save any protected copies and compare them with the project's Git files. Then follow the printed cleanup steps. This manual path skips a `--docker` session's Git check.
 
 If Pen reports an unreadable session, check its permissions and retry.

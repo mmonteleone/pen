@@ -2,7 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics.CodeAnalysis;
 using Pen.Shared.Text;
 
-namespace Pen.Proxy.GitFilter;
+namespace Pen.Shared.Git;
 
 /// <summary>Reads the submodule entries (gitlinks) from a Git index file: versions 2 to 4, SHA-1 or SHA-256.</summary>
 /// <remarks>

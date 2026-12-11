@@ -4,7 +4,10 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Microsoft.Extensions.Configuration;
+using Pen.Proxy.GitFilter;
+using Pen.Proxy.Watching;
 using Pen.Shared.Control;
+using Pen.Shared.Git;
 
 namespace Pen.Proxy.Configuration;
 
@@ -146,6 +149,8 @@ internal static class ProxyOptionsLoader
         if (options.Events.Directory is { } eventDirectory && !Path.IsPathFullyQualified(eventDirectory))
             throw new ProxyConfigurationException($"invalid {path}: Events:Directory must be an absolute path");
         CheckEgress(path, options.Egress);
+        CheckGitFilter(path, options);
+        CheckWatcher(path, options);
         CheckPolicy(path, options.Policy);
         return options;
     }
@@ -283,6 +288,259 @@ internal static class ProxyOptionsLoader
         CheckTimeout(path, "Egress:RequestTimeout", egress.RequestTimeout);
         CheckTimeout(path, "Egress:ConnectTimeout", egress.ConnectTimeout);
         CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);
+    }
+
+    /// <summary>Checks the git filter's exports and time spans.</summary>
+    /// <exception cref="ProxyConfigurationException">An export isn't of its form, repeats another's root or is inside
+    /// another, the git filter runs with none, or a time span is outside its range.</exception>
+    /// <remarks>Each export is mounted over its own fail-closed mount, which a mount of the filter over a directory
+    /// holding it would hide.</remarks>
+    private static void CheckGitFilter(string path, ProxyOptions options)
+    {
+        var gitFilter = options.GitFilter;
+        HashSet<string> roots = new(StringComparer.Ordinal);
+        for (var i = 0; i < gitFilter.Exports.Count; i++)
+        {
+            var export = gitFilter.Exports[i];
+            if (export.Root is not { } root || !IsExportRoot(root))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Root must be an absolute path in normal form, not /, " +
+                    "with no control character");
+            }
+            if (!roots.Add(root))
+                throw new ProxyConfigurationException($"invalid {path}: GitFilter:Exports:{i}:Root repeats another's");
+            if (gitFilter.Exports.Any(other =>
+                other.Root is { } outer && root.StartsWith(outer + "/", StringComparison.Ordinal)))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Root is inside another export");
+            }
+            if (!Enum.IsDefined(export.Kind))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Kind must be GitDir or WorkingTree");
+            }
+            if (export.Pinned && export.Kind is not GitFilterExportKind.GitDir)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Pinned is only for a GitDir export");
+            }
+            if ((export.Worktrees.Count > 0 || !export.MainWorktree) && export.Kind is not GitFilterExportKind.GitDir)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: GitFilter:Exports:{i}:Worktrees and MainWorktree are only for a GitDir export");
+            }
+            for (var j = 0; j < export.Worktrees.Count; j++)
+            {
+                if (export.Worktrees[j] is not { } name || !IsEntryName(name))
+                {
+                    throw new ProxyConfigurationException(
+                        $"invalid {path}: GitFilter:Exports:{i}:Worktrees:{j} must be one name, not . or .., with no " +
+                        "control character");
+                }
+            }
+        }
+        if (gitFilter.Exports.Count > ProxyConfigFile.MaxExports)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: GitFilter:Exports must name at most {ProxyConfigFile.MaxExports} exports");
+        }
+        if (gitFilter.Exports.Count == 0 && options.Features.Contains(GitFilterFeature.FeatureName))
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: GitFilter:Exports must name an export for the " +
+                $"{GitFilterFeature.FeatureName} feature");
+        }
+        CheckTimeSpan(
+            path,
+            "GitFilter:KeptDescriptorIdleTimeout",
+            gitFilter.KeptDescriptorIdleTimeout,
+            GitFilterOptions.MinKeptDescriptorIdleTimeout);
+        CheckTimeSpan(
+            path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
+        CheckTimeSpan(
+            path,
+            "GitFilter:ExportCheckInterval",
+            gitFilter.ExportCheckInterval,
+            GitFilterOptions.MinExportCheckInterval);
+        CheckTimeSpan(
+            path,
+            "GitFilter:SnapshotPatience",
+            gitFilter.SnapshotPatience,
+            TimeSpan.Zero,
+            GitFilterOptions.MaxSnapshotPatience);
+    }
+
+    /// <summary>Tells whether <paramref name="root"/> can be an export's root: an absolute path in normal form (no
+    /// empty, "." or ".." name, no trailing '/'), not "/", and with no control character, as start.sh passes it on
+    /// and pen-proxy logs it.</summary>
+    private static bool IsExportRoot(string root) =>
+        root.Length > 1
+        && Path.IsPathFullyQualified(root)
+        && Path.GetFullPath(root) == root
+        && !root.EndsWith('/')
+        && !root.Any(char.IsControl);
+
+    /// <summary>Tells whether <paramref name="name"/> can name an entry in a git dir's worktrees/: one name, not "." or
+    /// "..", with no control character.</summary>
+    private static bool IsEntryName(string name) =>
+        name is not ("" or "." or "..") && !name.Contains('/', StringComparison.Ordinal) && !name.Any(char.IsControl);
+
+    /// <summary>Checks the watcher's paths and time spans, and that it has a tree when it runs.</summary>
+    /// <exception cref="ProxyConfigurationException">A path isn't of its form, a time span is outside its range, or
+    /// the watcher runs without a tree.</exception>
+    private static void CheckWatcher(string path, ProxyOptions options)
+    {
+        var watcher = options.Watcher;
+        if (watcher.Tree is { } tree && !Path.IsPathFullyQualified(tree))
+            throw new ProxyConfigurationException($"invalid {path}: Watcher:Tree must be an absolute path");
+        if (watcher.Tree is null && options.Features.Contains(TreeWatcher.FeatureName))
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Watcher:Tree must be set for the {TreeWatcher.FeatureName} feature");
+        }
+        if (watcher.GitDir is { } gitDir)
+        {
+            if (!Path.IsPathFullyQualified(gitDir))
+                throw new ProxyConfigurationException($"invalid {path}: Watcher:GitDir must be an absolute path");
+            if (watcher.Tree is { } watched
+                && Path.TrimEndingDirectorySeparator(gitDir) == Path.TrimEndingDirectorySeparator(watched))
+            {
+                throw new ProxyConfigurationException($"invalid {path}: Watcher:GitDir must not be Watcher:Tree");
+            }
+        }
+        for (var i = 0; i < watcher.Kept.Count; i++)
+        {
+            if (!IsKeptPath(watcher.Kept[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:Kept:{i} must be a relative path with '/' between names, ending in .git");
+            }
+        }
+        HashSet<string> keptFileDirectories = new(StringComparer.Ordinal);
+        for (var i = 0; i < watcher.KeptFiles.Count; i++)
+        {
+            var kept = watcher.KeptFiles[i];
+            if (kept.Path is not { } keptPath || !IsKeptPath(keptPath))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Path must be a relative path with '/' between names, " +
+                    "ending in .git");
+            }
+            var slash = keptPath.LastIndexOf('/');
+            if (!keptFileDirectories.Add(slash < 0 ? "" : keptPath[..slash]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Path is in the same directory as another's");
+            }
+            if (kept.Content is not { Length: > 0 } content
+                || content.Contains('\0', StringComparison.Ordinal)
+                || Encoding.UTF8.GetByteCount(content) > TreeRules.MaxGitFileBytes)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:KeptFiles:{i}:Content must be text of 1 to {TreeRules.MaxGitFileBytes} " +
+                    "bytes with no NUL");
+            }
+        }
+        for (var i = 0; i < watcher.CommonDirs.Count; i++)
+        {
+            var commonDir = watcher.CommonDirs[i];
+            if (!IsOutsideTree(watcher, commonDir)
+                || !options.GitFilter.Exports.Any(export => export.Pinned && export.Root == commonDir))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:CommonDirs:{i} must be the root of a pinned GitFilter export outside " +
+                    "Watcher:Tree");
+            }
+        }
+        for (var i = 0; i < watcher.LinkDirs.Count; i++)
+        {
+            if (!IsOutsideTree(watcher, watcher.LinkDirs[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:LinkDirs:{i} must be an absolute path in normal form outside " +
+                    "Watcher:Tree, not holding it");
+            }
+        }
+        for (var i = 0; i < watcher.Kept.Count; i++)
+        {
+            if (!IsPinnedExportRoot(options, watcher.Kept[i]))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Watcher:Kept:{i} must be the root of a pinned GitFilter export in Watcher:Tree");
+            }
+        }
+        CheckTimeSpan(
+            path,
+            "Watcher:RewatchInterval",
+            watcher.RewatchInterval,
+            WatcherOptions.MinRewatchInterval,
+            WatcherOptions.MaxRewatchInterval);
+        CheckTimeSpan(
+            path, "Watcher:GitFilePatience", watcher.GitFilePatience, TimeSpan.Zero, WatcherOptions.MaxGitFilePatience);
+        CheckTimeSpan(path, "Watcher:MaxLag", watcher.MaxLag, WatcherOptions.MinMaxLag, WatcherOptions.MaxMaxLag);
+        CheckCanaryDirectory(path, watcher);
+    }
+
+    /// <summary>Checks that the canary's directory is an absolute path outside the tree, where the agent can't make a
+    /// canary come back.</summary>
+    private static void CheckCanaryDirectory(string path, WatcherOptions watcher)
+    {
+        if (!Path.IsPathFullyQualified(watcher.CanaryDirectory))
+            throw new ProxyConfigurationException($"invalid {path}: Watcher:CanaryDirectory must be an absolute path");
+        if (watcher.Tree is not { } tree)
+            return;
+        var canary = Path.TrimEndingDirectorySeparator(Path.GetFullPath(watcher.CanaryDirectory));
+        var watched = Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree));
+        if (canary == watched || canary.StartsWith(watched + "/", StringComparison.Ordinal) || watched == "/")
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Watcher:CanaryDirectory must be outside Watcher:Tree");
+        }
+    }
+
+    /// <summary>Tells whether <paramref name="dir"/> is an absolute path in normal form (<see cref="IsExportRoot"/>)
+    /// neither inside the watcher's tree nor holding it.</summary>
+    private static bool IsOutsideTree(WatcherOptions watcher, string dir)
+    {
+        if (!IsExportRoot(dir))
+            return false;
+        if (watcher.Tree is not { } tree)
+            return true;
+        var trimmed = Path.TrimEndingDirectorySeparator(tree);
+        return dir != trimmed
+            && !dir.StartsWith(trimmed + "/", StringComparison.Ordinal)
+            && !trimmed.StartsWith(dir + "/", StringComparison.Ordinal);
+    }
+
+    /// <summary>Tells whether <paramref name="kept"/>, under the watcher's tree, is the root of a pinned export the git
+    /// filter serves: the watcher keeps only what the filter serves in its place.</summary>
+    private static bool IsPinnedExportRoot(ProxyOptions options, string kept)
+    {
+        if (options.Watcher.Tree is not { } tree)
+            return false;
+        var root = Path.Join(Path.TrimEndingDirectorySeparator(tree), kept);
+        return options.GitFilter.Exports.Any(export => export.Pinned && export.Root == root);
+    }
+
+    /// <summary>Tells whether <paramref name="kept"/> names a .git entry under the tree: names separated by single
+    /// '/', none of them empty, "." or "..", the last a spelling of .git.</summary>
+    private static bool IsKeptPath(string kept)
+    {
+        var names = kept.Split('/');
+        return !kept.Contains('\0', StringComparison.Ordinal)
+            && names.All(name => name is not ("" or "." or ".."))
+            && DotGit.IsDotGit(names[^1]);
+    }
+
+    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min) =>
+        CheckTimeSpan(path, key, value, min, GitFilterOptions.MaxTimeSpan);
+
+    private static void CheckTimeSpan(string path, string key, TimeSpan value, TimeSpan min, TimeSpan max)
+    {
+        if (value < min || value > max)
+            throw new ProxyConfigurationException($"invalid {path}: {key} must be from {min} to {max}");
     }
 
     private static void CheckTimeout(string path, string key, TimeSpan timeout)

@@ -13,6 +13,7 @@ using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
 
+[Collection(nameof(DumpableFlagCollection))]
 public sealed class ControlServerTests : IAsyncDisposable
 {
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
@@ -364,6 +365,7 @@ public sealed class ControlServerTests : IAsyncDisposable
         Assert.Equal(0, status.Counters["pen_proxy.events.dropped"]);
         Assert.Equal(0, status.Counters["pen_proxy.events.subscribers"]);
         Assert.Equal(OperatingSystem.IsLinux() ? Native.IsDumpable() : null, status.Dumpable);
+        Assert.Equal(0, status.Stalls);
     }
 
     [Fact]

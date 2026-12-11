@@ -28,6 +28,14 @@ internal sealed class ProxyOptions
     [ValidateObjectMembers]
     public EgressOptions Egress { get; set; } = new();
 
+    /// <summary>Gets or sets the git filter's settings.</summary>
+    [ValidateObjectMembers]
+    public GitFilterOptions GitFilter { get; set; } = new();
+
+    /// <summary>Gets or sets the working-tree watcher's settings.</summary>
+    [ValidateObjectMembers]
+    public WatcherOptions Watcher { get; set; } = new();
+
     /// <summary>Gets or sets the event publisher's settings.</summary>
     [ValidateObjectMembers]
     public EventOptions Events { get; set; } = new();

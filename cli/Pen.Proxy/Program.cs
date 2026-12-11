@@ -1,28 +1,36 @@
+using System.Diagnostics.CodeAnalysis;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Control;
+using Pen.Proxy.GitFilter;
+using Pen.Proxy.GitFilter.Fuse;
 using Pen.Proxy.Hosting;
 using Pen.Proxy.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy;
 
-/// <summary>pen-proxy's entry point: the server, or with <c>control</c>, the bridge to its control socket.</summary>
+/// <summary>pen-proxy's entry point: the server; with <c>control</c>, the bridge to its control socket; or with
+/// <c>check</c>, the check start.sh runs before it mounts the git filter.</summary>
 /// <remarks>Program owns the process's console, environment and clock, and passes them to everything else.</remarks>
 internal static partial class Program
 {
     private const int UsageExitCode = 2;
 
-    /// <summary>Runs the server, or <c>pen-proxy control</c>.</summary>
-    /// <param name="args">None for the server, or <c>control</c>.</param>
-    /// <returns>The exit code: 1 when the server's proxy.json is invalid, 2 for a usage error, and otherwise the
-    /// server's (<see cref="RunHostAsync"/>) or the bridge's (<see cref="ControlBridge.RunAsync"/>).</returns>
+    /// <summary>Runs the server, <c>pen-proxy control</c> or <c>pen-proxy check</c>.</summary>
+    /// <param name="args">None for the server, <c>control</c> or <c>check</c>.</param>
+    /// <returns>The exit code: 1 when proxy.json or what start.sh handed over is invalid, 2 for a usage error, 0
+    /// when <c>check</c> finds nothing wrong, and otherwise the server's (<see cref="RunHostAsync"/>) or the bridge's
+    /// (<see cref="ControlBridge.RunAsync"/>).</returns>
     public static async Task<int> Main(string[] args) =>
         args switch
         {
             [] => await RunServerAsync(),
             ["control"] => await RunControlAsync(),
+            ["check"] => await RunCheckAsync(),
             _ => await WriteUsageAsync(),
         };
 
@@ -33,41 +41,177 @@ internal static partial class Program
             ReportStartupFailure(failure);
             return 1;
         }
+        if (RaiseOpenFileLimit(out var descriptorLimit) is { } raiseFailure)
+        {
+            ReportStartupFailure(raiseFailure);
+            return 1;
+        }
 
-        var configPath = Path.GetFullPath(
-            ProxyOptionsLoader.ResolvePath(Environment.GetEnvironmentVariable(ProxyOptionsLoader.PathVariable)));
-        HostApplicationBuilder builder;
+        var configPath = ResolveConfigPath();
+        FuseMounts? mounts = null;
+        try
+        {
+            HostApplicationBuilder builder;
+            PinnedRoots pins;
+            try
+            {
+                var options = await ProxyOptionsLoader.LoadAsync(
+                    configPath, TimeProvider.System, CancellationToken.None);
+                if (descriptorLimit is { } limit)
+                    DescriptorBudget.Check(configPath, options, limit);
+                var target = GitFilterHandoff.ReadTarget(options, ReadVariable(GitFilterHandoff.TargetVariable));
+                var descriptors = GitFilterHandoff.ReadDescriptors(
+                    options, ReadVariable(GitFilterHandoff.DescriptorsVariable));
+                pins = GitFilterHandoff.ReadPins(
+                    options, descriptors, ReadVariable(GitFilterHandoff.RootIdsVariable));
+                mounts = OpenMounts(options, descriptors);
+                builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
+                if (target is { } pid)
+                    builder.Services.AddSingleton<IMountTarget>(new ProcessMountTarget(pid));
+            }
+            catch (ProxyConfigurationException ex)
+            {
+                ReportStartupFailure(ex.Message);
+                return 1;
+            }
+
+            builder.Services.AddSingleton(mounts);
+            builder.Services.AddSingleton(pins);
+            using var host = builder.Build();
+            return await RunHostAsync(host);
+        }
+        finally
+        {
+            // After the host, whose git filter serves them until it stops.
+            mounts?.Dispose();
+        }
+    }
+
+    /// <summary>Checks, before start.sh mounts the git filter, what the server would check at start: proxy.json, and
+    /// that the settings' descriptors fit under the limit the server will raise its own to; then gives start.sh the
+    /// mount targets, each export's root on a line of standard output
+    /// (<see cref="GitFilterHandoff.FormatMountTargets"/>).</summary>
+    /// <remarks>Whether each root is a directory pen-mount can mount over is pen-mount's to tell, as it mounts.
+    /// </remarks>
+    /// <remarks>start.sh runs it as the server's user, with every privilege dropped, so nothing is mounted for a
+    /// server that won't start, and nothing but proxy.json's exports.</remarks>
+    /// <returns>0, or 1 when something's wrong, which it logs as the server would.</returns>
+    private static async Task<int> RunCheckAsync()
+    {
+        if (MakeNonDumpable() is { } failure)
+        {
+            ReportStartupFailure(failure);
+            return 1;
+        }
+
+        var configPath = ResolveConfigPath();
         try
         {
             var options = await ProxyOptionsLoader.LoadAsync(configPath, TimeProvider.System, CancellationToken.None);
-            builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
+            _ = ProxyHost.SelectFeatures(configPath, options.Features, ProxyFeatures.All);
+            if (OperatingSystem.IsLinux())
+                DescriptorBudget.Check(configPath, options, ReadHardOpenFileLimit());
+            await Console.Out.WriteAsync(GitFilterHandoff.FormatMountTargets(options));
+            await Console.Out.FlushAsync();
+            return 0;
         }
         catch (ProxyConfigurationException ex)
         {
             ReportStartupFailure(ex.Message);
             return 1;
         }
+    }
 
-        using var host = builder.Build();
-        return await RunHostAsync(host);
+    private static string ResolveConfigPath() =>
+        Path.GetFullPath(
+            ProxyOptionsLoader.ResolvePath(Environment.GetEnvironmentVariable(ProxyOptionsLoader.PathVariable)));
+
+    /// <summary>Reads an environment variable start.sh sets.</summary>
+    /// <returns>Its value, or null when it's unset or empty.</returns>
+    private static string? ReadVariable(string name) =>
+        Environment.GetEnvironmentVariable(name) is { Length: > 0 } value ? value : null;
+
+    /// <summary>Opens the FUSE connections start.sh mounted the git filter's exports with, when it runs.</summary>
+    /// <param name="options">The options loaded from proxy.json.</param>
+    /// <param name="fds">The descriptors <see cref="GitFilterHandoff.ReadDescriptors"/> read.</param>
+    /// <returns>The connections, each over its export, and the exports start.sh didn't mount; or none without the
+    /// git filter.</returns>
+    /// <exception cref="ProxyConfigurationException">One isn't /dev/fuse.</exception>
+    [SuppressMessage("Reliability", "CA2000", Justification = "The mounts own the channels, and the caller them")]
+    private static FuseMounts OpenMounts(ProxyOptions options, IReadOnlyList<int?> fds)
+    {
+        List<FuseMount> mounts = [];
+        List<string> unmounted = [];
+        try
+        {
+            for (var i = 0; i < fds.Count; i++)
+            {
+                var root = options.GitFilter.Exports[i].Root!;
+                if (fds[i] is not { } fd)
+                {
+                    unmounted.Add(root);
+                    continue;
+                }
+                try
+                {
+                    mounts.Add(new FuseMount(root, FuseDeviceChannel.Open(fd)));
+                }
+                catch (IOException ex)
+                {
+                    throw new ProxyConfigurationException($"can't serve the git filter at {root}: {ex.Message}", ex);
+                }
+            }
+        }
+        catch
+        {
+            new FuseMounts(mounts).Dispose();
+            throw;
+        }
+        return new FuseMounts(mounts, unmounted);
     }
 
     /// <summary>Runs <paramref name="host"/> until it stops.</summary>
-    /// <returns>0 after a requested stop, or 1 when a service failed or stopped on its own.</returns>
+    /// <returns>0 after a requested stop, unless the git filter's target still runs; 1 when a service failed or
+    /// stopped on its own, or after a requested stop while the target runs, as only something in the sandbox can ask
+    /// for one then, so Docker starts pen-proxy again; and <see cref="ProxyExitCodes.Remount"/> when the git filter
+    /// ended to have its exports mounted again (<see cref="ProxyExitCodes"/>).</returns>
+    /// <remarks>A session's pen removes the agent's container before the proxy's, and pen-proxy can't outlive the
+    /// target, whose PID namespace it shares, so at a session's end nothing asks a proxy whose target runs to stop.
+    /// </remarks>
     internal static async Task<int> RunHostAsync(IHost host)
     {
+        // Taken now: running the host disposes it.
+        var target = host.Services.GetService<IMountTarget>();
         try
         {
             // The host stops on SIGTERM or SIGINT, giving services the configured deadline to drain.
             await host.RunAsync();
-            return 0;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // The host has already logged the failure, as JSON; rethrowing would add a plain-text trace and abort.
-            return 1;
+            return ExitCodeOf(ex);
         }
+        if (target is null || target.IsGone())
+            return ProxyExitCodes.Stopped;
+        // The host's own logger has gone with it.
+        using (var factory = LoggerFactory.Create(ProxyLogging.Configure))
+            LogStoppedWhileTargetRuns(factory.CreateLogger("Pen.Proxy"));
+        return ProxyExitCodes.Failed;
     }
+
+    /// <summary>Gives the status a failed host exits with: <see cref="ProxyExitCodes.Remount"/> when every failure
+    /// was a service that ended to have the exports mounted again, otherwise <see cref="ProxyExitCodes.Failed"/>.
+    /// </summary>
+    internal static int ExitCodeOf(Exception exception) => exception switch
+    {
+        ServiceEndedException ended => ended.ExitCode,
+        AggregateException { InnerExceptions.Count: > 0 } aggregate =>
+            aggregate.InnerExceptions.All(inner => ExitCodeOf(inner) == ProxyExitCodes.Remount)
+                ? ProxyExitCodes.Remount
+                : ProxyExitCodes.Failed,
+        _ => ProxyExitCodes.Failed,
+    };
 
     private static async Task<int> RunControlAsync()
     {
@@ -118,9 +262,47 @@ internal static partial class Program
         }
     }
 
+    /// <summary>Raises the soft limit on open descriptors to the hard limit, which container runtimes often set far
+    /// higher (containerd's soft limit is 1024).</summary>
+    /// <remarks>The git filter holds a host descriptor for each file the agent has open to read, up to
+    /// <see cref="GitFilterOptions.MaxOpenFiles"/> an export, besides the egress proxy's connections. pen-proxy runs
+    /// on Linux; its tests also run on macOS, where nothing is changed.</remarks>
+    /// <param name="limit">The soft limit in force afterwards, which <see cref="DescriptorBudget"/> checks the
+    /// settings against; null on macOS.</param>
+    /// <returns>Null, or why it couldn't.</returns>
+    private static string? RaiseOpenFileLimit(out ulong? limit)
+    {
+        limit = null;
+        if (!OperatingSystem.IsLinux())
+            return null;
+        try
+        {
+            limit = Native.RaiseOpenFileLimit();
+            return null;
+        }
+        catch (IOException ex)
+        {
+            return $"can't raise its descriptor limit: {ex.Message}";
+        }
+    }
+
+    /// <summary>Reads the hard limit on open descriptors, which the server raises its soft limit to.</summary>
+    /// <exception cref="ProxyConfigurationException">getrlimit failed.</exception>
+    private static ulong ReadHardOpenFileLimit()
+    {
+        try
+        {
+            return Native.OpenFileLimits().Hard;
+        }
+        catch (IOException ex)
+        {
+            throw new ProxyConfigurationException($"can't read its descriptor limit: {ex.Message}", ex);
+        }
+    }
+
     private static async Task<int> WriteUsageAsync()
     {
-        await Console.Error.WriteLineAsync("usage: pen-proxy [control]");
+        await Console.Error.WriteLineAsync("usage: pen-proxy [control | check]");
         return UsageExitCode;
     }
 
@@ -131,6 +313,11 @@ internal static partial class Program
         using var factory = LoggerFactory.Create(ProxyLogging.Configure);
         LogStartupFailed(factory.CreateLogger("Pen.Proxy"), message);
     }
+
+    [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
+        Message = "pen-proxy was asked to stop while the git filter's target runs; it exits with status 1, so " +
+            "Docker starts it again")]
+    private static partial void LogStoppedWhileTargetRuns(ILogger logger);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Critical, Message = "pen-proxy can't start: {Reason}")]
     private static partial void LogStartupFailed(ILogger logger, string reason);

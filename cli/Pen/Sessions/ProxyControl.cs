@@ -29,6 +29,9 @@ namespace Pen.Sessions;
 /// missing proxy container was removed, not one still to be created.</param>
 /// <param name="timing">The deadlines and waits.</param>
 /// <param name="clock">The clock the wait for a restart is timed by.</param>
+/// <param name="service">The proxy's compose service: proxy, or in a docker session proxy-dind, whose container runs in
+/// dind's PID namespace (then <paramref name="agent"/> is dind's container, and <paramref name="proxyStartedMarker"/>
+/// <see cref="SessionDir.ProxyDindStartedMarker"/>).</param>
 internal sealed class ProxyControl(
     ComposeClient compose,
     string user,
@@ -36,9 +39,16 @@ internal sealed class ProxyControl(
     string agent,
     string proxyStartedMarker,
     ProxyControlTiming timing,
-    TimeProvider clock)
+    TimeProvider clock,
+    string service = ProxyControl.ProxyService)
     : IDisposable
 {
+    /// <summary>The session's proxy's compose service.</summary>
+    public const string ProxyService = "proxy";
+
+    /// <summary>The compose service of a docker session's proxy-dind.</summary>
+    public const string DindService = "proxy-dind";
+
     /// <summary>The most a container state check may print: one short word, with room to spare.</summary>
     private const int StateOutputLimit = 4096;
 
@@ -55,10 +65,28 @@ internal sealed class ProxyControl(
     /// <param name="env">The env the session started with, from its session.env.</param>
     /// <param name="clock">The clock.</param>
     /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
+    /// <param name="timing">The deadlines and waits; <see cref="ProxyControlTiming.Default"/> unless given.</param>
     public static ProxyControl ForSession(
-        SessionDir session, IReadOnlyDictionary<string, string> env, TimeProvider clock) =>
+        SessionDir session,
+        IReadOnlyDictionary<string, string> env,
+        TimeProvider clock,
+        ProxyControlTiming? timing = null) =>
         new(new ComposeClient(session, env), ReadUser(env), session.ComposeProject, session.Container,
-            session.ProxyStartedMarker, ProxyControlTiming.Default, clock);
+            session.ProxyStartedMarker, timing ?? ProxyControlTiming.Default, clock);
+
+    /// <summary>Talks to a docker session's proxy-dind as the user it runs as.</summary>
+    /// <param name="session">The session.</param>
+    /// <param name="env">The env the session started with, from its session.env.</param>
+    /// <param name="clock">The clock.</param>
+    /// <param name="timing">The deadlines and waits; <see cref="ProxyControlTiming.Default"/> unless given.</param>
+    /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
+    public static ProxyControl ForDind(
+        SessionDir session,
+        IReadOnlyDictionary<string, string> env,
+        TimeProvider clock,
+        ProxyControlTiming? timing = null) =>
+        new(new ComposeClient(session, env), ReadUser(env), session.ComposeProject, session.DindContainer,
+            session.ProxyDindStartedMarker, timing ?? ProxyControlTiming.Default, clock, DindService);
 
     /// <summary>Reads the user the session's containers run as, uid:gid, from its env.</summary>
     /// <remarks>PEN_UID and PEN_GID, which Pen wrote to session.env in its runtime dir, where the agent can't write:
@@ -128,6 +156,57 @@ internal sealed class ProxyControl(
         catch (ProxyAbsentException absent)
         {
             throw Describe(absent);
+        }
+    }
+
+    /// <summary>Gets the longest <see cref="ReadStatusOnce"/> waits for the proxy before it either ends or tells its
+    /// caller the status is overdue: for its hello over a new bridge, then for the status.</summary>
+    public TimeSpan StatusOnceWithin => timing.Exchange + timing.Answer;
+
+    /// <summary>Gets the longest <see cref="ReadStatusOnce"/> goes on reading once it has told its caller the status
+    /// is overdue: what's left of <see cref="ProxyControlTiming.Exchange"/> past
+    /// <see cref="ProxyControlTiming.Answer"/>.</summary>
+    public TimeSpan OverdueStatusWithin =>
+        timing.Exchange > timing.Answer ? timing.Exchange - timing.Answer : TimeSpan.Zero;
+
+    /// <summary>Reads the proxy's readiness once, over the open bridge or a new one, without waiting for a proxy
+    /// that went away to come back.</summary>
+    /// <param name="overdue">Called once the status hasn't come within <see cref="ProxyControlTiming.Answer"/>, when
+    /// <see cref="ProxyControlTiming.Exchange"/> is longer: the read then goes on over the same bridge until the
+    /// exchange's deadline, counted from the request, however long this takes.</param>
+    /// <exception cref="PenException">The proxy didn't answer within the deadlines (a new bridge's hello within
+    /// <see cref="ProxyControlTiming.Exchange"/>, the status within the longer of
+    /// <see cref="ProxyControlTiming.Answer"/> and the exchange), or couldn't be reached: the message says how.
+    /// </exception>
+    public ControlReply.Status ReadStatusOnce(Action? overdue = null)
+    {
+        try
+        {
+            _bridge ??= Open();
+            var asked = clock.GetTimestamp();
+            Send(_bridge, new ControlRequest.Status());
+            var read = _bridge.Read(timing.Answer);
+            var within = timing.Answer;
+            if (read is LinkRead.TimedOut && OverdueStatusWithin > TimeSpan.Zero)
+            {
+                overdue?.Invoke();
+                within = timing.Exchange;
+                var left = within - clock.GetElapsedTime(asked);
+                // A reply that came while the caller was busy is still taken.
+                read = _bridge.Read(left > TimeSpan.Zero ? left : TimeSpan.Zero);
+            }
+            var reply = Receive(_bridge, read, within);
+            return reply as ControlReply.Status ?? throw Unexpected(reply);
+        }
+        catch (ProxyGoneException gone)
+        {
+            DropBridge();
+            throw new PenException($"couldn't reach the proxy of the session {name}: {gone.Message}");
+        }
+        catch
+        {
+            DropBridge();
+            throw;
         }
     }
 
@@ -278,7 +357,7 @@ internal sealed class ProxyControl(
     private string? ReadState()
     {
         var result = Proc.CaptureBytes(
-            compose.CreateStartInfo(["ps", "--all", "--format", "{{.State}}", "proxy"]),
+            compose.CreateStartInfo(["ps", "--all", "--format", "{{.State}}", service]),
             limit: StateOutputLimit, timeout: timing.Exchange);
         return result is { End: CaptureEnd.Exited, ExitCode: 0 } ? Encoding.UTF8.GetString(result.Stdout).Trim() : null;
     }
@@ -300,7 +379,7 @@ internal sealed class ProxyControl(
     private ProcLink Open()
     {
         var bridge = Proc.StartLink(
-            compose.CreateStartInfo(["exec", "-T", "-u", user, "proxy", "pen-proxy", "control"]),
+            compose.CreateStartInfo(["exec", "-T", "-u", user, service, "pen-proxy", "control"]),
             ControlProtocol.MaxLineBytes);
         try
         {
@@ -326,7 +405,7 @@ internal sealed class ProxyControl(
     private long Apply(ProcLink bridge, ControlRequest.SetPolicy request)
     {
         Send(bridge, request);
-        return Receive(bridge) switch
+        return Receive(bridge, timing.Exchange) switch
         {
             ControlReply.Applied applied when applied.Revision == request.Revision => applied.Revision,
             ControlReply.Applied applied => throw new PenException(
@@ -339,11 +418,16 @@ internal sealed class ProxyControl(
     }
 
     /// <summary>Sends <paramref name="request"/> and reads its reply, which must be a
-    /// <typeparamref name="TReply"/>.</summary>
-    private TReply Ask<TReply>(ProcLink bridge, ControlRequest request) where TReply : ControlReply
+    /// <typeparamref name="TReply"/>, within <see cref="ProxyControlTiming.Exchange"/>.</summary>
+    private TReply Ask<TReply>(ProcLink bridge, ControlRequest request) where TReply : ControlReply =>
+        Ask<TReply>(bridge, request, timing.Exchange);
+
+    /// <summary>Sends <paramref name="request"/> and reads its reply, which must be a
+    /// <typeparamref name="TReply"/>, within <paramref name="within"/>.</summary>
+    private TReply Ask<TReply>(ProcLink bridge, ControlRequest request, TimeSpan within) where TReply : ControlReply
     {
         Send(bridge, request);
-        var reply = Receive(bridge);
+        var reply = Receive(bridge, within);
         return reply as TReply ?? throw Unexpected(reply);
     }
 
@@ -355,14 +439,22 @@ internal sealed class ProxyControl(
         bridge.Send(line);
     }
 
-    /// <summary>Reads the next reply within the exchange's deadline.</summary>
+    /// <summary>Reads the next reply within <paramref name="within"/>.</summary>
     /// <exception cref="ProxyGoneException">The bridge ended, or sent a line that isn't a reply, so the proxy may have
     /// gone away.</exception>
     /// <exception cref="PenException">It didn't come in time (the bridge is killed), or was over the limit.
     /// </exception>
-    private ControlReply Receive(ProcLink bridge)
+    private ControlReply Receive(ProcLink bridge, TimeSpan within) => Receive(bridge, bridge.Read(within), within);
+
+    /// <summary>Takes <paramref name="read"/>, a read of <paramref name="bridge"/>, as the next reply, read within
+    /// <paramref name="within"/>.</summary>
+    /// <exception cref="ProxyGoneException">The bridge ended, or sent a line that isn't a reply, so the proxy may have
+    /// gone away.</exception>
+    /// <exception cref="PenException">It didn't come in time (the bridge is killed), or was over the limit.
+    /// </exception>
+    private ControlReply Receive(ProcLink bridge, LinkRead read, TimeSpan within)
     {
-        switch (bridge.Read(timing.Exchange))
+        switch (read)
         {
             case LinkRead.Line line:
                 // Docker writes some exec errors to the bridge's stdout ("cannot exec in a stopped state"), so the
@@ -373,7 +465,7 @@ internal sealed class ProxyControl(
             case LinkRead.TimedOut:
                 bridge.Kill();
                 throw new PenException(
-                    $"the proxy of the session {name} didn't answer within {timing.Exchange.TotalSeconds:0.#} s");
+                    $"the proxy of the session {name} didn't answer within {within.TotalSeconds:0.##} s");
             case LinkRead.OverLimit:
                 throw new PenException(
                     $"the proxy of the session {name} sent a line over {ControlProtocol.MaxLineBytes} bytes");
@@ -474,12 +566,26 @@ internal sealed class ProxyControl(
 /// <summary>The control client's deadlines and waits.</summary>
 /// <param name="Exchange">How long each reply, or a check of the proxy container's state, may take before the bridge
 /// or the check is killed.</param>
+/// <param name="Answer">How long <see cref="ProxyControl.ReadStatusOnce"/> waits for the status, once the bridge is
+/// open, before it tells its caller the status is overdue and reads on until <paramref name="Exchange"/> is up, or,
+/// where that's no longer, kills the bridge.</param>
 /// <param name="Restart">How long a call waits, in all, for a proxy that went away to come back.</param>
 /// <param name="Poll">How long to wait between checks that it's back.</param>
 /// <param name="Grace">How long a closed bridge has to exit before it's killed.</param>
-internal sealed record ProxyControlTiming(TimeSpan Exchange, TimeSpan Restart, TimeSpan Poll, TimeSpan Grace)
+internal sealed record ProxyControlTiming(
+    TimeSpan Exchange, TimeSpan Answer, TimeSpan Restart, TimeSpan Poll, TimeSpan Grace)
 {
     /// <summary>Gets the timing sessions use.</summary>
     public static ProxyControlTiming Default { get; } = new(
-        TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(250), TimeSpan.FromSeconds(2));
+        Exchange: TimeSpan.FromSeconds(10), Answer: TimeSpan.FromSeconds(10), Restart: TimeSpan.FromSeconds(30),
+        Poll: TimeSpan.FromMilliseconds(250), Grace: TimeSpan.FromSeconds(2));
+
+    /// <summary>Gets the timing of a session's own check that its proxy is ready (<see cref="ProxyLiveness"/>), which
+    /// pauses the agent when a status over the bridge it keeps open doesn't come back within 1 s, and takes the
+    /// proxy as unanswering when it doesn't come back within 2 s.</summary>
+    /// <remarks>A new bridge's hello, which takes starting docker compose exec, has 2 s: the check opens one only at
+    /// its first look, after a look that paused the agent, or while the proxy first starts.</remarks>
+    public static ProxyControlTiming Liveness { get; } = new(
+        Exchange: TimeSpan.FromSeconds(2), Answer: TimeSpan.FromSeconds(1), Restart: TimeSpan.Zero,
+        Poll: TimeSpan.FromMilliseconds(250), Grace: TimeSpan.FromSeconds(1));
 }

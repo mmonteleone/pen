@@ -85,16 +85,17 @@ public class SessionPauseTests
         """);
 
     /// <summary>
-    /// An open session in the project, running unless told otherwise (its lock is held), with an empty record of
-    /// protected files unless told otherwise.
+    /// An open session in the project, a docker session and running unless told otherwise (its lock is held), with an
+    /// empty record of protected files unless told otherwise.
     /// </summary>
-    private static SessionDir Open(Fixture f, string id, bool docker = false, bool record = true, bool running = true)
+    private static SessionDir Open(Fixture f, string id, bool docker = true, bool record = true, bool running = true)
     {
         var session = new SessionDir(f.Project.Key, Path.Combine(f.Runtime, "sessions", id));
         Directory.CreateDirectory(session.Path);
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={f.Project.Dir}\n");
         File.WriteAllText(session.StartedWithGit, f.Project.CommonGitDir + "\n");
         File.WriteAllText(session.ModulesFile, "");
+        session.WriteTrustedRoots([]);
         if (docker)
             File.WriteAllText(session.DockerMarker, "");
         if (record)
@@ -123,8 +124,12 @@ public class SessionPauseTests
         Assert.NotNull(free);
     }
 
+    /// <summary>
+    /// A session without Docker-in-Docker, which pen worktree add and remove don't pause, starts while the lock is held
+    /// exclusive, without waiting for it.
+    /// </summary>
     [Fact]
-    public async Task ASessionStartWaitsForAnExclusiveHolder_ThenStarts()
+    public async Task ASessionWithoutDocker_StartsWhileAnExclusiveHolderHasTheLock()
     {
         using var t = new TempDir();
         using var f = Create(t);
@@ -139,11 +144,6 @@ public class SessionPauseTests
         try
         {
             var start = Task.Run(() => run.Run(new(["true"])), TestContext.Current.CancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
-            // Waiting at the repo check, before any docker call.
-            Assert.False(start.IsCompleted);
-            Assert.Empty(f.ReadCalls());
-            held.Dispose();
             exit = await start.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         }
         finally
@@ -153,7 +153,7 @@ public class SessionPauseTests
         }
 
         Assert.Equal(0, exit);
-        Assert.Contains("waiting for pen worktree add or remove to finish in this repo", captured.ToString());
+        Assert.DoesNotContain("waiting for pen worktree", captured.ToString());
         Assert.Contains(f.ReadCalls(), call => call.StartsWith("compose ", StringComparison.Ordinal));
         AssertFree(f.AdminLock);
     }
@@ -167,7 +167,7 @@ public class SessionPauseTests
     {
         using var t = new TempDir();
         using var f = Create(t);
-        Git.Repo(t.Sub("repo", "sub"));
+        Git.Run(t.Sub("repo", "sub"), "init", "-q", "--bare");
         using var docker = new FakeDocker(t, "exit 0\n");
         var run = new SessionRunner(new ProjectContext(f.Host, f.Project, UserConfiguration.Empty, ProjectConfiguration.Empty),
             new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System);
@@ -177,7 +177,7 @@ public class SessionPauseTests
         Console.SetError(captured);
         try
         {
-            var start = Task.Run(() => run.Run(new(["true"])), TestContext.Current.CancellationToken);
+            var start = Task.Run(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag }), TestContext.Current.CancellationToken);
             await Task.Delay(TimeSpan.FromSeconds(1), TestContext.Current.CancellationToken);
             // Still waiting: the check that refuses the nested repo hasn't run.
             Assert.False(start.IsCompleted);
@@ -209,7 +209,7 @@ public class SessionPauseTests
         using var held = FileLock.TryTake(f.AdminLock, exclusive: true)!;
 
         PenException? error = null;
-        CapturingStderr(() => error = Assert.Throws<PenException>(() => files.Write(session, new(["true"]), null!, [])));
+        CapturingStderr(() => error = Assert.Throws<PenException>(() => files.Write(session, new(["true"]) { DockerSource = DockerSource.Flag }, null!, [])));
 
         Assert.Equal("pen: error: not starting: a pen worktree add or remove is still running in this repo\n" +
             "  hint: try again once it's done", error!.Text());
@@ -228,7 +228,7 @@ public class SessionPauseTests
         using var held = FileLock.TryTake(f.AdminLock, exclusive: true)!;
 
         PenException? error = null;
-        CapturingStderr(() => error = Assert.Throws<PenException>(() => run.Run(new(["true"]))));
+        CapturingStderr(() => error = Assert.Throws<PenException>(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag })));
 
         Assert.Equal("pen: error: not starting: a pen worktree add or remove is still running in this repo\n" +
             "  hint: try again once it's done", error!.Text());
@@ -259,7 +259,7 @@ public class SessionPauseTests
         PenException? error = null;
         try
         {
-            CapturingStderr(() => error = Assert.Throws<PenException>(() => run.Run(new(["true"]))));
+            CapturingStderr(() => error = Assert.Throws<PenException>(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag })));
         }
         finally
         {
@@ -273,11 +273,12 @@ public class SessionPauseTests
     }
 
     /// <summary>
-    /// The session's files are written holding the lock shared, and it's released before compose runs: another
-    /// process could take it shared but not exclusive while the start time is recorded, and exclusive at compose run.
+    /// A session without Docker-in-Docker writes its files without the lock, which another process could take
+    /// exclusive both while the start time is recorded and at compose run. (A docker session holds it shared while it
+    /// writes them: see <see cref="ASessionStartRefusedAtTheLimitWhileWritingItsFiles_LeavesNothing"/>.)
     /// </summary>
     [Fact]
-    public void ASessionStartHoldsTheLockSharedWhileItWritesItsFiles()
+    public void ASessionWithoutDocker_WritesItsFilesWithoutTheLock()
     {
         using var t = new TempDir();
         using var f = Create(t);
@@ -310,7 +311,7 @@ public class SessionPauseTests
 
         Assert.Equal(0, run.Run(new(["true"])));
 
-        Assert.Equal(["write ex held", "write sh free"], seen);
+        Assert.Equal(["write ex free", "write sh free"], seen);
         Assert.Equal(["run ex free"], File.ReadAllLines(probes));
     }
 
@@ -377,33 +378,33 @@ public class SessionPauseTests
     }
 
     /// <summary>
-    /// Every open session's agent, and a docker session's running dind, is paused with the paused file already
-    /// listing them all, and unpaused, last first, before the file is deleted and the lock released.
+    /// Every open docker session's agent, and its running dind, is paused with the paused file already listing them
+    /// all, and unpaused, last first, before the file is deleted and the lock released. A session without
+    /// Docker-in-Docker isn't paused, or listed.
     /// </summary>
     [Fact]
     public void ThePausedFileIsWrittenBeforePausing_AndRemovedAfterUnpausing()
     {
         using var t = new TempDir();
         using var f = Create(t);
-        var plain = Open(f, "aaaa0001");
-        var docker = Open(f, "aaaa0002", docker: true);
-        var dindStopped = Open(f, "aaaa0003", docker: true);
+        var plain = Open(f, "aaaa0001", docker: false);
+        var docker = Open(f, "aaaa0002");
+        var dindStopped = Open(f, "aaaa0003");
         foreach (var container in new[] { plain.Container, docker.Container, docker.DindContainer, dindStopped.Container })
             f.Run(container);
         using var fake = Pausing(f);
-        var all = $"{plain.Container} {docker.Container} {docker.DindContainer} {dindStopped.Container} ";
+        var all = $"{docker.Container} {docker.DindContainer} {dindStopped.Container} ";
 
         var paused = PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal);
         try
         {
-            Assert.Equal([plain.Path, docker.Path, dindStopped.Path], paused.Sessions.Select(session => session.Path));
-            Assert.True(f.IsPaused(plain.Container));
+            Assert.Equal([docker.Path, dindStopped.Path], paused.Sessions.Select(session => session.Path));
+            Assert.False(f.IsPaused(plain.Container));
             Assert.True(f.IsPaused(docker.DindContainer));
             Assert.False(f.IsPaused(dindStopped.DindContainer));
             Assert.Null(FileLock.TryTake(f.AdminLock, exclusive: false));
             Assert.Equal(
             [
-                $"pause {plain.Container}, listed: {all}",
                 $"pause {docker.Container}, listed: {all}",
                 $"pause {docker.DindContainer}, listed: {all}",
                 $"pause {dindStopped.Container}, listed: {all}",
@@ -419,10 +420,38 @@ public class SessionPauseTests
             $"unpause {dindStopped.Container}, listed: {all}",
             $"unpause {docker.DindContainer}, listed: {all}",
             $"unpause {docker.Container}, listed: {all}",
-            $"unpause {plain.Container}, listed: {all}",
-        ], f.ReadLog()[4..]);
+        ], f.ReadLog()[3..]);
         Assert.False(File.Exists(f.PausedFile));
-        Assert.False(f.IsPaused(plain.Container) || f.IsPaused(docker.Container) || f.IsPaused(docker.DindContainer));
+        Assert.False(f.IsPaused(docker.Container) || f.IsPaused(docker.DindContainer));
+        AssertFree(f.AdminLock);
+    }
+
+    /// <summary>
+    /// With only sessions without Docker-in-Docker open, nothing is paused, whatever state their containers are in, and
+    /// no paused file is written; the lock is still held exclusive until disposed.
+    /// </summary>
+    [Fact]
+    public void SessionsWithoutDocker_AreNeitherPausedNorChecked()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var running = Open(f, "aaaa0001", docker: false, record: false);
+        Open(f, "aaaa0002", docker: false, record: false);
+        f.Run(running.Container);
+        using var fake = Pausing(f);
+
+        var paused = PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal);
+        try
+        {
+            Assert.Empty(paused.Sessions);
+            Assert.Empty(f.ReadLog());
+            Assert.False(File.Exists(f.PausedFile));
+            Assert.Null(FileLock.TryTake(f.AdminLock, exclusive: false));
+        }
+        finally
+        {
+            paused.Dispose();
+        }
         AssertFree(f.AdminLock);
     }
 
@@ -503,6 +532,115 @@ public class SessionPauseTests
         Assert.Empty(f.ReadLog());
         Assert.False(File.Exists(f.PausedFile));
         AssertFree(f.AdminLock);
+    }
+
+    /// <summary>A session whose own pen holds its agent paused while its proxy isn't ready refuses, as that pen
+    /// unpauses it once its proxy is ready again, and nothing is paused.</summary>
+    [Fact]
+    public void ASessionItsPenPausedWhileItsProxyIsntReady_Refuses_BeforeAnythingIsPaused()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var running = Open(f, "aaaa0001");
+        f.Run(running.Container);
+        var held = Open(f, "aaaa0002");
+        File.WriteAllText(held.ProxyPausedMarker, "");
+        using var fake = Pausing(f);
+
+        var error = Assert.Throws<PenException>(
+            () => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
+
+        Assert.Equal($"pen: error: {Refusal}: a session in this repo is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment", error.Text());
+        Assert.Empty(f.ReadLog());
+        AssertFree(f.AdminLock);
+    }
+
+    /// <summary>One its pen pauses between the listing and the pause is left paused for that pen, and the rest are
+    /// unpaused.</summary>
+    [Fact]
+    public void ASessionItsPenPausesMeanwhile_Refuses_LeavingItsPauseAlone()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var first = Open(f, "aaaa0001");
+        var second = Open(f, "aaaa0002");
+        f.Run(first.Container);
+        f.Run(second.Container);
+        File.WriteAllText(second.ProxyPausedMarker, "");
+        // Its pen's pause comes just before this one's.
+        f.FailPause(second.Container);
+        using var fake = new FakeDocker(f.T, $$"""
+            name=$(printf '%s' "${4-}" | sed 's/^name=^\/?//; s/\$$//')
+            case "$1" in
+              ps)
+                case "${6-}" in
+                  status=running) if [ -f "running-$name" ] && [ ! -f "paused-$name" ]; then echo "$name"; fi ;;
+                  status=paused) if [ -f "paused-$name" ]; then echo "$name"; fi ;;
+                esac ;;
+              pause)
+                printf 'pause %s\n' "$2" >> log
+                if [ -f "fail-pause-$2" ]; then : > "paused-$2"; echo 'already paused' >&2; exit 1; fi
+                : > "paused-$2" ;;
+              unpause)
+                printf 'unpause %s\n' "$2" >> log
+                rm -f "paused-$2" ;;
+            esac
+            exit 0
+
+            """);
+
+        var error = Assert.Throws<PenException>(
+            () => PausedRepo.Pause(f.Project, f.Runtime, TimeProvider.System, Refusal));
+
+        Assert.Equal($"pen: error: {Refusal}: a session in this repo is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment", error.Text());
+        Assert.Equal(["pause " + first.Container, "pause " + second.Container, "unpause " + first.Container],
+            f.ReadLog());
+        Assert.True(f.IsPaused(second.Container));
+        AssertFree(f.AdminLock);
+    }
+
+    [Fact]
+    public void APauseAKilledPenLeft_IsWordedAsNothingWillUnpauseIt()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var session = Open(f, "aaaa0001", running: false);
+        File.WriteAllText(session.ProxyPausedMarker, "");
+
+        var error = ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System);
+
+        Assert.NotNull(error);
+        Assert.Equal("it is paused, and the pen that ran it has exited, so nothing will unpause it", error.Message);
+        Assert.Equal($"docker rm -f {session.Container} ends the session; docker unpause {session.Container} lets " +
+            "it carry on without pen's checks", error.Hint);
+        File.Delete(session.ProxyPausedMarker);
+        Assert.Null(ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System));
+    }
+
+    /// <summary>Another pen's probe of a killed pen's session.lock, which holds it exclusive for a moment, doesn't
+    /// make the pause it left read as one its pen still holds.</summary>
+    [Fact]
+    public void APauseAKilledPenLeft_IsWordedSo_ThoughAnotherPenProbesItsLockMeanwhile()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        var session = Open(f, "aaaa0001", running: false);
+        File.WriteAllText(session.ProxyPausedMarker, "");
+        var probe = FileLock.TryTake(session.LockFile, exclusive: true);
+        Assert.NotNull(probe);
+        var release = new Thread(() =>
+        {
+            Thread.Sleep(50);
+            probe.Dispose();
+        });
+        release.Start();
+
+        var error = ProxyLiveness.RefusePaused(session, "it is paused", TimeProvider.System);
+
+        release.Join();
+        Assert.Equal("it is paused, and the pen that ran it has exited, so nothing will unpause it", error?.Message);
     }
 
     /// <summary>A paused file that survives (here, one that can't be read) refuses, naming how to clear it.</summary>

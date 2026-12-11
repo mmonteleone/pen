@@ -1011,6 +1011,41 @@ public class MaskPlannerTests
         Assert.Equal($"hide \"{pattern}\" matches {overlap}, so it can't be hidden as well: anchor or narrow the pattern so it leaves {path} out (hide has no negation)", e.Message);
     }
 
+    [Theory]
+    [InlineData("**/*.pem", "sub/key.pem", "sub/key.pem, which is in sub")]
+    [InlineData("libs/", "libs", "libs, which holds libs/foo")]
+    [InlineData("sub", "sub", "sub")]
+    public void HidingInOrAroundASubmodulesCheckoutTheFilterServes_IsRefused(string pattern, string path, string where)
+    {
+        var overlap = $"{where}, a submodule's checkout or a nested repo's .git, which pen's git filter serves";
+        using var t = new TempDir();
+        Write(t.Path, "sub/key.pem");
+        Write(t.Path, "libs/foo/README");
+        Write(t.Path, "top.pem.txt");
+        string[] served = [Path.Combine(t.Path, "sub"), Path.Combine(t.Path, "libs", "foo")];
+
+        var e = Refused(() => new MaskPlanner(t.Path, null, [], [P(pattern)], [], served).Plan());
+
+        Assert.Equal(
+            $"hide \"{pattern}\" matches {overlap}, so it can't be hidden as well: anchor or narrow the pattern so " +
+                $"it leaves {path} out (hide has no negation)",
+            e.Message);
+    }
+
+    [Fact]
+    public void ReplacingAFileInASubmodulesCheckoutTheFilterServes_IsRefused()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "sub/.env");
+        Write(t.Path, "agent.env");
+
+        var e = Refused(() => new MaskPlanner(t.Path, null, [], [], [new("sub/.env", "agent.env")],
+            [Path.Combine(t.Path, "sub")]).Plan());
+
+        Assert.StartsWith(
+            "replace: target \"sub/.env\" is sub/.env, which is in sub, a submodule's checkout", e.Message);
+    }
+
     [Fact]
     public void ReplacingAGitProtectionMount_IsRefused()
     {
@@ -1048,7 +1083,7 @@ public class MaskPlannerTests
         Write(dir, "conf/git.inc", "");
         Write(dir, "agent.env");
         File.AppendAllText(Path.Combine(dir, ".git", "config"), "[include]\n\tpath = ../conf/git.inc\n");
-        var mounts = new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan().Select(m => m.Path).ToArray();
+        var mounts = new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan().Select(m => m.Path).ToArray();
 
         var hide = Refused(() => PlanProtected(dir, Path.Combine(dir, ".git"), mounts, ["conf/"]));
         var replace = Refused(() => PlanProtected(dir, Path.Combine(dir, ".git"), mounts, [], ("conf/git.inc", "agent.env")));

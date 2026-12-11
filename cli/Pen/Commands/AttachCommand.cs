@@ -243,8 +243,9 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
     }
 
     /// <summary>
-    /// Checks, holding worktree-admin.lock shared, that the session's container is running and not paused, so the
-    /// docker exec can start in it.
+    /// Checks that the session's container is running and not paused, so the docker exec can start in it, holding
+    /// worktree-admin.lock shared for a session pen worktree add and remove pause
+    /// (<see cref="SessionDir.NeedsFullCheck"/>).
     /// </summary>
     /// <param name="session">The session.</param>
     /// <param name="waitForUnpause">
@@ -257,7 +258,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         while (true)
         {
             bool paused;
-            using (SessionPause.TakeShared(session.RuntimeDir, clock, "not attaching"))
+            using (session.NeedsFullCheck ? SessionPause.TakeShared(session.RuntimeDir, clock, "not attaching") : null)
             {
                 if (Docker.IsRunning(session.Container))
                     return;
@@ -271,10 +272,14 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
                 throw new PenException($"session {Out.Field(session.Id)} isn't running: it's starting or ending",
                     hint: "try again in a moment");
             }
-            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait)
+            // A pause its pen, killed since, left is never undone: no use waiting.
+            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait
+                || ProxyLiveness.IsPauseLeft(session, clock))
             {
-                throw new PenException($"session {Out.Field(session.Id)} is paused",
-                    hint: $"docker unpause {session.Container} lets it carry on; then try again");
+                // Its own pen unpauses it once its proxy is ready again.
+                throw ProxyLiveness.RefusePaused(session, $"session {Out.Field(session.Id)} is paused", clock)
+                    ?? new PenException($"session {Out.Field(session.Id)} is paused",
+                        hint: $"docker unpause {session.Container} lets it carry on; then try again");
             }
             Retry.Wait(StatusPoll);
         }
@@ -323,7 +328,8 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
             bool passedOn;
             using (var client = Proc.Start(Proc.CreateStartInfo("docker", args, secrets)))
             {
-                signals.Track(session.Container, session.RuntimeDir, attachId, client, started);
+                signals.Track(session.Container, session.NeedsFullCheck ? session.RuntimeDir : null, attachId, client,
+                    started);
                 var status = client.WaitForExitStatus();
                 (got, var killed) = signals.Untrack(status);
                 outcome = AttachOutcome.Decide(got, killed, Proc.ToExitCode(status));

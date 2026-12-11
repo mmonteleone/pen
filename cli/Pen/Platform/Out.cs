@@ -16,6 +16,9 @@ internal static class Out
     /// <summary>Gets whether stdout is a terminal, as found when Pen started.</summary>
     internal static bool StdoutIsTerminal { get; private set; }
 
+    /// <summary>Gets whether stderr is a terminal, as found when Pen started.</summary>
+    internal static bool StderrIsTerminal { get; private set; }
+
     /// <summary>Gets whether what Pen writes to stdout is styled.</summary>
     internal static bool StdoutColor { get; private set; }
 
@@ -37,6 +40,7 @@ internal static class Out
     internal static void UseTerminals(bool stdoutIsTerminal, bool stderrIsTerminal, string? noColor, string? term)
     {
         StdoutIsTerminal = stdoutIsTerminal;
+        StderrIsTerminal = stderrIsTerminal;
         StdoutColor = OutputStyle.UsesColor(stdoutIsTerminal, noColor, term);
         StderrColor = OutputStyle.UsesColor(stderrIsTerminal, noColor, term);
     }
@@ -58,6 +62,20 @@ internal static class Out
 
     /// <summary>Writes <paramref name="message"/> to stderr as a note.</summary>
     public static void Note(MessageParts message) => Note(message.Headline, message.Details, message.Hint);
+
+    /// <summary>
+    /// Writes "pen: headline" to stderr, then its hint, while a session's agent has the terminal, on lines of its own
+    /// that start at the left edge (<see cref="WriteBesideAgent"/>).
+    /// </summary>
+    public static void NoteBesideAgent(string headline, string? hint = null) =>
+        WriteBesideAgent(MessageLevel.Note, headline, hint);
+
+    /// <summary>
+    /// Writes "pen: error: headline" to stderr, then its hint, while a session's agent has the terminal, as
+    /// <see cref="NoteBesideAgent"/> does.
+    /// </summary>
+    public static void ErrorBesideAgent(string headline, string? hint = null) =>
+        WriteBesideAgent(MessageLevel.Error, headline, hint);
 
     /// <summary>Writes "pen: message" as a line to stderr: a note.</summary>
     public static void WriteLine(string message) => Note(message);
@@ -229,6 +247,17 @@ internal static class Out
     private static void WriteMessage(
         MessageLevel level, string headline, IReadOnlyList<string>? details, string? hint) =>
         WriteStderrLine(OutputStyle.FormatMessage(level, headline, details, hint, StderrColor));
+
+    /// <summary>
+    /// Writes a message while compose run has the terminal in raw mode, which moves down a line at a newline without
+    /// going back to the left edge: on a terminal, each line ends with a carriage return too, and the message starts
+    /// on a line of its own, below whatever the agent was drawing.
+    /// </summary>
+    private static void WriteBesideAgent(MessageLevel level, string headline, string? hint)
+    {
+        var text = OutputStyle.FormatMessage(level, headline, null, hint, StderrColor);
+        WriteStderrLine(StderrIsTerminal ? "\r\n" + text.Replace("\n", "\r\n", StringComparison.Ordinal) + "\r" : text);
+    }
 
     /// <summary>Writes a line to stderr as given.</summary>
     /// <param name="text">Already sanitized, with only Pen's own escape sequences added.</param>

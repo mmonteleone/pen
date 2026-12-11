@@ -14,6 +14,12 @@ internal enum FsStatus
     /// </summary>
     Stale,
 
+    /// <summary>
+    /// The ID names an earlier version of a file whose path now has a newer version's ID (see
+    /// <see cref="NodeIds.TryNewVersion"/>). It isn't stale, but what's at the path doesn't answer for it.
+    /// </summary>
+    Superseded,
+
     /// <summary>A directory was needed and the ID names something else.</summary>
     NotDirectory,
 
@@ -30,16 +36,31 @@ internal enum FsStatus
     Invalid,
 
     /// <summary>
-    /// The name is taken: on a file system that folds names, by an entry spelled another way (see
+    /// The name is taken: by an entry, or on a file system that folds names, by one spelled another way (see
     /// <see cref="ExportFileSystem.CheckNewName"/>).
     /// </summary>
     Exists,
+
+    /// <summary>A directory to remove still has entries.</summary>
+    NotEmpty,
+
+    /// <summary>
+    /// The export's rules refuse the change. <see cref="FsChange.Refusal"/> says why, unless Git meets the refusal
+    /// routinely.
+    /// </summary>
+    Refused,
 
     /// <summary>A name is longer than <see cref="ExportFileSystem.MaxNameBytes"/> bytes of UTF-8.</summary>
     NameTooLong,
 
     /// <summary>The host refused the server access.</summary>
     AccessDenied,
+
+    /// <summary>
+    /// The server has no descriptor left to open the file with, for now: closing files, as Git does with its packs,
+    /// lets it try again.
+    /// </summary>
+    TooManyOpenFiles,
 
     /// <summary>The host failed the operation for another reason.</summary>
     Io,

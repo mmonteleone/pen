@@ -279,7 +279,7 @@ public class OutputSanitizingTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        Git.Repo(t.Sub("repo", "n" + Esc + "\npen: fine"));
+        Git.Run(t.Sub("repo", "n" + Esc + "\npen: fine"), "init", "-q", "--bare");
         var m = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
         Assert.Contains("n\\x1b\\npen: fine", m);
         Assert.False(m.Contains(Esc, StringComparison.Ordinal));
@@ -291,7 +291,7 @@ public class OutputSanitizingTests
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(repo, "config", "include.path", "../inc" + Esc + "\tname");
-        var m = Assert.Throws<PenException>(() => new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan()).Message;
+        var m = Assert.Throws<PenException>(() => new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan()).Message;
         Assert.Contains("inc\\x1b\\tname", m);
         Assert.False(m.Contains(Esc, StringComparison.Ordinal));
     }

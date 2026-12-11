@@ -7,6 +7,7 @@ using Pen.Proxy.Configuration;
 using Pen.Proxy.Events;
 using Pen.Proxy.Health;
 using Pen.Proxy.Hosting;
+using Pen.Shared.Control;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;
@@ -238,6 +239,19 @@ public class ProxyHostTests
         Assert.Equal(1, exitCode);
         var expected = new ComponentHealth("crashing", HealthState.Unhealthy, "failed");
         Assert.Contains(expected, readiness.Snapshot().Components);
+    }
+
+    [Fact]
+    public void AFailureExitsWithRemountOnlyWhenEveryServiceEndedToBeMountedAgain()
+    {
+        var remount = new ServiceEndedException("lost /a", "lost", ProxyExitCodes.Remount);
+
+        Assert.Equal(ProxyExitCodes.Remount, Program.ExitCodeOf(remount));
+        Assert.Equal(ProxyExitCodes.Remount, Program.ExitCodeOf(new AggregateException(remount, remount)));
+        Assert.Equal(ProxyExitCodes.Failed,
+            Program.ExitCodeOf(new AggregateException(remount, new InvalidOperationException("x"))));
+        Assert.Equal(ProxyExitCodes.Failed, Program.ExitCodeOf(new ServiceEndedException("failed", "x")));
+        Assert.Equal(ProxyExitCodes.Failed, Program.ExitCodeOf(new IOException("x")));
     }
 
     [Fact]

@@ -23,7 +23,7 @@ When a session ends, Pen lists the hosts its proxy blocked, with a `pen allow` l
 
 ## If the proxy stops
 
-Each session has its own proxy container, so an agent that stops it takes down only its own session's network. If the proxy exits with an error, such as a crash or a `kill -9` from inside the sandbox, Docker restarts it with the session's current rules. A proxy that stops cleanly, as it does on a plain `kill` (SIGTERM) or SIGINT from inside the sandbox, or that you stop or kill with `docker stop` or `docker kill`, isn't restarted, and the session has no network until you end it and start another. `pen allow` and `pen deny` say so when they find a session's proxy stopped.
+Each session has its own proxy container, so an agent that stops it takes down only its own session's network. If the proxy stops, as after a crash or a `kill` or `kill -9` from inside the sandbox, Docker or the session's Pen restarts it with the session's current rules. Pen [pauses the agent](sessions.md#when-pen-pauses-the-agent) meanwhile, and ends the session after the third such stop. Without the session's Pen, as when it was killed, Docker restarts only a proxy that exits with an error: one stopped cleanly, or stopped or killed with `docker stop` or `docker kill`, stays down, and the session has no network until you end it and start another. `pen allow` and `pen deny` say so when they find a session's proxy stopped.
 
 ## Denying domains
 

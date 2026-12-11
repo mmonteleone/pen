@@ -24,18 +24,25 @@ namespace Pen.GitProtection;
 /// race with another session's agent; the last component is never followed regardless.
 /// </para>
 /// <para>
-/// The common git dir is the one the session started with, or null for dir/.git. It records into changes as it
-/// goes: in Moved what it renamed, or couldn't rename or restore; in Restored the files that changed with nothing to
-/// set aside (missing, directory gone, or only mode); in ModeChanges the directories it added u+rwx to so it could
+/// The common git dir is the one the session started with, or null for dir/.git. What it renames or makes writable
+/// is reached from the root the check picks for it (<c>rootFor</c>), never through a symlink. It records into changes
+/// as it goes: in Moved what it renamed, or couldn't rename or restore; in Restored the files that changed with nothing
+/// to set aside (missing, directory gone, or only mode); in ModeChanges the directories it added u+rwx to so it could
 /// write in them, and left so; in Blocked the directories whose modes kept a file from being put back, for advice on
 /// what to fix.
 /// </para>
 /// </remarks>
-internal sealed class ProtectedFileRestore(SessionDir session, string dir, string? commonGitDir, CheckChanges changes)
+internal sealed class ProtectedFileRestore(
+    SessionDir session,
+    string dir,
+    string? commonGitDir,
+    Func<string, TrustedRoot> rootFor,
+    CheckChanges changes)
 {
     private readonly SessionDir _session = session;
     private readonly string _dir = dir;
     private readonly string? _commonGitDir = commonGitDir;
+    private readonly Func<string, TrustedRoot> _rootFor = rootFor;
     private readonly CheckChanges _changes = changes;
 
     /// <summary>Puts each file in the session's manifest back. Call it once per instance.</summary>
@@ -181,8 +188,8 @@ internal sealed class ProtectedFileRestore(SessionDir session, string dir, strin
     private void ReplaceAside(ProtectedFile file, byte[] original)
     {
         MakeParentWritable(file.Path);
-        var quarantined = GitQuarantine.Move(file.Path, "it's no longer the regular file it was at the " +
-            "start of the session (a symlink, a directory, or too big or unreadable " +
+        var quarantined = GitQuarantine.Move(RootFor(file.Path), file.Path, "it's no longer the regular file it was " +
+            "at the start of the session (a symlink, a directory, or too big or unreadable " +
             "to compare), so it was moved aside and the original put back", breakLayout: false);
         _changes.Add(quarantined);
         if (quarantined is not Quarantined.Failed)
@@ -217,7 +224,7 @@ internal sealed class ProtectedFileRestore(SessionDir session, string dir, strin
         var parent = Paths.GetParent(path);
         if (Native.CanWriteIn(parent))
             return;
-        _changes.TryMakeListableRecording(parent, write: true);
+        _changes.TryMakeListableRecording(RootFor(parent), parent, write: true);
         if (!Native.CanWriteIn(parent))
             _changes.AddBlocked(parent);
     }
@@ -246,7 +253,7 @@ internal sealed class ProtectedFileRestore(SessionDir session, string dir, strin
         {
             if (root is not null && directory != root && PathChecks.IsLink(directory))
             {
-                _changes.Add(GitQuarantine.Move(directory,
+                _changes.Add(GitQuarantine.Move(RootFor(directory), directory,
                     "a symlink in place of a directory holding the protected " +
                     $"file {Out.Field(file.Path)}: it points git at a file somewhere else", breakLayout: false));
                 return false;
@@ -319,4 +326,10 @@ internal sealed class ProtectedFileRestore(SessionDir session, string dir, strin
             $"{FileModes.Octal(was)}, and is back to {FileModes.Octal(file.Mode)}"));
         return null;
     }
+
+    /// <summary>
+    /// Picks the root <paramref name="path"/> is reached from without following a symlink: the project dir, or the
+    /// common git dir where it's outside it, as the check opened them.
+    /// </summary>
+    private TrustedRoot RootFor(string path) => _rootFor(path);
 }

@@ -8,15 +8,17 @@ using Pen.Shared.Text;
 namespace Pen.GitProtection;
 
 /// <summary>
-/// Saves copies of the protected files at a session's start and reads the manifest that lists them; a
+/// Saves copies of the protected files at a docker session's start and reads the manifest that lists them; a
 /// <see cref="ProtectedFileRestore"/> puts them back at its end.
 /// </summary>
 /// <remarks>
 /// <para>
-/// The copies exist since a single-file mount can be got past (case variants of the name, on a case-insensitive
-/// filesystem). They live in the session dir, which nothing mounts into the agent or dind. Files over the 1 MB read
-/// cap are refused rather than saved in part: a config that size was refused already, and no real commondir or .git
-/// file comes near it.
+/// The copies exist since containers the agent starts in Docker-in-Docker can reach files in the git dirs past the git
+/// filter (through a non-recursive bind of the project), and a single-file mount can be got past (case variants of the
+/// name, on a case-insensitive filesystem). Other sessions save none: the filter refuses each write to these files in
+/// the git dirs, and their config may include no file in the project. They live in the session dir, which nothing
+/// mounts into the agent or dind. Files over the 1 MB read cap are refused rather than saved in part: a config that
+/// size was refused already, and no real commondir or .git file comes near it.
 /// </para>
 /// <para>
 /// Like the rest of the check, everything here reads files directly and never runs git. Checks made just before a
@@ -33,14 +35,15 @@ internal static class ProtectedFiles
     private const string DamagedManifest = "the saved list of protected files is damaged";
 
     /// <summary>
-    /// Saves the files in <paramref name="mounts"/> marked Verify for the session that's starting, refusing the
-    /// session if one can't be saved whole.
+    /// Saves the files in <paramref name="mounts"/> marked Verify for the docker session that's starting, refusing the
+    /// session if one can't be saved whole. The caller has checked <see cref="RequireSessionDirOutside"/>.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Messages are relative to the project dir. <paramref name="open"/> is the project's other open sessions
-    /// (<see cref="SessionRegistry.FindOpen"/>), and <paramref name="unlistedModules"/> the module repos there now
-    /// that an open session didn't list at its start (<see cref="ModuleBaseline"/>).
+    /// Messages are relative to the project dir. <paramref name="open"/> is the project's other open sessions whose
+    /// end checks .git in full (<see cref="SessionRegistry.FindOpenFullyChecked"/>), and
+    /// <paramref name="unlistedModules"/> the module repos there now that an open session didn't list at its start
+    /// (<see cref="ModuleBaseline"/>).
     /// </para>
     /// <para>
     /// A file <paramref name="open"/> sessions already saved keeps their copy, the oldest that still has one: its
@@ -59,14 +62,6 @@ internal static class ProtectedFiles
         IReadOnlyList<SessionDir> open,
         IReadOnlyList<string> unlistedModules)
     {
-        // Project.CheckAllowed covers the project dir; this covers every mount, the common git dir among them.
-        var realSession = Native.RealPath(session.Path) ?? session.Path;
-        if (PathChecks.IsInside(dir, realSession) || mounts.Any(m => PathChecks.IsInside(m.Path, realSession)))
-        {
-            throw new PenException($"refusing to run in {Out.Field(dir)}: pen's " +
-                $"session dir {Out.Field(realSession)} would be inside the sandbox");
-        }
-
         var older = ReadOlder(open);
         Directory.CreateDirectory(session.ProtectedDir, Dir700);
         try
@@ -84,6 +79,23 @@ internal static class ProtectedFiles
             // They can hold secrets (a token in a remote's URL), and this session won't end to remove them.
             Directory.Delete(session.ProtectedDir, recursive: true);
             throw;
+        }
+    }
+
+    /// <summary>
+    /// Refuses a session whose dir would be inside the sandbox: in <paramref name="dir"/>, the project, or in one of
+    /// <paramref name="mounts"/>.
+    /// </summary>
+    /// <remarks>Project.CheckAllowed covers the project dir; this covers every mount, the common git dir among them.
+    /// </remarks>
+    /// <exception cref="PenException">It would be.</exception>
+    public static void RequireSessionDirOutside(SessionDir session, IReadOnlyList<Mount> mounts, string dir)
+    {
+        var realSession = Native.RealPath(session.Path) ?? session.Path;
+        if (PathChecks.IsInside(dir, realSession) || mounts.Any(m => PathChecks.IsInside(m.Path, realSession)))
+        {
+            throw new PenException($"refusing to run in {Out.Field(dir)}: pen's " +
+                $"session dir {Out.Field(realSession)} would be inside the sandbox");
         }
     }
 

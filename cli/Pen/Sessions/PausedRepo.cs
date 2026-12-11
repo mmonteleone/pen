@@ -5,13 +5,22 @@ using Pen.Projects;
 namespace Pen.Sessions;
 
 /// <summary>
-/// A repo whose open sessions are paused, with worktree-admin.lock held exclusive (<see cref="SessionPause"/>) and
-/// the files they protect checked, for host Git that reads what a running session could write. Disposing it
-/// unpauses them and releases the lock.
+/// A repo whose open docker sessions are paused, with worktree-admin.lock held exclusive (<see cref="SessionPause"/>)
+/// and the files they protect checked, for host Git that reads what a running docker session could write. Disposing
+/// it unpauses them and releases the lock.
 /// </summary>
 /// <remarks>
+/// <para>
+/// Only docker sessions are paused, and sessions an older Pen started without the git filter
+/// (<see cref="SessionDir.NeedsFullCheck"/>): containers a docker session's agent starts in Docker-in-Docker can write
+/// the repo's git dirs past the git filter, and an older session's agent writes them directly. Every other session's
+/// agent reaches them only through the filter, which refuses each hazardous write as it's made, so host Git is safe
+/// while it runs. With no such session open, nothing is paused.
+/// </para>
+/// <para>
 /// Hold it only for the checks and the Git calls that need it, and dispose it before anything slow that doesn't. The
 /// caller holds project.lock shared, so no pen clean runs meanwhile. A paused agent carries on where it was.
+/// </para>
 /// </remarks>
 internal sealed class PausedRepo : IDisposable
 {
@@ -32,15 +41,15 @@ internal sealed class PausedRepo : IDisposable
         Sessions = sessions;
     }
 
-    /// <summary>Gets the open sessions, each paused.</summary>
+    /// <summary>Gets the open docker sessions, each paused.</summary>
     public IReadOnlyList<SessionDir> Sessions { get; }
 
     /// <summary>Gets whether signals are held: from before the first pause until the last unpause.</summary>
     internal bool HoldsSignals => _signals is not null;
 
     /// <summary>
-    /// Ends abandoned sessions, then takes worktree-admin.lock exclusive, pauses every open session and checks the
-    /// files they protect.
+    /// Ends abandoned sessions, then takes worktree-admin.lock exclusive, pauses every open docker session and checks
+    /// the files they protect.
     /// </summary>
     /// <param name="project">The project, whose project.lock the caller holds shared.</param>
     /// <param name="runtimeDir">Its runtime dir, which exists.</param>
@@ -50,9 +59,9 @@ internal sealed class PausedRepo : IDisposable
     /// </param>
     /// <returns>The paused repo, to dispose once the Git calls are done.</returns>
     /// <exception cref="PenException">
-    /// An abandoned session's check didn't finish; the lock is still held by others after
-    /// <see cref="SessionPause.LockWait"/>; containers a Pen that exited left paused are still paused; a session is
-    /// starting or ending; a container can't be paused; or a protected file changed or can't be checked. Nothing is
+    /// An abandoned docker session's check didn't finish; the lock is still held by others after
+    /// <see cref="SessionPause.LockWait"/>; containers a Pen that exited left paused are still paused; a docker session
+    /// is starting or ending; a container can't be paused; or a protected file changed or can't be checked. Nothing is
     /// left paused.
     /// </exception>
     /// <remarks>
@@ -61,11 +70,11 @@ internal sealed class PausedRepo : IDisposable
     /// this one. One abandoned after that is still open and paused here like the rest.
     /// </para>
     /// <para>
-    /// Once the lock is held no session can open, or check or restore its files, since a start writes its files and an
-    /// end checks Git holding it shared (a session can still close: its agent is gone). Each open session's agent
-    /// container must be running. The paused file lists every container before the first is paused, and signals are
-    /// held from then until the last is unpaused, so neither Ctrl-C nor a hangup ends Pen meanwhile. If one can't be
-    /// paused, the rest are unpaused.
+    /// Once the lock is held no docker session can open, or check or restore its files, since its start writes its
+    /// files and its end checks Git holding it shared (a session can still close: its agent is gone). Each open docker
+    /// session's agent container must be running. The paused file lists every container before the first is paused, and
+    /// signals are held from then until the last is unpaused, so neither Ctrl-C nor a hangup ends Pen meanwhile. If one
+    /// can't be paused, the rest are unpaused.
     /// </para>
     /// <para>
     /// Each file the open sessions saved is compared with the oldest saved copy, which catches an edit through
@@ -77,8 +86,8 @@ internal sealed class PausedRepo : IDisposable
         if (!SessionRecovery.FinishAbandoned(project.Key, runtimeDir, clock).EveryCheckFinished)
             throw new PenException($"{refusal}: deal with the warning above first");
         var adminLock = SessionPause.WaitExclusive(runtimeDir, clock)
-            ?? throw new PenException($"{refusal}: a session is still starting or ending, or pen sign or another " +
-                "pen worktree is still running, in this repo", hint: "try again once it's done");
+            ?? throw new PenException($"{refusal}: a docker session is still starting or ending, or pen sign or " +
+                "another pen worktree is still running, in this repo", hint: "try again once it's done");
         PausedRepo? paused = null;
         try
         {
@@ -89,8 +98,8 @@ internal sealed class PausedRepo : IDisposable
                     "paused, which couldn't all be unpaused",
                     hint: "unpause what it lists with docker unpause and delete it, then try again");
             }
-            var open = SessionRegistry.FindOpen(project.Key, runtimeDir);
-            var containers = SessionPause.ListToPause(open, refusal);
+            var open = SessionRegistry.FindOpenFullyChecked(project.Key, runtimeDir);
+            var containers = SessionPause.ListToPause(open, refusal, clock);
             paused = new(adminLock, runtimeDir, clock, open);
             paused.PauseAll(containers, refusal);
             paused.RequireUnchanged(project, refusal);
@@ -122,11 +131,36 @@ internal sealed class PausedRepo : IDisposable
             _attempted.Add(container);
             if (Docker.TryPause(container) is not { } error)
                 continue;
-            // One that has stopped since it was listed is a session ending, not a daemon that can't pause.
+            // One that has stopped since it was listed is a session ending, not a daemon that can't pause, and one
+            // paused meanwhile was paused by its own pen while its proxy isn't ready.
             if (!IsRunningOrUnknown(container))
                 throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            if (IsPausedOrUnknown(container) is true)
+            {
+                // Not this one's to unpause.
+                _attempted.Remove(container);
+                var headline = $"{refusal}: a session in this repo is paused";
+                throw (Sessions.FirstOrDefault(session => session.Container == container
+                        || session.DindContainer == container) is { } owner
+                        ? ProxyLiveness.RefusePaused(owner, headline, _clock)
+                        : null)
+                    ?? new PenException(headline, hint: $"docker unpause {container} lets it carry on; then try again");
+            }
             throw new PenException($"{refusal}: can't pause this repo's running sessions (rootless Docker needs " +
                 "cgroup v2): exit them, or use git worktree between sessions", details: [error]);
+        }
+    }
+
+    /// <summary>Tells whether <paramref name="container"/> is paused, or null when Docker can't say.</summary>
+    private static bool? IsPausedOrUnknown(string container)
+    {
+        try
+        {
+            return Docker.IsPaused(container);
+        }
+        catch (PenException)
+        {
+            return null;
         }
     }
 

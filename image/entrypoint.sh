@@ -10,9 +10,10 @@
 #      no user is created, and the agent stays UID 0 with every capability
 #      cleared and the securebits locked so UID 0 never regains any;
 #   2. as agent: copy the home seed into $HOME, merge the seed's mcpServers
-#      into ~/.claude.json, wait for the session's proxy to accept a
-#      connection, in docker sessions point ~/.docker/config.json's proxies at
-#      it, write /run/pen/state/ready, then run
+#      into ~/.claude.json, wait for the session's proxy to mount its git
+#      filter at each path PEN_GIT_FILTER lists and to accept a connection, in
+#      docker sessions point ~/.docker/config.json's proxies at it, write
+#      /run/pen/state/ready, then run
 #      "$@" as a child. Once it exits, write /run/pen/state/ending and wait
 #      while attached processes are still running (end_wait), then exit with
 #      the agent's status, which stops the container.
@@ -286,20 +287,62 @@ start_as_root() {
   drop_privileges agent "$@"
 }
 
-# Waits up to proxy_wait seconds for the session's proxy (proxy:3128) to
-# accept a connection, ending the session if it doesn't. Pen starts the proxy
-# once this container runs, so it may not be there yet, and until then the
-# name doesn't resolve. A connection that sends nothing leaves nothing in the
-# proxy's event log.
+# How long the agent phase waits for the session's proxy: for its git filter's
+# mount, then for it to accept a connection, both within this.
 proxy_wait=60
+
+# Waits until the deadline $1 (in SECONDS) for the session's proxy (proxy:3128)
+# to accept a connection, ending the session if it doesn't. Pen starts the
+# proxy once this container runs, so it may not be there yet, and until then
+# the name doesn't resolve. A connection that sends nothing leaves nothing in
+# the proxy's event log.
 wait_for_proxy() {
-  local probe deadline=$((SECONDS + proxy_wait))
+  local probe deadline=$1
   until { exec {probe}<>/dev/tcp/proxy/3128; } 2>/dev/null; do
     [ "$SECONDS" -lt "$deadline" ] \
       || die "the session's proxy didn't start within $proxy_wait seconds, so the session can't reach the network: ending it"
     sleep 0.1
   done
   exec {probe}>&-
+}
+
+# Escapes path $1 as /proc/self/mountinfo shows a mount point (space, tab,
+# newline and backslash as \ooo), into escaped_path.
+escape_mount_point() {
+  escaped_path=${1//\\/\\134}
+  escaped_path=${escaped_path// /\\040}
+  escaped_path=${escaped_path//$'\t'/\\011}
+  escaped_path=${escaped_path//$'\n'/\\012}
+}
+
+# Succeeds if the git filter (type fuse.pen-git-filter) is mounted at the path
+# escaped_path names, in this container's mount namespace.
+has_git_filter() {
+  local point rest
+  while read -r _ _ _ _ point rest; do
+    [ "$point" = "$escaped_path" ] && [[ " $rest " == *" - fuse.pen-git-filter "* ]] && return 0
+  done </proc/self/mountinfo
+  return 1
+}
+
+# Where PEN_GIT_FILTER names the directories the session's proxy serves (the
+# git dir and the submodules' checkouts, a line each), waits until the deadline
+# $1 (in SECONDS) for its git filter to be mounted at each, ending the session
+# if one isn't. Until then the empty read-only directory Pen mounts there first
+# shows, where Git finds no repo. The proxy mounts the filter before it starts
+# serving, so this comes first.
+wait_for_git_filter() {
+  local deadline=$1 root
+  [ -n "${PEN_GIT_FILTER:-}" ] || return 0
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    escape_mount_point "$root"
+    until has_git_filter; do
+      [ "$SECONDS" -lt "$deadline" ] \
+        || die "the session's proxy didn't mount its git filter at $root within $proxy_wait seconds, so git can't be used there: ending it"
+      sleep 0.1
+    done
+  done <<<"$PEN_GIT_FILTER"
 }
 
 # Waits up to ready_wait seconds for the agent phase to write ready, which
@@ -501,7 +544,9 @@ agent_phase() {
   # Seed policy and Docker runtime settings have separate ownership.
   /usr/local/lib/pen/sync-seed.sh /etc/pen/seed "$HOME" "$PROJECT_DIR"
   # Before docker-proxy.sh looks the proxy up, and before ready.
-  wait_for_proxy
+  local deadline=$((SECONDS + proxy_wait))
+  wait_for_git_filter "$deadline"
+  wait_for_proxy "$deadline"
   /usr/local/lib/pen/docker-proxy.sh
 
   [ "$#" -gt 0 ] || set -- bash -l

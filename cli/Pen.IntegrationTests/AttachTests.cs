@@ -153,7 +153,16 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
             fixture.CommandGotTheHangup && fixture.ClosedTerminal is { TimedOut: false, AfterHangupSeconds: < 10 },
             fixture.ClosedTerminal.Describe());
 
-    [Fact(DisplayName = "a pen attach started while pen worktree add has the repo's sessions paused waits, then runs")]
+    [Fact(DisplayName = "a pen attach to a session without Docker-in-Docker doesn't wait for pen worktree add, which " +
+        "doesn't pause it")]
+    public void AnAttachDoesntWaitForWorktreeAdmin() =>
+        Assert.True(
+            fixture.LockHeld.ExitCode == 0 && fixture.LockHeld.HasStdoutLine("LOCK-RAN")
+                && !fixture.LockHeld.Stderr.Contains("waiting for pen worktree", StringComparison.Ordinal),
+            fixture.LockHeld.Describe());
+
+    [Fact(DisplayName = "a pen attach started while pen worktree add has the repo's --docker sessions paused waits, " +
+        "then runs")]
     public void AnAttachWaitsForAPause() =>
         Assert.True(
             fixture.WaitedWhilePaused && fixture.Paused.ExitCode == 0 && fixture.Paused.HasStdoutLine("PAUSE-RAN")
@@ -238,10 +247,13 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
     public void AnAttachToAnOwnerlessSessionIsRefused() =>
         Assert.True(fixture.OwnerlessAttach.IsRefusal("its pen has exited"), fixture.OwnerlessAttach.Describe());
 
-    [Fact(DisplayName = "...pen true skips the session, saying a shell is attached, and doesn't start")]
+    [Fact(DisplayName = "...pen true skips the session, saying a shell is attached, and, as the session has no " +
+        "Docker-in-Docker, whose Git it would have to check, starts its own")]
     public void PenTrueSkipsTheSession() =>
         Assert.True(
-            fixture.SkippedByPenTrue.IsRefusal("has 1 attached shell, so it wasn't ended")
+            fixture.SkippedByPenTrue.ExitCode == 0
+                && fixture.SkippedByPenTrue.Output.Contains(
+                    "has 1 attached shell, so it wasn't ended", StringComparison.Ordinal)
                 && fixture.SessionOpenAfterPenTrue,
             fixture.SkippedByPenTrue.Describe());
 
@@ -342,6 +354,9 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
         internal bool WaitedWhilePaused { get; private set; }
 
         internal CommandResult Paused { get; private set; } = null!;
+
+        /// <summary>Gets the pen attach to the main session run while worktree-admin.lock was held exclusive.</summary>
+        internal CommandResult LockHeld { get; private set; } = null!;
 
         internal CommandResult Retried { get; private set; } = null!;
 
@@ -471,7 +486,7 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
                     """);
             CommandGotTheHangup = Polling.WaitUntil(
                 () => session.RunAsAgent("test", "-e", "/tmp/attach-got-hup").ExitCode == 0, WaitTimeout);
-            RunPaused(session.Container);
+            RunLockHeld();
             RunRetries(session);
 
             using var holder = Cli.Start("attach", "sh", "-c", """
@@ -653,8 +668,16 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
             TerminalInterrupts = session.RunAsAgent("sh", "-c", "cat /tmp/tty-int | wc -l").CapturedStdout.Trim();
         }
 
-        /// <summary>Holds worktree-admin.lock exclusive with the session paused, as pen worktree add does, while a
-        /// pen attach starts; then unpauses and releases it.</summary>
+        /// <summary>Holds worktree-admin.lock exclusive, as pen worktree add does, while a pen attach to a session
+        /// without Docker-in-Docker, which pen worktree add doesn't pause, runs.</summary>
+        private void RunLockHeld()
+        {
+            using (Locks.Hold(Path.Combine(RuntimeDir, "worktree-admin.lock"), exclusive: true))
+                LockHeld = Cli.Run("attach", "echo", "LOCK-RAN");
+        }
+
+        /// <summary>Holds worktree-admin.lock exclusive with a --docker session paused, as pen worktree add does, while
+        /// a pen attach starts; then unpauses and releases it.</summary>
         private void RunPaused(string container)
         {
             RunningCommand attach;
@@ -808,6 +831,7 @@ public sealed class AttachTests(AttachTests.Fixture fixture) : IClassFixture<Att
                 """);
             session.WaitForOutput("INNER-STARTED", TimeSpan.FromMinutes(3));
             DockerPs = Cli.Run("attach", "docker", "ps", "--format", "{{.Names}}");
+            RunPaused(session.Container);
             session.RunAsAgent("touch", "/tmp/release-agent");
             session.WaitForExit();
         }

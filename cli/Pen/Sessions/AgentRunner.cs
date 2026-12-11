@@ -7,8 +7,30 @@ using Pen.Platform;
 namespace Pen.Sessions;
 
 /// <summary>Runs a session's agent: the docker compose run of its command, with the secrets in its env.</summary>
-internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string, string> env, SessionSignals signals)
+/// <param name="session">The session.</param>
+/// <param name="env">The env the session started with.</param>
+/// <param name="signals">The session's signal handling.</param>
+/// <param name="startLiveness">Starts the session's check that its proxy (and proxy-dind) is ready
+/// (<see cref="ProxyLiveness"/>), once the proxy has started; it runs until the agent's container has stopped. None
+/// when null.</param>
+/// <param name="clock">The clock the wait for proxy-dind is timed by.</param>
+internal sealed class AgentRunner(
+    SessionDir session,
+    IReadOnlyDictionary<string, string> env,
+    SessionSignals signals,
+    TimeProvider clock,
+    Func<IDisposable>? startLiveness = null)
 {
+    /// <summary>How long compose up of dind, healthy, may take: its health check allows a minute to start.</summary>
+    private static readonly TimeSpan DindStartTimeout = TimeSpan.FromMinutes(3);
+
+    /// <summary>How long proxy-dind has to be ready once started: start.sh waits up to a minute for dind's anchor.
+    /// </summary>
+    private static readonly TimeSpan ProxyDindReadyTimeout = TimeSpan.FromSeconds(90);
+
+    /// <summary>How long to wait between looks at whether proxy-dind is ready.</summary>
+    private static readonly TimeSpan ProxyDindReadyPoll = TimeSpan.FromMilliseconds(200);
+
     /// <summary>How long to wait between checks that the agent's container runs, before the proxy starts.</summary>
     private static readonly TimeSpan AgentStartPoll = TimeSpan.FromMilliseconds(200);
 
@@ -47,14 +69,25 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
                 Out.WriteLine("stopped before the session started");
                 return 1;
             }
+            if (session.HasProxyDind && !StartProxyDind(compose))
+                return 1;
             using var child = Proc.Start(startInfo);
-            signals.Track(session.Container, session.AttachGateFile, session.RuntimeDir, child);
-            StartProxy(compose, child);
+            // Only a session pen worktree add and remove pause (SessionDir.NeedsFullCheck: of this Pen's, a docker
+            // session) has its stop wait for their lock.
+            var adminRuntimeDir = session.NeedsFullCheck ? session.RuntimeDir : null;
+            signals.Track(session.Container, session.AttachGateFile, adminRuntimeDir,
+                child, session.ProxyPausedMarker);
+            // Disposed once the container has stopped, attached processes and all, before the teardown.
+            using var liveness = StartProxy(compose, child) ? startLiveness?.Invoke() : null;
             var exitCode = Proc.ToExitCode(child.WaitForExitStatus());
             if (WaitForAttachedContainer() is { } agentExitCode)
                 return agentExitCode;
             if (exitCode != 0 && !signals.Stopping)
-                ReportProxyErrors();
+            {
+                ReportProxyErrors(session.ProxyContainer, ProxyLiveness.SessionProxyLabel);
+                if (session.HasProxyDind)
+                    ReportProxyErrors(session.ProxyDindContainer, ProxyLiveness.DindProxyLabel);
+            }
             return exitCode;
         }
         catch (PenException error)
@@ -153,28 +186,119 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
     /// </summary>
     /// <param name="compose">The session's compose calls.</param>
     /// <param name="child">compose run; once it has exited, or a stop is asked for, there's nothing to start.</param>
+    /// <returns>Whether it started, and that was recorded.</returns>
     /// <remarks>The entrypoint waits for the proxy before the agent runs, so nothing gets out meanwhile.</remarks>
-    private void StartProxy(ComposeClient compose, Process child)
+    private bool StartProxy(ComposeClient compose, Process child)
     {
         if (!WaitForAgentContainer(child))
-            return;
+            return false;
         var up = Proc.CaptureBytes(compose.CreateStartInfo(["up", "-d", "--no-deps", "proxy"]),
             limit: OutputLimit, timeout: ProxyStartTimeout);
         if (up is { End: CaptureEnd.Exited, ExitCode: 0 })
-        {
-            RecordProxyStarted();
-            return;
-        }
+            return RecordProxyStarted();
         // The agent's container may have exited on its own meanwhile (its entrypoint failed, say), taking the PID
         // namespace the proxy joins with it. Then the proxy isn't what failed: the agent's own output says why, and
         // its exit status is the session's.
         if (HasAgentContainerGone(child))
-            return;
+            return false;
         var said = up.End == CaptureEnd.Exited
             ? Docker.DescribeError(Encoding.UTF8.GetString(up.Stderr))
             : "docker compose up didn't finish";
         Out.Error($"couldn't start the session's proxy, so the session is ending: {said}");
         Proc.Capture("docker", ["rm", "-f", session.Container]);
+        return false;
+    }
+
+    /// <summary>
+    /// Starts dind and its git filter, proxy-dind, in a docker session whose proxy runs the git filter, and waits for
+    /// proxy-dind to be ready, before the agent starts: containers the agent starts in dind then find the filter, never
+    /// the real git dirs, from the first. If either can't start, says why.
+    /// </summary>
+    /// <param name="compose">The session's compose calls.</param>
+    /// <returns>Whether proxy-dind is ready: false when it isn't, or a stop was asked for; teardown removes what
+    /// started.</returns>
+    /// <remarks>compose run then finds dind running and healthy, as the agent's dependency, and leaves it.</remarks>
+    private bool StartProxyDind(ComposeClient compose)
+    {
+        var dind = Proc.CaptureBytes(compose.CreateStartInfo(["up", "-d", "--wait", "--no-deps", "dind"]),
+            limit: OutputLimit, timeout: DindStartTimeout);
+        if (signals.Stopping)
+        {
+            Out.WriteLine("stopped before the session started");
+            return false;
+        }
+        if (dind is not { End: CaptureEnd.Exited, ExitCode: 0 })
+        {
+            Out.Error("couldn't start the session's Docker-in-Docker daemon, so the session is ending: " +
+                (dind.End == CaptureEnd.Exited
+                    ? Docker.DescribeError(Encoding.UTF8.GetString(dind.Stderr))
+                    : "docker compose up didn't finish"));
+            return false;
+        }
+        var up = Proc.CaptureBytes(compose.CreateStartInfo(["up", "-d", "--no-deps", ProxyControl.DindService]),
+            limit: OutputLimit, timeout: ProxyStartTimeout);
+        if (signals.Stopping)
+        {
+            Out.WriteLine("stopped before the session started");
+            return false;
+        }
+        if (up is not { End: CaptureEnd.Exited, ExitCode: 0 })
+        {
+            Out.Error("couldn't start the session's proxy-dind, so the session is ending: " +
+                (up.End == CaptureEnd.Exited
+                    ? Docker.DescribeError(Encoding.UTF8.GetString(up.Stderr))
+                    : "docker compose up didn't finish"));
+            return false;
+        }
+        try
+        {
+            File.WriteAllBytes(session.ProxyDindStartedMarker, []);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Out.Error("couldn't record that the session's proxy-dind started, so the session is ending: " +
+                Out.Describe(error));
+            return false;
+        }
+        if (WaitForProxyDind() is { } problem)
+        {
+            if (signals.Stopping)
+            {
+                Out.WriteLine("stopped before the session started");
+                return false;
+            }
+            Out.Error($"the session's proxy-dind isn't ready, so the session is ending: {problem}");
+            ReportProxyErrors(session.ProxyDindContainer, ProxyLiveness.DindProxyLabel);
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>Waits up to <see cref="ProxyDindReadyTimeout"/> for proxy-dind to say it's ready.</summary>
+    /// <returns>Null once it's ready; otherwise what it said last, or why it couldn't be asked.</returns>
+    private string? WaitForProxyDind()
+    {
+        using var control = ProxyControl.ForDind(session, env, clock);
+        var started = clock.GetTimestamp();
+        var problem = "it hasn't answered";
+        while (!signals.Stopping)
+        {
+            try
+            {
+                var status = control.ReadStatus();
+                if (status.Ready)
+                    return null;
+                problem = ProxyLiveness.Diagnose(status.Components, ProxyLiveness.DindProxyLabel).Text;
+            }
+            catch (PenException error)
+            {
+                problem = error.Message;
+            }
+            if (clock.GetElapsedTime(started) >= ProxyDindReadyTimeout)
+                return problem;
+            Retry.Wait(ProxyDindReadyPoll);
+        }
+        return "stopped before the session started";
     }
 
     /// <summary>
@@ -182,17 +306,20 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
     /// counts as removed, not as one still to be created. If it can't be written, says why and removes the agent's
     /// container, ending the session: pen allow and pen deny would otherwise take a removed proxy as one yet to start.
     /// </summary>
-    private void RecordProxyStarted()
+    /// <returns>Whether it was written.</returns>
+    private bool RecordProxyStarted()
     {
         try
         {
             File.WriteAllBytes(session.ProxyStartedMarker, []);
+            return true;
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             Out.Error(
                 $"couldn't record that the session's proxy started, so the session is ending: {Out.Describe(error)}");
             Proc.Capture("docker", ["rm", "-f", session.Container]);
+            return false;
         }
     }
 
@@ -235,20 +362,22 @@ internal sealed class AgentRunner(SessionDir session, IReadOnlyDictionary<string
         return false;
     }
 
-    /// <summary>Reports the errors the session's proxy logged, before teardown removes it.</summary>
-    private void ReportProxyErrors()
+    /// <summary>Reports the errors a proxy of the session logged, before teardown removes it.</summary>
+    /// <param name="container">The proxy's container.</param>
+    /// <param name="label">What it's called in the message.</param>
+    private static void ReportProxyErrors(string container, string label)
     {
         try
         {
             var logs = Proc.CaptureBytes(
                 Proc.CreateStartInfo("docker",
-                    ["logs", "--tail", ProxyLogTail.ToString(CultureInfo.InvariantCulture), session.ProxyContainer]),
+                    ["logs", "--tail", ProxyLogTail.ToString(CultureInfo.InvariantCulture), container]),
                 limit: OutputLimit, timeout: ProxyLogsTimeout);
             if (logs is not { End: CaptureEnd.Exited, ExitCode: 0 })
                 return;
             var errors = SelectProxyErrors(Encoding.UTF8.GetString(logs.Stdout), Encoding.UTF8.GetString(logs.Stderr));
             if (errors.Count > 0)
-                Out.Note("the session's proxy reported:", [.. errors.Select(Out.Field)]);
+                Out.Note($"{label} reported:", [.. errors.Select(Out.Field)]);
         }
         catch (Exception error) when (error is PenException or IOException)
         {

@@ -31,12 +31,7 @@ internal static class GitCheckWording
     {
         var headline = (afterSession ? "this session left git files" : "this repo has git files") +
             " that would make git on this machine run code from the sandbox.";
-        List<string> details =
-        [
-            moved.Any(quarantined => quarantined is Quarantined.LinkRemoved)
-                ? "They've been moved out of git's way, or removed:"
-                : "They've been moved out of git's way:",
-        ];
+        List<string> details = [DescribeMoves(moved)];
         foreach (var quarantined in moved)
         {
             var line = Nested + PathChecks.FormatPath(dir, quarantined.From);
@@ -80,6 +75,66 @@ internal static class GitCheckWording
         }
         return new(headline, details);
     }
+
+    /// <summary>Words the line above the list of what moved: what happened to them, which each entry details.
+    /// </summary>
+    private static string DescribeMoves(IReadOnlyList<Quarantined> moved)
+    {
+        var failed = moved.Count(quarantined => quarantined is Quarantined.Failed);
+        if (failed > 0 && failed == moved.Count)
+            return "pen couldn't move them out of git's way:";
+        var how = moved.Any(quarantined => quarantined is Quarantined.LinkRemoved)
+            ? "moved out of git's way, or removed"
+            : "moved out of git's way";
+        return failed == 0 ? $"They've been {how}:" : $"Some have been {how}; the rest say why pen couldn't:";
+    }
+
+    /// <summary>
+    /// Words the warning about what the check of the working tree alone, at the end of a session without
+    /// Docker-in-Docker, moved or removed (<see cref="GitCheck.RunOnTreeAtSessionEnd"/>): as <see cref="Warning"/>
+    /// does, adding that a repo made on this machine during the session is moved aside too.
+    /// </summary>
+    public static MessageParts TreeWarning(string dir, IReadOnlyList<Quarantined> moved)
+    {
+        var warning = Warning(dir, moved, afterSession: true);
+        var anyMoved = moved.Any(quarantined => quarantined is not Quarantined.Failed);
+        return warning with
+        {
+            Details =
+            [
+                .. warning.Details,
+                "pen can't tell a repo made on this machine while the session ran (by git init or git clone in " +
+                    "the project, or git worktree add of a repo whose worktrees the session didn't serve) from one " +
+                    "the sandbox made, so it moves those aside too." +
+                    (anyMoved ? " If one is yours, inspect it, then put it back as above." : ""),
+            ],
+        };
+    }
+
+    /// <summary>
+    /// Words the warning for a check of the working tree alone, at the end of a session without Docker-in-Docker,
+    /// that couldn't finish (<see cref="GitCheck.RunOnTreeAtSessionEnd"/>).
+    /// </summary>
+    /// <param name="dir">The project dir.</param>
+    /// <param name="why">Why it couldn't finish.</param>
+    /// <param name="rerun">
+    /// Whether the session stays open for the next pen command to check again, which no session start passes until
+    /// the check finishes; false when the project dir isn't the directory the session started in any more.
+    /// </param>
+    public static MessageParts TreeNotCheckedWarning(string dir, string why, bool rerun) =>
+        new($"pen couldn't check all of {Out.Field(dir)} for repos the sandbox made.",
+            [
+                "The check for repos that would make git on this machine run code from the sandbox couldn't " +
+                    "finish: " + why,
+                "Git run in a directory named above, or below one, could use a repo the sandbox planted there.",
+            ],
+            rerun
+                ? "Don't run git in or below those directories yet. Fix what's named above (chmod u+rwx a directory " +
+                    "pen can't enter, list or rename in; rename a name that isn't UTF-8; for a repo pen couldn't " +
+                    "move, clear what stops the rename, such as a file flag (chflags on macOS, chattr on Linux) or a " +
+                    "mount, or delete the repo): the next pen command here checks again, and no session starts here " +
+                    "until that check finishes."
+                : "Inspect those directories by hand before running git in them.");
 
     /// <summary>Formats the line that makes <paramref name="removed"/> again, or says why there's none.</summary>
     private static string FormatRemakeCommand(Quarantined.LinkRemoved removed)
@@ -138,6 +193,37 @@ internal static class GitCheckWording
                 $"Compare first with the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them).",
         ]);
     }
+
+    /// <summary>
+    /// Words the warning for repos outside the project that a docker session served (linked worktrees' common dirs)
+    /// whose git dirs have what can make git run a program and wasn't there at the session's start, or that couldn't
+    /// be checked: each repo named, with what was found in it, and to keep git out of all its worktrees.
+    /// </summary>
+    /// <param name="repos">The repos, each with what was found, which is left where it is.</param>
+    public static MessageParts OutsideReposWarning(IReadOnlyList<OutsideRepo> repos)
+    {
+        var one = repos.Count == 1;
+        List<string> details = [];
+        foreach (var repo in repos)
+        {
+            details.Add($"{Out.Field(NameRepo(repo.GitDir))} (its git dir {Out.Field(repo.GitDir)}):");
+            details.AddRange(CappedList.FormatLines(repo.Findings, RepoGuard.MaxListed, finding => Nested + finding));
+        }
+        details.Add("A privileged container in Docker-in-Docker could have changed what git on this machine runs " +
+            "there. Pen can't take a setting out of a config file without the rest of it, so it leaves what's named " +
+            "above in place, and git runs it in any worktree of the repo: keep your shell prompt, IDE and scripts " +
+            "out of all of them until it's gone.");
+        return new(one
+                ? "don't run git in this repo outside the project, or in any of its worktrees."
+                : $"don't run git in these {repos.Count} repos outside the project, or in any of their worktrees.",
+            details,
+            "Inspect each one's config, its config.worktree files and what they include, and remove the lines you " +
+                "didn't add.");
+    }
+
+    /// <summary>Names a repo by its git dir: the directory holding a .git, or the git dir itself.</summary>
+    private static string NameRepo(string gitDir) =>
+        Path.GetFileName(gitDir) == ".git" ? Paths.GetParent(gitDir) : gitDir;
 
     /// <summary>Words the warning for a check that couldn't vouch for <paramref name="dir"/>.</summary>
     public static MessageParts NotCheckedWarning(string dir, string why) =>

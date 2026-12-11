@@ -2,29 +2,49 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>A session that plants an fsmonitor and then shuts pen's own cwd (chmod 000 .): the end still runs,
-/// says git wasn't checked and prints the one command that fixes it, which restores the config.</summary>
+/// <summary>A --docker session that plants an fsmonitor, through a container in its daemon that binds the project
+/// without the git filter's mount, and then shuts pen's own cwd (chmod 000 .): the end still runs, says git wasn't
+/// checked and prints the one command that fixes it, which restores the config. (A session without Docker-in-Docker
+/// can't plant one: the filter refuses it, and its end checks only the working tree.)</summary>
 public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
     : IClassFixture<ShutProjectDirTests.Fixture>
 {
-    [Fact(DisplayName = "chmod 000 . in a session: it's really shut")]
-    public void ProjectIsShut() => Assert.Equal("0", fixture.ModeAfter);
+    [Fact(DisplayName = "chmod 000 . in a --docker session: it's really shut")]
+    public void ProjectIsShut()
+    {
+        SkipIfNested();
+        Assert.Equal("0", fixture.ModeAfter);
+    }
 
     [Fact(DisplayName = "...and pen warns that git wasn't checked")]
-    public void WarnsGitWasntChecked() => IntegrationAssert.Contains(fixture.Shut, "git wasn't checked");
+    public void WarnsGitWasntChecked()
+    {
+        SkipIfNested();
+        IntegrationAssert.Contains(fixture.Shut, "git wasn't checked");
+    }
 
     [Fact(DisplayName = "...and takes the stack down")]
-    public void TakesTheStackDown() => Assert.Equal(0, fixture.ContainersAfterShut);
+    public void TakesTheStackDown()
+    {
+        SkipIfNested();
+        Assert.Equal(0, fixture.ContainersAfterShut);
+    }
 
     [Fact(DisplayName = "...and a command started there says why it can't run")]
-    public void CommandThereSaysWhy() =>
+    public void CommandThereSaysWhy()
+    {
+        SkipIfNested();
         Assert.True(
             Regex.IsMatch(fixture.StartedThere.Output, "current directory|can.t read"),
             fixture.StartedThere.Describe());
+    }
 
     [Fact(DisplayName = "...and prints a command to fix it")]
-    public void PrintsAFix() =>
+    public void PrintsAFix()
+    {
+        SkipIfNested();
         Assert.True(fixture.FixLine.Contains("chmod u+rwx", StringComparison.Ordinal), fixture.Shut.Describe());
+    }
 
     [Fact(DisplayName = "...which restores the config")]
     public void FixRestoresTheConfig() => AssertFixThen(
@@ -38,13 +58,21 @@ public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
             fixture.ContainersAfterFix == 0, $"{fixture.ContainersAfterFix} containers were still running");
 
     [Fact(DisplayName = "...and the next session starts normally")]
-    public void NextSessionStarts() => IntegrationAssert.Succeeded(fixture.Next);
+    public void NextSessionStarts()
+    {
+        SkipIfNested();
+        IntegrationAssert.Succeeded(fixture.Next);
+    }
 
     private const string NoFix = "no fix line was printed, so the fix was not run";
+
+    /// <summary>Skips in a nested run, where the container that plants the fsmonitor can't pull its image.</summary>
+    private static void SkipIfNested() => IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
 
     /// <summary>Asserts that the fix ran and then that a condition holds, saying which one failed.</summary>
     private void AssertFixThen(bool condition, string failure)
     {
+        SkipIfNested();
         Assert.True(fixture.FixRan, NoFix);
         Assert.True(condition, $"the fix ran, but {failure}");
     }
@@ -89,8 +117,9 @@ public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
             var shell = Track((waiting with { KeepStdinOpen = true }).Start());
             try
             {
-                var plant = $"printf '[core]\\n fsmonitor = {hook}\\n' >> .git/CONFIG; chmod 000 .";
-                Shut = Cli.Run("run", "bash", "-c", plant);
+                var plant = "docker run --rm --mount \"type=bind,src=$PWD,dst=/src,bind-recursive=disabled\" alpine " +
+                    $"sh -c \"printf '[core]\\n fsmonitor = {hook}\\n' >> /src/.git/config\" && chmod 000 .";
+                Shut = Cli.Run("--docker", "run", "bash", "-c", plant);
                 ModeAfter = Files.GetMode(Project.Dir);
                 ContainersAfterShut = Docker.CountContainers(Key);
                 shell.WriteStdin("\n");

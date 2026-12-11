@@ -14,7 +14,7 @@ public class GitFsPolicyTests
     private static Policy Plain()
     {
         using var t = new TempDir();
-        return Policy.ForGitDir(t.Path);
+        return GitFilterTesting.ForGitDir(t.Path);
     }
 
     private static void MakeGitDir(string dir)
@@ -457,7 +457,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         foreach (var root in new[] { "", "modules/a/" })
         {
@@ -480,6 +480,35 @@ public class GitFsPolicyTests
     }
 
     [Fact]
+    public void Refuses_modes_that_leave_a_git_dirs_head_objects_or_refs_unusable_to_their_owner()
+    {
+        using var t = new TempDir();
+        var gitDir = t.Sub(".git");
+        MakeGitDir(Path.Combine(gitDir, "modules", "a"));
+        var policy = GitFilterTesting.ForGitDir(gitDir);
+        uint Octal(string mode) => Convert.ToUInt32(mode, 8);
+
+        foreach (var root in new[] { "", "modules/a/" })
+        {
+            foreach (var mode in new[] { "000", "400", "200", "444", "077" })
+                Assert.False(policy.CheckMode(root + "HEAD", isDirectory: false, Octal(mode)).IsAllowed, mode);
+            foreach (var mode in new[] { "000", "600", "500", "300", "644" })
+            {
+                Assert.False(policy.CheckMode(root + "objects", isDirectory: true, Octal(mode)).IsAllowed, mode);
+                Assert.False(policy.CheckMode(root + "refs", isDirectory: true, Octal(mode)).IsAllowed, mode);
+            }
+
+            Assert.True(policy.CheckMode(root + "HEAD", isDirectory: false, Octal("600")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "objects", isDirectory: true, Octal("2770")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "refs", isDirectory: true, Octal("700")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "refs/heads", isDirectory: true, Octal("000")).IsAllowed);
+            Assert.True(policy.CheckMode(root + "ORIG_HEAD", isDirectory: false, Octal("000")).IsAllowed);
+        }
+        Assert.False(policy.CheckMode("config", isDirectory: false, Octal("644")).IsAllowed);
+        Assert.True(Policy.ForWorkingTree().CheckMode("HEAD", isDirectory: false, Octal("000")).IsAllowed);
+    }
+
+    [Fact]
     public void Gives_submodule_git_dirs_the_same_rules_and_the_innermost_wins()
     {
         using var t = new TempDir();
@@ -487,7 +516,7 @@ public class GitFsPolicyTests
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
         MakeGitDir(Path.Combine(gitDir, "modules", "a", "modules", "b"));
         MakeGitDir(Path.Combine(gitDir, "modules", "libs", "foo"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/a/modules/b", "modules/libs/foo", "modules/a"], policy.SubmoduleGitDirs);
         var head = policy.Check("modules/a/modules/b/HEAD", isDirectory: false);
@@ -520,7 +549,7 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", "a"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         AssertRefused(policy, "modules", isDirectory: true);
         AssertRefused(policy, "modules/a", isDirectory: true);
@@ -552,7 +581,7 @@ public class GitFsPolicyTests
         MakeGitDir(Path.Combine(outside, "s"));
         Directory.CreateSymbolicLink(Path.Combine(gitDir, "modules", "link"), outside);
 
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/a"], policy.SubmoduleGitDirs);
         Assert.Equal("modules/a", policy.Check("modules/a/objects/zz/config", isDirectory: false).GitDir);
@@ -566,10 +595,233 @@ public class GitFsPolicyTests
         using var t = new TempDir();
         var gitDir = t.Sub(".git");
         MakeGitDir(Path.Combine(gitDir, "modules", ".hidden"));
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         Assert.Equal(["modules/.hidden"], policy.SubmoduleGitDirs);
         AssertAllowed(policy, "modules/.hidden/HEAD");
+    }
+
+    /// <summary>A git dir with a linked worktree's entry "wt" (and its own submodule's git dir), another worktree's
+    /// entry "other" (with one too), and the main worktree's submodule's git dir.</summary>
+    private static string MakeWorktreeGitDir(TempDir t)
+    {
+        var gitDir = t.Sub(".git");
+        MakeGitDir(gitDir);
+        MakeGitDir(Path.Combine(gitDir, "modules", "main-sub"));
+        foreach (var entry in new[] { "wt", "other" })
+        {
+            var at = t.Sub(".git", "worktrees", entry);
+            File.WriteAllText(Path.Combine(at, "HEAD"), "ref: refs/heads/x\n");
+            File.WriteAllText(Path.Combine(at, "commondir"), "../..\n");
+            MakeGitDir(Path.Combine(at, "modules", "sub"));
+        }
+        return gitDir;
+    }
+
+    [Theory]
+    [InlineData("HEAD")]
+    [InlineData("index")]
+    [InlineData("ORIG_HEAD")]
+    [InlineData("AUTO_MERGE")]
+    [InlineData("COMMIT_EDITMSG")]
+    [InlineData("FETCH_HEAD")]
+    [InlineData("REBASE_HEAD")]
+    [InlineData("MERGE_HEAD")]
+    [InlineData("MERGE_MSG")]
+    [InlineData("CHERRY_PICK_HEAD")]
+    [InlineData("BISECT_LOG")]
+    [InlineData("BISECT_START")]
+    [InlineData("index.stash.4242")]
+    [InlineData("next-index-4242")]
+    [InlineData("logs/HEAD")]
+    [InlineData("refs/bisect/bad")]
+    [InlineData("refs/worktree/x")]
+    [InlineData("refs/rewritten/onto")]
+    [InlineData("logs/refs/bisect/bad")]
+    [InlineData("logs/refs/worktree/x")]
+    [InlineData("rebase-merge/git-rebase-todo")]
+    [InlineData("rebase-merge/head-name")]
+    [InlineData("rebase-apply/0001")]
+    [InlineData("sequencer/todo")]
+    [InlineData("modules/sub/HEAD")]
+    public void Allows_what_git_keeps_for_a_worktree_in_its_own_entry(string path)
+    {
+        using var t = new TempDir();
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, MakeWorktreeGitDir(t), ["wt"], mainWorktree: false);
+
+        AssertAllowed(policy, "worktrees/wt/" + path);
+        if (!path.Contains('/', StringComparison.Ordinal))
+            AssertAllowed(policy, $"worktrees/wt/{path}.lock");
+    }
+
+    [Theory]
+    [InlineData("commondir", false)]
+    [InlineData("gitdir", false)]
+    [InlineData("locked", false)]
+    [InlineData("config.worktree", false)]
+    [InlineData("config", false)]
+    [InlineData("packed-refs", false)]
+    [InlineData("shallow", false)]
+    [InlineData("objects", true)]
+    [InlineData("objects/ab/cdef", false)]
+    [InlineData("hooks/post-checkout", false)]
+    [InlineData("info/exclude", false)]
+    [InlineData("refs/heads/main", false)]
+    [InlineData("logs/refs/heads/main", false)]
+    [InlineData("logs/HEAD", true)]
+    [InlineData("modules/new", true)]
+    [InlineData("modules/sub/hooks/pre-commit", false)]
+    [InlineData("modules/sub/config", false)]
+    [InlineData("refs/bisect/.git", false)]
+    [InlineData("rebase-merge/objects", true)]
+    [InlineData("ADD_EDIT.patch", false)]
+    public void Refuses_what_ties_a_worktrees_entry_to_its_worktree_or_is_shared(string path, bool isDirectory)
+    {
+        using var t = new TempDir();
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, MakeWorktreeGitDir(t), ["wt"], mainWorktree: false);
+
+        AssertRefused(policy, "worktrees/wt/" + path, isDirectory);
+    }
+
+    [Fact]
+    public void Leaves_every_other_entry_and_the_rest_of_worktrees_read_only()
+    {
+        using var t = new TempDir();
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, MakeWorktreeGitDir(t), ["wt"], mainWorktree: true);
+
+        foreach (var path in new[] { "HEAD", "index", "logs/HEAD", "refs/bisect/bad", "modules/sub/HEAD", "gitdir" })
+            AssertRefused(policy, "worktrees/other/" + path);
+        AssertRefused(policy, "worktrees", isDirectory: true);
+        AssertRefused(policy, "worktrees/new", isDirectory: true);
+        AssertRefused(policy, "worktrees/new/HEAD");
+        AssertRefused(policy, "worktrees/wt", isDirectory: true);
+        Assert.False(policy.CheckRemove("worktrees/wt", isDirectory: true).IsAllowed);
+        Assert.False(policy.CheckRemove("worktrees/other", isDirectory: true).IsAllowed);
+        Assert.False(policy.CheckRemove("worktrees/wt/HEAD", isDirectory: false).IsAllowed);
+        Assert.False(policy.CheckRename("worktrees/wt", "worktrees/moved", isDirectory: true).IsAllowed);
+        Assert.False(policy.CheckRename("worktrees/wt/HEAD", "worktrees/other/HEAD", isDirectory: false).IsAllowed);
+        Assert.True(policy.CheckRename("worktrees/wt/HEAD.lock", "worktrees/wt/HEAD", isDirectory: false).IsAllowed);
+        Assert.True(policy.CheckRemove("worktrees/wt/ORIG_HEAD", isDirectory: false).IsAllowed);
+        // With no entry of its own, every entry is read-only.
+        var none = GitFilterTesting.ForGitDir(Path.Combine(t.Path, ".git"));
+        AssertRefused(none, "worktrees/wt/HEAD");
+    }
+
+    [Fact]
+    public void Gives_a_writable_entrys_submodules_the_git_dir_rules_and_no_others()
+    {
+        using var t = new TempDir();
+        var gitDir = MakeWorktreeGitDir(t);
+
+        var shared = Policy.ForGitDir(GitFilterTesting.Files, gitDir, ["wt"], mainWorktree: false);
+        var main = Policy.ForGitDir(GitFilterTesting.Files, gitDir, ["wt"], mainWorktree: true);
+
+        Assert.Equal(["worktrees/wt/modules/sub"], shared.SubmoduleGitDirs);
+        Assert.Equal(["worktrees/wt/modules/sub", "modules/main-sub"], main.SubmoduleGitDirs);
+        Assert.Equal(["", "worktrees/wt/modules/sub", "worktrees/wt"], shared.GitDirs);
+        var head = shared.Check("worktrees/wt/modules/sub/HEAD", isDirectory: false);
+        Assert.Equal(("worktrees/wt/modules/sub", "HEAD", true), (head.GitDir, head.InGitDir, head.HasContentRule));
+        AssertRefused(shared, "worktrees/wt/modules/sub/config");
+        AssertRefused(shared, "modules/main-sub/HEAD");
+        AssertAllowed(main, "modules/main-sub/HEAD");
+        var index = shared.Check("worktrees/wt/index", isDirectory: false);
+        Assert.Equal(("worktrees/wt", "index", true), (index.GitDir, index.InGitDir, index.IsIndex));
+    }
+
+    [Theory]
+    [InlineData("objects/ab/cdef", false)]
+    [InlineData("objects/pack/pack-1.pack", false)]
+    [InlineData("refs/heads/main", false)]
+    [InlineData("refs/tags/v1", false)]
+    [InlineData("refs/stash", false)]
+    [InlineData("logs/refs/heads/main", false)]
+    [InlineData("logs/refs/stash", false)]
+    [InlineData("logs/refs/.tmp-renamed-log", false)]
+    [InlineData("logs/refs", true)]
+    [InlineData("refs/b\u00EFsect/x", false)]
+    [InlineData("packed-refs", false)]
+    [InlineData("packed-refs.lock", false)]
+    [InlineData("gc.pid", false)]
+    [InlineData("shallow.lock", false)]
+    [InlineData("rr-cache/abc/preimage", false)]
+    [InlineData("info/refs", false)]
+    [InlineData("objects", true)]
+    [InlineData("refs/heads", true)]
+    public void Allows_what_all_worktrees_share_in_a_common_dir_served_without_its_main_worktree(
+        string path, bool isDirectory)
+    {
+        using var t = new TempDir();
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, MakeWorktreeGitDir(t), ["wt"], mainWorktree: false);
+
+        AssertAllowed(policy, path, isDirectory);
+    }
+
+    [Theory]
+    [InlineData("HEAD", false)]
+    [InlineData("HEAD.lock", false)]
+    [InlineData("index", false)]
+    [InlineData("index.lock", false)]
+    [InlineData("ORIG_HEAD", false)]
+    [InlineData("FETCH_HEAD", false)]
+    [InlineData("COMMIT_EDITMSG", false)]
+    [InlineData("BISECT_LOG", false)]
+    [InlineData("gc.log", false)]
+    [InlineData("index.stash.42", false)]
+    [InlineData("logs/HEAD", false)]
+    [InlineData("logs/head", false)]
+    [InlineData("refs/bisect/bad", false)]
+    [InlineData("refs/BISECT/bad", false)]
+    [InlineData("refs/worktree/x", false)]
+    [InlineData("refs/rewritten/onto", false)]
+    [InlineData("logs/refs/bisect/bad", false)]
+    [InlineData("logs/HEAD.lock", false)]
+    [InlineData("logs/hEaD", false)]
+    [InlineData("logs/Refs/bisect/bad", false)]
+    [InlineData("logs/REFS/worktree/x", false)]
+    [InlineData("logs/Refs", true)]
+    [InlineData("logs/other", false)]
+    [InlineData("refs/bi\u017Fect/x", false)]
+    [InlineData("refs/wor\u212Atree/x", false)]
+    [InlineData("refs/REWRITTEN/onto", false)]
+    [InlineData("refs/bisect\u200C/x", false)]
+    [InlineData("refs/\uFEFFworktree/x", false)]
+    [InlineData("logs/refs/bi\u017Fect/bad", false)]
+    [InlineData("logs/refs/wor\u212Atree/x", false)]
+    [InlineData("logs/refs/Rewritten\u200D/onto", false)]
+    [InlineData("rebase-merge/git-rebase-todo", false)]
+    [InlineData("rebase-merge", true)]
+    [InlineData("sequencer/todo", false)]
+    [InlineData("NOTES_MERGE_WORKTREE/x", false)]
+    [InlineData("modules/main-sub/HEAD", false)]
+    [InlineData("config", false)]
+    public void Refuses_the_main_worktrees_own_state_in_a_common_dir_served_without_it(string path, bool isDirectory)
+    {
+        using var t = new TempDir();
+        var gitDir = MakeWorktreeGitDir(t);
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, gitDir, ["wt"], mainWorktree: false);
+
+        AssertRefused(policy, path, isDirectory);
+        // A session with the main worktree may change what's its own.
+        var main = Policy.ForGitDir(GitFilterTesting.Files, gitDir, ["wt"], mainWorktree: true);
+        if (path is not ("config" or "logs/head" or "refs/BISECT/bad"))
+            AssertAllowed(main, path, isDirectory);
+    }
+
+    [Fact]
+    public void Serves_an_entrys_files_from_snapshots_with_its_common_dirs_object_format()
+    {
+        using var t = new TempDir();
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, MakeWorktreeGitDir(t), ["wt"], mainWorktree: false);
+
+        Assert.True(policy.TryGetSnapshotPath("worktrees/wt/index", out var index));
+        Assert.Equal(new SnapshotPath("worktrees/wt", SnapshotKind.Index), index);
+        Assert.True(policy.TryGetSnapshotPath("worktrees/other/HEAD", out var head));
+        Assert.Equal(new SnapshotPath("worktrees/other", SnapshotKind.Ref), head);
+        Assert.True(policy.TryGetSnapshotPath("worktrees/wt/refs/bisect/bad", out _));
+        Assert.False(policy.TryGetSnapshotPath("worktrees/wt/gitdir", out _));
+        Assert.Equal("", Policy.ConfigDirOf("worktrees/wt"));
+        Assert.Equal("worktrees/wt/modules/sub", Policy.ConfigDirOf("worktrees/wt/modules/sub"));
+        Assert.Equal("modules/a", Policy.ConfigDirOf("modules/a"));
     }
 
     [Theory]
@@ -644,7 +896,7 @@ public class GitFsPolicyTests
         Git.Run(repo, "commit", "-q", "-m", "sub");
         Git.Run(repo, "config", "rerere.enabled", "true");
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
         Assert.Equal(["modules/sub"], policy.SubmoduleGitDirs);
 
         using var touched = new GitDirRecorder(gitDir);
@@ -823,7 +1075,7 @@ public class GitFsPolicyTests
         var repo = Git.Repo(t.Sub("repo"));
         var url = "file://" + origin;
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         using var touched = new GitDirRecorder(gitDir);
         touched.Start();
@@ -857,7 +1109,7 @@ public class GitFsPolicyTests
         Git.Run(repo, "add", "a.txt");
         Git.Run(repo, "commit", "-q", "-m", "a");
         var gitDir = Path.Combine(repo, ".git");
-        var policy = Policy.ForGitDir(gitDir);
+        var policy = GitFilterTesting.ForGitDir(gitDir);
 
         using var touched = new GitDirRecorder(gitDir);
         touched.Start();
@@ -884,6 +1136,117 @@ public class GitFsPolicyTests
         Assert.Contains("NOTES_MERGE_REF", touched.Paths);
     }
 
+    /// <summary>
+    /// Runs everyday Git in a linked worktree whose common dir is served without its main worktree, and checks that
+    /// the policy made at the start allows every path Git created, changed, renamed or removed in the common dir:
+    /// what all worktrees share, and the worktree's own entry.
+    /// </summary>
+    [Fact]
+    public void Allows_every_path_git_touches_from_a_linked_worktree()
+    {
+        using var t = new TempDir();
+        var origin = Git.Repo(t.Sub("origin"));
+        var main = t.Sub("main");
+        Git.Run(t.Path, "clone", "-q", origin, main);
+        Git.Run(main, "config", "rerere.enabled", "true");
+        var repo = Path.Combine(t.Path, "wt");
+        Git.Run(main, "worktree", "add", "-q", "-b", "work", repo);
+        Git.Run(main, "worktree", "add", "-q", "--detach", Path.Combine(t.Path, "other"));
+        var gitDir = Path.Combine(main, ".git");
+        var policy = Policy.ForGitDir(GitFilterTesting.Files, gitDir, ["wt"], mainWorktree: false);
+
+        using var touched = new GitDirRecorder(gitDir);
+        void Step(Action action)
+        {
+            action();
+            touched.List();
+        }
+        void Write(string file, string text) => File.WriteAllText(Path.Combine(repo, file), text);
+
+        touched.Start();
+        Step(() =>
+        {
+            Write("a.txt", "one\n");
+            Git.Run(repo, "add", "a.txt");
+            Git.Run(repo, "commit", "-q", "-m", "one");
+            Git.Run(repo, "switch", "-q", "-c", "feature");
+            Write("f.txt", "f\n");
+            Git.Run(repo, "add", "f.txt");
+            Git.Run(repo, "commit", "-q", "-m", "feature");
+            Git.Run(repo, "switch", "-q", "work");
+            Git.Run(repo, "merge", "-q", "--no-ff", "-m", "merge", "feature");
+            Git.Run(repo, "tag", "-a", "v1", "-m", "v1");
+        });
+        Step(() =>
+        {
+            Git.Run(repo, "switch", "-q", "-c", "side", "HEAD~1");
+            Write("a.txt", "side\n");
+            Git.Run(repo, "commit", "-q", "-a", "-m", "side a");
+            Git.Run(repo, "switch", "-q", "work");
+            Write("a.txt", "work\n");
+            Git.Run(repo, "commit", "-q", "-a", "-m", "work a");
+            Assert.True(GitFails(repo, "cherry-pick", "side"));
+            Git.Run(repo, "cherry-pick", "--abort");
+            Assert.True(GitFails(repo, "merge", "side"));
+            Git.Run(repo, "merge", "--abort");
+        });
+        Step(() =>
+        {
+            Git.Run(repo, "-c", $"sequence.editor={BreakFirst}", "rebase", "-q", "-i", "HEAD~2");
+            Git.Run(repo, "rebase", "--continue");
+            Git.Run(repo, "switch", "-q", "-c", "rb", "feature");
+            Git.Run(repo, "rebase", "-q", "work");
+            Git.Run(repo, "switch", "-q", "work");
+        });
+        Step(() =>
+        {
+            Write("a.txt", "stashed\n");
+            Write("u.txt", "untracked\n");
+            Git.Run(repo, "stash", "push", "-q", "-u");
+            Git.Run(repo, "stash", "pop", "-q");
+            Git.Run(repo, "stash", "push", "-q", "--", "a.txt");
+            Git.Run(repo, "stash", "drop", "-q");
+            Write("b.txt", "b\n");
+            Git.Run(repo, "add", "b.txt");
+            Write("a.txt", "partial\n");
+            Git.Run(repo, "commit", "-q", "-m", "partial", "a.txt");
+            Git.Run(repo, "commit", "-q", "-m", "b");
+            Git.Run(repo, "clean", "-q", "-f");
+        });
+        Step(() =>
+        {
+            File.WriteAllText(Path.Combine(origin, "o.txt"), "o\n");
+            Git.Run(origin, "add", "o.txt");
+            Git.Run(origin, "commit", "-q", "-m", "o");
+            Git.Run(repo, "fetch", "-q", "--prune", "origin");
+            Git.Run(repo, "pull", "-q", "--no-rebase", "--no-edit", "origin", "main");
+        });
+        Step(() =>
+        {
+            Git.Run(repo, "bisect", "start", "HEAD", "HEAD~3");
+            Git.Run(repo, "bisect", "good");
+            Git.Run(repo, "bisect", "reset");
+            Git.Run(repo, "bisect", "start", "HEAD", "HEAD~3");
+            Git.Run(repo, "bisect", "run", "true");
+            Git.Run(repo, "bisect", "reset");
+        });
+        Step(() =>
+        {
+            Git.Run(repo, "pack-refs", "--all");
+            Git.Run(repo, "repack", "-q", "-a", "-d");
+            Git.Run(repo, "update-server-info");
+            Git.Run(repo, "fsck", "--no-progress");
+        });
+        touched.Stop();
+
+        var refused = touched.Refusals(policy);
+        Assert.True(refused.Count == 0, "Git touched paths the policy refuses:\n" + string.Join('\n', refused));
+        Assert.Contains("worktrees/wt/index", touched.Paths);
+        Assert.Contains("worktrees/wt/logs/HEAD", touched.Paths);
+        Assert.Contains("refs/heads/work", touched.Paths);
+        Assert.DoesNotContain(touched.Paths, path => path.StartsWith("worktrees/other/", StringComparison.Ordinal));
+    }
+
     private static bool GitFails(string repo, params string[] args)
     {
         try
@@ -907,6 +1270,8 @@ public class GitFsPolicyTests
         private readonly Dictionary<string, (DateTime Modified, long Size)> _start = new(StringComparer.Ordinal);
         private readonly string _sentinel = "pen-test-sentinel-" + Guid.NewGuid().ToString("N");
         private readonly ManualResetEventSlim _sentinelSeen = new();
+        private readonly string _startSentinel = "pen-test-start-" + Guid.NewGuid().ToString("N");
+        private readonly ManualResetEventSlim _startSeen = new();
         private FileSystemWatcher? _watcher;
 
         public IReadOnlySet<string> Paths => _paths;
@@ -932,12 +1297,26 @@ public class GitFsPolicyTests
                 // On macOS a path's events can keep the rename flag of an earlier rename, and .NET pairs two adjacent
                 // events into a rename, so two events for one path come out as a rename onto itself, which moves
                 // nothing (Git's log files, which it only appends to, show up so too). The path is still checked.
-                if (e.OldFullPath == e.FullPath)
+                if (e.OldFullPath == e.FullPath || Relative(e.OldFullPath) == _startSentinel
+                    || Relative(e.FullPath) == _startSentinel)
+                {
                     return;
+                }
                 lock (_lock)
                     _renames.Add((Relative(e.OldFullPath), Relative(e.FullPath)));
             };
             _watcher.EnableRaisingEvents = true;
+            // On macOS the watcher can deliver events from just before it started, such as setting up the repo.
+            // They come before the start sentinel's, so what's recorded until it's seen is dropped.
+            var startSentinel = Path.Combine(gitDir, _startSentinel);
+            File.WriteAllText(startSentinel, "");
+            _startSeen.Wait(TimeSpan.FromSeconds(10));
+            lock (_lock)
+            {
+                _paths.Clear();
+                _renames.Clear();
+            }
+            File.Delete(startSentinel);
         }
 
         /// <summary>Records what's in the git dir now that wasn't there at the start, or has changed since.</summary>
@@ -995,6 +1374,7 @@ public class GitFsPolicyTests
         {
             _watcher?.Dispose();
             _sentinelSeen.Dispose();
+            _startSeen.Dispose();
         }
 
         /// <summary>
@@ -1007,6 +1387,11 @@ public class GitFsPolicyTests
         private void Record(string fullPath)
         {
             var path = Relative(fullPath);
+            if (path == _startSentinel)
+            {
+                _startSeen.Set();
+                return;
+            }
             if (path == _sentinel)
                 _sentinelSeen.Set();
             if (path.Length == 0)

@@ -4,17 +4,17 @@ using Pen.Platform;
 namespace Pen.Sessions;
 
 /// <summary>
-/// The lock that keeps a repo's host Git calls that need its sessions paused apart from what reads or saves the repo's
-/// Git state for a session, and the record of what's paused that lets the next pen command unpause it.
+/// The lock that keeps a repo's host Git calls that need its docker sessions paused apart from what reads or saves the
+/// repo's Git state for a docker session, and the record of what's paused that lets the next pen command unpause it.
 /// </summary>
 /// <remarks>
 /// <para>
 /// &lt;runtime dir&gt;/worktree-admin.lock is held exclusive by <see cref="PausedRepo"/> (pen worktree add and remove),
-/// and shared by a session's start around its repo check, its planning and the writing of its files, by its end
-/// check, by its owner's stop of the agent while processes are attached (docker exec needs the container unpaused),
-/// by pen attach around its check that the container runs and around each signal it passes on, by pen sign around
-/// its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
-/// <see cref="LockWait"/>.
+/// and shared by a docker session's start around its repo check, its planning and the writing of its files, by its
+/// end check, by its owner's stop of the agent while processes are attached (docker exec needs the container
+/// unpaused), by pen attach to a docker session around its check that the container runs and around each signal it
+/// passes on, by pen sign around its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
+/// <see cref="LockWait"/>. Other sessions never take it: pen worktree add and remove don't pause them.
 /// </para>
 /// <para>
 /// Lock order: project.lock, a worktree lock, a dind lock, a session's lock, the session's gate, an attach file, then
@@ -73,7 +73,7 @@ internal static class SessionPause
     /// <exception cref="InvalidOperationException">This process holds it already.</exception>
     internal static AdminLock? WaitExclusive(string runtimeDir, TimeProvider clock) =>
         Wait(runtimeDir, exclusive: true, clock,
-            "waiting for this repo's sessions to finish starting or ending, and for pen sign or pen worktree");
+            "waiting for this repo's docker sessions to finish starting or ending, and for pen sign or pen worktree");
 
     [SuppressMessage("Reliability", "CA2000", Justification = "The lock is returned to the caller, which disposes it")]
     private static AdminLock? Wait(string runtimeDir, bool exclusive, TimeProvider clock, string waiting)
@@ -176,28 +176,35 @@ internal static class SessionPause
     }
 
     /// <summary>
-    /// Lists what to pause for <paramref name="open"/> sessions: each one's agent container, and its dind container if
-    /// it's a docker session and dind is running.
+    /// Lists what to pause for <paramref name="open"/> docker sessions: each one's agent container, and its dind
+    /// container if dind is running.
     /// </summary>
     /// <remarks>
     /// Never a proxy container: it doesn't write the repo, and paused while its agent runs it would hang the agent's
     /// network, and the control channel pen allow and pen deny use, until it's unpaused.
     /// </remarks>
-    /// <param name="open">The project's open sessions.</param>
+    /// <param name="open">The project's open docker sessions.</param>
     /// <param name="refusal">What to say before the reason, when the sessions can't all be paused.</param>
+    /// <param name="clock">The clock a paused session's check of its pen is timed by.</param>
     /// <returns>The names, agents before their dind.</returns>
     /// <exception cref="PenException">
-    /// An open session's agent container isn't running (it's starting or ending), or docker ps failed.
+    /// An open session's agent container isn't running (it's starting or ending, or paused while its proxy isn't
+    /// ready), or docker ps failed.
     /// </exception>
-    internal static IReadOnlyList<string> ListToPause(IReadOnlyList<SessionDir> open, string refusal)
+    internal static IReadOnlyList<string> ListToPause(
+        IReadOnlyList<SessionDir> open, string refusal, TimeProvider clock)
     {
         var containers = new List<string>();
         foreach (var session in open)
         {
             if (!Docker.IsRunning(session.Container))
-                throw new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            {
+                // Its own pen pauses it while its proxy isn't ready, and unpauses it once it is.
+                throw ProxyLiveness.RefusePaused(session, $"{refusal}: a session in this repo is paused", clock)
+                    ?? new PenException($"{refusal}: a session is starting or ending in this repo", hint: "try again");
+            }
             containers.Add(session.Container);
-            if (File.Exists(session.DockerMarker) && Docker.IsRunning(session.DindContainer))
+            if (session.IsDocker && Docker.IsRunning(session.DindContainer))
                 containers.Add(session.DindContainer);
         }
         return containers;

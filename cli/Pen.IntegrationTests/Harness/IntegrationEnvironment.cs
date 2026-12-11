@@ -18,6 +18,7 @@ internal static class IntegrationEnvironment
     private static readonly Lazy<string> LazyDockerPath = new(() => FindOnPath("docker")
         ?? throw new InvalidOperationException("docker not found on PATH"));
     private static readonly Lazy<bool> LazyIsRootless = new(ReadIsRootless);
+    private static readonly Lazy<(bool Confined, string Detail)> LazyAppArmor = new(ProbeAppArmor);
     private static readonly Lazy<string> LazyRealHome = new(FindRealHome);
 
     /// <summary>Gets the absolute path of the pen under test: $PEN, or pen on PATH.</summary>
@@ -67,6 +68,20 @@ internal static class IntegrationEnvironment
 
     /// <summary>Gets whether Docker runs rootless, which makes the agent container root (UID 0).</summary>
     public static bool IsRootless => LazyIsRootless.Value;
+
+    /// <summary>Gets whether Docker confines a container run as the agent's is (no capabilities, no new privileges)
+    /// with an AppArmor profile in enforce mode, as rootful Docker's docker-default is where the host has AppArmor.
+    /// </summary>
+    /// <remarks>
+    /// Only the check that the agent's kill(2) to pen-proxy is refused there reads it: docker-default lets a process
+    /// signal only processes under that profile, and the proxy's container runs unconfined. Docker is asked once per
+    /// run; where it can't tell, it's taken as not confined, and <see cref="AppArmorDetail"/> says why.
+    /// </remarks>
+    public static bool IsAgentConfinedByAppArmor => LazyAppArmor.Value.Confined;
+
+    /// <summary>Gets what <see cref="IsAgentConfinedByAppArmor"/> found: the label, or why it's taken as not
+    /// confined.</summary>
+    public static string AppArmorDetail => LazyAppArmor.Value.Detail;
 
     /// <summary>Gets the agent's UID inside the sandbox: the host user's, or 0 under rootless Docker.</summary>
     public static uint AgentUid => IsRootless ? 0 : HostUid;
@@ -148,6 +163,45 @@ internal static class IntegrationEnvironment
         if (info.ExitCode != 0)
             throw new InvalidOperationException($"docker info failed: {info.Output}");
         return info.Stdout.Contains("name=rootless", StringComparison.Ordinal);
+    }
+
+    /// <summary>Reads the AppArmor label of a container run as the agent's is, where docker info lists AppArmor, so
+    /// another security module's label (SELinux's) isn't taken for one.</summary>
+    /// <remarks>The proxy image is the one image every session runs that the harness can name before a session has
+    /// run, and is there once one has; its busybox has no applet links. Nothing it fails on is cached as an
+    /// exception: each failure is a detail.</remarks>
+    /// <returns>Whether the label is a profile in enforce mode, e.g. "docker-default (enforce)", and the label or
+    /// why it's taken as not confined.</returns>
+    private static (bool Confined, string Detail) ProbeAppArmor()
+    {
+        const string unknown = "couldn't tell whether Docker confines the agent with AppArmor, so taken as not: ";
+        try
+        {
+            var info = RunDockerBriefly("info", "--format", "{{json .SecurityOptions}}");
+            if (info.ExitCode != 0)
+                return (false, unknown + $"docker info failed: {info.Output}");
+            if (!info.Stdout.Contains("name=apparmor", StringComparison.Ordinal))
+                return (false, "Docker doesn't apply AppArmor here: docker info lists no apparmor security option");
+            var probe = RunDockerBriefly(
+                "run", "--rm", "--pull", "never", "--network", "none", "--cap-drop", "ALL", "--security-opt",
+                "no-new-privileges:true", "--entrypoint", "/bin/busybox", ProxyContainers.Image, "sh", "-c",
+                "{ /bin/busybox cat /proc/self/attr/apparmor/current || /bin/busybox cat /proc/self/attr/current; } " +
+                "2> /dev/null; exit 0");
+            if (probe.ExitCode != 0)
+                return (false, unknown + $"reading a container's AppArmor label failed: {probe.Output}");
+            var label = probe.Stdout.Trim('\0', '\n', ' ');
+            return label.EndsWith("(enforce)", StringComparison.Ordinal)
+                ? (true, $"Docker confines a container run as the agent's is with AppArmor: {label}")
+                : (false, $"Docker doesn't confine the agent with AppArmor here: its container's label is '{label}'");
+        }
+        catch (Exception e)
+        {
+            // Docker missing, a probe past its time limit, or the proxy image not found: none fails the run.
+            return (false, unknown + $"{e.GetType().Name}: {e.Message}");
+        }
+
+        static CommandResult RunDockerBriefly(params string[] args) =>
+            new HostCommand(DockerPath, args) { Timeout = TimeSpan.FromSeconds(60) }.Run();
     }
 
     private static string ReadStartHome()

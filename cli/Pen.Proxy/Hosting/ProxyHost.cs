@@ -101,6 +101,8 @@ internal static class ProxyHost
         services.AddSingleton(provider => new Readiness(components, provider.GetRequiredService<ILogger<Readiness>>()));
         services.AddSingleton<EventPublisher>();
         services.AddHostedService<ProxyLifecycle>();
+        services.AddSingleton<StallWatch>();
+        services.AddHostedService(provider => provider.GetRequiredService<StallWatch>());
     }
 
     /// <summary>Gives every options accessor the options already loaded and validated from proxy.json.</summary>

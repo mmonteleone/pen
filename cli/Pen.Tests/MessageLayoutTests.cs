@@ -23,7 +23,7 @@ public class MessageLayoutTests
     {
         const string Body =
             "this session left git files that would make git on this machine run code from the sandbox.\n" +
-            "  They've been moved out of git's way, or removed:\n" +
+            "  Some have been moved out of git's way, or removed; the rest say why pen couldn't:\n" +
             "    .git/hooks → .git/hooks.pen-quarantine\n" +
             "      hooks run on this machine\n" +
             "    docs (a symlink to .git/foo) removed\n" +
@@ -78,6 +78,33 @@ public class MessageLayoutTests
 
         Assert.Equal("pen: warning: " + Body, warning.Format(MessageLevel.Warning));
         Assert.Equal(WarningLabel + Body, warning.Format(MessageLevel.Warning, color: true));
+    }
+
+    [Fact]
+    public void TheOutsideReposWarning_NamesEachRepo_WithWhatWasFoundThereNested()
+    {
+        var warning = GitCheckWording.OutsideReposWarning(
+        [
+            new("/m/r1/.git", ["config sets core.fsmonitor", "hooks can't be listed"]),
+            new("/m/bare.git", ["pen couldn't finish checking it: busy"]),
+        ]);
+
+        Assert.Equal(
+            "pen: warning: don't run git in these 2 repos outside the project, or in any of their worktrees.\n" +
+                "  /m/r1 (its git dir /m/r1/.git):\n" +
+                "    config sets core.fsmonitor\n" +
+                "    hooks can't be listed\n" +
+                "  /m/bare.git (its git dir /m/bare.git):\n" +
+                "    pen couldn't finish checking it: busy\n" +
+                "  A privileged container in Docker-in-Docker could have changed what git on this machine runs " +
+                "there. Pen can't take a setting out of a config file without the rest of it, so it leaves what's " +
+                "named above in place, and git runs it in any worktree of the repo: keep your shell prompt, IDE and " +
+                "scripts out of all of them until it's gone.\n" +
+                "  hint: Inspect each one's config, its config.worktree files and what they include, and remove the " +
+                "lines you didn't add.",
+            warning.Format(MessageLevel.Warning));
+        Assert.StartsWith("don't run git in this repo outside the project",
+            GitCheckWording.OutsideReposWarning([new("/m/r1/.git", ["x"])]).Headline);
     }
 
     [Fact]
@@ -165,13 +192,15 @@ public class MessageLayoutTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        Git.Run(repo, "init", "-q", "libs/sub");
+        Git.Run(repo, "init", "-q", "--bare", "libs/sub");
 
         var error = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
 
         Assert.Equal(
             $"pen: error: refusing to run in {repo}: it has other git repos inside it, whose config and hooks pen " +
-                "can't protect:\n  libs/sub\n  hint: run pen in each repo instead",
+                "can't protect:\n  libs/sub (a bare repo)\n  hint: pen serves a repo inside the project only as a " +
+                "plain clone (a .git dir, with no submodules of its own) or a linked worktree of a repo outside the project: " +
+                "run pen in each repo instead",
             error.Text());
     }
 

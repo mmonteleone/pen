@@ -142,6 +142,28 @@ public class PsTests
         Assert.Equal("/srv/b   eeee0003                                         3s   c", rows[3]);
     }
 
+    /// <summary>
+    /// A session its own pen has paused while its proxy isn't ready is marked paused, once Docker says it is.
+    /// </summary>
+    [Fact]
+    public void ASessionPausedWhileItsProxyIsntReadyIsMarked()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        using var paused = Session(host, "pen-a-11111111", "eeee0001", "/srv/a", ["a"], Now);
+        using var running = Session(host, "pen-a-11111111", "eeee0002", "/srv/a", ["b"], Now.AddSeconds(1));
+        foreach (var id in (string[])["eeee0001", "eeee0002"])
+        {
+            var session = new SessionDir("pen-a-11111111",
+                Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions", id));
+            File.WriteAllText(session.ProxyPausedMarker, "");
+        }
+        using var docker = new FakeDocker(t, PausedBody("pen-a-11111111-eeee0001-agent"));
+        var rows = Render(host, SessionRegistry.FindRunningEverywhere(host), Now.AddSeconds(5)).Split('\n');
+        Assert.Equal("/srv/a   eeee0001 (paused)                                5s   a", rows[1]);
+        Assert.Equal("/srv/a   eeee0002                                         4s   b", rows[2]);
+    }
+
     /// <summary>Holds <paramref name="count"/> attach files in session <paramref name="id"/>.</summary>
     private static AttachFile[] Attach(HostEnv host, string key, string id, int count)
     {
@@ -268,6 +290,32 @@ public class PsTests
         s.WritePorts([]);
         Assert.Equal("", File.ReadAllText(s.PortsFile));
         Assert.Empty(s.ReadPorts());
+    }
+
+    /// <summary>
+    /// A session kept open because its end couldn't check all of its working tree isn't running, so it isn't listed,
+    /// but pen ps warns of it after the table or the note that none are running.
+    /// </summary>
+    [Fact]
+    public void RunWarnsOfASessionWhoseTreeCheckIsPending()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        _ = Session(host, "pen-a-11111111", "bbbb0001", "/srv/a", ["claude"], Now.AddMinutes(-5), dead: true);
+        var pending = new SessionDir("pen-a-11111111", Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions",
+            "bbbb0001"));
+        File.WriteAllText(pending.TreeCheckPendingMarker, "");
+        var stderr = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        try { new PsCommand(host, new FixedClock(Now)).Run(showHeader: true); }
+        finally { Console.SetError(stderr); }
+
+        Assert.Equal("pen: no sessions running\n" +
+            "pen: warning: session bbbb0001 ended, but pen couldn't check all of /srv/a for repos its sandbox made\n" +
+            "  Git run there could use a repo the sandbox planted where the check couldn't look. The next pen command " +
+            "there checks again, and no session starts there until that check finishes.\n" +
+            "  hint: run pen true there to see what it couldn't check\n", captured.ToString());
     }
 
     [Theory]

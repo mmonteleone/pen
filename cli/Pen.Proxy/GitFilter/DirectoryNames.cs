@@ -8,20 +8,28 @@ namespace Pen.Proxy.GitFilter;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A snapshot serves a directory until its modification time changes. The server's own changes to a directory's
+/// A listing serves a directory until its modification time changes. The server's own changes to a directory's
 /// entries or times call <see cref="Invalidate"/> as well, since two changes can share a timestamp. Listing a
 /// directory again after every change keeps lookups correct; a directory that gets many new entries is listed again
 /// for each lookup between them.
 /// </para>
 /// <para>
-/// At most <see cref="Capacity"/> directories are cached; past it the cache starts over.
+/// A file system stamps times in steps (a second on some, a clock tick on ext4 before Linux 6.13), so the host can
+/// add an entry after a listing without changing the directory's time. As Git does with its index, a listing is kept
+/// only when the directory's time is older than the moment the listing began, by more than the racy window, which
+/// allows for the step and for a clock difference between the server and the file system; a later change then
+/// stamps a newer time. A directory changed more recently than that is listed again each time.
+/// </para>
+/// <para>
+/// At most the configured number of directories are cached; past it the cache starts over.
 /// </para>
 /// </remarks>
-internal sealed class DirectoryNames
+/// <param name="time">The clock a listing's start is read from.</param>
+/// <param name="capacity">The most directories cached at once, at least 1.</param>
+/// <param name="racyWindow">How far a directory's time must be behind its listing's start for the listing to be
+/// kept.</param>
+internal sealed class DirectoryNames(TimeProvider time, int capacity, TimeSpan racyWindow)
 {
-    /// <summary>The most directories cached at once.</summary>
-    public const int Capacity = 4096;
-
     // The default options skip "hidden" entries, which on Unix is every name starting with a dot, and pass over a
     // directory that can't be read as if it were empty.
     private static readonly EnumerationOptions ListEverything = new()
@@ -32,7 +40,8 @@ internal sealed class DirectoryNames
 
     private readonly ConcurrentDictionary<ulong, Snapshot> _snapshots = new();
 
-    /// <summary>Gets a directory's names as of a modification time, listing it if the cached ones are older.</summary>
+    /// <summary>Gets a directory's names as of a modification time, listing it unless a kept listing has that time.
+    /// </summary>
     /// <param name="directoryId">The directory's ID.</param>
     /// <param name="path">Its path, checked by the caller.</param>
     /// <param name="mtime">Its modification time, read before this call.</param>
@@ -46,6 +55,7 @@ internal sealed class DirectoryNames
         }
 
         snapshot = Snapshot.Empty;
+        var listedAt = time.GetUtcNow().UtcDateTime;
         string[] names;
         try
         {
@@ -60,7 +70,14 @@ internal sealed class DirectoryNames
         // Listed after the time was read, so the names are at least as new as the time they're kept under.
         Array.Sort(names, StringComparer.Ordinal);
         snapshot = new Snapshot(mtime, names);
-        if (_snapshots.Count >= Capacity)
+        if (listedAt - mtime <= racyWindow)
+        {
+            // Racy: a change after the listing began may have kept this time. Serve it once, keep nothing.
+            _snapshots.TryRemove(directoryId, out _);
+            return FsStatus.Ok;
+        }
+
+        if (_snapshots.Count >= capacity)
             _snapshots.Clear();
         _snapshots[directoryId] = snapshot;
         return FsStatus.Ok;

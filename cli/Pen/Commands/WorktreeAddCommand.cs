@@ -8,17 +8,21 @@ using Pen.Signing;
 namespace Pen.Commands;
 
 /// <summary>
-/// Runs pen worktree add: makes a linked worktree of the repo with host Git, while the repo's sessions are paused.
+/// Runs pen worktree add: makes a linked worktree of the repo with host Git, while the repo's docker sessions are
+/// paused.
 /// </summary>
 /// <remarks>
 /// <para>
-/// Running sessions can write the repo's .git (and, on a case-insensitive filesystem, .git/config through
-/// .git/CONFIG), and a checkout reads it, so the order matters: the path is checked, then project.lock is taken
-/// shared (so pen clean can't run), dead sessions are ended, worktree-admin.lock is taken exclusive and every open
-/// session is paused with its protected files checked (<see cref="PausedRepo"/>), the common git dir is checked
-/// (<see cref="GitCheck.RunOnCommonGitDir"/>) and the path is checked again, as it may have been taken meanwhile.
-/// Only then does Git run, through <see cref="HostGit"/> with every
-/// filter driver off (<see cref="HostGit.WithoutFilters"/>), as every hook is in every HostGit call:
+/// Containers a running docker session's agent starts in Docker-in-Docker can write the repo's .git past the git
+/// filter, and a checkout reads it, so the order matters: the path is checked, then project.lock is taken shared (so
+/// pen clean can't run), dead sessions are ended, worktree-admin.lock is taken exclusive and every open docker session
+/// is paused with its protected files checked (<see cref="PausedRepo"/>), it refuses while a docker session of another
+/// project serves the repo, which it can't pause (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>), the
+/// common git dir is checked
+/// (<see cref="GitCheck.RunOnCommonGitDir"/>) if any was, and the path is checked again, as it may have been taken
+/// meanwhile. Other sessions aren't paused: their agents reach .git only through the filter. Only then does Git run,
+/// through <see cref="HostGit"/> with every filter driver off (<see cref="HostGit.WithoutFilters"/>), as every hook is
+/// in every HostGit call:
 /// <c>git worktree add --no-checkout</c> from the main checkout, then <c>git reset --hard</c> in the new worktree,
 /// which is the checkout git worktree add runs itself.
 /// The vouching record for Git's config.worktree is written before the sessions are unpaused, while nothing else can
@@ -52,13 +56,14 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         var runtimeDir = host.GetRuntimeDir(project.Key);
         using var projectLock = SessionRegistry.TakeForWorktreeAdmin(runtimeDir, Refusal);
         Finished finished;
-        using (PausedRepo.Pause(project, runtimeDir, clock, Refusal))
+        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal))
         {
             AfterPaused?.Invoke();
-            CheckCommonGitDir(common);
+            SessionRegistry.RefuseWorktreeAdminWhileServed(host, project, Refusal);
+            CheckCommonGitDir(common, paused.Sessions.Count > 0);
             CheckPathAgain(path, request);
             Add(path, request);
-            finished = Finish(path, common, runtimeDir);
+            finished = Finish(path, common, runtimeDir, paused.Sessions.Count > 0);
         }
         Report(path, finished);
         return 0;
@@ -66,7 +71,10 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
 
     /// <summary>What finishing the new worktree turned off and couldn't vouch for.</summary>
     /// <param name="FilterDrivers">The filter drivers that were off for the checkout.</param>
-    /// <param name="NotVouched">Why the config.worktree Git copied isn't vouched for, or null.</param>
+    /// <param name="NotVouched">
+    /// Why the config.worktree Git copied isn't vouched for, while docker sessions whose ends would quarantine it run;
+    /// or null.
+    /// </param>
     private sealed record Finished(IReadOnlyList<string> FilterDrivers, string? NotVouched);
 
     /// <summary>
@@ -106,16 +114,20 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
     }
 
     /// <summary>
-    /// Runs the session-end check of the common git dir, reports what it found, and refuses unless it found nothing
-    /// to move and worktrees/ in it is missing or a real directory.
+    /// Refuses unless worktrees/ in the common git dir is missing or a real directory, and, while docker sessions are
+    /// paused (<paramref name="dockerSessions"/>), runs the session-end check of the common git dir, reports what it
+    /// found, and refuses unless it found nothing to move.
     /// </summary>
     /// <exception cref="PenException">It moved something, couldn't finish, or worktrees/ is anything else.</exception>
-    private void CheckCommonGitDir(string common)
+    private void CheckCommonGitDir(string common, bool dockerSessions)
     {
-        var check = GitCheck.RunOnCommonGitDir(project.RepoDir, common);
-        GitCheckReport.Print(project.RepoDir, check, afterSession: false);
-        if (check.Moved.Count > 0 || check.Failure is not null)
-            throw new PenException($"{Refusal}: deal with the files above first");
+        if (dockerSessions)
+        {
+            var check = GitCheck.RunOnCommonGitDir(project.RepoDir, common);
+            GitCheckReport.Print(project.RepoDir, check, afterSession: false);
+            if (check.Moved.Count > 0 || check.Failure is not null)
+                throw new PenException($"{Refusal}: deal with the files above first");
+        }
         // The check doesn't flag a symlink there, which would make Git write the new entry somewhere else.
         var worktrees = Path.Combine(common, "worktrees");
         var status = Native.Stat(worktrees, follow: false, out var missing);
@@ -161,15 +173,19 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
     /// Checks the entry Git made, checks the worktree out and writes the vouching record, saying how to remove the
     /// worktree if any of that fails.
     /// </summary>
+    /// <param name="path">The new worktree.</param>
+    /// <param name="common">The common git dir.</param>
+    /// <param name="runtimeDir">The project's runtime dir, which holds the vouching records.</param>
+    /// <param name="dockerSessions">Whether docker sessions are paused, whose ends go by the vouching record.</param>
     /// <exception cref="PenException">A step failed, leaving a half-made worktree.</exception>
-    private Finished Finish(string path, string common, string runtimeDir)
+    private Finished Finish(string path, string common, string runtimeDir, bool dockerSessions)
     {
         try
         {
             var entry = RequireEntry(path, common);
             var drivers = CheckOut(path);
             var notVouched = new WorktreeRecords(runtimeDir).Write(entry, path, clock.GetUtcNow());
-            return new(drivers, notVouched);
+            return new(drivers, dockerSessions ? notVouched : null);
         }
         catch (Exception exception) when (exception is PenException or IOException or UnauthorizedAccessException)
         {
@@ -246,7 +262,7 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         if (finished.NotVouched is { } why)
         {
             Out.WriteLine($"the config.worktree Git copied into the new worktree's entry isn't vouched for ({why}), " +
-                "so the end of each session running now quarantines it");
+                "so the end of each docker session running now quarantines it");
         }
         Out.WriteLine($"created the worktree {Out.Field(path)}; to start a session there: " +
             $"cd {Shell.Quote(path)} && pen claude");

@@ -7,7 +7,8 @@ internal static class GitCheckReport
 {
     /// <summary>
     /// Prints what a check found: first what it renamed, put back and made listable, then any paused operations,
-    /// then that it didn't finish. Paths are shown relative to the directory checked.
+    /// then that it didn't finish, then what it left in repos outside the directory. Paths are shown relative to the
+    /// directory checked, or in those repos, to their git dirs.
     /// </summary>
     /// <param name="dir">The directory checked.</param>
     /// <param name="check">What the check found and changed.</param>
@@ -20,16 +21,23 @@ internal static class GitCheckReport
             Out.Warning(GitCheckWording.Warning(dir, check.Moved, afterSession));
         foreach (var restored in check.Restored)
             Out.WriteLine($"{PathChecks.FormatPath(dir, restored.Path)}: {restored.What}");
+        PrintModeChanges(dir, check);
+        if (check.Paused.Count > 0)
+            Out.Warning(PausedGit.Warning(dir, check.Paused));
+        if (check.Failure is not null)
+            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
+        if (check.OutsideRepos.Count > 0)
+            Out.Warning(GitCheckWording.OutsideReposWarning(check.OutsideRepos));
+    }
+
+    /// <summary>Prints the directories a check made listable, and kept that way.</summary>
+    public static void PrintModeChanges(string dir, CheckResult check)
+    {
         foreach (var change in check.ModeChanges)
         {
             Out.WriteLine(
                 $"changed {PathChecks.FormatPath(dir, change.Path)} from mode {FileModes.Octal(change.Was)} " +
                 $"to {FileModes.Octal(change.Now)} so it could be checked, and left it that way");
         }
-
-        if (check.Paused.Count > 0)
-            Out.Warning(PausedGit.Warning(dir, check.Paused));
-        if (check.Failure is not null)
-            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
     }
 }

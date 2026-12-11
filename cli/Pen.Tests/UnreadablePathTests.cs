@@ -131,6 +131,8 @@ public class UnreadablePathTests
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={repo}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, foo + "\n");
+        // A docker session's end checks Git.
+        File.WriteAllText(session.DockerMarker, "");
         using var fake = new FakeDocker(t, """case "$1" in rm|compose) exit 0 ;; *) exit 99 ;; esac""" + "\n");
         using var _ = new Chmod(foo);
 

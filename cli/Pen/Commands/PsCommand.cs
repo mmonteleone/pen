@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Pen.GitProtection;
 using Pen.Platform;
 using Pen.Sessions;
 
@@ -13,19 +14,40 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     internal static readonly IReadOnlyList<string> Header =
         ["PROJECT", "SESSION", "DOCKER", "EGRESS", "PORTS", "TOOLS", "AGE", "COMMAND"];
 
-    /// <summary>Writes the table of running sessions to stdout, or a note that there are none.</summary>
+    /// <summary>
+    /// Writes the table of running sessions to stdout, or a note that there are none, then a warning for each session
+    /// whose check of the working tree at its end is pending.
+    /// </summary>
     /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0.</returns>
     public int Run(bool showHeader)
     {
         var sessions = SessionRegistry.FindRunningEverywhere(host);
         if (sessions.Count == 0)
-        {
             Out.WriteLine("no sessions running");
-            return 0;
-        }
-        Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), showHeader);
+        else
+            Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), showHeader);
+        foreach (var pending in SessionRegistry.FindTreeCheckPendingEverywhere(host))
+            Out.Warning(DescribePendingCheck(host, pending));
         return 0;
+    }
+
+    /// <summary>
+    /// Words the warning for <paramref name="session"/>, whose end couldn't check all of its working tree, so it's
+    /// kept open for the next pen command in its project to check again
+    /// (<see cref="SessionDir.TreeCheckPendingMarker"/>).
+    /// </summary>
+    private static MessageParts DescribePendingCheck(HostEnv host, SessionDir session)
+    {
+        var project = session.ReadEnv().TryGetValue("PROJECT_DIR", out var dir) ? Out.Field(host.Display(dir)) : "?";
+        return new(
+            $"session {Out.Field(session.Id)} ended, but pen couldn't check all of {project} for repos its " +
+                "sandbox made",
+            [
+                "Git run there could use a repo the sandbox planted where the check couldn't look. The next pen " +
+                    "command there checks again, and no session starts there until that check finishes.",
+            ],
+            $"run {GitCheckWording.RetryCommand} there to see what it couldn't check");
     }
 
     /// <summary>One session's row, and what the rows are sorted by.</summary>
@@ -48,9 +70,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
 
     /// <summary>Describes <paramref name="session"/>'s row, from the files its Pen recorded.</summary>
     /// <remarks>
-    /// A session whose agent container its project's paused file lists (<see cref="SessionPause"/>) is marked
-    /// "(paused)", and one with pen attaches running "(N attached)"; one with both, "(paused, N attached)". The marks
-    /// follow the ID so the columns stay as they are.
+    /// A session whose agent is paused (<see cref="IsPaused"/>) is marked "(paused)", and one with pen attaches
+    /// running "(N attached)"; one with both, "(paused, N attached)". The marks follow the ID so the columns stay as
+    /// they are.
     /// </remarks>
     private static Row DescribeRow(HostEnv host, SessionDir session, DateTime now)
     {
@@ -79,8 +101,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     };
 
     /// <summary>
-    /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it and Docker says
-    /// it is, so a crash before the pause doesn't mark a running session.
+    /// Tells whether <paramref name="session"/>'s agent is paused: its project's paused file lists it, or its own pen
+    /// has paused it while its proxy isn't ready (<see cref="SessionDir.ProxyPausedMarker"/>), and Docker says it is,
+    /// so a crash before the pause doesn't mark a running session.
     /// </summary>
     /// <remarks>
     /// When Docker can't be asked, nothing is marked: a missing mark is safer to read than one that may be wrong, and
@@ -88,8 +111,9 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     /// </remarks>
     private static bool IsPaused(SessionDir session)
     {
-        if (SessionPause.ReadNames(SessionPause.GetPausedFile(session.RuntimeDir)) is not { } names
-            || !names.Contains(session.Container, StringComparer.Ordinal))
+        if (!File.Exists(session.ProxyPausedMarker)
+            && (SessionPause.ReadNames(SessionPause.GetPausedFile(session.RuntimeDir)) is not { } names
+                || !names.Contains(session.Container, StringComparer.Ordinal)))
         {
             return false;
         }

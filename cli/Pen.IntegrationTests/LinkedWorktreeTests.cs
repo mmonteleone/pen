@@ -3,7 +3,7 @@ using System.Text.RegularExpressions;
 namespace Pen.IntegrationTests;
 
 /// <summary>Pen in a linked worktree outside the project: what the sandbox can write in the common git dir and
-/// the main checkout, the shared key and runtime dir, the session-end check of the common dir (also for a dead
+/// the main checkout, the shared key and runtime dir, the git filter's refusal of a commondir (also in a dead
 /// worktree session), sessions in parallel with the main checkout's, pen ps, pen allow and pen sign there, --docker
 /// sessions in parallel, each on its dir's own dind volume, and the worktree's own project layer.</summary>
 /// <remarks>
@@ -72,12 +72,12 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
     [Fact(DisplayName = "...whose project-dir still names the main checkout (clean --stale D1)")]
     public void ProjectDirNamesTheMainCheckout() => Assert.Equal(fixture.Project.Dir, fixture.ProjectDirFile);
 
-    [Fact(DisplayName = "a commondir planted in the common dir is quarantined when a worktree session ends")]
-    public void PlantedCommondirIsQuarantined() =>
-        Assert.True(fixture.PlantedCommondirQuarantined, fixture.PlantedCommondir.Describe());
+    [Fact(DisplayName = "planting a commondir in the common dir is refused as it's made")]
+    public void PlantedCommondirIsRefused() =>
+        Assert.True(fixture.PlantedCommondirRefused, fixture.PlantedCommondir.Describe());
 
-    [Fact(DisplayName = "...with the warning")]
-    public void PlantedCommondirWarns() => IntegrationAssert.ContainsGitWarning(fixture.PlantedCommondir);
+    [Fact(DisplayName = "...with nothing to warn about at session end")]
+    public void PlantedCommondirDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.PlantedCommondir);
 
     [Fact(DisplayName = "...and the worktree's .git file is left alone")]
     public void WorktreeGitFileIsLeftAlone() => Assert.True(fixture.WorktreeGitFileKept);
@@ -88,8 +88,8 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
             () => IntegrationAssert.Succeeded(fixture.AfterDeadSession),
             () => IntegrationAssert.Contains(fixture.AfterDeadSession, "whose pen exited without ending it"));
 
-    [Fact(DisplayName = "...checking it with its own saved dirs (the commondir is quarantined)")]
-    public void DeadSessionsCommondirIsQuarantined() => Assert.True(fixture.DeadSessionCommondirQuarantined);
+    [Fact(DisplayName = "...whose agent couldn't plant a commondir")]
+    public void DeadSessionLeftNoCommondir() => Assert.True(fixture.DeadSessionLeftNoCommondir);
 
     [Fact(DisplayName = "...and takes its stack down")]
     public void DeadSessionsStackIsDown() => Assert.Equal(0, fixture.ContainersAfterDeadSession);
@@ -230,7 +230,7 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
     internal sealed record OpenSession(string Dir, bool InWorktree, bool HasDomain);
 
     /// <summary>Adds a linked worktree in the scratch directory and, from it, runs a session of probes, a session
-    /// that plants a commondir and one whose pen is killed after planting it; then, with a throwaway signing key,
+    /// that tries to plant a commondir and one whose pen is killed after trying; then, with a throwaway signing key,
     /// sessions in parallel in the main checkout and the worktree, with pen ps, pen allow and pen sign; then
     /// --docker sessions in parallel there; then a .pen/Dockerfile in the worktree.</summary>
     public sealed class Fixture : IntegrationFixture
@@ -278,13 +278,13 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
         internal CommandResult PlantedCommondir { get; private set; } = null!;
 
-        internal bool PlantedCommondirQuarantined { get; private set; }
+        internal bool PlantedCommondirRefused { get; private set; }
 
         internal bool WorktreeGitFileKept { get; private set; }
 
         internal CommandResult AfterDeadSession { get; private set; } = null!;
 
-        internal bool DeadSessionCommondirQuarantined { get; private set; }
+        internal bool DeadSessionLeftNoCommondir { get; private set; }
 
         internal int ContainersAfterDeadSession { get; private set; }
 
@@ -414,26 +414,30 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
         private void RunPlantedCommondir()
         {
-            PlantedCommondir = _worktreePen.Run("run", "bash", "-c", $"touch '{Commondir}'");
-            PlantedCommondirQuarantined = !Files.Exists(Commondir) && Files.Exists(Commondir + ".pen-quarantine");
+            PlantedCommondir = _worktreePen.Run("run", "bash", "-c",
+                $"if touch '{Commondir}'; then echo planted; else echo refused; fi");
+            PlantedCommondirRefused = PlantedCommondir.OutputLines.Contains("refused")
+                && !Files.Exists(Commondir) && !Files.Exists(Commondir + ".pen-quarantine");
             WorktreeGitFileKept = Files.IsRegularFile(Path.Combine(Worktree, ".git"));
             File.Delete(Commondir + ".pen-quarantine");
         }
 
-        /// <summary>Starts a worktree session that plants a commondir and waits, SIGKILLs its pen once the file is
-        /// there, then runs pen in the main checkout.</summary>
+        /// <summary>Starts a worktree session that tries to plant a commondir and waits, SIGKILLs its pen once it has
+        /// tried, then runs pen in the main checkout.</summary>
         private void RunDeadSession()
         {
-            var session = Track(_worktreePen.Start("run", "bash", "-c", $"touch '{Commondir}'; sleep 120"));
+            var session = Track(_worktreePen.Start("run", "bash", "-c",
+                $"touch '{Commondir}'; echo tried; sleep 120"));
             if (!Polling.WaitForContainer(AgentPattern))
                 throw new InvalidOperationException($"worktree session didn't start: {session.OutputSoFar}");
-            Polling.WaitUntil(() => Files.Exists(Commondir), TimeSpan.FromSeconds(10));
+            Polling.WaitUntil(() => session.OutputSoFar.Contains("tried", StringComparison.Ordinal),
+                TimeSpan.FromSeconds(30));
             session.Signal("KILL");
             // Only pen has to be gone: its compose child, still running, holds the output pipes open.
             if (!Polling.WaitUntil(() => session.HasExited, TimeSpan.FromSeconds(30)))
                 throw new InvalidOperationException("pen didn't end on SIGKILL");
             AfterDeadSession = _pen.Run("run", "true");
-            DeadSessionCommondirQuarantined = !Files.Exists(Commondir) && Files.Exists(Commondir + ".pen-quarantine");
+            DeadSessionLeftNoCommondir = !Files.Exists(Commondir) && !Files.Exists(Commondir + ".pen-quarantine");
             ContainersAfterDeadSession = Docker.CountContainers(Key);
             File.Delete(Commondir + ".pen-quarantine");
         }

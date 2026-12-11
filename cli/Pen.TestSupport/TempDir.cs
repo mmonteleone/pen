@@ -14,9 +14,23 @@ internal sealed class TempDir : IDisposable
     /// <summary>Creates a temp directory whose name starts with <paramref name="prefix"/>.</summary>
     /// <param name="prefix">The start of the directory's name.</param>
     public TempDir(string prefix)
+        : this(Directory.CreateTempSubdirectory(prefix))
     {
-        var created = Directory.CreateTempSubdirectory(prefix).FullName;
-        Path = Native.RealPath(created)!;
+    }
+
+    private TempDir(DirectoryInfo created) => Path = Native.RealPath(created.FullName)!;
+
+    /// <summary>
+    /// Creates a temp directory that the agent's container doesn't have a directory of its own over: on Linux, a
+    /// .pen-test.* directory under HOME, as the integration tests' projects are, since /tmp is the container's own and
+    /// Pen refuses to serve a linked worktree's repo there; elsewhere, as <see cref="TempDir()"/> does.
+    /// </summary>
+    public static TempDir OutsideContainerDirs()
+    {
+        if (!OperatingSystem.IsLinux())
+            return new();
+        var home = Environment.GetEnvironmentVariable("HOME") ?? throw new InvalidOperationException("HOME isn't set");
+        return new(Directory.CreateDirectory(System.IO.Path.Combine(home, $".pen-test.{Guid.NewGuid():N}")));
     }
 
     /// <summary>Gets the directory's real path.</summary>

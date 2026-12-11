@@ -35,11 +35,19 @@ Each session runs Pen's proxy image, which Pen pulls when Docker doesn't have it
 
 ### Pen says it couldn't start the session's proxy
 
-`couldn't start the session's proxy, so the session is ending: …` means Docker couldn't create or start the proxy's container. The rest of the message is Docker's reason. Check that Docker is running and has room, then start the session again.
+`couldn't start the session's proxy, so the session is ending: …` means Docker couldn't create or start the proxy's container. The rest of the message is Docker's reason. Check that Docker is running and has room, then start the session again. A reason that names `/dev/fuse` means the machine that runs Docker has no FUSE: on Linux, load it with `sudo modprobe fuse`. See [platforms](sessions.md#platforms).
 
 ### The session ends because its proxy didn't start
 
-`pen-entrypoint: the session's proxy didn't start within 60 seconds, so the session can't reach the network: ending it` means the proxy's container started but the proxy didn't accept connections in time. Pen prints what the proxy logged under `the session's proxy reported:`. Lines starting `pen-proxy start:` say why it refused to start, as in the next entry.
+`pen-entrypoint: the session's proxy didn't start within 60 seconds, so the session can't reach the network: ending it` means the proxy's container started but the proxy didn't accept connections in time. Pen prints what the proxy logged under `the session's proxy reported:`. Lines starting `pen-proxy start:` say why it refused to start, as in the next entry, and lines starting `pen-mount:` why it couldn't mount its git filter, such as a kernel older than Linux 5.6.
+
+### The session ends because its proxy didn't mount its git filter
+
+`the session's proxy didn't mount its git filter at <path> within 60 seconds, so git can't be used there: ending it` means the proxy ran but couldn't mount its git filter over a repo's `.git`. Pen prints what the proxy logged under `the session's proxy reported:`, and lines starting `pen-mount:` say why, such as a kernel older than Linux 5.6. See [platforms](sessions.md#platforms).
+
+### The session ends because Pen couldn't pause the agent
+
+`couldn't pause the agent while the session's proxy isn't ready, so the session is ending: …` means Docker failed to pause the agent's container while the proxy was starting or catching up. Under rootless Docker this happens when Docker has no cgroup v2, which pausing needs. See [platforms](sessions.md#platforms).
 
 ### Linux: the proxy reports `fs.suid_dumpable is 1 on the host`
 
@@ -53,7 +61,15 @@ The proxy probably blocked it. On the host, in the same project directory, run `
 
 ### `pen allow` says the session's proxy has stopped
 
-The session has no network: its proxy stopped cleanly, was stopped or killed with `docker stop` or `docker kill`, or was removed, and Docker restarts it only when it exits with an error, such as after a crash or a `kill -9` from inside the sandbox. A plain `kill` from inside the sandbox stops it cleanly, so it stays down. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
+The session has no network: its proxy stopped and nothing restarted it. Docker restarts it only when it exits with an error, and the session's own Pen restarts it otherwise, so this happens when the session's Pen was killed and the proxy was stopped or killed with `docker stop` or `docker kill`, or was removed. End the session and start another. See [if the proxy stops](network.md#if-the-proxy-stops).
+
+### Git in the sandbox says `Permission denied` or `Stale file handle`
+
+`Permission denied` from the agent's Git, for a file in `.git`, means Pen's proxy refused a write that could make host Git run the agent's code, such as a change to config or hooks or a `git rebase --exec`. Make such changes on the host. `Stale file handle` means host Git replaced a file in `.git` just as the agent's Git read it: run the command again. See [Git in the sandbox](sessions.md#git-in-the-sandbox).
+
+### The agent stops responding for a moment
+
+Pen pauses the agent while the session's proxy isn't ready, and says why, except for a pause of a few seconds while the proxy catches up with changes, as after a large `npm install`. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
 
 ### The agent asks me to log in in every repo
 
@@ -109,11 +125,11 @@ Each checkout runs one `--docker` session at a time. Open another shell in the r
 
 ### Pen was killed, or its terminal or pane closed
 
-Before any host Git, run `pen true` in the project. It finishes the cleanup and Git check that the killed Pen didn't. Then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
+Run `pen true` in the project. It finishes the cleanup the killed Pen didn't, and its Git check (for a session without `--docker`, the move of repos the agent made in the working tree): do that before any host Git, then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
 
 ### Pen printed "git wasn't checked: don't run git here"
 
-The Git check couldn't finish. Inspect the repo by hand before using Git on the host. Starting another session doesn't mean it's safe. See [when a check or restore fails](git-safety.md#when-a-check-or-restore-fails).
+A `--docker` session's Git check couldn't finish. Inspect the repo by hand before using Git on the host. Starting another session doesn't mean it's safe. See [when a check or restore fails](git-safety.md#when-a-check-or-restore-fails).
 
 ### Pen printed a recovery command
 
@@ -121,12 +137,14 @@ Run it exactly as printed, on one line. Running parts of it separately could let
 
 ### `….pen-quarantine` files appeared
 
-Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
+At a `--docker` session's end, Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. The proxy also moves aside a `.git` an agent makes in any session, as `.git.pen-quarantine-…`, and renames the `HEAD` of a directory laid out as a bare repo, and every session's end moves aside a repo in the working tree it didn't start with, as `….pen-quarantine`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
 
 ### Sessions show `(paused)` in `pen ps`
 
-A `pen worktree add` or `remove` was interrupted while it had the repo's sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
+A session's own Pen pauses its agent while the session's proxy isn't ready, and unpauses it once it is. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent). If that Pen was killed meanwhile, nothing unpauses it: end the session with `docker rm -f` and the name of its agent's container, which `docker ps` lists.
+
+Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo's `--docker` sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
 
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.

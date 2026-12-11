@@ -1,4 +1,4 @@
-using Pen.Proxy.GitFilter;
+using Pen.Shared.Git;
 using Pen.TestSupport;
 
 namespace Pen.Proxy.Tests;

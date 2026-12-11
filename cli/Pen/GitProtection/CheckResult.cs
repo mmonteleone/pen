@@ -2,8 +2,9 @@ namespace Pen.GitProtection;
 
 /// <summary>How a run of the .git check went: what it changed and found, and whether it finished.</summary>
 /// <remarks>
-/// Git is only safe to run in the checked directory if <see cref="Failure"/> is null. The lists are copies of what
-/// the run had collected when it ended, stopped part way or not.
+/// Git is only safe to run in the checked directory if <see cref="Failure"/> is null, and in a repo outside it that a
+/// docker session served, or any of its worktrees, if <see cref="OutsideRepos"/> doesn't name it. The lists are copies
+/// of what the run had collected when it ended, stopped part way or not.
 /// </remarks>
 internal sealed record CheckResult
 {
@@ -29,7 +30,26 @@ internal sealed record CheckResult
 
     /// <summary>Gets the paused operations the check found, which it leaves in place.</summary>
     public IReadOnlyList<PausedOp> Paused { get; init; } = [];
+
+    /// <summary>
+    /// Gets the repos outside the checked directory that a docker session served (linked worktrees' common dirs) and
+    /// that have what can make git run a program and wasn't there at the session's start, or that couldn't be
+    /// checked; each once, in the order checked.
+    /// </summary>
+    public IReadOnlyList<OutsideRepo> OutsideRepos { get; init; } = [];
+
+    /// <summary>
+    /// Gets whether something other than the directory the session pinned is at the project dir's path, so the check
+    /// changed nothing there, and checking again would meet the same.
+    /// </summary>
+    public bool ProjectReplaced { get; init; }
 }
+
+/// <summary>A repo outside the checked directory, by its git dir, and what the check found there that it left.
+/// </summary>
+/// <param name="GitDir">The repo's common git dir.</param>
+/// <param name="Findings">What it found there, a line each.</param>
+internal sealed record OutsideRepo(string GitDir, IReadOnlyList<string> Findings);
 
 /// <summary>
 /// One thing the check renamed or removed, or couldn't: <see cref="Moved"/>, <see cref="LinkRemoved"/> or

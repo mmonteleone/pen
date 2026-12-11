@@ -24,8 +24,11 @@ public sealed class AttachLockTests : IDisposable
 
     public void Dispose() => _t.Dispose();
 
-    /// <summary>An open session started by a Pen that supports attaching, whose session.lock nobody holds.</summary>
-    private SessionDir OpenSession(string id = "12345678", Project? project = null)
+    /// <summary>
+    /// An open session started by a Pen that supports attaching, a docker session with <paramref name="docker"/>, whose
+    /// session.lock nobody holds.
+    /// </summary>
+    private SessionDir OpenSession(string id = "12345678", Project? project = null, bool docker = false)
     {
         var dir = (project ?? _project).Dir;
         var session = new SessionDir(_project.Key, Path.Combine(_runtime, "sessions", id));
@@ -36,6 +39,9 @@ public sealed class AttachLockTests : IDisposable
         ProxyTestFiles.WriteEvents(session);
         File.WriteAllText(session.AttachGateFile, "");
         File.WriteAllText(session.AttachableMarker, "");
+        session.WriteTrustedRoots([]);
+        if (docker)
+            File.WriteAllText(session.DockerMarker, "");
         File.WriteAllText(session.ComposeFile, "stack");
         return session;
     }
@@ -303,13 +309,14 @@ public sealed class AttachLockTests : IDisposable
     }
 
     /// <summary>
-    /// Recovery skips a session whose Pen died while shells are attached: it says so, reports the check as unfinished
-    /// (so commands that run host Git refuse), and changes nothing. Once the shells exit, it ends the session.
+    /// Recovery skips a docker session whose Pen died while shells are attached: it says so, reports the check as
+    /// unfinished (so commands that run host Git refuse), and changes nothing. Once the shells exit, it ends the
+    /// session.
     /// </summary>
     [Fact]
     public void RecoverySkipsASessionWithAttachedShells_ThenEndsItOnceTheyExit()
     {
-        var session = OpenSession();
+        var session = OpenSession(docker: true);
         using var docker = new FakeDocker(_t, "exit 0\n");
         var calls = Path.Combine(_t.Path, "calls");
         var first = Attach(session);
@@ -347,13 +354,64 @@ public sealed class AttachLockTests : IDisposable
     }
 
     /// <summary>
+    /// Recovery skips a session without Docker-in-Docker whose Pen died while shells are attached too, saying so and
+    /// that nothing checks its proxy meanwhile, but its check isn't unfinished: the git filter keeps host Git safe in
+    /// its git dirs while it runs.
+    /// </summary>
+    [Fact]
+    public void RecoverySkipsASessionWithoutDockerWithAttachedShells_AndCountsNoUnfinishedCheck()
+    {
+        var session = OpenSession();
+        using var docker = new FakeDocker(_t, "exit 0\n");
+        var finished = false;
+
+        using (Attach(session))
+        {
+            var output = CapturingStderr(() =>
+                finished = SessionRecovery.FinishAbandoned(_project.Key, _runtime, TimeProvider.System)
+                    .EveryCheckFinished);
+
+            Assert.True(finished);
+            Assert.Equal($"pen: warning: session {session.Id} has 1 attached shell, so it wasn't ended\n" +
+                "  pen doesn't check its proxy until then, so a repo the sandbox makes in the project may stay there.\n" +
+                "  hint: exit it soon\n", output);
+            Assert.True(session.IsOpen());
+            Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));
+        }
+    }
+
+    /// <summary>
+    /// A session whose end left its check of the working tree pending is still pending when recovery skips it for an
+    /// attached shell, so no session starts meanwhile.
+    /// </summary>
+    [Fact]
+    public void RecoverySkipsAPendingSessionWithAttachedShells_AndKeepsItPending()
+    {
+        var session = OpenSession();
+        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        using var docker = new FakeDocker(_t, "exit 0\n");
+        RecoveryResult recovered = default;
+
+        using (Attach(session))
+        {
+            _ = CapturingStderr(() =>
+                recovered = SessionRecovery.FinishAbandoned(_project.Key, _runtime, TimeProvider.System));
+        }
+
+        Assert.True(recovered.EveryCheckFinished);
+        Assert.True(recovered.AnyTreeCheckPending);
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));
+    }
+
+    /// <summary>
     /// A gate held with no attach file yet (a pen attach between the two) still counts as one attached shell; an older
     /// Pen's session without a gate is ended as before.
     /// </summary>
     [Fact]
     public void RecoveryCountsAHeldGateAsOneShell_AndEndsASessionWithoutAGate()
     {
-        var attached = OpenSession("00000001");
+        var attached = OpenSession("00000001", docker: true);
         var older = OpenSession("00000002");
         File.Delete(older.AttachGateFile);
         using var docker = new FakeDocker(_t, "exit 0\n");
@@ -420,7 +478,7 @@ public sealed class AttachLockTests : IDisposable
     [Fact]
     public void RecoverySkipsASessionWhoseGateIsHeldPastTheWait()
     {
-        var session = OpenSession();
+        var session = OpenSession(docker: true);
         using var docker = new FakeDocker(_t, "exit 0\n");
         using var holder = FileLock.TryTakeExisting(session.AttachGateFile, exclusive: true, out _);
         Assert.NotNull(holder);
@@ -569,7 +627,7 @@ public sealed class AttachLockTests : IDisposable
     [Fact]
     public void SignRefusesWhileOnlyAnAttachHoldsASessionInItsDir()
     {
-        var session = OpenSession();
+        var session = OpenSession(docker: true);
         using var docker = new FakeDocker(_t, "exit 0\n");
         using (Attach(session, _project))
         {
@@ -587,6 +645,20 @@ public sealed class AttachLockTests : IDisposable
                 error = Assert.Throws<PenException>(() => new SignCommand(_host, _project, TimeProvider.System).Run(null)));
             Assert.Equal("pen: error: not signing: deal with the warning above first", error!.Text());
             Assert.Contains($"session {session.Id} has 1 attached shell, so it wasn't ended", output);
+        }
+
+        // A session without Docker-in-Docker, whose check recovery doesn't wait for, still keeps pen sign out of its
+        // dir while it runs.
+        File.Delete(session.DockerMarker);
+        using (Attach(session))
+        {
+            PenException? error = null;
+            CapturingStderr(() =>
+                error = Assert.Throws<PenException>(() => new SignCommand(_host, _project, TimeProvider.System).Run(null)));
+            Assert.Equal(
+                "pen: error: refusing to sign while a session is running in this directory:\n" + Ownerless(session) + "\n"
+                    + OwnerlessHint,
+                error!.Text());
         }
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));

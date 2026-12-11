@@ -83,8 +83,8 @@ public sealed class SessionSignalTests(SessionSignalTests.Fixture fixture) : ICl
             $"containers left: {fixture.ContainersAfterSecondHangup}; session closed: "
                 + $"{fixture.OwnersSessionClosed}; {fixture.OwnersAttach.Describe()}; {fixture.Owner.Describe()}");
 
-    [Fact(DisplayName = "with a process attached and the session paused, as pen worktree add pauses it, a hangup to "
-        + "pen waits for the unpause, leaving the container, the attached process and pen running")]
+    [Fact(DisplayName = "with a process attached and a --docker session paused, as pen worktree add pauses it, a "
+        + "hangup to pen waits for the unpause, leaving the container, the attached process and pen running")]
     public void AHangupWhilePausedWaitsForTheUnpause() =>
         Assert.True(fixture.PausedStopWaited && fixture.UpWhilePaused, fixture.Paused.Describe());
 
@@ -413,13 +413,13 @@ public sealed class SessionSignalTests(SessionSignalTests.Fixture fixture) : ICl
             OwnersSessionClosed = !File.Exists(Path.Combine(sessionDir, "compose.yaml"));
         }
 
-        /// <summary>Without a terminal, attaches a process and pauses the session as pen worktree add does, holding
-        /// worktree-admin.lock exclusive while the container is paused; sends SIGHUP to pen, then unpauses the session
-        /// and, once the agent has exited, sends SIGHUP again. The window of a real pen worktree add's pause is too
-        /// short to aim a signal at.</summary>
+        /// <summary>Without a terminal, attaches a process to a --docker session and pauses it as pen worktree add
+        /// does, holding worktree-admin.lock exclusive while the container is paused; sends SIGHUP to pen, then
+        /// unpauses the session and, once the agent has exited, sends SIGHUP again. The window of a real pen worktree
+        /// add's pause is too short to aim a signal at.</summary>
         private void HangUpWhilePausedAndAttached()
         {
-            using var session = BackgroundSession.Start(Cli, Key, "run", "sh", "-c", """
+            using var session = BackgroundSession.Start(Cli, Key, "--docker", "run", "sh", "-c", """
                 trap 'echo AGENT-HUP; exit 4' HUP
                 echo READY
                 while :; do sleep 0.1; done

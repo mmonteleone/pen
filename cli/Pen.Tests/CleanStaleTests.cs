@@ -803,11 +803,15 @@ public class CleanStaleTests
         var host = t.Host();
         var (_, key) = RecordMissing(t, host, "gone");
         OpenSession(host, key, "s1");
-        OpenSession(host, key, "s2");
+        // A docker session's proxy-dind, which binds the project, goes by name too.
+        var docker = OpenSession(host, key, "s2");
+        File.WriteAllText(docker.DockerMarker, "");
+        Directory.CreateDirectory(docker.ProxyDindConfigDir);
+        File.WriteAllText(docker.ProxyDindConfigPath, "{}");
 
         var text = Render(host, [Only(CleanStaleCommand.Find(host, [], []), key)]);
         var first = text.IndexOf($"docker rm -f {key}-s1-agent {key}-s1-proxy && docker compose -p {key}-s1 down", StringComparison.Ordinal);
-        var second = text.IndexOf($"docker rm -f {key}-s2-agent {key}-s2-proxy && docker compose -p {key}-s2 down", StringComparison.Ordinal);
+        var second = text.IndexOf($"docker rm -f {key}-s2-agent {key}-s2-proxy-dind {key}-s2-proxy && docker compose -p {key}-s2 down", StringComparison.Ordinal);
         var files = text.IndexOf("\n    rm -rf ", StringComparison.Ordinal);
         Assert.True(first > 0 && second > first && files > second, text);
         // Every line before the last goes on with &&, so pasted they run as one command.

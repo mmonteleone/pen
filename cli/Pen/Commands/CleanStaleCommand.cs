@@ -524,8 +524,10 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
                     : $"{Out.Field(open.Session.Container)} is still running: exit it first");
                 continue;
             }
-            stacks.Add($"docker rm -f {Quote(open.Session.Container)} {Quote(open.Session.ProxyContainer)} && "
-                + $"docker compose -p {Quote(open.Session.ComposeProject)} down -t 1 --remove-orphans -v &&");
+            // proxy-dind, like the proxy, has a restart policy, and binds the project.
+            var proxyDind = File.Exists(open.Session.DockerMarker) ? $" {Quote(open.Session.ProxyDindContainer)}" : "";
+            stacks.Add($"docker rm -f {Quote(open.Session.Container)}{proxyDind} {Quote(open.Session.ProxyContainer)} "
+                + $"&& docker compose -p {Quote(open.Session.ComposeProject)} down -t 1 --remove-orphans -v &&");
             abandoned.Add(Quote(host.Display(open.Session.Path)));
             if (open.HasProtectedCopies)
                 lines.Add($"{Out.Field(host.Display(open.Session.ProtectedDir))} (manifest.json lists them)");

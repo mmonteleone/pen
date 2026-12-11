@@ -3,7 +3,7 @@ namespace Pen.Tests;
 public class RepoGuardTests
 {
     private static string Refusal(string dir) =>
-        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir)).Text();
+        Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(dir).Clones).Text();
 
     [Fact]
     public void APlainRepoAndAPlainDirectoryStart()
@@ -62,30 +62,57 @@ public class RepoGuardTests
     }
 
     [Fact]
-    public void RefusesNestedRepos_NamingEach()
+    public void RefusesNestedReposButPlainClones_NamingEach()
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(repo, "init", "-q", "libs/sub");
         Git.Run(repo, "init", "-q", "--bare", "sub2");
+        Directory.CreateDirectory(Path.Combine(repo, "linked"));
+        Directory.CreateSymbolicLink(Path.Combine(repo, "linked", ".git"), Path.Combine(repo, "libs", "sub", ".git"));
         var msg = Refusal(repo);
         Assert.Contains("other git repos inside it", msg);
-        Assert.Contains("\n  libs/sub\n", msg);
+        Assert.DoesNotContain("libs/sub", msg);
+        Assert.Contains("\n  linked (a .git symlink)", msg);
         Assert.Contains("\n  sub2 (a bare repo)", msg);
+        Assert.Contains("hint: pen serves a repo inside the project only as a plain clone", msg);
         Assert.Contains("run pen in each repo instead", msg);
     }
 
     [Fact]
-    public void RefusesAFolderOfRepos()
+    public void AGitFileInAPlainClone_IsWordedAsItsSubmoduleOrWorktree()
+    {
+        using var t = new TempDir();
+        var repos = t.Sub("repos");
+        var library = Git.Repo(t.Sub("library"));
+        var a = Git.Repo(Path.Combine(repos, "a"));
+        Git.Run(a, "-c", "protocol.file.allow=always", "submodule", "add", "-q", library, "libs/sub");
+
+        var msg = Refusal(repos);
+
+        Assert.Contains("\n  a/libs/sub (a .git file in the nested repo a, which pen serves only without submodules or " +
+            "worktrees of its own)", msg);
+        Assert.Contains("run pen in each repo instead", msg);
+    }
+
+    [Fact]
+    public void LeavesAFolderOfPlainClonesToTheGitFilter_AndRefusesOtherRepos()
     {
         using var t = new TempDir();
         var repos = t.Sub("repos");
         Git.Repo(Path.Combine(repos, "a"));
         Git.Repo(Path.Combine(repos, "b"));
+        Git.Run(repos, "init", "-q", "b/deep");
+
+        Assert.Equal(
+            [Path.Combine(repos, "a", ".git"), Path.Combine(repos, "b", ".git"), Path.Combine(repos, "b", "deep", ".git")],
+            RepoGuard.CheckAtStart(repos).Clones.Select(repo => repo.Path));
+
+        Git.Run(repos, "init", "-q", "--bare", "c");
         var msg = Refusal(repos);
         Assert.Contains("it contains git repos", msg);
-        Assert.Contains("\n  a\n", msg);
-        Assert.Contains("\n  b\n", msg);
+        Assert.Contains("\n  c (a bare repo)", msg);
+        Assert.DoesNotContain("\n  a\n", msg);
     }
 
     [Fact]
@@ -233,12 +260,16 @@ public class RepoGuardTests
     }
 
     [Fact]
-    public void A_WorktreeOfAnotherRepoIsNested()
+    public void A_WorktreeOfAnotherRepoOutsideIsLeftToTheFilter_ButNotOneWhoseEntryDoesntLeadBack()
     {
         using var t = new TempDir();
         var other = Git.Repo(t.Sub("other"));
         var repo = Git.Repo(t.Sub("repo"));
         Git.Run(other, "worktree", "add", "-q", Path.Combine(repo, "wt"));
+        Assert.Equal([Path.Combine(repo, "wt", ".git")],
+            RepoGuard.CheckAtStart(repo).Worktrees.Select(worktree => worktree.GitFile));
+
+        File.WriteAllText(Path.Combine(other, ".git", "worktrees", "wt", "gitdir"), "/elsewhere/.git\n");
         Assert.Contains("wt (a .git file", Refusal(repo));
     }
 
@@ -268,8 +299,11 @@ public class RepoGuardTests
 
     // --- mounts ---------------------------------------------------------------
 
-    private static List<(string, bool)> Mounts(string dir, string? home = null) =>
-        new MountPlanner(dir, home ?? "/nonexistent-home").EnsureTargetsAndPlan().Select(m => (PathChecks.FormatPath(dir, m.Path), m.ReadOnly)).ToList();
+    /// <summary>Plans the mounts for a docker session in <paramref name="dir"/> (<paramref name="docker"/>), whose end
+    /// check puts included files back, or for any other session.</summary>
+    private static List<(string, bool)> Mounts(string dir, string? home = null, bool docker = true) =>
+        new MountPlanner(dir, home ?? "/nonexistent-home", checkedAtEnd: docker).EnsureTargetsAndPlan()
+            .Select(m => (PathChecks.FormatPath(dir, m.Path), m.ReadOnly)).ToList();
 
     [Fact]
     public void MountsForARepo()
@@ -507,7 +541,7 @@ public class RepoGuardTests
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         File.AppendAllText(Path.Combine(repo, ".git", "config"), text);
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == Path.Combine(repo, ".git", "inc") && m.ReadOnly && m.Verify);
         Assert.True(File.Exists(Path.Combine(repo, ".git", "inc")));
     }
@@ -543,12 +577,16 @@ public class RepoGuardTests
         Git.Run(repo, "worktree", "add", "-q", "wt");
         Git.Run(repo, "config", "extensions.worktreeConfig", "true");
         var root = linked ? Path.Combine(repo, ".git", "worktrees", "wt") : Path.Combine(repo, ".git");
-        File.WriteAllText(Path.Combine(root, "config.worktree"), "[include]\npath = first.inc\n");
-        File.WriteAllText(Path.Combine(root, "first.inc"), "[includeIf \"onbranch:other\"]\npath = last.inc\n");
-        File.WriteAllText(Path.Combine(root, "last.inc"), "");
-        var mounts = new MountPlanner(linked ? Path.Combine(repo, "wt") : repo, "/nonexistent-home").EnsureTargetsAndPlan();
-        Assert.Contains(mounts, x => x.Path == Path.Combine(root, "first.inc") && x.ReadOnly);
-        Assert.Contains(mounts, x => x.Path == Path.Combine(root, "last.inc") && x.ReadOnly);
+        // Directly in the git dir, where the git filter keeps them read-only: one in a worktree's entry is refused.
+        var git = Path.Combine(repo, ".git");
+        File.WriteAllText(Path.Combine(root, "config.worktree"),
+            $"[include]\npath = {(linked ? "../../" : "")}first.inc\n");
+        File.WriteAllText(Path.Combine(git, "first.inc"), "[includeIf \"onbranch:other\"]\npath = last.inc\n");
+        File.WriteAllText(Path.Combine(git, "last.inc"), "");
+        var mounts = new MountPlanner(linked ? Path.Combine(repo, "wt") : repo, "/nonexistent-home", checkedAtEnd: true)
+            .EnsureTargetsAndPlan();
+        Assert.Contains(mounts, x => x.Path == Path.Combine(git, "first.inc") && x.ReadOnly);
+        Assert.Contains(mounts, x => x.Path == Path.Combine(git, "last.inc") && x.ReadOnly);
     }
 
     [Fact]
@@ -566,6 +604,78 @@ public class RepoGuardTests
         Assert.Contains((".git/worktrees/wt/config.worktree", true), m);
         Assert.Contains(("inside.inc", true), m);
         Assert.DoesNotContain(m, x => x.Item1 == outside);
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker refuses a file its config includes from the working tree, wherever it is: its
+    /// end puts nothing back, and a single-file mount doesn't hold once the file or a directory above it is replaced.
+    /// </summary>
+    [Theory]
+    [InlineData("../shared.inc", "shared.inc")]
+    [InlineData("../conf/deep/shared.inc", "conf/deep/shared.inc")]
+    public void WithoutDocker_AnIncludeFromTheWorkingTree_IsRefused_WithAdvice(string include, string shown)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var file = Path.Combine(repo, shown);
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, "");
+        Git.Run(repo, "config", "include.path", include);
+
+        var error = Assert.Throws<PenException>(() => Mounts(repo, docker: false));
+
+        Assert.Contains($"includes {shown}, in the project, where the agent could replace it", error.Message);
+        Assert.Equal("move the included file outside the project, or remove the include, then try again (a " +
+            "--docker session, whose end puts the file back, accepts it)", error.Hint);
+        Assert.Contains((shown, true), Mounts(repo));
+    }
+
+    /// <summary>
+    /// Either way, a file directly in the git dir that isn't one of Git's state files is fine to include, as the git
+    /// filter keeps it read-only, and is created if it's missing.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnIncludeOfAFileDirectlyInTheGitDir_IsKept(bool docker)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Run(repo, "config", "include.path", "config.local");
+
+        Assert.Contains((".git/config.local", true), Mounts(repo, docker: docker));
+        Assert.True(File.Exists(Path.Combine(repo, ".git", "config.local")));
+    }
+
+    /// <summary>
+    /// Either way, a state file in the git dir (in any case, or its lock), or anything in a directory there, is refused:
+    /// the git filter lets the agent write those.
+    /// </summary>
+    [Theory]
+    [InlineData("COMMIT_EDITMSG", ".git/COMMIT_EDITMSG", false)]
+    [InlineData("commit_editmsg", ".git/commit_editmsg", true)]
+    [InlineData("index.lock", ".git/index.lock", false)]
+    [InlineData("refs/heads/x", ".git/refs/heads/x", true)]
+    [InlineData("info/inc", ".git/info/inc", false)]
+    [InlineData("modules/x/inc", ".git/modules/x/inc", true)]
+    [InlineData("worktrees/wt/inc", ".git/worktrees/wt/inc", false)]
+    public void AnIncludeTheGitFilterLetsTheAgentWrite_IsRefused(string include, string shown, bool docker)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var existed = File.Exists(Path.Combine(repo, shown));
+        Git.Run(repo, "config", "include.path", include);
+
+        var error = Assert.Throws<PenException>(() => Mounts(repo, docker: docker));
+
+        // On a file system that folds case, commit_editmsg is COMMIT_EDITMSG spelled another way, refused as such.
+        Assert.Contains($"includes {shown}", error.Message);
+        Assert.DoesNotContain("through a symlink", error.Message);
+        if (include != "commit_editmsg")
+            Assert.Contains("in the repo's git dir .git, where the git filter lets the agent write it", error.Message);
+        else if (existed)
+            Assert.Contains("which this file system takes for .git/COMMIT_EDITMSG, spelled another way", error.Message);
+        Assert.Equal(existed, File.Exists(Path.Combine(repo, shown)));
     }
 
     [Fact]
@@ -936,7 +1046,7 @@ public class RepoGuardTests
         if (exists)
             File.WriteAllText(Path.Combine(t.Path, spelled), "");
         File.AppendAllText(Path.Combine(repo, ".git", "config"), $"[include]\n\tpath = {alias}/{spelled}\n");
-        var mounts = new MountPlanner(repo, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(repo, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == Path.Combine(repo, shown) && m.ReadOnly && m.Verify);
         Assert.DoesNotContain(mounts, m => m.Path.StartsWith("/System/Volumes/Data", StringComparison.Ordinal));
         Assert.True(File.Exists(Path.Combine(repo, shown)));
@@ -1015,7 +1125,7 @@ public class RepoGuardTests
     [Fact]
     public void ComposeOverrideQuotesPathsAndEscapesDollars()
     {
-        var yaml = SessionCompose.GenerateOverride([new("/p/a \"b\" $HOME é/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null);
+        var yaml = SessionCompose.GenerateOverride([new("/p/a \"b\" $HOME é/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null, files: ProxyTestFiles.NoFilter);
         Assert.Contains("\"source\": \"/p/a \\\"b\\\" $$HOME é/.git\"", yaml);
         Assert.Contains("\"read_only\": true", yaml);
         Assert.Contains("\"create_host_path\": false", yaml);
@@ -1048,13 +1158,14 @@ public class RepoGuardTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        for (var i = 0; i <= RepoGuard.MaxListed; i++)
-            Git.Run(repo, "init", "-q", $"sub{i:00}");
+        for (var i = 0; i < RepoGuard.MaxListed; i++)
+            Git.Run(repo, "init", "-q", "--bare", $"sub{i:00}");
+        Git.Run(repo, "init", "-q", $"sub{RepoGuard.MaxListed:00}");
         File.WriteAllText(Path.Combine(repo, ".gitmodules"),
             $"[submodule \"s\"]\n\tpath = sub{RepoGuard.MaxListed:00}\n");
 
         var msg = Refusal(repo);
-        Assert.Contains("\n  sub00\n", msg);
+        Assert.Contains("\n  sub00 (a bare repo)\n", msg);
         Assert.DoesNotContain($"sub{RepoGuard.MaxListed:00}", msg);
         Assert.Contains("… and 1 more", msg);
         Assert.DoesNotContain("absorbgitdirs", msg);

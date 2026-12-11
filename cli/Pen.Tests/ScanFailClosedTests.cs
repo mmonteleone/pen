@@ -120,25 +120,35 @@ public class ScanFailClosedTests
         Assert.Equal(Mode311, File.GetUnixFileMode(sub));
     }
 
+    /// <summary>
+    /// A directory that can't be entered is allowed at the start, as host Git can't get in either. At a session's end,
+    /// one that's this user's, who could open it, is opened to be checked, as the watcher does, and the change kept and
+    /// reported; another user's (a root-owned database directory) is left, which a test can't make. One that can be
+    /// listed but not searched (mode 400) is opened only for a directory in it.
+    /// </summary>
     [Theory]
-    [InlineData(UnixFileMode.None)]
-    [InlineData(UnixFileMode.UserRead)]
-    public void ADirectoryThatCantBeEnteredStaysAllowed(UnixFileMode mode)
+    [InlineData(UnixFileMode.None, false)]
+    [InlineData(UnixFileMode.UserRead, true)]
+    public void ADirectoryThatCantBeEnteredStaysAllowed_AndTheEndOpensItIfItsThisUsers(UnixFileMode mode, bool subdir)
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
         var db = t.Sub("repo", "db");
         File.WriteAllText(Path.Combine(db, "data"), "");
+        if (subdir)
+            Directory.CreateDirectory(Path.Combine(db, "base"));
         var session = Session(t, Path.Combine(repo, ".git"));
         using var _ = new Chmod(db, mode);
 
         RepoGuard.CheckAtStart(repo);
+        Assert.Equal(mode, File.GetUnixFileMode(db));
         var check = GitCheck.RunAtSessionEnd(repo, session);
 
         Assert.Null(check.Failure);
         Assert.Empty(check.Moved);
-        Assert.Empty(check.ModeChanges);
-        Assert.Equal(mode, File.GetUnixFileMode(db));
+        var opened = mode | UnixFileMode.UserRead | UnixFileMode.UserExecute;
+        Assert.Equal([new ModeChange(db, mode, opened)], check.ModeChanges);
+        Assert.Equal(opened, File.GetUnixFileMode(db));
     }
 
     [Fact]
@@ -307,11 +317,99 @@ public class ScanFailClosedTests
         var link = Path.Combine(t.Path, "link");
         File.CreateSymbolicLink(link, target);
         using var _ = new Chmod(target, Mode311);
-        Assert.False(FileModes.TryMakeListable(link, write: false, out var opened));
+        Assert.False(FileModes.TryMakeListable(TrustedRoot.AsNamed(t.Path), link, write: false, out var opened));
 
         Assert.Null(opened);
         Assert.Equal(Mode311, File.GetUnixFileMode(target));
-        Assert.True(FileModes.TryMakeListable(target, write: false, out var reopened)); // the check above is what stopped it
+        Assert.True(FileModes.TryMakeListable(TrustedRoot.AsNamed(t.Path), target, write: false, out var reopened)); // the check above is what stopped it
+    }
+
+    /// <summary>
+    /// Another session's agent can swap a directory on the way to what a walk found for a symlink before the change is
+    /// made: the mode change then fails, and what the symlink leads to keeps its mode.
+    /// </summary>
+    [Fact]
+    public void TryMakeListableWontChmodThroughASymlinkSwappedInOnTheWay()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("project");
+        var victim = t.Sub("outside", "victim", "shut");
+        var found = Path.Combine(t.Sub("project", "t"), "d", "shut");
+        Directory.CreateSymbolicLink(Path.Combine(root, "t", "d"), Path.Combine(t.Path, "outside", "victim"));
+        using var _ = new Chmod(victim, Mode311);
+
+        Assert.False(FileModes.TryMakeListable(TrustedRoot.AsNamed(root), found, write: true, out var change));
+
+        Assert.Null(change);
+        Assert.Equal(Mode311, File.GetUnixFileMode(victim));
+    }
+
+    /// <summary>
+    /// The same swap before a rename: the rename fails rather than move the repo the symlink leads to, outside the
+    /// project, or its HEAD.
+    /// </summary>
+    [Fact]
+    public void AMoveNeverFollowsASymlinkSwappedInOnTheWay()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("project");
+        var victim = Git.Repo(t.Sub("outside", "victim"));
+        Directory.CreateSymbolicLink(Path.Combine(t.Sub("project", "t"), "d"), victim);
+
+        var moved = GitQuarantine.Move(TrustedRoot.AsNamed(root), Path.Combine(root, "t", "d", ".git"), "planted", breakLayout: true);
+
+        var failed = Assert.IsType<Quarantined.Failed>(moved);
+        Assert.Contains("COULD NOT MOVE IT", failed.Why);
+        Assert.True(File.Exists(Path.Combine(victim, ".git", "HEAD")));
+        Assert.False(Directory.Exists(Path.Combine(victim, ".git.pen-quarantine")));
+    }
+
+    /// <summary>
+    /// A rename reached without a symlink moves the repo and its HEAD, through a directory on the way that can be
+    /// searched but not listed.
+    /// </summary>
+    [Fact]
+    public void AMoveReachesThroughADirectoryThatCanOnlyBeSearched()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("project");
+        var held = t.Sub("project", "held");
+        var planted = Git.Repo(Path.Combine(held, "sub"));
+        using var _ = new Chmod(held, Mode311);
+
+        var moved = GitQuarantine.Move(TrustedRoot.AsNamed(root), Path.Combine(planted, ".git"), "planted", breakLayout: true);
+
+        var renamed = Assert.IsType<Quarantined.Moved>(moved);
+        Assert.Equal(Path.Combine(planted, ".git.pen-quarantine"), renamed.To);
+        Assert.Equal(Path.Combine(planted, ".git.pen-quarantine", "HEAD.pen-quarantine"), renamed.Inner?.To);
+    }
+
+    /// <summary>
+    /// A rename aside never replaces what has the name it picked: the no-replace rename refuses a taken name, leaving
+    /// both, and a move takes the next free name.
+    /// </summary>
+    [Fact]
+    public void ARenameAsideNeverReplacesWhatHasTheName()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("project");
+        var planted = Git.Repo(t.Sub("project", "sub"));
+        File.WriteAllText(Path.Combine(planted, ".git.pen-quarantine"), "taken");
+
+        using (var dir = Native.OpenDirectoryToSearch(planted)!)
+        {
+            Assert.False(Native.TryRenameNoReplaceIn(dir, ".git", ".git.pen-quarantine"));
+            Assert.True(Directory.Exists(Path.Combine(planted, ".git")));
+            Assert.Equal("taken", File.ReadAllText(Path.Combine(planted, ".git.pen-quarantine")));
+            Assert.Throws<IOException>(() => Native.TryRenameNoReplaceIn(dir, "missing", "anything"));
+        }
+
+        var moved = GitQuarantine.Move(TrustedRoot.AsNamed(root), Path.Combine(planted, ".git"), "planted", breakLayout: true);
+
+        var renamed = Assert.IsType<Quarantined.Moved>(moved);
+        Assert.Equal(Path.Combine(planted, ".git.pen-quarantine-2"), renamed.To);
+        Assert.Equal("taken", File.ReadAllText(Path.Combine(planted, ".git.pen-quarantine")));
+        Assert.True(File.Exists(Path.Combine(planted, ".git.pen-quarantine-2", "HEAD.pen-quarantine")));
     }
 
     [Fact]
@@ -340,7 +438,7 @@ public class ScanFailClosedTests
     private static string Inc(params string[] paths) => string.Concat(paths.Select(p => $"[include]\n\tpath = {p}\n"));
 
     private static IReadOnlyList<Mount> Mounts(TempDir t, string repo) =>
-        Within10s(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan());
+        Within10s(() => new MountPlanner(repo, t.Path, checkedAtEnd: true).EnsureTargetsAndPlan());
 
     private static bool ReadOnly(IReadOnlyList<Mount> mounts, string path) => mounts.Any(m => m.Path == path && m.ReadOnly);
 
@@ -412,13 +510,13 @@ public class ScanFailClosedTests
         var repo = Git.Repo(t.Sub("repo"));
         var file = Path.Combine(repo, ".git", "config.worktree");
         File.WriteAllText(file, Inc(Enumerable.Range(0, GitConfigIncludes.MaxFiles + 1).Select(i => $"f{i}.inc").ToArray()));
-        var e = Within10s(() => Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan()));
+        var e = Within10s(() => Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path, checkedAtEnd: true).EnsureTargetsAndPlan()));
         Assert.Contains(".git/config.worktree", e.Message);
         Assert.Contains("remove it", e.Text());
     }
 
     [Theory]
-    [InlineData("HEAD/x")] // the parent is a file
+    [InlineData("HEAD/x")] // the parent is a file, and a state file
     [InlineData("HEAD/x/y.inc")]
     [InlineData("LONG")] // the name is over the file system's limit
     public void AnIncludeInTheGitDirThatCantBeCreatedIsRefused_UntilTheConfigIsRemoved(string include)
@@ -429,20 +527,22 @@ public class ScanFailClosedTests
         var path = include == "LONG" ? new string('n', 300) : include;
         File.WriteAllText(file, Inc(path));
 
-        var e = Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path).EnsureTargetsAndPlan());
+        var e = Assert.Throws<PenException>(() => new MountPlanner(repo, t.Path, checkedAtEnd: true).EnsureTargetsAndPlan());
         Assert.Contains(".git/config.worktree includes", e.Message);
         Assert.Contains(path, e.Message);
-        Assert.Contains("remove it", e.Text());
+        // HEAD/x is in a directory of the git dir, which the git filter lets the agent write, so it's refused before
+        // pen tries to make it.
+        Assert.Contains("remove", e.Text());
 
         File.Delete(file);
-        new MountPlanner(repo, t.Path).EnsureTargetsAndPlan();
+        new MountPlanner(repo, t.Path, checkedAtEnd: true).EnsureTargetsAndPlan();
     }
 
     [Fact]
     public void AnAlreadyListableDirectoryRecordsNoChange()
     {
         using var t = new TempDir();
-        Assert.False(FileModes.TryMakeListable(t.Sub("d"), write: false, out var opened));
+        Assert.False(FileModes.TryMakeListable(TrustedRoot.AsNamed(t.Path), t.Sub("d"), write: false, out var opened));
         Assert.Null(opened);
     }
 

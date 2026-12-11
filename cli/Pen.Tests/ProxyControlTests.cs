@@ -60,6 +60,7 @@ public class ProxyControlTests
 
     private static readonly ProxyControlTiming Quick = new(
         Exchange: TimeSpan.FromSeconds(10),
+        Answer: TimeSpan.FromSeconds(10),
         Restart: TimeSpan.FromSeconds(10),
         Poll: TimeSpan.FromMilliseconds(20),
         Grace: TimeSpan.FromSeconds(2));
@@ -127,6 +128,96 @@ public class ProxyControlTests
         Assert.Equal(1, status.Counters["x"]);
         Assert.Equal(1, Count(t, "exec-count"));
         Assert.Equal(4, Received(t, 1).Length);
+    }
+
+    /// <summary>A status read once has the exchange's deadline for a new bridge's hello, and for the status, which
+    /// it says is overdue past its own deadline.</summary>
+    [Fact]
+    public void ReadStatusOnce_WaitsTheExchangeForTheHello_AndForTheStatus_SayingWhenItsOverdue()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            sleep 0.5
+            echo '{"type":"hello","version":1}'
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            sleep 5
+
+            """);
+        using var control = Connect(t, Quick with
+        {
+            Exchange = TimeSpan.FromSeconds(1), Answer = TimeSpan.FromMilliseconds(250),
+            Grace = TimeSpan.FromMilliseconds(100),
+        });
+        var elapsed = Stopwatch.StartNew();
+        var overdue = new List<TimeSpan>();
+
+        var error = Assert.Throws<PenException>(() => control.ReadStatusOnce(() => overdue.Add(elapsed.Elapsed)));
+
+        Assert.Equal("the proxy of the session s1 didn't answer within 1 s", error.Message);
+        Assert.Equal(2, Received(t, 1).Length);
+        var at = Assert.Single(overdue);
+        Assert.True(at < TimeSpan.FromSeconds(1.2), $"said it was overdue after {at}");
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2.5), $"took {elapsed.Elapsed}");
+    }
+
+    /// <summary>The exchange's deadline for the status runs from its request, not from when it went overdue.</summary>
+    [Fact]
+    public void ReadStatusOnce_GivesTheStatusTheExchangeFromItsRequest_NotFromWhenItWentOverdue()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", """
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            sleep 0.5
+            echo '{"type":"hello","version":1}'
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            sleep 5
+
+            """);
+        using var control = Connect(t, Quick with
+        {
+            Exchange = TimeSpan.FromSeconds(1), Answer = TimeSpan.FromMilliseconds(800),
+            Grace = TimeSpan.FromMilliseconds(100),
+        });
+        var elapsed = Stopwatch.StartNew();
+
+        Assert.Throws<PenException>(() => control.ReadStatusOnce(() => { }));
+
+        // The hello takes 0.5 s and the status 1 s from its request; counted from when it went overdue, 1.8 s.
+        Assert.True(elapsed.Elapsed < TimeSpan.FromSeconds(2.0), $"took {elapsed.Elapsed}");
+    }
+
+    /// <summary>A status that comes once it's overdue, within the exchange, is the status, even when the caller
+    /// takes longer than that over the overdue status.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1500)]
+    public void ReadStatusOnce_TakesAStatusThatComesOnceOverdue(int callerTakesMs)
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            sleep 0.5
+            echo '{"type":"status","ready":true,"components":[],"policyRevision":0,"counters":{}}'
+            sleep 5
+            """));
+        using var control = Connect(t, Quick with
+        {
+            Exchange = TimeSpan.FromSeconds(1), Answer = TimeSpan.FromMilliseconds(100),
+            Grace = TimeSpan.FromMilliseconds(100),
+        });
+        var overdue = 0;
+
+        var status = control.ReadStatusOnce(() =>
+        {
+            overdue++;
+            Thread.Sleep(callerTakesMs);
+        });
+
+        Assert.True(status.Ready);
+        Assert.Equal(1, overdue);
     }
 
     [Fact]

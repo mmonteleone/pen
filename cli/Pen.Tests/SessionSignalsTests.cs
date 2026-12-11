@@ -6,6 +6,12 @@ public class SessionSignalsTests
 {
     private static Process Sleeper() => Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
 
+    /// <summary>A stop waits for the session's pen to unpause the agent longer than that pen keeps it paused.
+    /// </summary>
+    [Fact]
+    public void AStopWaitsForTheProxyPauseLongerThanItCanLast() =>
+        Assert.True(SessionSignals.ProxyPauseWait > ProxyLivenessTiming.Default.CatchUpLimit);
+
     /// <summary>SIGHUP after the child started but before it was tracked still stops it.</summary>
     [Fact]
     public void AStopBetweenStartingTheChildAndTrackingItStillStopsIt()
@@ -441,8 +447,8 @@ public class SessionSignalsAttachedTests
     }
 
     /// <summary>
-    /// docker exec fails in a paused container, so a stop while pen worktree add or remove has the repo's sessions
-    /// paused, holding worktree-admin.lock exclusive, waits for the unpause and then stops only the agent.
+    /// docker exec fails in a paused container, so a stop while pen worktree add or remove has the repo's docker
+    /// sessions paused, holding worktree-admin.lock exclusive, waits for the unpause and then stops only the agent.
     /// </summary>
     [Fact]
     public void AStopWhileTheSessionIsPausedWaitsForTheUnpause_AndStopsOnlyTheAgent()
@@ -474,6 +480,158 @@ public class SessionSignalsAttachedTests
         finally
         {
             pausing.Dispose();
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A session without Docker-in-Docker, which pen worktree add and remove don't pause, is tracked with no dir for
+    /// worktree-admin.lock: its stop doesn't wait for that lock, held exclusive, and stops only the agent at once.
+    /// </summary>
+    [Fact]
+    public void AStopOfASessionWithoutDocker_DoesntWaitForWorktreeAdmin()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var pausing = FileLock.TryTake(SessionPause.GetAdminLockFile(t.Path), exclusive: true);
+        Assert.NotNull(pausing);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, adminLockDir: null, child);
+
+            signals.RequestStop();
+
+            Assert.True(WaitForCalls(t, StopAgentCall), ReadCalls(t));
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
+            Assert.Equal(StopAgentCall, ReadCalls(t));
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A stop while the session's own pen holds the agent paused because its proxy isn't ready (which
+    /// worktree-admin.lock doesn't keep off) tries the exec again once that pause is over, and stops only the agent.
+    /// </summary>
+    [Fact]
+    public void AStopWhileProxyLivenessHoldsThePauseTriesAgainOnceItsOver_AndStopsOnlyTheAgent()
+    {
+        using var t = new TempDir();
+        var marker = Path.Combine(t.Path, "proxy-paused");
+        File.WriteAllText(marker, "");
+        using var fake = new FakeDocker(t, $$"""
+            case "$*" in
+              "exec "*) [ -e '{{marker}}' ] && exit 1; exit 0 ;;
+              "ps -a "*"status=paused"*) [ -e '{{marker}}' ] && echo {{Container}}; exit 0 ;;
+            esac
+            exit 0
+
+            """);
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child, marker);
+
+            signals.RequestStop();
+
+            Assert.True(WaitForCount(t, StopAgentCall, 2), ReadCalls(t));
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended while the proxy's pause held");
+            File.Delete(marker);
+            var tries = CountCalls(t, StopAgentCall);
+            Assert.True(WaitForCount(t, StopAgentCall, tries + 1), ReadCalls(t));
+            var stopped = CountCalls(t, StopAgentCall);
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
+            Assert.Equal(stopped, CountCalls(t, StopAgentCall));
+            Assert.DoesNotContain(RemoveCall, ReadCalls(t), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>
+    /// A stop whose exec fails while the session's own pen holds the agent paused, which that pen then ends before the
+    /// stop looks, tries the exec again at once, and stops only the agent.
+    /// </summary>
+    [Fact]
+    public void AStopWhoseExecFailsJustBeforeTheProxysPauseEndsTriesAgain_AndStopsOnlyTheAgent()
+    {
+        using var t = new TempDir();
+        var marker = Path.Combine(t.Path, "proxy-paused");
+        var tried = Path.Combine(t.Path, "tried");
+        using var fake = new FakeDocker(t, $$"""
+            case "$*" in
+              "exec "*) [ -e '{{tried}}' ] && exit 0; : > '{{tried}}'; exit 1 ;;
+              "ps -a "*"status=running"*) echo {{Container}}; exit 0 ;;
+            esac
+            exit 0
+
+            """);
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child, marker);
+
+            signals.RequestStop();
+
+            Assert.True(WaitForCount(t, StopAgentCall, 2), ReadCalls(t));
+            Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
+            Assert.Equal(2, CountCalls(t, StopAgentCall));
+            Assert.DoesNotContain(RemoveCall, ReadCalls(t), StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (!child.HasExited)
+                child.Kill();
+        }
+    }
+
+    /// <summary>A stop whose exec fails again in a running agent escalates after the one more try.</summary>
+    [Fact]
+    public void AStopWhoseExecFailsTwiceInARunningAgentEscalates()
+    {
+        using var t = new TempDir();
+        var marker = Path.Combine(t.Path, "proxy-paused");
+        using var fake = new FakeDocker(t, $$"""
+            case "$*" in
+              "exec "*) exit 1 ;;
+              "ps -a "*"status=running"*) echo {{Container}}; exit 0 ;;
+            esac
+            exit 0
+
+            """);
+        var gate = Path.Combine(t.Path, "attach.lock");
+        using var attached = FileLock.TryTake(gate, exclusive: false);
+        using var signals = new SessionSignals(TimeProvider.System) { Grace = Grace };
+        using var child = Proc.Start(Proc.CreateStartInfo("sleep", ["30"]));
+        try
+        {
+            signals.Track(Container, gate, t.Path, child, marker);
+
+            signals.RequestStop();
+
+            Assert.True(child.WaitForExit(Timeout), "the child kept running");
+            Assert.Equal(2, CountCalls(t, StopAgentCall));
+            Assert.Contains(RemoveCall, ReadCalls(t), StringComparison.Ordinal);
+        }
+        finally
+        {
             if (!child.HasExited)
                 child.Kill();
         }
@@ -684,6 +842,17 @@ public class SessionSignalsAttachedTests
     {
         var calls = Path.Combine(t.Path, "calls");
         return File.Exists(calls) ? File.ReadAllText(calls) : "";
+    }
+
+    private static int CountCalls(TempDir t, string call) =>
+        ReadCalls(t).Split('\n').Count(line => line + "\n" == call);
+
+    private static bool WaitForCount(TempDir t, string call, int count)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (CountCalls(t, call) < count && elapsed.Elapsed < Timeout)
+            Thread.Sleep(10);
+        return CountCalls(t, call) >= count;
     }
 
     private static bool WaitForCalls(TempDir t, string expected)

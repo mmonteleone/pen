@@ -55,6 +55,43 @@ internal sealed class ManualTimeProvider(DateTimeOffset start) : TimeProvider
         }
     }
 
+    /// <summary>Moves the clock on by <paramref name="by"/> without firing the timers that came due, as a timer's
+    /// thread sees it while it hasn't run yet.</summary>
+    public void Skip(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _now += by;
+            _ticks += by.Ticks;
+        }
+    }
+
+    /// <summary>Moves the clock on by <paramref name="by"/> at once, then fires each timer that came due on the way, in
+    /// order, so what a timer wakes sees only the clock moved on.</summary>
+    public void Jump(TimeSpan by)
+    {
+        lock (_gate)
+        {
+            _now += by;
+            _ticks += by.Ticks;
+        }
+        while (true)
+        {
+            ManualTimer? due;
+            lock (_gate)
+            {
+                due = _timers.Where(timer => timer.DueAt <= _ticks).MinBy(timer => timer.DueAt);
+                if (due is null)
+                    return;
+                if (due.Period is { } period)
+                    due.DueAt = Math.Max(due.DueAt + period.Ticks, _ticks + 1);
+                else
+                    _timers.Remove(due);
+            }
+            due.Fire();
+        }
+    }
+
     private sealed class ManualTimer(ManualTimeProvider owner, TimerCallback callback, object? state) : ITimer
     {
         public long DueAt { get; set; }
