@@ -299,6 +299,86 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// Writes <paramref name="marker"/> (tree-check-pending or tree-check-running) in the session of
+    /// <paramref name="key"/> with <paramref name="id"/>.
+    /// </summary>
+    private void MarkTreeCheck(string key, string id, string marker) =>
+        File.WriteAllText(Path.Combine(_host.GetRuntimeDir(key), "sessions", id, marker), "");
+
+    /// <summary>
+    /// A start refuses while a session of another project, started in a folder holding this one or inside it, hasn't
+    /// finished checking its working tree (pending, or still running in its own Pen), naming each and where it
+    /// started, by project key; and whether its own Pen still runs makes no difference, since this Pen can't end it.
+    /// </summary>
+    [Theory]
+    [InlineData("tree-check-pending", true)]
+    [InlineData("tree-check-running", false)]
+    public void ARunRefuses_WhileASessionInAFolderHoldingTheProject_OrInsideIt_HasntFinishedCheckingIt(
+        string marker, bool owned)
+    {
+        var holding = _t.Path;
+        var inside = _t.Sub("repo", "sub");
+        using var holder = OpenElsewhere("pen-ws-11111111", "bbbb0001", holding, owned: owned);
+        MarkTreeCheck("pen-ws-11111111", "bbbb0001", marker);
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for repos its session's sandbox made:
+              session bbbb0001 in {holding} (holds this project)
+              hint: run pen true in {holding} to check it again (it says what it can't check), then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+
+        using var nested = OpenElsewhere("pen-sub-22222222", "cccc0001", inside, owned: owned);
+        MarkTreeCheck("pen-sub-22222222", "cccc0001", marker);
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking 2 directories that hold this project or are inside it for repos their sessions' sandboxes made:
+              session cccc0001 in {inside} (inside this project)
+              session bbbb0001 in {holding} (holds this project)
+              hint: run pen true in each to check it again (it says what it can't check), then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+    }
+
+    /// <summary>
+    /// A start refuses while a session of another project (another key) started in this project's own directory hasn't
+    /// finished checking its working tree, as the one that holds this project or is inside it does.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileASessionOfAnotherProjectInThisProjectsDirectory_HasntFinishedCheckingIt()
+    {
+        using var same = OpenElsewhere("pen-same-44444444", "eeee0001", _main.Dir);
+        MarkTreeCheck("pen-same-44444444", "eeee0001", "tree-check-running");
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for repos its session's sandbox made:
+              session eeee0001 in {_main.Dir} (this project's directory)
+              hint: run pen true in {_main.Dir} to check it again (it says what it can't check), then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+    }
+
+    /// <summary>
+    /// Only other projects' open sessions started in a folder holding the project or inside it, whose check of the
+    /// working tree hasn't finished, count: not one in a sibling folder, or one whose name only starts with the
+    /// project's, or one whose check is over, or the project's own, which its recovery and start check instead.
+    /// </summary>
+    [Fact]
+    public void FindTreeCheckOverlapping_FindsOnlyOtherProjectsUnsettledSessionsInOrAroundTheProject()
+    {
+        using var sibling = OpenElsewhere("pen-other-11111111", "bbbb0001", _t.Sub("other"));
+        MarkTreeCheck("pen-other-11111111", "bbbb0001", "tree-check-pending");
+        using var prefix = OpenElsewhere("pen-repo2-22222222", "cccc0001", _t.Sub("repo2"));
+        MarkTreeCheck("pen-repo2-22222222", "cccc0001", "tree-check-running");
+        using var settled = OpenElsewhere("pen-ws-33333333", "dddd0001", _t.Path);
+        using var own = OpenSession("aaaa0001", _main);
+        MarkTreeCheck(Key, "aaaa0001", "tree-check-pending");
+
+        Assert.Empty(SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir));
+
+        MarkTreeCheck("pen-ws-33333333", "dddd0001", "tree-check-running");
+
+        Assert.Equal(["dddd0001"], SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir).Select(s => s.Id));
+    }
+
+    /// <summary>
     /// Runs a --docker session in <paramref name="first"/> whose compose run waits, calls
     /// <paramref name="whileRunning"/> with the number of docker calls so far, then lets the first end normally.
     /// </summary>

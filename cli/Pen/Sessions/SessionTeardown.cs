@@ -55,6 +55,10 @@ internal static class SessionTeardown
     /// for the next pen command to end it, as when its stack won't stop.</para>
     /// <para>An end that checks the working tree again, after one that couldn't finish, doesn't repeat the sandbox
     /// home's tripwire or the blocked hosts.</para>
+    /// <para>An end that checks the working tree alone marks the check running
+    /// (<see cref="SessionDir.TreeCheckRunningMarker"/>) before anything else, so a session start in a project that
+    /// check covers refuses from before the agent's container goes until the check is over. If removing the containers
+    /// fails, the marker stays with the session for the next end, which deletes it.</para>
     /// </remarks>
     /// <param name="session">The session.</param>
     /// <param name="clock">The clock the wait for worktree-admin.lock is measured on.</param>
@@ -62,8 +66,12 @@ internal static class SessionTeardown
     {
         var env = session.ReadEnv();
         var fullCheck = session.NeedsFullCheck;
-        // An end that only checks the tree again has said all the rest already.
+        // An end that only checks the tree again has said all the rest already. One whose Pen was killed mid-check
+        // left only the running marker, so it says it all.
         var rerun = !fullCheck && File.Exists(session.TreeCheckPendingMarker);
+        // From before the agent's container goes until the check is over, a start in a project it covers refuses.
+        if (!fullCheck)
+            MarkTreeCheckRunning(session);
         RemoveWriters(session, fullCheck);
         // Now that the agent, dind and the proxies are gone, and before anything runs git.
         var check = fullCheck ? CheckGit(session, env, clock) : CheckTree(session, env);
@@ -196,11 +204,19 @@ internal static class SessionTeardown
     /// started in any more only warns: the directory the agent could write is elsewhere now, and a check here would
     /// never finish.
     /// </para>
+    /// <para>
+    /// It deletes <see cref="SessionDir.TreeCheckRunningMarker"/> once it's over, after writing
+    /// <see cref="SessionDir.TreeCheckPendingMarker"/> when the check is pending, so a session start never finds
+    /// neither while the check is unsettled.
+    /// </para>
     /// </remarks>
     private static EndCheck CheckTree(SessionDir session, Dictionary<string, string> env)
     {
         if (!env.TryGetValue("PROJECT_DIR", out var projectDir))
+        {
+            UnmarkTreeCheckRunning(session);
             return new(new(CheckFinished: true, ReminderDir: null), KeepFiles: false);
+        }
         var check = GitCheck.RunOnTreeAtSessionEnd(projectDir, session);
         if (check.Moved.Count > 0)
             Out.Warning(GitCheckWording.TreeWarning(projectDir, check.Moved));
@@ -208,12 +224,15 @@ internal static class SessionTeardown
         var pending = check.Failure is not null && !check.ProjectReplaced;
         if (check.Failure is not null)
             Out.Warning(GitCheckWording.TreeNotCheckedWarning(projectDir, check.Failure, pending));
+        // The running marker stands in for a pending one that couldn't be written.
+        var marked = !pending || MarkTreeCheckPending(session);
         if (pending)
         {
-            MarkTreeCheckPending(session);
             Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks its working " +
                 "tree again");
         }
+        if (marked)
+            UnmarkTreeCheckRunning(session);
         var isClean = check.Failure is null && check.Moved.Count == 0;
         var result = new SessionEndResult(CheckFinished: true, isClean ? projectDir : null)
         {
@@ -222,16 +241,66 @@ internal static class SessionTeardown
         return new(result, KeepFiles: pending);
     }
 
-    /// <summary>Writes <see cref="SessionDir.TreeCheckPendingMarker"/>, which only words the next end's output.
+    /// <summary>
+    /// Writes <see cref="SessionDir.TreeCheckRunningMarker"/>, warning if it can't: then a session start can't be
+    /// refused for it.
     /// </summary>
-    private static void MarkTreeCheckPending(SessionDir session)
+    private static void MarkTreeCheckRunning(SessionDir session)
+    {
+        string? failure;
+        try
+        {
+            File.WriteAllText(session.TreeCheckRunningMarker, "");
+            return;
+        }
+        catch (IOException error)
+        {
+            failure = error.Message;
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            failure = error.Message;
+        }
+        Out.Warning($"couldn't mark session {session.Id}'s check of the working tree as running: {failure}",
+            ["a session started in this project, or a folder holding it or inside it, before the check is over " +
+                "isn't kept out"]);
+    }
+
+    /// <summary>Deletes <see cref="SessionDir.TreeCheckRunningMarker"/>.</summary>
+    /// <remarks>
+    /// One that can't be deleted stays with the session: once the session's files are deleted, it goes with them;
+    /// while the session stays open, the next end deletes it.
+    /// </remarks>
+    private static void UnmarkTreeCheckRunning(SessionDir session)
+    {
+        try
+        {
+            File.Delete(session.TreeCheckRunningMarker);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// Writes <see cref="SessionDir.TreeCheckPendingMarker"/>, which words the next end's output and keeps session
+    /// starts out until a check finishes.
+    /// </summary>
+    /// <returns>Whether it was written.</returns>
+    private static bool MarkTreeCheckPending(SessionDir session)
     {
         try
         {
             File.WriteAllText(session.TreeCheckPendingMarker, "");
+            return true;
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

@@ -26,7 +26,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <returns>The command's exit code, or 1 when the agent couldn't be started; a refusal throws.</returns>
     /// <remarks>
     /// The steps, in this order: ensure the runtime dir; take the project and worktree locks; end abandoned sessions;
-    /// prepare and approve; take the dind lock; choose the ports, create the dind volume, the sandbox home and the
+    /// refuse while a check of the working tree here, or in a project overlapping this one, isn't over; prepare and
+    /// approve; take the dind lock; choose the ports, create the dind volume, the sandbox home and the
     /// shared NuGet dirs; hold the signals; warn and claim the init hint; create and lock the session dir; write its
     /// files; run the agent; end.
     /// The project and worktree locks, the dind lock, the signal handling and the session's lock are all held until
@@ -47,14 +48,17 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         if (request.Docker && !recovered.EveryCheckFinished)
             throw new PenException("not starting: deal with the warning above first");
         // A repo an earlier session's sandbox planted where its end couldn't look would be taken for one of the user's
-        // here, and a plain clone served. A Pen rerunning that check at this moment holds the session's lock, so
-        // recovery skips it and reports nothing: the marker itself says the check hasn't finished.
-        if (recovered.AnyTreeCheckPending ||
-            SessionRegistry.FindOpen(Project.Key, RuntimeDir).Any(open => File.Exists(open.TreeCheckPendingMarker)))
+        // here, and a plain clone served. Recovery has just warned of a check it ran that couldn't finish.
+        if (recovered.AnyTreeCheckPending)
         {
             throw new PenException("not starting: pen couldn't check all of the project for repos an earlier " +
                 "session's sandbox made", hint: "fix what the warning above names, then run pen again");
         }
+        // A Pen ending a session, or rerunning its check, holds the session's lock, so recovery skips it and reports
+        // nothing: the markers themselves say the check hasn't finished.
+        RefuseWhileTreeCheckUnsettled();
+        // A session of another project that holds this one, or is inside it, may have left a planted repo here.
+        RefuseWhileOverlappingTreeCheckUnsettled();
 
         var prepared = new SessionPreparer(context, answers, catalog, clock).CheckApproveAndBuild(request);
 
@@ -123,6 +127,68 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         else
             SessionTeardown.End(session, clock);
         return exitCode;
+    }
+
+    /// <summary>
+    /// Refuses to start while a session of this project that recovery didn't end is still having its working tree
+    /// checked, or has that check pending (<see cref="SessionRegistry.IsTreeCheckUnsettled"/>).
+    /// </summary>
+    /// <exception cref="PenException">One is.</exception>
+    private void RefuseWhileTreeCheckUnsettled()
+    {
+        var unsettled = SessionRegistry.FindOpen(Project.Key, RuntimeDir)
+            .Where(SessionRegistry.IsTreeCheckUnsettled)
+            .Select(session => session.Id)
+            .ToList();
+        if (unsettled.Count == 0)
+            return;
+        var sessions = unsettled.Count == 1
+            ? $"session {Out.Field(unsettled[0])}"
+            : $"sessions {string.Join(", ", unsettled.Select(Out.Field))}";
+        throw new PenException($"not starting: pen is still checking the working tree at the end of {sessions}",
+            hint: "wait for that session's end to finish, then run pen again");
+    }
+
+    /// <summary>
+    /// Refuses to start while a session of another project started in a directory that holds this project, or is
+    /// inside it, is still having its working tree checked, or has that check pending
+    /// (<see cref="SessionRegistry.FindTreeCheckOverlapping"/>), naming each and the directory it started in.
+    /// </summary>
+    /// <exception cref="PenException">One is.</exception>
+    /// <remarks>
+    /// This doesn't end those sessions: that takes their projects' locks, so only a pen command there does.
+    /// </remarks>
+    private void RefuseWhileOverlappingTreeCheckUnsettled()
+    {
+        var overlapping = SessionRegistry.FindTreeCheckOverlapping(context.Host, Project.Key, Project.Dir);
+        if (overlapping.Count == 0)
+            return;
+        var details = new List<string>();
+        var dirs = new List<string>();
+        foreach (var session in overlapping)
+        {
+            var started = session.ReadEnv().GetValueOrDefault("PROJECT_DIR") ?? "";
+            var shown = Out.Field(context.Host.Display(started));
+            if (!dirs.Contains(shown))
+                dirs.Add(shown);
+            string relation;
+            if (started == Project.Dir)
+                relation = "this project's directory";
+            else if (PathChecks.IsInside(started, Project.Dir))
+                relation = "holds this project";
+            else
+                relation = "inside this project";
+            details.Add($"session {Out.Field(session.Id)} in {shown} ({relation})");
+        }
+        var headline = dirs.Count == 1
+            ? "not starting: pen hasn't finished checking a directory that holds this project or is inside it for " +
+                "repos its session's sandbox made:"
+            : $"not starting: pen hasn't finished checking {dirs.Count} directories that hold this project or are " +
+                "inside it for repos their sessions' sandboxes made:";
+        var where = dirs.Count == 1 ? $"in {dirs[0]}" : "in each";
+        throw new PenException(headline, details: details,
+            hint: $"run {GitCheckWording.RetryCommand} {where} to check it again (it says what it can't check), " +
+                "then run pen again");
     }
 
     /// <summary>Takes the dir's dind lock, for a docker session.</summary>

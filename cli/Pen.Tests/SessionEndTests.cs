@@ -1609,6 +1609,7 @@ public class SessionEndTests
             Assert.Contains("session 12345678 is retained, and the next pen command here checks its working tree again", output);
             Assert.True(session.IsOpen());
             Assert.True(File.Exists(session.TreeCheckPendingMarker));
+            Assert.False(File.Exists(session.TreeCheckRunningMarker));
             Assert.Contains("blocked.example", output);
 
             RecoveryResult again = default;
@@ -1620,6 +1621,8 @@ public class SessionEndTests
             Assert.Contains("couldn't check all of", output);
             Assert.DoesNotContain("blocked.example", output);
             Assert.True(session.IsOpen());
+            Assert.True(File.Exists(session.TreeCheckPendingMarker));
+            Assert.False(File.Exists(session.TreeCheckRunningMarker));
             Assert.Empty(RepoGitCalls(gitCalls));
 
             blocker.Remove();
@@ -1642,6 +1645,115 @@ public class SessionEndTests
         {
             blocker.Remove();
         }
+    }
+
+    /// <summary>
+    /// The end of a session whose end checks the working tree alone marks the check running before it removes the
+    /// session's containers, so a start in a project the check covers refuses meanwhile, and deletes the marker once the
+    /// check is over, even when the session's files stay for a retry (here compose down fails); a docker session's end,
+    /// which checks .git in full, never writes it.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheEndMarksATreeCheckRunning_BeforeRemovingTheContainers_AndUnmarksItOnceItsOver(bool docker)
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        var seen = Path.Combine(t.Path, "marker-at-rm");
+        var (fake, _) = FakeHost(t, $$"""
+            case "$1" in
+              rm) if [ -e '{{session.TreeCheckRunningMarker}}' ]; then echo present >> '{{seen}}'; else echo absent >> '{{seen}}'; fi; exit 0 ;;
+              compose) exit 1 ;;
+              *) exit 99 ;;
+            esac
+
+            """);
+        using var _ = fake;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        var atRemovals = File.ReadAllLines(seen);
+        Assert.Equal(docker ? 4 : 2, atRemovals.Length);
+        Assert.All(atRemovals, line => Assert.Equal(docker ? "absent" : "present", line));
+        Assert.True(result.CheckFinished);
+        Assert.False(result.TreeCheckPending);
+        Assert.Contains("stopping session 12345678's stack failed", output);
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(session.TreeCheckRunningMarker));
+        Assert.False(File.Exists(session.TreeCheckPendingMarker));
+    }
+
+    /// <summary>
+    /// A check of the tree that can't finish, whose pending marker can't be written, keeps its running marker, so
+    /// session starts still refuse until a check finishes.
+    /// </summary>
+    [Fact]
+    public void ATreeCheckThatCantFinish_KeepsItsRunningMarker_WhenThePendingOneCantBeWritten()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        // A directory where the marker goes: writing it fails.
+        Directory.CreateDirectory(session.TreeCheckPendingMarker);
+        var blocker = Blocker.Plant(repo);
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+
+        try
+        {
+            SessionEndResult result = default;
+            CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+            Assert.True(result.TreeCheckPending);
+            Assert.True(session.IsOpen());
+            Assert.True(File.Exists(session.TreeCheckRunningMarker));
+            Assert.True(SessionRegistry.IsTreeCheckUnsettled(session));
+        }
+        finally
+        {
+            blocker.Remove();
+            // No later check opens the shut directory here.
+            var shut = Path.Combine(repo, "shut");
+            if (Directory.Exists(shut))
+                File.SetUnixFileMode(shut, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A session whose Pen was killed while its end checked the working tree has only the running marker: recovery ends
+    /// it as an abandoned session, with all an end says (the sandbox home's tripwire and the blocked hosts), not as a
+    /// rerun of a check that couldn't finish, and the session closes.
+    /// </summary>
+    [Fact]
+    public void ASessionWhosePenWasKilledMidCheck_IsEndedAsAnAbandonedOne()
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker: false);
+        File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
+        File.WriteAllText(session.TreeCheckRunningMarker, "");
+        var home = t.Sub("state", "home");
+        Directory.CreateDirectory(Path.Combine(home, ".claude", "x", ".git"));
+        File.AppendAllText(session.EnvFile, $"PEN_HOME={home}\n");
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed));
+        var (docker, _) = FakeHost(t);
+        using var fake = docker;
+        var runtime = Path.Combine(t.Path, "runtime");
+
+        RecoveryResult result = default;
+        var output = CapturingStderr(() => result = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
+
+        Assert.Contains("ending session 12345678, whose pen exited without ending it", output);
+        Assert.Contains($"the sandbox home {home} has Git repos the agent may have made", output);
+        Assert.Contains("blocked.example", output);
+        Assert.True(result.EveryCheckFinished);
+        Assert.False(result.AnyTreeCheckPending);
+        Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.TreeCheckRunningMarker));
     }
 
     /// <summary>
@@ -2153,14 +2265,26 @@ public class SessionEndTests
 
     /// <summary>
     /// A start refuses while a session's pending check of the working tree is being rerun by another Pen, which holds
-    /// the session's lock, so recovery skips it and reports nothing.
+    /// the session's lock, so recovery skips it and reports nothing: it says the check is still running, pointing at
+    /// no warning, since this Pen printed none.
     /// </summary>
     [Fact]
-    public void ARunRefuses_WhileAPendingSessionsLockIsHeldByAnotherPen()
+    public void ARunRefuses_WhileAPendingSessionsLockIsHeldByAnotherPen() =>
+        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.TreeCheckPendingMarker);
+
+    /// <summary>
+    /// A start refuses while another Pen is ending a session here, whose check of the working tree is running: its
+    /// lock is held, so recovery skips it, and its end hasn't got as far as writing a pending marker.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileAnotherPenIsEndingASessionHere() =>
+        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.TreeCheckRunningMarker);
+
+    private static void ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(Func<SessionDir, string> marker)
     {
         using var t = new TempDir();
         var session = Create(t, docker: false);
-        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        File.WriteAllText(marker(session), "");
         var (docker, gitCalls) = FakeHost(t);
         using var fakeDocker = docker;
         var host = t.Host();
@@ -2176,7 +2300,10 @@ public class SessionEndTests
 
         var error = Assert.Throws<PenException>(() => run.Run(new(["true"])));
 
-        Assert.Contains("not starting: pen couldn't check all of the project", error.Message);
+        Assert.Equal("""
+            pen: error: not starting: pen is still checking the working tree at the end of session 12345678
+              hint: wait for that session's end to finish, then run pen again
+            """, error.Text());
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(gitCalls));
     }

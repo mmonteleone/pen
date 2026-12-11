@@ -212,6 +212,38 @@ public class LinkedWorktreeExportsTests
         plan.ThrowIfChanged();
     }
 
+    /// <summary>
+    /// A common dir outside the project on an overlay file system is refused, as is one where that can't be told:
+    /// copying a directory up from a lower layer gives it another birth time, so its pin would stop matching
+    /// mid-session. One the probe finds elsewhere is served.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "is on an overlay file system")]
+    [InlineData(null, "pen can't tell isn't on an overlay file system")]
+    [InlineData(false, null)]
+    public void RefusesACommonDirOnAnOverlayFileSystem_OrWhereThatCantBeTold(bool? onOverlay, string? expected)
+    {
+        using var t = new TempDir();
+        var (ws, main, _) = Workspace(t, "a");
+        var common = Path.Combine(main, "a", ".git");
+        var worktrees = RepoGuard.CheckAtStart(ws).Worktrees;
+        List<string> probed = [];
+        WorktreeExports Plan() =>
+            WorktreeExports.Plan(ws, own: null, worktrees, NoGitlinks, path => { probed.Add(path); return onOverlay; });
+
+        if (expected is null)
+        {
+            Assert.Equal([common], Plan().CommonDirs.Select(served => served.Dir.Path));
+        }
+        else
+        {
+            var message = Assert.Throws<PenException>(Plan).Text();
+            Assert.Contains($"the linked worktree a has a repo whose git dir {common} {expected}", message);
+            Assert.Contains("hint: run pen in that repo's own checkout instead", message);
+        }
+        Assert.Equal([common], probed);
+    }
+
     [Fact]
     public void RefusesAWorktreeWithSubmodulesInAFolder_AndOneInsideASubmodulesCheckout()
     {

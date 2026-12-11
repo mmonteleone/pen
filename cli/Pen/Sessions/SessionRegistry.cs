@@ -96,6 +96,35 @@ internal static class SessionRegistry
     public static IReadOnlyList<SessionDir> FindTreeCheckPendingEverywhere(HostEnv host) =>
         [.. FindOpenEverywhere(host).Where(session => File.Exists(session.TreeCheckPendingMarker))];
 
+    /// <summary>
+    /// Tells whether an open session's check of the working tree is under way or left pending
+    /// (<see cref="SessionDir.TreeCheckRunningMarker"/>, <see cref="SessionDir.TreeCheckPendingMarker"/>).
+    /// </summary>
+    public static bool IsTreeCheckUnsettled(SessionDir session) =>
+        File.Exists(session.TreeCheckPendingMarker) || File.Exists(session.TreeCheckRunningMarker);
+
+    /// <summary>
+    /// Finds other projects' open sessions started in a directory that holds <paramref name="dir"/> or is inside it
+    /// (by their PROJECT_DIR), whose check of the working tree is under way or left pending
+    /// (<see cref="IsTreeCheckUnsettled"/>): a repo their sandbox planted where that check couldn't look may be in
+    /// <paramref name="dir"/>'s tree, and a session there would serve it as a clone of the user's.
+    /// </summary>
+    /// <param name="host">The host, whose state root holds every project's runtime dir.</param>
+    /// <param name="projectKey">The project's key, whose own sessions its recovery and start check instead.</param>
+    /// <param name="dir">The project dir.</param>
+    /// <returns>The sessions, by project key, then by ID.</returns>
+    /// <remarks>
+    /// Paths are compared as recorded, so a project folder renamed since its session started escapes this. Other
+    /// projects' sessions don't take this project's locks, so an end that begins in an overlapping project after this
+    /// has looked isn't kept out; its marker, written before its containers go, narrows that to the time before the
+    /// end starts. Only those projects' commands end their sessions, which this doesn't do: that takes their locks.
+    /// </remarks>
+    public static IReadOnlyList<SessionDir> FindTreeCheckOverlapping(HostEnv host, string projectKey, string dir) =>
+        [.. FindOpenEverywhere(host).Where(session => session.ProjectKey != projectKey
+            && IsTreeCheckUnsettled(session)
+            && session.ReadEnv().TryGetValue("PROJECT_DIR", out var started)
+            && (PathChecks.IsInside(started, dir) || PathChecks.IsInside(dir, started)))];
+
     /// <summary>Finds every project's open sessions (<see cref="FindOpen"/>), by project key, then by ID.</summary>
     private static IEnumerable<SessionDir> FindOpenEverywhere(HostEnv host)
     {
