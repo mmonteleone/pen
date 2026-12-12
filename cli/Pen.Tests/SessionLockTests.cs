@@ -324,7 +324,7 @@ public sealed class SessionLockTests : IDisposable
         Assert.Equal($"""
             pen: error: refusing to clean while a session hasn't ended in another project that holds or serves this one:
               pen-clones-11111111-bbbb0001-agent in {folder} (its pen has exited): run pen true in {folder} to end it
-              Something else holds this project too: a pen sign, pen worktree add or remove, or another pen clean is running in it, or a session is starting or ending in it or in a project that serves it.
+              something else holds this project too: a pen sign, pen worktree add or remove, or another pen clean is running in it, or a session of it, or of another project that serves it, is starting or ending
               hint: end them first, as each line says; then try again once the rest is done
             """, Refused(() => SessionRegistry.TakeForClean(_host, main)));
         File.Delete(new SessionDir("pen-clones-11111111",

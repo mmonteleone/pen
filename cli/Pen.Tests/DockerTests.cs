@@ -87,7 +87,8 @@ public class DockerTests
     public void PortsAddAHardenedForwarderOnTheSandboxAndANonInternalNetwork()
     {
         var json = SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: false, dind: null,
-            ports: new([8765, 3000], "pen-p-1234abcd-0011aabb-ports", "pen-p-1234abcd-0011aabb-agent"), files: ProxyTestFiles.NoFilter);
+            ports: new([8765, 3000], "pen-p-1234abcd-0011aabb-ports", "pen-p-1234abcd-0011aabb-agent"),
+            files: ProxyTestFiles.NoFilter);
         var root = System.Text.Json.JsonDocument.Parse(json).RootElement;
 
         // A non-internal network of its own: Docker publishes no ports on an internal one.
@@ -288,7 +289,8 @@ public class DockerTests
     public void ADockerSessionsAgentSharesItsTempDirsWithDind_AsTmpfsVolumes(bool readOnlyRoot)
     {
         var root = System.Text.Json.JsonDocument.Parse(SessionCompose.GenerateOverride([new("/p/.pen", true)],
-            readOnlyRoot: readOnlyRoot, dind: new("x-dind", "dind-0011aabb"), ports: null, files: ProxyTestFiles.NoFilter)).RootElement;
+            readOnlyRoot: readOnlyRoot, dind: new("x-dind", "dind-0011aabb"), ports: null,
+            files: ProxyTestFiles.NoFilter)).RootElement;
         var services = root.GetProperty("services");
         Assert.False(services.GetProperty("agent").TryGetProperty("tmpfs", out _));
         foreach (var service in new[] { services.GetProperty("agent"), services.GetProperty("dind") })
@@ -319,7 +321,8 @@ public class DockerTests
     public void PenDockerSharedLeavesProjectDirToCompose_WhileOtherDollarsAreDoubled()
     {
         var json = SessionCompose.GenerateOverride([new("/p/a$b/.pen", true)], readOnlyRoot: false,
-            dind: new("x-dind", "dind-0011aabb"), ports: new([80], "x$-ports", "x$-agent"), files: ProxyTestFiles.NoFilter);
+            dind: new("x-dind", "dind-0011aabb"), ports: new([80], "x$-ports", "x$-agent"),
+            files: ProxyTestFiles.NoFilter);
         var services = System.Text.Json.JsonDocument.Parse(json).RootElement.GetProperty("services");
 
         Assert.Equal("${PROJECT_DIR}:/tmp:/var/tmp",

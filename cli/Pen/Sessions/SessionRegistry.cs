@@ -460,8 +460,8 @@ internal static class SessionRegistry
             // them, something else holds it too: one of those, or a session starting or ending, which the look misses.
             var alsoHeld = holders.Any(IsOwned)
                 ? null
-                : $"Something else holds this project too: {OtherCleanHolders} is running in it, or a session is " +
-                    "starting or ending in it or in a project that serves it.";
+                : $"something else holds this project too: {OtherCleanHolders} is running in it, or a session of it, " +
+                    "or of another project that serves it, is starting or ending";
             throw CreateHoldingRefusal(host, "refusing to clean", holders, CleanHoldingWhere, alsoHeld);
         }
 
