@@ -83,6 +83,43 @@ public sealed class ProxyGitFilterMountTests
         }
     }
 
+    [Fact(DisplayName = "start.sh holds the mount while the target has a capability the proxy lacks, and mounts " +
+        "once it's dropped, with no restart")]
+    public void WaitsForTheTargetToDropItsCapabilities()
+    {
+        using var scene = new Scene();
+        scene.StartAgent(scene.Project, holdsCapability: true);
+        var held = scene.InAgent("while read -r name value; do [ \"$name\" != CapPrm: ] || echo $value; done " +
+            "< /proc/1/status").RequireSuccess().StdoutLines;
+        Assert.DoesNotContain("0000000000000000", held);
+        scene.StartProxy(restart: true);
+
+        // start.sh is polling the target: it has opened no FUSE connection yet, and Docker hasn't restarted it.
+        Thread.Sleep(TimeSpan.FromSeconds(3));
+        Assert.Equal("running", Docker.ReadLines("inspect", "--format", "{{.State.Status}}", scene.Proxy).Single());
+        Assert.Empty(scene.FilterMounts());
+        Assert.Equal(0, scene.RestartCount());
+
+        scene.InAgent("touch /tmp/drop").RequireSuccess();
+        scene.WaitUntilReady();
+
+        Assert.Single(scene.FilterMounts());
+        Assert.Equal(FuseType, scene.InAgent($"stat -f -c %t {scene.GitDir}/HEAD").RequireSuccess().Stdout.Trim());
+        Assert.Equal(0, scene.RestartCount());
+    }
+
+    [Fact(DisplayName = "a target that has already dropped its capabilities is mounted without a restart")]
+    public void MountsADroppedTargetWithoutARestart()
+    {
+        using var scene = new Scene();
+        scene.StartAgent(scene.Project);
+        scene.StartProxy(restart: true);
+        scene.WaitUntilReady();
+
+        Assert.Single(scene.FilterMounts());
+        Assert.Equal(0, scene.RestartCount());
+    }
+
     [Fact(DisplayName = "pen-mount reaches an export in a project only its owner, the target's user, can search")]
     public void MountsInAProjectOnlyItsOwnerCanSearch()
     {
@@ -713,7 +750,9 @@ public sealed class ProxyGitFilterMountTests
         /// directory over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a
         /// directory. The target runs as <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c>
         /// is false, gets the fail-closed mounts in <c>closed</c>, if given, in place of those, and has a read-only
-        /// root file system with <c>readOnlyRoot</c>.</summary>
+        /// root file system with <c>readOnlyRoot</c>. With <c>holdsCapability</c> it starts as root with CHOWN, which
+        /// the proxy's container lacks, as a session's agent does, and drops to its user and every capability once
+        /// <c>/tmp/drop</c> exists.</summary>
         public void StartAgent(
             string tree,
             IReadOnlyList<string>? failClosed = null,
@@ -721,15 +760,19 @@ public sealed class ProxyGitFilterMountTests
             string? user = null,
             bool ownTmp = true,
             IReadOnlyList<string>? closed = null,
-            bool readOnlyRoot = false)
+            bool readOnlyRoot = false,
+            bool holdsCapability = false)
         {
             var git = Path.Combine(tree, ".git");
             closed ??= failClosed
                 ?? (Directory.Exists(git) && new DirectoryInfo(git).LinkTarget is null ? [GitDir] : []);
             Docker.ReadLines(
             [
-                "run", "-d", "--name", Agent, "-u", user ?? User, "--cap-drop=ALL", "--security-opt",
-                "no-new-privileges", "--network", "none",
+                "run", "-d", "--name", Agent, "-u", holdsCapability ? "0:0" : user ?? User, "--cap-drop=ALL",
+                .. holdsCapability
+                    ? new[] { "--cap-add=CHOWN", "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=SETPCAP" }
+                    : [],
+                "--security-opt", "no-new-privileges", "--network", "none",
                 .. ownTmp ? ["--tmpfs", "/tmp:mode=1777"] : Array.Empty<string>(),
                 .. readOnlyRoot ? ["--read-only"] : Array.Empty<string>(),
                 "-e", "PATH=/agent",
@@ -737,9 +780,17 @@ public sealed class ProxyGitFilterMountTests
                 "--mount", $"type=bind,source={tree},target={Project}",
                 .. closed.SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path},readonly" }),
                 .. (writable ?? []).SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path}" }),
-                "--entrypoint", "/agent/busybox", ProxyContainers.Image, "sleep", "3600",
+                "--entrypoint", "/agent/busybox", ProxyContainers.Image,
+                .. holdsCapability ? new[] { "sh", "-c", DropScript(user ?? User) } : ["sleep", "3600"],
             ]);
         }
+
+        /// <summary>Makes the script of a target that holds its capabilities until <c>/tmp/drop</c> exists, then
+        /// execs a sleep as <paramref name="user"/> (uid:gid) with none, keeping its PID.</summary>
+        private static string DropScript(string user) =>
+            "while [ ! -e /tmp/drop ]; do sleep 0.1; done; exec /bin/setpriv " +
+            $"--reuid {user.Split(':')[0]} --regid {user.Split(':')[1]} --clear-groups --inh-caps=-all " +
+            "--ambient-caps=-all --bounding-set=-all --no-new-privs -- /agent/busybox sleep 3600";
 
         /// <summary>Starts the proxy over the target, with the git filter and the control channel, serving
         /// <paramref name="exports"/> (the git dir unless given), each a root and its kind, those in
