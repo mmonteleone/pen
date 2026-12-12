@@ -1493,6 +1493,9 @@ public class ProtectedFilesTests
 
         /// <summary>A directory in its place: moved aside, and the original written.</summary>
         Directory,
+
+        /// <summary>A symlink to a directory in its place: moved aside as the link, and the original written.</summary>
+        SymlinkToDirectory,
     }
 
     private const UnixFileMode Mode644 = (UnixFileMode)0b110_100_100;
@@ -1526,6 +1529,10 @@ public class ProtectedFilesTests
             case Change.Directory:
                 File.Delete(include);
                 Directory.CreateDirectory(include);
+                break;
+            case Change.SymlinkToDirectory:
+                File.Delete(include);
+                File.CreateSymbolicLink(include, t.Sub("elsewhere"));
                 break;
         }
         return (repo, sub, include, original, s);
@@ -1694,13 +1701,16 @@ public class ProtectedFilesTests
 
     /// <summary>
     /// What's kept aside of a file whose original was written back at its path is marked so, both ways it's kept and
-    /// both ways it's reached: its move-back command replaces the original rather than skip it.
+    /// both ways it's reached: its move-back command replaces the original rather than skip it. A directory kept aside
+    /// is marked as one, a symlink to a directory is not.
     /// </summary>
     [Theory]
     [InlineData(Change.Content, true)]
     [InlineData(Change.Content, false)]
     [InlineData(Change.Directory, true)]
     [InlineData(Change.Directory, false)]
+    [InlineData(Change.SymlinkToDirectory, true)]
+    [InlineData(Change.SymlinkToDirectory, false)]
     public void WhatsKeptBesideAWrittenBackFile_IsMarkedAsReplacingIt(Change change, bool walkDescriptors)
     {
         using var t = new TempDir();
@@ -1712,6 +1722,7 @@ public class ProtectedFilesTests
         var moved = Assert.IsType<Quarantined.Moved>(Assert.Single(changes.Moved));
         Assert.Equal(include, moved.From);
         Assert.True(moved.OriginalWrittenBack);
+        Assert.Equal(change == Change.Directory, moved.ToIsDirectory);
     }
 
     /// <summary>
