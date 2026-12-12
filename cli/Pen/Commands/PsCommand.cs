@@ -63,21 +63,10 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
     /// command has ended yet: its containers may still be running, with nothing checking its proxy, until a pen command
     /// in its project ends it.
     /// </summary>
-    /// <remarks>
-    /// Recovery ends a project's sessions from any of its dirs, so the hint names the main checkout, as recovery's own
-    /// advice does. Where that isn't there any more, no pen command reaches it there, and pen clean --stale lists how
-    /// to end it.
-    /// </remarks>
-    private static MessageParts DescribeExited(HostEnv host, SessionDir session)
-    {
-        var dir = session.ReadRepoDir() ?? session.ReadEnv().GetValueOrDefault("PROJECT_DIR");
-        var shown = dir is null ? "?" : Out.Field(host.Display(dir));
-        var hint = dir is not null && Directory.Exists(dir)
-            ? $"run {GitCheckWording.RetryCommand} in {shown} to end it"
-            : $"{shown} isn't there any more, so no pen command there ends it: pen clean --stale lists how to";
-        return new($"session {Out.Field(session.Id)}'s pen has exited: its containers may still be running, with " +
-            "nothing checking its proxy, until a pen command in its project ends it", [], hint);
-    }
+    private static MessageParts DescribeExited(HostEnv host, SessionDir session) =>
+        new($"session {Out.Field(session.Id)}'s pen has exited: its containers may still be running, with " +
+            "nothing checking its proxy, until a pen command in its project ends it", [],
+            GitCheckWording.ExitedWayOut(host, session));
 
     /// <summary>
     /// Words the warning for <paramref name="session"/>, a docker session whose end kept it open for the copies of

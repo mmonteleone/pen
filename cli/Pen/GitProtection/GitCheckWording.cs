@@ -333,6 +333,32 @@ internal static class GitCheckWording
     }
 
     /// <summary>
+    /// Words, on one line, the way out of <paramref name="session"/>, kept open for the copies of protected files its
+    /// end couldn't put back (<see cref="KeptCopiesGoneAdvice"/>).
+    /// </summary>
+    public static string KeptCopiesWayOut(SessionDir session) =>
+        $"compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on disk, " +
+        $"put back by hand any you want to keep, then end the session with rm -r {Shell.Quote(session.Path)}";
+
+    /// <summary>
+    /// Words the way out of <paramref name="session"/>, whose Pen has exited with no shells attached and which no pen
+    /// command has ended yet: its containers may still be running, so a pen command in its project ends it, or, where
+    /// that's gone, pen clean --stale, which removes them before its files.
+    /// </summary>
+    /// <remarks>
+    /// Recovery ends a project's sessions from any of its dirs, so it names the main checkout, as recovery's own
+    /// advice does. Deleting the session's files alone would leave its containers running with nothing to end them.
+    /// </remarks>
+    public static string ExitedWayOut(HostEnv host, SessionDir session)
+    {
+        var dir = session.ReadRepoDir() ?? session.ReadEnv().GetValueOrDefault("PROJECT_DIR");
+        var shown = dir is null ? "?" : Out.Field(host.Display(dir));
+        return dir is not null && Directory.Exists(dir)
+            ? $"run {RetryCommand} in {shown} to end it"
+            : $"{shown} isn't there any more, so no pen command there ends it: pen clean --stale lists how to";
+    }
+
+    /// <summary>
     /// Words the warning for repos outside the project that a docker session served (linked worktrees' common dirs)
     /// whose git dirs have what can make git run a program and wasn't there at the session's start, or that couldn't
     /// be checked: each repo named, with what was found in it, and to keep git out of all its worktrees.

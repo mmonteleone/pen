@@ -242,8 +242,8 @@ public sealed class SessionLockTests : IDisposable
         // end it.
         Assert.Equal($"""
             pen: error: refusing to sign while a session hasn't ended in a directory holding this one:
-              pen-main-11111111-bbbb0001-agent in {folder} (its pen has exited)
-              hint: end them first: exit those still running, and run pen true in the directory of each whose pen has exited
+              pen-main-11111111-bbbb0001-agent in {folder} (its pen has exited): run pen true in {folder} to end it
+              hint: end them first, as each line says
             """, Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text());
     }
 
@@ -288,8 +288,8 @@ public sealed class SessionLockTests : IDisposable
         _ = OpenElsewhere("pen-clones-11111111", "bbbb0001", folder, owned: false);
         var holding = $"""
             pen: error: refusing to clean while a session hasn't ended in another project that holds or serves this one:
-              pen-clones-11111111-bbbb0001-agent in {folder} (its pen has exited)
-              hint: end them first: exit those still running, and run pen true in the directory of each whose pen has exited
+              pen-clones-11111111-bbbb0001-agent in {folder} (its pen has exited): run pen true in {folder} to end it
+              hint: end them first, as each line says
             """;
         Assert.Equal(holding, Refused(() => SessionRegistry.TakeForClean(_host, main)));
         // From a linked worktree outside the folder, by its main checkout.
@@ -300,8 +300,8 @@ public sealed class SessionLockTests : IDisposable
         using (SessionRegistry.TakeForClean(_host, main)) { }
 
         _ = OpenElsewhere("pen-ws-44444444", "dddd0001", _t.Sub("ws"), servedCommon: common, owned: false);
-        Assert.Contains($"  pen-ws-44444444-dddd0001-agent in {_t.Sub("ws")} (its pen has exited)\n",
-            Refused(() => SessionRegistry.TakeForClean(_host, main)));
+        Assert.Contains($"  pen-ws-44444444-dddd0001-agent in {_t.Sub("ws")} (its pen has exited): " +
+            $"run pen true in {_t.Sub("ws")} to end it\n", Refused(() => SessionRegistry.TakeForClean(_host, main)));
     }
 
     /// <summary>
@@ -396,11 +396,19 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
-    /// A session whose Pen has exited and whose folder was renamed since is still found by the folder it pinned, and
-    /// since pen true can't reach it there, its line gives the way out that deletes its files.
+    /// A session no pen owns or attaches to is named by what its end left, with how to end it: one whose Pen has
+    /// exited by pen true in its folder, or, once that's renamed (it's found by the folder it pinned), by pen clean
+    /// --stale, which removes its containers before its files; one whose check is pending by pen true there, or by
+    /// deleting its files where it's gone; and one kept for its copies by dealing with them, then deleting its files.
     /// </summary>
-    [Fact]
-    public void AnExitedSessionWhoseFolderWasRenamed_GetsTheWayOutWithoutItsDirectory()
+    [Theory]
+    [InlineData("exited", false)]
+    [InlineData("exited", true)]
+    [InlineData("pending", false)]
+    [InlineData("pending", true)]
+    [InlineData("kept", false)]
+    [InlineData("kept", true)]
+    public void ASessionWhosePenHasExited_GetsTheWayOutForWhatItsEndLeft(string state, bool renamed)
     {
         var old = _t.Sub("old");
         Git.Repo(_t.Sub("old", "repo-01"));
@@ -409,18 +417,43 @@ public sealed class SessionLockTests : IDisposable
         Directory.CreateDirectory(session.Path);
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={old}\nPEN_PROJECT={key}\n");
         session.WriteTrustedRoots([Pin(old)]);
+        if (state == "pending")
+            File.WriteAllText(session.EndCheckPendingMarker, "");
+        if (state == "kept")
+            session.WriteKeptForCopies([old]);
         File.WriteAllText(session.ComposeFile, "");
-        var moved = Path.Combine(_t.Path, "new");
-        Directory.Move(old, moved);
-        var repo = Project.Resolve(Path.Combine(moved, "repo-01"), _host);
+        var dir = old;
+        if (renamed)
+        {
+            dir = Path.Combine(_t.Path, "new");
+            Directory.Move(old, dir);
+        }
+        var repo = Project.Resolve(Path.Combine(dir, "repo-01"), _host);
 
         var refusal = Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text();
 
-        Assert.Contains($"pen-old-11111111-bbbb0001-agent in {old} (its pen has exited): {old} isn't there any more, " +
-            "so no pen command checks it again", refusal);
-        Assert.Contains($"then end the session with rm -r {Shell.Quote(session.Path)}", refusal);
-        Assert.Contains("run pen true in the directory of each whose pen has exited, or as its line says where its " +
-            "directory is gone", refusal);
+        var rm = $"end the session with rm -r {Shell.Quote(session.Path)}";
+        var line = (state, renamed) switch
+        {
+            ("exited", false) => $"(its pen has exited): run pen true in {old} to end it",
+            ("exited", true) => $"(its pen has exited): {old} isn't there any more, so no pen command there ends it: " +
+                "pen clean --stale lists how to",
+            ("pending", false) => $"(its end check couldn't finish): run pen true in {old} to check it again",
+            ("pending", true) => $"(its end check couldn't finish): {old} isn't there any more, so no pen command " +
+                $"checks it again: if the project was moved, inspect its .git and any repos nested in it by hand, " +
+                $"then {rm}",
+            _ => $"(kept open for the copies of its protected files): compare the copies in " +
+                $"{Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on disk, put back by " +
+                $"hand any you want to keep, then {rm}",
+        };
+        Assert.Contains($"  pen-old-11111111-bbbb0001-agent in {old} {line}\n", refusal);
+        Assert.EndsWith("  hint: end them first, as each line says", refusal);
+        if (state == "exited")
+            Assert.DoesNotContain("rm -r", refusal);
+
+        using var running = OpenElsewhere("pen-top-55555555", "eeee0001", _t.Path);
+        Assert.EndsWith("  hint: end them first: exit those still running, and end each of the others as its line says",
+            Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text());
     }
 
     /// <summary>

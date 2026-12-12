@@ -151,7 +151,7 @@ internal sealed class CommandTree
                 result.AddError("--yes and --list don't go together");
         });
 
-        Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
+        Ps = AddCommand("ps", "list sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
         Ps.Aliases.Add("list");
         PsNoHeader = AddFlag(Ps, "--no-header", null, "leave out the table's header row");
@@ -850,14 +850,16 @@ internal sealed class CommandTree
         """;
 
     private const string PsDetails = """
-        Lists the running sessions of every project: the project's directory, the
-        session's id (its containers are named pen-<dir>-<hash>-<id>-…), docker for
-        a session with Docker-in-Docker, open for one whose egress is open
-        (allow = ["*"]), its ports and tools, how long it has been running, and its
-        command, in aligned columns on a terminal and separated by tabs when piped.
-        An id is marked (paused) while its session is paused, (N attached) while N
-        pen attach commands run in it, or (paused, N attached) for both. The table
-        starts with a header row, which --no-header leaves out.
+        Lists the sessions of every project, those whose pen has exited before
+        ending them included: the project's directory, the session's id (its
+        containers are named pen-<dir>-<hash>-<id>-…), docker for a session with
+        Docker-in-Docker, open for one whose egress is open (allow = ["*"]), its
+        ports and tools, how long it has been running, and its command, in aligned
+        columns on a terminal and separated by tabs when piped. An id is marked
+        (paused) while its session is paused, (pen exited) once its pen has exited,
+        and (N attached) while N pen attach commands run in it, in one mark where
+        several apply, as in (pen exited, 1 attached). The table starts with a
+        header row, which --no-header leaves out.
 
         """;
 

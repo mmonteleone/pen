@@ -213,8 +213,8 @@ internal static class SessionRegistry
     /// So pen sign in a served repo, pen worktree remove of a served linked worktree and pen clean in a served repo's
     /// project are refused while the session runs, as they would be by a session started there, and the session
     /// doesn't start while one of them runs. Every take is a try, so a session waits on none of them. A session whose
-    /// Pen died holds none, which <see cref="RefuseSignWhileRunning"/> and <see cref="RefuseWorktreeAdminWhileServed"/>
-    /// still catch by looking once.
+    /// Pen died holds none, which <see cref="RefuseSignWhileRunning"/>, <see cref="RefuseWorktreeAdminWhileServed"/>
+    /// and <see cref="TakeForClean"/> still catch by looking once.
     /// </remarks>
     public static Locks TakeForServing(HostEnv host, IReadOnlyList<Project> served)
     {
@@ -545,37 +545,61 @@ internal static class SessionRegistry
         HostEnv host, string refusal, IReadOnlyList<SessionDir> sessions, string where)
     {
         var details = new List<string>();
+        var anyRunning = false;
         var anyOwnerless = false;
-        var anyEnded = false;
-        var anyGone = false;
+        var anyEnding = false;
         foreach (var session in sessions)
         {
             var started = session.ReadEnv().GetValueOrDefault("PROJECT_DIR") ?? "";
             var line = $"{session.Container} in {Out.Field(host.Display(started))}";
             if (IsOwned(session))
             {
+                anyRunning = true;
                 details.Add(line);
             }
             else if (HasAttached(session))
             {
+                anyRunning = true;
                 anyOwnerless = true;
                 details.Add($"{line} (its pen has exited, and shells are attached to it)");
             }
             else
             {
-                anyEnded = true;
-                // pen true can't reach a session whose project dir is gone, so it gets the way out without it.
-                var wayOut = GitCheckWording.GoneProjectWayOut(session, started.Length == 0 ? null : started);
-                anyGone |= wayOut is not null;
-                details.Add($"{line} (its pen has exited)" + (wayOut is null ? "" : $": {wayOut}"));
+                anyEnding = true;
+                var (state, wayOut) = DescribeEnding(host, session, started);
+                details.Add($"{line} ({state}): {wayOut}");
             }
         }
         var subject = sessions.Count == 1 ? "a session hasn't" : $"{sessions.Count} sessions haven't";
-        return new($"{refusal} while {subject} ended {where}:", details: details,
-            hint: anyEnded
-                ? "end them first: exit those still running, and run pen true in the directory of each whose pen " +
-                    "has exited" + (anyGone ? ", or as its line says where its directory is gone" : "")
-                : DescribeExit(anyOwnerless));
+        var hint = !anyEnding ? DescribeExit(anyOwnerless)
+            : anyRunning ? "end them first: exit those still running, and end each of the others as its line says"
+            : "end them first, as each line says";
+        return new($"{refusal} while {subject} ended {where}:", details: details, hint: hint);
+    }
+
+    /// <summary>
+    /// Says what's left of <paramref name="session"/>, open with no pen owning it or attached to it, and how to end it:
+    /// a check its end couldn't finish, copies of protected files its end kept, or, with no end yet, its containers,
+    /// which may still be running.
+    /// </summary>
+    /// <param name="host">The host, for showing paths.</param>
+    /// <param name="session">The session.</param>
+    /// <param name="started">The project dir it started in, or empty if its record doesn't name one.</param>
+    /// <remarks>
+    /// Only a session whose end has removed its containers is ended by deleting its files: deleting those of one
+    /// whose Pen has exited would leave its containers running, with no end check to come.
+    /// </remarks>
+    private static (string State, string WayOut) DescribeEnding(HostEnv host, SessionDir session, string started)
+    {
+        if (File.Exists(session.EndCheckPendingMarker))
+        {
+            return ("its end check couldn't finish",
+                GitCheckWording.GoneProjectWayOut(session, started.Length == 0 ? null : started)
+                    ?? $"run {GitCheckWording.RetryCommand} in {Out.Field(host.Display(started))} to check it again");
+        }
+        return session.ReadKeptForCopies() is { Count: > 0 }
+            ? ("kept open for the copies of its protected files", GitCheckWording.KeptCopiesWayOut(session))
+            : ("its pen has exited", GitCheckWording.ExitedWayOut(host, session));
     }
 
     /// <summary>Says how to end running sessions, some of whose Pens may have exited.</summary>

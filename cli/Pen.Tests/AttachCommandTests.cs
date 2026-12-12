@@ -240,7 +240,8 @@ public sealed class AttachCommandTests : IDisposable
         Assert.Equal("pen ps lists the running sessions; pen attach --session <id> attaches to one from any directory",
             e.Hint);
         Assert.Equal("no session 00000001 is running", Unselected(_repo, "00000001").Message);
-        Assert.Equal("pen ps lists the running sessions and their IDs", Unselected(_repo, "00000001").Hint);
+        Assert.Equal("pen ps lists the sessions and their IDs, marking (pen exited) those pen attach can't reach",
+            Unselected(_repo, "00000001").Hint);
     }
 
     [Fact]

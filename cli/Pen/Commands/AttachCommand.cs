@@ -160,7 +160,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         {
             [var one] => one,
             [] => throw new PenException($"no session {Out.Field(sessionId)} is running",
-                hint: "pen ps lists the running sessions and their IDs"),
+                hint: "pen ps lists the sessions and their IDs, marking (pen exited) those pen attach can't reach"),
             _ => throw new PenException(
                 $"sessions with the ID {Out.Field(sessionId)} are running in {matches.Count} projects:",
                 details: [.. matches.Select(session => Out.Field(host.Display(ReadProjectDir(session) ?? "?")))],

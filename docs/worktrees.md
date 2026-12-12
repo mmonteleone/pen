@@ -100,7 +100,7 @@ This works from the main checkout or any worktree. It never runs Git, so you can
 | `prunable` | The directory is gone. Use `pen worktree remove <path>` to remove its entry |
 | `unreadable` | Pen can't read the entry and shows the entry's own path |
 
-The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session left by a killed Pen, which `pen ps` doesn't list either. If a Pen was killed there, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
+The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session left by a killed Pen, which `pen ps` lists marked `(pen exited)`, with how to end it. If a Pen was killed there, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
 
 An agent can't make or change worktree entries, but it can move branches, so treat the branches shown as untrusted.
 
