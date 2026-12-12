@@ -83,7 +83,7 @@ Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker im
 | `pen clean --stale` | Sandbox homes, volumes, approvals, logs and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
-`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.
+`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo, or while a session of another project that holds or serves the repo hasn't ended, even once that session's Pen was killed.
 
 Before running `pen clean --stale`, mount any external drives that hold projects, since a missing mount looks like a deleted project. Pen lists state it can't identify so you can review it manually.
 

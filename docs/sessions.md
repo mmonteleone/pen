@@ -85,11 +85,13 @@ If the session's own Pen goes away while shells are attached, the session keeps 
 
 Either way, a `--docker` session's Git check's warnings go to a terminal you may have closed. Before any host Git after one, wait until `pen ps` no longer lists the session, run `pen true` in the project to finish any leftover cleanup, and look for `….pen-quarantine` files in the project and its Git directory. If a warning says **"git wasn't checked: don't run git here"**, [inspect the repo by hand](git-safety.md#when-a-check-or-restore-fails).
 
+`pen ps` lists the running sessions, and those whose Pen has exited before it could end them, marked `(pen exited)` (with `(N attached)` while shells are attached), whose containers may still be running. After the table it warns of each session whose end check is pending and each `--docker` session kept open for its [saved copies](git-safety.md#when-a-check-or-restore-fails), with what to do. It says `no sessions running` only when no session is open.
+
 <details>
 <summary>Less common cases</summary>
 
 - An agent that ignores the stop keeps the session's Pen waiting after the attached shells exit, until a second hangup or SIGTERM.
-- If a killed session's last `pen attach` is killed too, nothing ends the session until the next Pen command in the project, and `pen ps` doesn't list it meanwhile. Run `pen true` there.
+- If a killed session's last `pen attach` is killed too, nothing ends the session until the next Pen command in the project. Meanwhile `pen ps` lists it marked `(pen exited)`, and warns that its containers may still be running. Run `pen true` there.
 - If the session ends under an attached command, `pen attach` reports that the session ended and exits non-zero.
 - `pen worktree add` and `pen worktree remove` pause the repo's `--docker` sessions, attached commands included. A `pen attach` to one started meanwhile waits for it to resume before its command starts.
 

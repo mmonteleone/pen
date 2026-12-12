@@ -1994,6 +1994,8 @@ public class SessionEndTests
         Assert.Contains(Shell.Quote(session.ProtectedDir), output);
         Assert.DoesNotContain(GitCheckWording.RetryCommand, output);
         Assert.DoesNotContain("is retained", output);
+        // Marked so for pen ps, with the dir that kept the copies from going back.
+        Assert.Equal([repo], session.ReadKeptForCopies());
     }
 
     /// <summary>
@@ -2009,6 +2011,8 @@ public class SessionEndTests
         var repo = Path.Combine(t.Path, "repo");
         var (fakeDocker, _) = FakeHost(t);
         using var fake = fakeDocker;
+        // As an earlier end that couldn't put the copies back through a gone dir left.
+        session.WriteKeptForCopies([repo]);
 
         SessionEndResult result = default;
         string output;
@@ -2021,6 +2025,7 @@ public class SessionEndTests
 
         Assert.True(result.EndCheckPending);
         Assert.True(File.Exists(session.EndCheckPendingMarker));
+        Assert.Null(session.ReadKeptForCopies());
         Assert.True(session.IsOpen());
         Assert.True(File.Exists(session.ProtectedManifest));
         Assert.Contains($"chmod u+rwx {Shell.Quote(repo)} && pen true", output);
@@ -2064,6 +2069,7 @@ public class SessionEndTests
         Assert.True(File.Exists(session.ProtectedManifest));
         Assert.False(File.Exists(session.EndCheckPendingMarker));
         Assert.True(session.IsOpen());
+        Assert.Equal([common], session.ReadKeptForCopies());
     }
 
     /// <summary>
