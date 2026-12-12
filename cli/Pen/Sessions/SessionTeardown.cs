@@ -148,9 +148,11 @@ internal static class SessionTeardown
     /// pending: the session's files stay, with <see cref="SessionDir.EndCheckPendingMarker"/>, so the next pen command
     /// here ends it again, which checks again, and no session starts in a project it covers until a check finishes.
     /// A project dir that isn't the directory the session started in any more only warns and ends the session: the
-    /// directory the agent could write is elsewhere now, and a check here would never finish. If the session saved
-    /// protected files, nothing could put them back through it, so it keeps its files and stays open, not pending,
-    /// and says to end it with rm -r once the user has dealt with the copies. Repos outside the
+    /// directory the agent could write is elsewhere now, and a check here would never finish. So does a git dir outside
+    /// the project that isn't the one it started with any more, though the project's tree is still checked, and
+    /// anything else that check couldn't finish is pending. If the session saved protected files that nothing could
+    /// put back through such a directory, it keeps its files and stays open, not pending, and says to end it with
+    /// rm -r once the user has dealt with the copies. Repos outside the
     /// project that it reports are what it found, not where it couldn't look: they leave the check unfinished, so no
     /// reminder runs git, but a check again would only report them again, so they don't keep the session.
     /// </para>
@@ -178,14 +180,14 @@ internal static class SessionTeardown
             }
             var check = GitCheck.RunAtSessionEnd(projectDir, session);
             GitCheckReport.Print(projectDir, check, afterSession: true);
-            var pending = check.Failure is not null && !check.RootReplaced;
+            var pending = check.ChecksAgain;
             // What's left in a repo outside the project leaves the check unfinished too, though it never pends: the
             // project's worktrees of that repo run it. That includes CheckOutsideRepo's findings that it couldn't
             // finish checking one or that it isn't the directory pinned any more.
             var finished = check.Failure is null && check.OutsideRepos.Count == 0;
             var isClean = finished && check.Moved.Count == 0 && check.Restored.Count == 0;
-            if (check.RestoreIncomplete && check.RootReplaced)
-                Out.Note(GitCheckWording.KeptCopiesGoneAdvice(session));
+            if (check.RestoreLostWithReplacedRoots)
+                Out.Note(GitCheckWording.KeptCopiesGoneAdvice(session, check.RootsReplaced));
             else if (check.RestoreIncomplete)
                 Out.Note(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
             return SettleFullCheck(session, new(finished, isClean ? projectDir : null), pending,
@@ -196,8 +198,9 @@ internal static class SessionTeardown
         {
             Out.Warning(GitCheckWording.NotCheckedWarning(session.Path, "the session's record " +
                 "of its project is damaged, so its protected files weren't compared"));
-            Out.Note(GitCheckWording.KeptCopiesAdvice(session, null));
-            return SettleFullCheck(session, new(false, null), pending: true, keepFiles: true);
+            Out.Note(GitCheckWording.KeptCopiesDamagedAdvice(session));
+            // No pen command can check it again without its project: it pends until the user deletes its files.
+            return SettleFullCheck(session, new(false, null), pending: true, keepFiles: true, rechecks: false);
         }
         return SettleFullCheck(session, new(true, null), pending: false, keepFiles: false);
     }
@@ -207,12 +210,17 @@ internal static class SessionTeardown
     /// the session stays if <paramref name="pending"/>, or deletes one an earlier end left if not, then deletes
     /// <see cref="SessionDir.EndCheckRunningMarker"/>.
     /// </summary>
+    /// <remarks>
+    /// <paramref name="rechecks"/> says whether the next pen command checks a pending session again, so the user is
+    /// told it does: false where the session's record can't name what to check.
+    /// </remarks>
     /// <returns>The end check, pending as <paramref name="pending"/> says.</returns>
-    private static EndCheck SettleFullCheck(SessionDir session, SessionEndResult result, bool pending, bool keepFiles)
+    private static EndCheck SettleFullCheck(
+        SessionDir session, SessionEndResult result, bool pending, bool keepFiles, bool rechecks = true)
     {
         // The running marker stands in for a pending one that couldn't be written.
         var marked = !pending || MarkEndCheckPending(session);
-        if (pending)
+        if (pending && rechecks)
         {
             var outsideHooks = session.ReadServedCommonDirs().Count > 0
                 ? " " + GitCheckWording.RecheckMovesOutsideHooks
@@ -269,7 +277,7 @@ internal static class SessionTeardown
         if (check.Moved.Count > 0)
             Out.Warning(GitCheckWording.TreeWarning(projectDir, check.Moved));
         GitCheckReport.PrintModeChanges(projectDir, check);
-        var pending = check.Failure is not null && !check.RootReplaced;
+        var pending = check.ChecksAgain;
         if (check.Failure is not null)
             Out.Warning(GitCheckWording.TreeNotCheckedWarning(projectDir, check.Failure, pending));
         // The running marker stands in for a pending one that couldn't be written.

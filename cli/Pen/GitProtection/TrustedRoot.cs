@@ -21,18 +21,18 @@ internal sealed class TrustedRoot
     /// <remarks>Its owner disposes it once the check is done with every root.</remarks>
     private readonly SafeHandle? _handle;
 
-    /// <summary>Whether every change below it is refused.</summary>
-    private readonly bool _refused;
-
     private TrustedRoot(string path, SafeHandle? handle, bool refused)
     {
         Path = path;
         _handle = handle;
-        _refused = refused;
+        IsRefused = refused;
     }
 
     /// <summary>Gets the directory's path, which what's below it is named by.</summary>
     public string Path { get; }
+
+    /// <summary>Gets whether every change below it is refused (<see cref="Refused"/>).</summary>
+    public bool IsRefused { get; }
 
     /// <summary>Makes a root that's opened as named at each use.</summary>
     public static TrustedRoot AsNamed(string path) => new(path, null, refused: false);
@@ -57,12 +57,13 @@ internal sealed class TrustedRoot
     /// Anything else stopped it (<see cref="Native.OpenParentBelow"/>), or the root is refused.
     /// </exception>
     public SafeFileHandle OpenParentBelow(string path) =>
-        _refused ? throw Replaced() : Native.OpenParentBelow(_handle, Path, path);
+        IsRefused ? throw Replaced() : Native.OpenParentBelow(_handle, Path, path);
 
     /// <summary>Removes the symlink at <paramref name="path"/>, below this root (<see cref="Native.RemoveSymlink"/>).
     /// </summary>
     /// <returns>What the symlink held, as its exact bytes.</returns>
-    public byte[] RemoveSymlink(string path) => _refused ? throw Replaced() : Native.RemoveSymlink(_handle, Path, path);
+    public byte[] RemoveSymlink(string path) =>
+        IsRefused ? throw Replaced() : Native.RemoveSymlink(_handle, Path, path);
 
     /// <summary>The exception for a change below a refused root.</summary>
     private IOException Replaced() =>

@@ -39,11 +39,34 @@ internal sealed record CheckResult
     public IReadOnlyList<OutsideRepo> OutsideRepos { get; init; } = [];
 
     /// <summary>
-    /// Gets whether the project dir, or the git dir it started with outside it, isn't the directory the session pinned
+    /// Gets the project dir, or the git dir it started with outside it, where it isn't the directory the session pinned
     /// any more (moved away, removed, or something else at its path), so the check changed nothing there, and checking
     /// again would meet the same.
     /// </summary>
-    public bool RootReplaced { get; init; }
+    public IReadOnlyList<string> RootsReplaced { get; init; } = [];
+
+    /// <summary>
+    /// Gets whether the project dir is among <see cref="RootsReplaced"/>: then nothing was checked or put back.
+    /// </summary>
+    public bool ProjectReplaced { get; init; }
+
+    /// <summary>
+    /// Gets whether <see cref="Failure"/> names anything beyond the git dir in <see cref="RootsReplaced"/> and the
+    /// protected files in it that couldn't be put back.
+    /// </summary>
+    public bool FailedBeyondReplacedRoots { get; init; }
+
+    /// <summary>
+    /// Gets whether the protected files weren't all put back only because they're under a directory in
+    /// <see cref="RootsReplaced"/>, so no check again can.
+    /// </summary>
+    public bool RestoreLostWithReplacedRoots { get; init; }
+
+    /// <summary>
+    /// Gets whether checking again could finish what this check couldn't: never when the project dir was replaced,
+    /// nor when the only failure is a git dir outside it that was, since a check again would meet the same.
+    /// </summary>
+    public bool ChecksAgain => Failure is not null && !ProjectReplaced && FailedBeyondReplacedRoots;
 }
 
 /// <summary>A repo outside the checked directory, by its git dir, and what the check found there that it left.

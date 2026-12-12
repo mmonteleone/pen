@@ -63,7 +63,7 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         var shellInside = Native.RealPath(startDir) is { } start && PathChecks.IsInside(worktree.Dir, start);
         ProjectRuntime.EnsureRuntimeDir(host, project);
         var runtimeDir = host.GetRuntimeDir(project.Key);
-        using var locks = SessionRegistry.TakeForWorktreeRemove(runtimeDir, project.Key, worktree.Dir);
+        using var locks = SessionRegistry.TakeForWorktreeRemove(host, runtimeDir, project.Key, worktree.Dir);
         string branch;
         Removal removal;
         string? recordLeft;

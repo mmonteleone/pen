@@ -1207,7 +1207,11 @@ public class SessionEndTests
         var result = default(SessionEndResult);
         var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
         Assert.False(result.CheckFinished);
-        Assert.Contains("good copies", output);
+        Assert.True(result.EndCheckPending);
+        Assert.Contains($"Once you've dealt with the copies pen kept, end the session with rm -r {Shell.Quote(session.Path)}", output);
+        Assert.Contains($"Compare the copies in {Shell.Quote(session.ProtectedDir)}", output);
+        Assert.DoesNotContain("checks Git again", output);
+        Assert.DoesNotContain("good copies", output);
         Assert.True(File.Exists(session.ProtectedManifest));
     }
 
@@ -2025,13 +2029,164 @@ public class SessionEndTests
     }
 
     /// <summary>
-    /// A docker session in a linked worktree whose common git dir, outside the project, was moved away warns and
-    /// closes: checking again would meet the same.
+    /// A docker session in a linked worktree whose common git dir, outside the project, was moved away still checks the
+    /// project's tree and puts back the protected files in it, skips everything in the lost git dir, and keeps the
+    /// copies saved there, staying open without pending: checking again would meet the same.
     /// </summary>
     [Fact]
-    public void ADockerSessionInALinkedWorktree_WhoseCommonDirWasMovedAway_WarnsAndCloses_WithoutPending()
+    public void ADockerSessionInALinkedWorktree_WhoseCommonDirWasMovedAway_StillChecksTheProjectsTree()
     {
         using var t = new TempDir();
+        var (session, main, worktree, common) = LinkedWorktreeDockerSession(t);
+        var gitFile = Path.Combine(worktree, ".git");
+        var original = File.ReadAllText(gitFile);
+        File.WriteAllText(gitFile, "gitdir: /elsewhere\n");
+        var planted = Git.Repo(Path.Combine(worktree, "planted"));
+        Directory.Move(main, Path.Combine(t.Path, "moved"));
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.EndCheckPending);
+        Assert.False(result.CheckFinished);
+        Assert.Contains($"{common} isn't there any more", output);
+        Assert.False(Directory.Exists(Path.Combine(planted, ".git")));
+        Assert.True(Directory.Exists(Path.Combine(planted, ".git.pen-quarantine")));
+        Assert.Equal(original, File.ReadAllText(gitFile));
+        Assert.DoesNotContain("not put back", output);
+        Assert.Contains("its directory isn't the one the session started with any more", output);
+        Assert.Contains($"saved in {Shell.Quote(common)}, since that isn't the directory", output);
+        Assert.Contains($"rm -r {Shell.Quote(session.Path)}", output);
+        Assert.DoesNotContain("no pen command can", output);
+        Assert.DoesNotContain("is retained", output);
+        Assert.True(File.Exists(session.ProtectedManifest));
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+        Assert.True(session.IsOpen());
+    }
+
+    /// <summary>
+    /// A docker session in a linked worktree whose common git dir, outside the project, was moved away, and whose
+    /// project's tree couldn't be fully checked, pends for that: the lost git dir excuses only itself.
+    /// </summary>
+    [Fact]
+    public void ADockerSessionInALinkedWorktree_WhoseCommonDirWasMovedAway_StillPendsForWhatItCouldntCheckInTheTree()
+    {
+        using var t = new TempDir();
+        var (session, main, worktree, _) = LinkedWorktreeDockerSession(t);
+        var blocker = Blocker.Plant(worktree);
+        Directory.Move(main, Path.Combine(t.Path, "moved"));
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        try
+        {
+            SessionEndResult result = default;
+            var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+            Assert.True(result.EndCheckPending);
+            Assert.False(result.CheckFinished);
+            Assert.Contains(blocker.Why, output);
+            Assert.True(session.IsOpen());
+            Assert.True(File.Exists(session.EndCheckPendingMarker));
+        }
+        finally
+        {
+            blocker.Remove();
+            var shut = Path.Combine(worktree, "shut");
+            if (Directory.Exists(shut))
+                File.SetUnixFileMode(shut, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A docker session in a linked worktree whose common git dir, outside the project, was replaced by another repo's
+    /// changes nothing in it, and trusts no worktree of it in the tree: the protected files saved there aren't put back,
+    /// so the session keeps its copies and stays open without pending, and a .git file of a worktree of the repo there
+    /// now is moved aside.
+    /// </summary>
+    [Fact]
+    public void ADockerSessionInALinkedWorktree_WhoseCommonDirWasReplaced_ChangesNothingThere_AndKeepsTheCopies()
+    {
+        using var t = new TempDir();
+        var (session, main, worktree, common) = LinkedWorktreeDockerSession(t);
+        Directory.Move(main, Path.Combine(t.Path, "moved"));
+        Git.Repo(main);
+        var config = Path.Combine(common, "config");
+        File.AppendAllText(config, "[core]\n\thooksPath = /elsewhere\n");
+        var configNow = File.ReadAllText(config);
+        var sneaky = Path.Combine(worktree, "sneaky");
+        Git.Run(main, "worktree", "add", "-q", sneaky);
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.EndCheckPending);
+        Assert.False(result.CheckFinished);
+        Assert.Contains($"{common} isn't the directory the session started with any more", output);
+        Assert.Equal(configNow, File.ReadAllText(config));
+        Assert.False(File.Exists(Path.Combine(sneaky, ".git")));
+        Assert.Contains($"saved in {Shell.Quote(common)}, since that isn't the directory", output);
+        Assert.DoesNotContain("not put back", output);
+        Assert.True(File.Exists(session.ProtectedManifest));
+        Assert.True(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+    }
+
+    /// <summary>
+    /// A docker session in a worktree inside its bare repo's dir, whose common git dir was replaced while the project
+    /// dir stayed at its path (moved into another dir that a symlink at the git dir's path leads to), still pends for a
+    /// failure in the project: the project dir is a root of its own, not part of the lost git dir.
+    /// </summary>
+    [Fact]
+    public void ADockerSessionInAWorktreeInsideItsBareRepo_WhoseCommonDirWasReplaced_StillPendsForTheProject()
+    {
+        using var t = new TempDir();
+        var common = Path.Combine(t.Path, "repo.git");
+        Git.Run(t.Path, "init", "-q", "--bare", common);
+        var worktree = Path.Combine(common, "main");
+        Git.Run(common, "worktree", "add", "-q", "--orphan", worktree);
+        var session = new SessionDir("pen-test-12345678", t.Sub("runtime", "sessions", "12345678"));
+        File.WriteAllText(session.ComposeFile, "stack");
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={worktree}\n");
+        File.WriteAllText(session.StartedWithGit, common + "\n");
+        File.WriteAllText(session.ModulesFile, "");
+        session.WriteServedRepos([]);
+        session.WriteServedWorktrees([]);
+        session.WriteTrustedRoots([Pin(worktree), Pin(common)]);
+        File.WriteAllText(session.DockerMarker, "");
+        ProtectedFiles.Save(session,
+            new MountPlanner(worktree, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), worktree, [], []);
+        // The project dir is still the pinned one at its path, but its .git file's directory now leads elsewhere, so
+        // that file can't be put back.
+        Directory.Move(common, Path.Combine(t.Path, "moved"));
+        var other = t.Sub("other");
+        Directory.Move(Path.Combine(t.Path, "moved", "main"), Path.Combine(other, "main"));
+        File.CreateSymbolicLink(common, other);
+        File.WriteAllText(Path.Combine(worktree, ".git"), "gitdir: /elsewhere\n");
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.Contains($"{common} isn't the directory the session started with any more", output);
+        Assert.Contains("its directory now leads somewhere else", output);
+        Assert.True(result.EndCheckPending);
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
+        Assert.True(session.IsOpen());
+    }
+
+    /// <summary>
+    /// Makes a docker session in a linked worktree of a repo outside it, which pinned both and saved its protected
+    /// files.
+    /// </summary>
+    private static (SessionDir Session, string Main, string Worktree, string Common) LinkedWorktreeDockerSession(
+        TempDir t)
+    {
         var main = Git.Repo(t.Sub("main"));
         var worktree = Path.Combine(t.Path, "wt");
         Git.Run(main, "worktree", "add", "-q", worktree);
@@ -2045,19 +2200,22 @@ public class SessionEndTests
         session.WriteServedWorktrees([]);
         session.WriteTrustedRoots([Pin(worktree), Pin(common)]);
         File.WriteAllText(session.DockerMarker, "");
-        Directory.Move(main, Path.Combine(t.Path, "moved"));
-        var (fakeDocker, _) = FakeHost(t);
-        using var fake = fakeDocker;
+        ProtectedFiles.Save(session,
+            new MountPlanner(worktree, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan(), worktree, [], []);
+        return (session, main, worktree, common);
+    }
 
-        SessionEndResult result = default;
-        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+    [Fact]
+    public void TheKeptCopiesGoneAdvice_NamesTheReplacedDirectories()
+    {
+        var session = new SessionDir("k", "/s/1");
 
-        Assert.False(result.EndCheckPending);
-        Assert.False(result.CheckFinished);
-        Assert.Contains($"{common} isn't there any more", output);
-        Assert.DoesNotContain("is retained", output);
-        Assert.False(session.IsOpen());
-        Assert.False(File.Exists(session.EndCheckPendingMarker));
+        var one = GitCheckWording.KeptCopiesGoneAdvice(session, ["/r/a b"]).Headline;
+        var two = GitCheckWording.KeptCopiesGoneAdvice(session, ["/p", "/r/.git"]).Headline;
+
+        Assert.Contains("saved in '/r/a b', since that isn't the directory the session started with", one);
+        Assert.Contains("saved in '/p' and '/r/.git', since those aren't the directories the session started with", two);
+        Assert.Contains("rm -r '/s/1'", one);
     }
 
     /// <summary>
@@ -2591,7 +2749,7 @@ public class SessionEndTests
 
         Assert.Equal($"""
             pen: error: not starting: pen is still checking {(docker ? "Git" : "the working tree")} at the end of session 12345678
-              hint: wait for that session's end to finish, or run pen true here to end it again
+              hint: wait for that session's end to finish, then run pen again
             """, error.Text());
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(gitCalls));

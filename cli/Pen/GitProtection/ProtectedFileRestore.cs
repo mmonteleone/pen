@@ -33,7 +33,8 @@ namespace Pen.GitProtection;
 /// as it goes: in Moved what it renamed, or couldn't rename or restore; in Restored the files that changed with nothing
 /// to set aside (missing, directory gone, or only mode); in ModeChanges the directories it added u+rwx to so it could
 /// write in them, and left so; in Blocked the directories whose modes kept a file from being put back, for advice on
-/// what to fix.
+/// what to fix. A file below a refused root fails by <c>isReplaced</c>: a root that's gone or replaced says so, and
+/// one that's pinned and there but can't be entered is a denied directory, as any other (null: all are replaced).
 /// </para>
 /// </remarks>
 internal sealed class ProtectedFileRestore(
@@ -41,13 +42,18 @@ internal sealed class ProtectedFileRestore(
     string dir,
     string? commonGitDir,
     Func<string, TrustedRoot> rootFor,
-    CheckChanges changes)
+    CheckChanges changes,
+    Func<TrustedRoot, bool>? isReplaced = null)
 {
     private readonly SessionDir _session = session;
     private readonly string _dir = dir;
     private readonly string? _commonGitDir = commonGitDir;
     private readonly Func<string, TrustedRoot> _rootFor = rootFor;
     private readonly CheckChanges _changes = changes;
+
+    /// <summary>Tells a refused root that's gone or replaced from one that's pinned and there but can't be entered.
+    /// </summary>
+    private readonly Func<TrustedRoot, bool> _isReplaced = isReplaced ?? (_ => true);
 
     /// <summary>
     /// Gets whether what's read and written goes through each file's directory, held open
@@ -131,6 +137,17 @@ internal sealed class ProtectedFileRestore(
     {
         if (Native.ReadProtected(Path.Combine(_session.ProtectedDir, file.Copy))?.Bytes is not { } original)
             return "pen's copy of it is damaged";
+        // Below a refused root (gone or replaced) nothing is looked at by path, since what's there now could be
+        // anyone's, and the copy is kept: a file there that's gone too isn't one the session saw removed.
+        if (RootFor(file.Path) is { IsRefused: true } refused)
+        {
+            if (_isReplaced(refused))
+                return "its directory isn't the one the session started with any more";
+            // The pinned directory, shut: once its mode is fixed, a retry reaches it.
+            _changes.AddBlocked(refused.Path);
+            return Out.DescribePermissionDenied(
+                new UnauthorizedAccessException($"Access to the path '{refused.Path}' is denied."));
+        }
         var root = PathChecks.IsInside(_dir, file.Path) ? _dir : _commonGitDir;
         if (!CheckParents(file, root, out var failure))
             return failure;

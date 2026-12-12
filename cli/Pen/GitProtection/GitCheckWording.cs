@@ -291,22 +291,41 @@ internal static class GitCheckWording
     }
 
     /// <summary>
-    /// Words the way out of a session whose protected files couldn't be put back because the project dir, or the git
-    /// dir it started with outside it, isn't the directory the session pinned any more: no pen command can put them
-    /// back, so the session stays open until its files are deleted.
+    /// Words the way out of a session whose protected files weren't compared because its record of its project is
+    /// damaged: no pen command can check it again, so it pends until its files are deleted.
+    /// </summary>
+    public static MessageParts KeptCopiesDamagedAdvice(SessionDir session) =>
+        new($"Once you've dealt with the copies pen kept, end the session with rm -r {Shell.Quote(session.Path)}.",
+        [
+            $"Compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on " +
+                "disk, and put back by hand any you want to keep.",
+        ]);
+
+    /// <summary>
+    /// Words the way out of a session whose protected files couldn't all be put back because
+    /// <paramref name="replaced"/>, the project dir or the git dir it started with outside it, isn't the directory the
+    /// session pinned any more: checking again would meet the same, so the session stays open until its files are
+    /// deleted.
     /// </summary>
     /// <remarks>
     /// The copies are the only record of what the files held at the start, so they stay until the user has dealt with
     /// them.
     /// </remarks>
-    public static MessageParts KeptCopiesGoneAdvice(SessionDir session) =>
-        new($"pen couldn't put back the protected files it saved, since the directory they're in isn't the one the " +
-                $"session started with any more, so no pen command can. The session stays open until you end it " +
-                $"with rm -r {Shell.Quote(session.Path)}, once you've dealt with the copies pen kept.",
+    public static MessageParts KeptCopiesGoneAdvice(SessionDir session, IReadOnlyList<string> replaced)
+    {
+        var dirs = replaced.Select(Shell.Quote).ToList();
+        var named = dirs.Count <= 1
+            ? string.Concat(dirs)
+            : $"{string.Join(", ", dirs[..^1])} and {dirs[^1]}";
+        var isnt = dirs.Count == 1 ? "that isn't the directory" : "those aren't the directories";
+        return new($"pen couldn't put back the protected files it saved in {named}, since {isnt} the " +
+                $"session started with any more. The session stays open until you end it with " +
+                $"rm -r {Shell.Quote(session.Path)}, once you've dealt with the copies pen kept.",
         [
             $"Compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on " +
                 "disk, and put back by hand any you want to keep.",
         ]);
+    }
 
     /// <summary>
     /// Words the warning for repos outside the project that a docker session served (linked worktrees' common dirs)

@@ -1605,6 +1605,37 @@ public class ProtectedFilesTests
     }
 
     /// <summary>
+    /// A file below a refused root is a failure whose reason tells a replaced root from a pinned one that's only shut:
+    /// the first isn't the session's directory any more, the second is denied, and its directory is named to fix.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "its directory isn't the one the session started with any more")]
+    [InlineData(false, "permission denied: ")]
+    public void AFileBelowARefusedRoot_IsAFailureThatSaysWhetherTheRootWasReplacedOrOnlyShut(
+        bool replaced, string reason)
+    {
+        using var t = new TempDir();
+        var (repo, _, include, _, s) = Including(t, Change.Deleted);
+        var changes = new CheckChanges();
+        var restore = new ProtectedFileRestore(s, repo, commonGitDir: null, _ => TrustedRoot.Refused(repo), changes,
+            _ => replaced);
+
+        Assert.False(restore.Run());
+        var failed = Assert.IsType<Quarantined.Failed>(Assert.Single(changes.Moved, q => q.From == include));
+        Assert.Contains(reason, failed.Why, StringComparison.Ordinal);
+        if (!replaced)
+        {
+            Assert.Contains(repo, failed.Why, StringComparison.Ordinal);
+            Assert.NotEmpty(changes.Blocked);
+            Assert.All(changes.Blocked, blocked => Assert.Equal(repo, blocked));
+        }
+        else
+        {
+            Assert.Empty(changes.Blocked);
+        }
+    }
+
+    /// <summary>
     /// A directory swapped for a symlink before the restore opens the file's directory is refused by the walk from
     /// the root: a failure, with nothing written through it and the copies kept.
     /// </summary>
@@ -1615,8 +1646,12 @@ public class ProtectedFilesTests
         var (repo, sub, include, _, s) = Including(t, Change.Deleted);
         var ssh = t.Sub("ssh");
         var changes = new CheckChanges();
+        // The restore picks the file's root before checking the directories on the way and again, to open its
+        // directory from, after: the swap comes between.
+        var picks = 0;
         var restore = new ProtectedFileRestore(s, repo, commonGitDir: null,
             path => GitQuarantine.RootFor([TrustedRoot.AsNamed(repo)], path) is var root && path == include
+                && ++picks == 2
                 ? Swapped(root)
                 : root,
             changes);

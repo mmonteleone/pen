@@ -676,7 +676,7 @@ public sealed class AttachLockTests : IDisposable
         using var attacher = Attach(session, worktree);
 
         var error = Assert.Throws<PenException>(() =>
-            SessionRegistry.TakeForWorktreeRemove(_runtime, _project.Key, worktree.Dir).Dispose());
+            SessionRegistry.TakeForWorktreeRemove(_host, _runtime, _project.Key, worktree.Dir).Dispose());
 
         Assert.Equal(
             "pen: error: refusing to remove the worktree while a session is running in it:\n" + Ownerless(session) + "\n"

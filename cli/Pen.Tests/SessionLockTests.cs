@@ -105,7 +105,7 @@ public sealed class SessionLockTests : IDisposable
         using (SessionRegistry.TakeForSession(_runtime, _wt))
         using (OpenSession("aaaa0002", _wt))
         {
-            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir));
+            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir));
             Assert.Contains("refusing to remove the worktree while a session is running in it:", msg);
             Assert.Contains($"  {Key}-aaaa0002-agent", msg);
         }
@@ -113,12 +113,12 @@ public sealed class SessionLockTests : IDisposable
             "another project serves it, or a pen sign or another pen worktree remove is running in it\n" +
             "  hint: try again once it's done";
         using (SessionRegistry.TakeForSign(_host, _wt))
-            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir)));
         // A session starting holds the lock shared before it's open.
         using (SessionRegistry.TakeForSession(_runtime, _wt))
-            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir)));
 
-        using var remove = SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir);
+        using var remove = SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir);
         Assert.Equal(2, remove.Held.Count);
         Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         using (SessionRegistry.TakeForSession(_runtime, _main)) { }
@@ -359,9 +359,37 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// A session whose Pen has exited and whose folder was renamed since is still found by the folder it pinned, and
+    /// since pen true can't reach it there, its line gives the way out that deletes its files.
+    /// </summary>
+    [Fact]
+    public void AnExitedSessionWhoseFolderWasRenamed_GetsTheWayOutWithoutItsDirectory()
+    {
+        var old = _t.Sub("old");
+        Git.Repo(_t.Sub("old", "repo-01"));
+        const string key = "pen-old-11111111";
+        var session = new SessionDir(key, Path.Combine(_host.GetRuntimeDir(key), "sessions", "bbbb0001"));
+        Directory.CreateDirectory(session.Path);
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={old}\nPEN_PROJECT={key}\n");
+        session.WriteTrustedRoots([Pin(old)]);
+        File.WriteAllText(session.ComposeFile, "");
+        var moved = Path.Combine(_t.Path, "new");
+        Directory.Move(old, moved);
+        var repo = Project.Resolve(Path.Combine(moved, "repo-01"), _host);
+
+        var refusal = Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text();
+
+        Assert.Contains($"pen-old-11111111-bbbb0001-agent in {old} (its pen has exited): {old} isn't there any more, " +
+            "so no pen command checks it again", refusal);
+        Assert.Contains($"then end the session with rm -r {Shell.Quote(session.Path)}", refusal);
+        Assert.Contains("run pen true in the directory of each whose pen has exited, or as its line says where its " +
+            "directory is gone", refusal);
+    }
+
+    /// <summary>
     /// A session that serves a clone nested in its project holds the clone's locks as a session started there would,
-    /// until its end has finished: pen sign and pen clean there refuse while it runs, and it doesn't start while either
-    /// runs, leaving nothing held or made.
+    /// until its end has finished: pen sign and pen clean there refuse while it runs, naming it and where it started,
+    /// and it doesn't start while either runs, leaving nothing held or made.
     /// </summary>
     [Fact]
     public void ASessionServingANestedClone_HoldsItsLocks_ToItsEnd()
@@ -391,10 +419,14 @@ public sealed class SessionLockTests : IDisposable
 
         WhileASessionRuns(folder, docker: false, _ =>
         {
-            Assert.Contains("another pen sign is running in this directory, or a session of another project serves it",
-                Refused(() => SessionRegistry.TakeForSign(_host, clone)));
-            Assert.Contains("or another pen clean is running in this project, or a session of another project serves it",
-                Refused(() => SessionRegistry.TakeForClean(_host, clone)));
+            var agent = $"{SessionRegistry.FindOpen(folder.Key, _host.GetRuntimeDir(folder.Key)).Single().Container} " +
+                $"in {folder.Dir}";
+            var sign = Refused(() => SessionRegistry.TakeForSign(_host, clone));
+            Assert.Contains("refusing to sign while a session hasn't ended in a directory holding this one:", sign);
+            Assert.Contains(agent, sign);
+            var clean = Refused(() => SessionRegistry.TakeForClean(_host, clone));
+            Assert.Contains("refusing to clean while a session hasn't ended in a directory holding this one:", clean);
+            Assert.Contains(agent, clean);
         });
 
         using (SessionRegistry.TakeForSign(_host, clone)) { }
@@ -403,8 +435,8 @@ public sealed class SessionLockTests : IDisposable
 
     /// <summary>
     /// A session in a folder of linked worktrees holds each worktree's locks under its repo's project: pen worktree
-    /// remove of it and pen sign in it refuse while the session runs, and the session doesn't start while pen worktree
-    /// remove holds it. The repo's main checkout, which the session doesn't serve, isn't held.
+    /// remove of it and pen sign in it refuse while the session runs, naming it, and the session doesn't start while pen
+    /// worktree remove holds it. The repo's main checkout, which the session doesn't serve, isn't held.
     /// </summary>
     [Fact]
     public void ASessionInAFolderOfWorktrees_HoldsEachWorktreesLocks_ToItsEnd()
@@ -420,7 +452,7 @@ public sealed class SessionLockTests : IDisposable
         ProjectRuntime.EnsureRuntimeDir(_host, repo);
         var runtime = _host.GetRuntimeDir(repo.Key);
 
-        using (SessionRegistry.TakeForWorktreeRemove(runtime, repo.Key, worktree.Dir))
+        using (SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir))
         {
             Assert.Contains($"not starting: a pen sign is running in {worktree.Dir}, which this session would serve, or " +
                 "pen worktree remove is removing it",
@@ -429,14 +461,19 @@ public sealed class SessionLockTests : IDisposable
 
         WhileASessionRuns(folder, docker: false, _ =>
         {
-            Assert.Contains("refusing to remove the worktree: a session is starting or running in it, or a session of " +
-                "another project serves it",
-                Refused(() => SessionRegistry.TakeForWorktreeRemove(runtime, repo.Key, worktree.Dir)));
-            Assert.Contains("a session of another project serves it", Refused(() => SessionRegistry.TakeForSign(_host, worktree)));
+            var agent = $"{SessionRegistry.FindOpen(folder.Key, _host.GetRuntimeDir(folder.Key)).Single().Container} " +
+                $"in {folder.Dir}";
+            var remove = Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir));
+            Assert.Contains("refusing to remove the worktree while a session hasn't ended in a directory holding it:",
+                remove);
+            Assert.Contains(agent, remove);
+            var sign = Refused(() => SessionRegistry.TakeForSign(_host, worktree));
+            Assert.Contains("refusing to sign while a session hasn't ended in a directory holding this one:", sign);
+            Assert.Contains(agent, sign);
             using (SessionRegistry.TakeForSign(_host, repo)) { }
         });
 
-        using (SessionRegistry.TakeForWorktreeRemove(runtime, repo.Key, worktree.Dir)) { }
+        using (SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir)) { }
     }
 
     /// <summary>

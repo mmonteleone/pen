@@ -1,3 +1,4 @@
+using Pen.GitProtection;
 using Pen.Platform;
 using Pen.Projects;
 
@@ -251,8 +252,8 @@ internal static class SessionRegistry
     /// (<see cref="TakeForServing"/>); sessions in the project's other worktrees carry on.
     /// </remarks>
     public static Locks TakeForSign(HostEnv host, Project project) =>
-        TakeWithDirExclusive(host.GetRuntimeDir(project.Key), project.Key, project.Dir,
-            new("sign", "this directory",
+        TakeWithDirExclusive(host, host.GetRuntimeDir(project.Key), project.Key, project.Dir,
+            new("sign", "this directory", "in a directory holding this one",
                 "another pen sign is running in this directory, or a session of another project serves it"));
 
     /// <summary>
@@ -360,6 +361,7 @@ internal static class SessionRegistry
     }
 
     /// <summary>Takes what pen worktree remove holds for its whole run.</summary>
+    /// <param name="host">The host, whose state root holds every project's runtime dir.</param>
     /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
     /// <param name="projectKey">The project's key.</param>
     /// <param name="worktree">The real path of the linked worktree to remove.</param>
@@ -368,15 +370,16 @@ internal static class SessionRegistry
     /// It refuses while a session starts or runs, or pen sign runs, in the worktree, or a session of another project
     /// serves it (<see cref="TakeForServing"/>); sessions in the project's other dirs carry on.
     /// </remarks>
-    public static Locks TakeForWorktreeRemove(string runtimeDir, string projectKey, string worktree) =>
-        TakeWithDirExclusive(runtimeDir, projectKey, worktree,
-            new("remove the worktree", "it",
+    public static Locks TakeForWorktreeRemove(HostEnv host, string runtimeDir, string projectKey, string worktree) =>
+        TakeWithDirExclusive(host, runtimeDir, projectKey, worktree,
+            new("remove the worktree", "it", "in a directory holding it",
                 "a session is starting or running in it, or a session of another project serves it, or a pen sign " +
                 "or another pen worktree remove is running in it"));
 
     /// <summary>Takes project.lock shared, then <paramref name="dir"/>'s worktree lock exclusive.</summary>
     /// <exception cref="PenException">A pen clean holds the first, or anything else the second.</exception>
-    private static Locks TakeWithDirExclusive(string runtimeDir, string projectKey, string dir, DirRefusal refusal)
+    private static Locks TakeWithDirExclusive(
+        HostEnv host, string runtimeDir, string projectKey, string dir, DirRefusal refusal)
     {
         var locks = new Locks();
         try
@@ -388,10 +391,13 @@ internal static class SessionRegistry
             if (worktreeLock is null)
             {
                 var running = FindRunningIn(projectKey, runtimeDir, dir);
-                throw running.Count == 0
+                if (running.Count > 0)
+                    throw CreateRefusal(refusal.What, running, refusal.Where);
+                var serving = FindOtherProjectsHolding(host, projectKey, [dir]);
+                throw serving.Count == 0
                     ? new PenException(
                         $"refusing to {refusal.What}: {refusal.OtherHolder}", hint: "try again once it's done")
-                    : CreateRefusal(refusal.What, running, refusal.Where);
+                    : CreateHoldingRefusal(host, $"refusing to {refusal.What}", serving, refusal.HoldingWhere);
             }
             locks.Add(worktreeLock);
             return locks;
@@ -406,8 +412,11 @@ internal static class SessionRegistry
     /// <summary>How a command that takes a dir's worktree lock exclusive words its refusals.</summary>
     /// <param name="What">What it refuses to do, after "refusing to".</param>
     /// <param name="Where">The dir, after "running in".</param>
-    /// <param name="OtherHolder">Who holds the lock when no session runs there.</param>
-    private sealed record DirRefusal(string What, string Where, string OtherHolder);
+    /// <param name="HoldingWhere">
+    /// Where a session of another project that serves the dir started, after "ended".
+    /// </param>
+    /// <param name="OtherHolder">Who holds the lock when no session runs there or serves it.</param>
+    private sealed record DirRefusal(string What, string Where, string HoldingWhere, string OtherHolder);
 
     /// <summary>
     /// Takes project.lock shared, for pen worktree add, so no pen clean runs meanwhile; sessions can still start and
@@ -434,10 +443,25 @@ internal static class SessionRegistry
             return projectLock;
 
         var running = FindRunning(project.Key, runtimeDir);
-        throw running.Count == 0
+        if (running.Count > 0)
+            throw CreateRefusal("clean", running, "this project");
+        var serving = FindOtherProjectsHolding(host, project.Key, [project.Dir, project.RepoDir]);
+        throw serving.Count == 0
             ? new PenException("refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is " +
                 "running in this project, or a session of another project serves it", hint: "try again once it's done")
-            : CreateRefusal("clean", running, "this project");
+            : CreateHoldingRefusal(host, "refusing to clean", serving, "in a directory holding this one");
+    }
+
+    /// <summary>
+    /// Finds other projects' open sessions started in one of <paramref name="dirs"/> or a directory holding one, which
+    /// serve it and so hold its locks (<see cref="TakeForServing"/>), for naming them when a lock is held.
+    /// </summary>
+    private static IReadOnlyList<SessionDir> FindOtherProjectsHolding(
+        HostEnv host, string projectKey, IReadOnlyList<string> dirs)
+    {
+        var lineages = dirs.Distinct(StringComparer.Ordinal).Select(dir => new DirLineage(dir)).ToList();
+        return [.. FindOpenEverywhere(host).Where(session => session.ProjectKey != projectKey
+            && lineages.Any(lineage => Holds(session, lineage)))];
     }
 
     /// <summary>Makes the refusal of <paramref name="what"/> while <paramref name="running"/> run.</summary>
@@ -479,6 +503,7 @@ internal static class SessionRegistry
         var details = new List<string>();
         var anyOwnerless = false;
         var anyEnded = false;
+        var anyGone = false;
         foreach (var session in sessions)
         {
             var started = session.ReadEnv().GetValueOrDefault("PROJECT_DIR") ?? "";
@@ -495,14 +520,17 @@ internal static class SessionRegistry
             else
             {
                 anyEnded = true;
-                details.Add($"{line} (its pen has exited)");
+                // pen true can't reach a session whose project dir is gone, so it gets the way out without it.
+                var wayOut = GitCheckWording.GoneProjectWayOut(session, started.Length == 0 ? null : started);
+                anyGone |= wayOut is not null;
+                details.Add($"{line} (its pen has exited)" + (wayOut is null ? "" : $": {wayOut}"));
             }
         }
         var subject = sessions.Count == 1 ? "a session hasn't" : $"{sessions.Count} sessions haven't";
         return new($"{refusal} while {subject} ended {where}:", details: details,
             hint: anyEnded
                 ? "end them first: exit those still running, and run pen true in the directory of each whose pen " +
-                    "has exited"
+                    "has exited" + (anyGone ? ", or as its line says where its directory is gone" : "")
                 : DescribeExit(anyOwnerless));
     }
 

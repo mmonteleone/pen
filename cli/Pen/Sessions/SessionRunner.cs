@@ -205,13 +205,12 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             ? $"session {Out.Field(unsettled[0].Id)}"
             : $"sessions {string.Join(", ", unsettled.Select(session => Out.Field(session.Id)))}";
         var what = unsettled.Any(session => session.NeedsFullCheck) ? "Git" : "the working tree";
-        // A check whose end couldn't remove the session's containers (Docker down) left its running marker with
-        // nothing running: recovery in the next pen command here ends the session again.
+        // This command's recovery ended the sessions here it could, so these are held by another Pen or by attached
+        // shells, and their ends finish once those exit.
         throw new PenException($"not starting: pen is still checking {what} at the end of {sessions}",
             hint: unsettled.Count == 1
-                ? $"wait for that session's end to finish, or run {GitCheckWording.RetryCommand} here to end it again"
-                : $"wait for those sessions' ends to finish, or run {GitCheckWording.RetryCommand} here to end them " +
-                    "again");
+                ? "wait for that session's end to finish, then run pen again"
+                : "wait for those sessions' ends to finish, then run pen again");
     }
 
     /// <summary>
