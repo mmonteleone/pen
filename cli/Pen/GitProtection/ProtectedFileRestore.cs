@@ -256,10 +256,17 @@ internal sealed class ProtectedFileRestore(
         MakeParentWritable(file.Path);
         const string Why = "it's no longer the regular file it was at the start of the session (a symlink, a " +
             "directory, or too big or unreadable to compare), so it was moved aside and the original put back";
+        // Stat'ed before the move, never through a symlink, so the advice can say how to put a directory back.
+        var status = parent is null
+            ? Native.Stat(file.Path, follow: false)
+            : Native.StatIn(parent, Path.GetFileName(file.Path));
+        var isDirectory = status is { IsDirectory: true, IsSymlink: false };
         var quarantined = parent is null
             ? GitQuarantine.Move(RootFor(file.Path), file.Path, Why, breakLayout: false)
             : GitQuarantine.MoveIn(parent, file.Path, Why);
-        _changes.Add(quarantined is Quarantined.Moved moved ? moved with { OriginalWrittenBack = true } : quarantined);
+        _changes.Add(quarantined is Quarantined.Moved moved
+            ? moved with { OriginalWrittenBack = true, ToIsDirectory = isDirectory }
+            : quarantined);
         if (quarantined is not Quarantined.Failed)
             WriteNew(parent, file.Path, original, file.Mode);
     }

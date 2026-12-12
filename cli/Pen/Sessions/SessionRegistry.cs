@@ -450,11 +450,19 @@ internal static class SessionRegistry
             if (running.Count > 0)
                 throw CreateRefusal("clean", running, "this project");
             var holders = FindOtherProjectsServing(host, project);
-            throw holders.Count == 0
-                ? new PenException("refusing to clean: a pen sign, pen worktree add or remove, or another pen clean " +
-                    "is running in this project, or a session of another project serves it",
-                    hint: "try again once it's done")
-                : CreateHoldingRefusal(host, "refusing to clean", holders, CleanHoldingWhere);
+            if (holders.Count == 0)
+            {
+                throw new PenException($"refusing to clean: {OtherCleanHolders} is running in this project, or a " +
+                    "session of another project serves it", hint: "try again once it's done");
+            }
+            // An owned session usually holds project.lock shared (not one in a superproject whose submodule checkout
+            // this is, or one an older Pen started, which took none through TakeForServing), so with none owned among
+            // them, something else holds it too: one of those, or a session starting or ending, which the look misses.
+            var alsoHeld = holders.Any(IsOwned)
+                ? null
+                : $"something else holds this project too: {OtherCleanHolders} is running in it, or a session of it, " +
+                    "or of another project that serves it, is starting or ending";
+            throw CreateHoldingRefusal(host, "refusing to clean", holders, CleanHoldingWhere, alsoHeld);
         }
 
         IReadOnlyList<SessionDir> serving;
@@ -476,6 +484,9 @@ internal static class SessionRegistry
 
     /// <summary>Where pen clean's refusal says other projects' open sessions started, after "ended".</summary>
     private const string CleanHoldingWhere = "in another project that holds or serves this one";
+
+    /// <summary>What other than a session holds project.lock, which pen clean takes exclusive.</summary>
+    private const string OtherCleanHolders = "a pen sign, pen worktree add or remove, or another pen clean";
 
     /// <summary>
     /// Finds other projects' open sessions that hold or serve <paramref name="project"/>'s dirs: those started in its
@@ -541,8 +552,9 @@ internal static class SessionRegistry
     /// <param name="refusal">What to say before the reason ("refusing to sign").</param>
     /// <param name="sessions">The sessions, open.</param>
     /// <param name="where">Where they started, after "ended".</param>
+    /// <param name="alsoHeld">A last detail saying what else holds the project, or null.</param>
     private static PenException CreateHoldingRefusal(
-        HostEnv host, string refusal, IReadOnlyList<SessionDir> sessions, string where)
+        HostEnv host, string refusal, IReadOnlyList<SessionDir> sessions, string where, string? alsoHeld = null)
     {
         var details = new List<string>();
         var anyRunning = false;
@@ -570,10 +582,14 @@ internal static class SessionRegistry
                 details.Add($"{line} ({state}): {wayOut}");
             }
         }
+        if (alsoHeld is not null)
+            details.Add(alsoHeld);
         var subject = sessions.Count == 1 ? "a session hasn't" : $"{sessions.Count} sessions haven't";
         var hint = !anyEnding ? DescribeExit(anyOwnerless)
             : anyRunning ? "end them first: exit those still running, and end each of the others as its line says"
             : "end them first, as each line says";
+        if (alsoHeld is not null)
+            hint += "; then try again once the rest is done";
         return new($"{refusal} while {subject} ended {where}:", details: details, hint: hint);
     }
 

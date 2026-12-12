@@ -259,6 +259,13 @@ internal static class GitCheckWording
             return $"pen can't write a command for {Out.Field(renamed.From)}, " +
                 "since the name ends in a newline: rename it back by hand";
         }
+        // A directory moved aside from a protected file's path can't be renamed over the original written back
+        // there, so the command removes that file first. rm -f fails on a directory, and then nothing moves.
+        if (renamed is { OriginalWrittenBack: true, ToIsDirectory: true })
+        {
+            return $"rm -f {Shell.Quote(renamed.From)} && " +
+                $"mv -n {Shell.Quote(renamed.To)} {Shell.Quote(renamed.From)}";
+        }
         // A protected file's original was written back at the old path, which putting the changed version back is
         // meant to replace. Anything else left the old path empty: -n, as for what the watcher moved, so a file there
         // by now isn't replaced. A directory there takes the moved one inside it, -n or not.

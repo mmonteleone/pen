@@ -89,6 +89,31 @@ public class MessageLayoutTests
             details.TakeLast(2));
     }
 
+    /// <summary>
+    /// A directory moved aside from a protected file's path can't be renamed over the original written back there, so
+    /// its command removes that file first; a file moved aside from there keeps its plain command.
+    /// </summary>
+    [Fact]
+    public void ADirectoryMovedAsideOverAWrittenBackFile_GetsACommandThatRemovesTheFileFirst()
+    {
+        Quarantined[] moved =
+        [
+            new Quarantined.Moved("/p/.git/config", "/p/.git/config.pen-quarantine", "not a file",
+                OriginalWrittenBack: true, ToIsDirectory: true),
+            new Quarantined.Moved("/p/.git/a b", "/p/.git/a b.pen-quarantine", "not a file",
+                OriginalWrittenBack: true),
+        ];
+
+        var details = GitCheckWording.Warning("/p", moved, afterSession: true).Details;
+
+        Assert.Equal(
+            [
+                "  rm -f '/p/.git/config' && mv -n '/p/.git/config.pen-quarantine' '/p/.git/config'",
+                "  mv '/p/.git/a b.pen-quarantine' '/p/.git/a b'",
+            ],
+            details.TakeLast(2));
+    }
+
     [Fact]
     public void TheNotCheckedWarning_EndsWithWhatToInspect_AsTheHint()
     {

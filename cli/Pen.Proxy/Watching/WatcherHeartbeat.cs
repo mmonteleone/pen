@@ -52,10 +52,10 @@ internal sealed partial class WatcherHeartbeat : IDisposable
         $"{WatcherDetails.TooManyGitFiles}: more than {TreeScanner.MaxTracked} kept or waiting";
 
     /// <summary>What it reports while no watch runs.</summary>
-    public const string UnwatchedDetail = "behind: the tree isn't watched";
+    public const string UnwatchedDetail = WatcherDetails.Unwatched;
 
     /// <summary>What it reports while the running watch doesn't watch every directory.</summary>
-    public const string PartlyWatchedDetail = "behind: part of the tree isn't watched";
+    public const string PartlyWatchedDetail = WatcherDetails.PartlyWatched;
 
     /// <summary>What it reports while the directories the running watch doesn't watch are only ones whose watch was
     /// refused for want of permission, until the scanner watches them on its next try.</summary>

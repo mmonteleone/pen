@@ -12,6 +12,12 @@ internal static class WatcherDetails
     /// <see cref="MaxTracked"/>.</summary>
     public const string TooManyGitFiles = "too many .git files to check again";
 
+    /// <summary>Its detail while no watch runs.</summary>
+    public const string Unwatched = "behind: the tree isn't watched";
+
+    /// <summary>Its detail while the running watch doesn't watch every directory.</summary>
+    public const string PartlyWatched = "behind: part of the tree isn't watched";
+
     /// <summary>Its detail while the directories it doesn't watch are only ones whose watch was refused for want of
     /// permission, until it watches them on its next try.</summary>
     public const string Refused = "behind: a directory's watch was refused";

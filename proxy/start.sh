@@ -339,7 +339,10 @@ if [ -n "$git_filter" ]; then
       ids=${ids:+$ids,}$id
       fd=$((fd + 1))
     else
-      [ $? = 3 ] || exit 1
+      status=$?
+      # 142 is pen-mount ended by SIGALRM, its patience with a filter mount that doesn't answer.
+      [ "$status" = 142 ] && echo "pen-proxy start: pen-mount timed out waiting on the filter mount at $target" >&2
+      [ "$status" = 3 ] || exit 1
       eval "exec $fd>&-"
       fds=${fds:+$fds,}-
       ids=${ids:+$ids,}-

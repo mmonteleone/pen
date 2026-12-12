@@ -1058,6 +1058,32 @@ public class SessionEndTests
         Assert.False(File.Exists(marker), "the planted fsmonitor ran");
     }
 
+    /// <summary>A protected file the agent replaced by a directory: the printed command puts the directory back at the file's path.</summary>
+    [Fact]
+    public void Replay_ThePrintedWayOutForAProtectedFileReplacedByADirectory_PutsTheDirectoryBack()
+    {
+        using var t = new TempDir();
+        var (session, config) = WithProtectedConfig(t);
+        var original = File.ReadAllText(config);
+        File.Delete(config);
+        Directory.CreateDirectory(config);
+        File.WriteAllText(Path.Combine(config, "inside"), "kept\n");
+        var (docker, _) = FakeHost(t);
+        using var _d = docker;
+
+        var output = CapturingStderr(() => SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.Equal(original, File.ReadAllText(config));
+        const string marked = "rm -f ";
+        var line = output.Split('\n').Single(l => l.Contains(marked, StringComparison.Ordinal));
+        var command = line[line.IndexOf(marked, StringComparison.Ordinal)..];
+        Assert.Equal($"rm -f '{config}' && mv -n '{config}.pen-quarantine' '{config}'", command);
+        var sh = Process.RunAndCaptureText(new ProcessStartInfo("sh", ["-c", command]) { RedirectStandardOutput = true, RedirectStandardError = true });
+        Assert.Equal(0, sh.ExitStatus.ExitCode);
+        Assert.Equal("kept\n", File.ReadAllText(Path.Combine(config, "inside")));
+        Assert.False(Directory.Exists(config + ".pen-quarantine"));
+    }
+
     [Fact]
     public void AProjectDirThatCantBeEntered_IsAFailure_NotAFileReportedRemoved()
     {

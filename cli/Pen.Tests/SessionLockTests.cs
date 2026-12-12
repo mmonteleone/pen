@@ -305,6 +305,42 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// When something holds project.lock while a session of another project holding the repo is open, pen clean's
+    /// refusal names that session, and, when its Pen has exited and so holds none of the repo's locks, says something
+    /// else holds the project too. A session whose Pen runs usually holds the lock itself, so its refusal says no more.
+    /// </summary>
+    [Fact]
+    public void CleanRefusedWhileProjectLockIsHeld_SaysSomethingElseHoldsIt_OnlyWhenNoSessionFoundIsOwned()
+    {
+        var folder = _t.Sub("clones");
+        var mainDir = _t.Sub("clones", "repo-01");
+        const string repoKey = "pen-repo-01-22222222";
+        var runtimeDir = _host.GetRuntimeDir(repoKey);
+        Directory.CreateDirectory(runtimeDir);
+        var main = new Project(mainDir, repoKey, Path.Combine(mainDir, ".git"), mainDir);
+        using var held = FileLock.TryTake(SessionRegistry.GetProjectLockFile(runtimeDir), exclusive: false)!;
+
+        _ = OpenElsewhere("pen-clones-11111111", "bbbb0001", folder, owned: false);
+        Assert.Equal($"""
+            pen: error: refusing to clean while a session hasn't ended in another project that holds or serves this one:
+              pen-clones-11111111-bbbb0001-agent in {folder} (its pen has exited): run pen true in {folder} to end it
+              something else holds this project too: a pen sign, pen worktree add or remove, or another pen clean is running in it, or a session of it, or of another project that serves it, is starting or ending
+              hint: end them first, as each line says; then try again once the rest is done
+            """, Refused(() => SessionRegistry.TakeForClean(_host, main)));
+        File.Delete(new SessionDir("pen-clones-11111111",
+            Path.Combine(_host.GetRuntimeDir("pen-clones-11111111"), "sessions", "bbbb0001")).ComposeFile);
+
+        using (OpenElsewhere("pen-clones-11111111", "bbbb0002", folder))
+        {
+            Assert.Equal($"""
+                pen: error: refusing to clean while a session hasn't ended in another project that holds or serves this one:
+                  pen-clones-11111111-bbbb0002-agent in {folder}
+                {ExitHint}
+                """, Refused(() => SessionRegistry.TakeForClean(_host, main)));
+        }
+    }
+
+    /// <summary>
     /// pen worktree add and remove refuse while a session of another project that checks .git in full serves the
     /// repo, which they can't pause: one in a folder of clones holding its main checkout, or in a folder of worktrees
     /// serving its common dir. Sessions without --docker, and the repo's own, which they pause, don't stop them.

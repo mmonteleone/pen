@@ -586,7 +586,8 @@ internal sealed class ProxyLiveness : IDisposable
                 "replaced or moved it), and the proxy is mounting it again"),
             "git-filter" when detail.StartsWith("to mount ", StringComparison.Ordinal) => new(ProblemKind.Remount,
                 $"{Out.Field(detail["to mount ".Length..])} is back, and the proxy is mounting the git filter there"),
-            "watcher" when detail.Contains("isn't watched", StringComparison.Ordinal) => new(ProblemKind.Unwatched,
+            "watcher" when detail is WatcherDetails.Unwatched or WatcherDetails.PartlyWatched => new(
+                ProblemKind.Unwatched,
                 "the proxy can't watch the whole project: the inotify instances or watches it needs have run out",
                 "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then start " +
                     "the session again"),

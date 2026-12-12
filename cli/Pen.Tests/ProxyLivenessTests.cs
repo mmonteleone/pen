@@ -1099,7 +1099,7 @@ public class ProxyLivenessTests
         scene.Gone(false);
         scene.Behind("watcher", "starting", "");
         Assert.True(scene.Liveness.Check());
-        scene.Behind("watcher", "unhealthy", "behind: the tree isn't watched");
+        scene.Behind("watcher", "unhealthy", WatcherDetails.Unwatched);
         Assert.True(scene.Liveness.Check());
         Assert.True(scene.Liveness.Check());
 
@@ -1215,7 +1215,7 @@ public class ProxyLivenessTests
     }
 
     [Theory]
-    [InlineData("watcher", "unhealthy", "behind: the tree isn't watched", "raise fs.inotify.max_user_instances")]
+    [InlineData("watcher", "unhealthy", WatcherDetails.Unwatched, "raise fs.inotify.max_user_instances")]
     [InlineData("egress", "unhealthy", "failed", "start the session again")]
     [InlineData("git-filter", "starting", "", "start the session again")]
     [InlineData("watcher", "unhealthy", "too many .git files to check again: more than 4096 kept or waiting",
@@ -1652,7 +1652,7 @@ public class ProxyLivenessTests
         Assert.Equal(ProxyLiveness.ProblemKind.Remount, problem.Kind);
         Assert.DoesNotContain("\u001b", problem.Text, StringComparison.Ordinal);
         Assert.Equal(ProxyLiveness.ProblemKind.Unwatched, ProxyLiveness.Diagnose(
-            [new("watcher", "unhealthy", "behind: part of the tree isn't watched"), new("host", "starting")]).Kind);
+            [new("watcher", "unhealthy", WatcherDetails.PartlyWatched), new("host", "starting")]).Kind);
         Assert.Equal(ProxyLiveness.ProblemKind.Other,
             ProxyLiveness.Diagnose([new("egress", "unhealthy", "failed"), new("watcher", "starting")]).Kind);
         Assert.Equal(ProxyLiveness.ProblemKind.Starting, ProxyLiveness.Diagnose([new("host", "starting")]).Kind);
