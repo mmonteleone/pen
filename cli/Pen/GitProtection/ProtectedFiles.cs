@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text;
 using Pen.Platform;
@@ -496,5 +497,17 @@ internal static class ProtectedFiles
         stream.Write(bytes);
         stream.Flush();
         File.SetUnixFileMode(stream.SafeFileHandle, mode);
+    }
+
+    /// <summary>
+    /// Creates the file <paramref name="name"/> in the directory open as <paramref name="directory"/> with exactly
+    /// this content and mode, as <see cref="WriteNew"/> does by path (<see cref="Native.CreateNewIn"/>).
+    /// </summary>
+    /// <remarks>Fails if anything has the name, a dangling symlink included.</remarks>
+    internal static void WriteNewIn(SafeHandle directory, string name, byte[] bytes, UnixFileMode mode)
+    {
+        using var handle = Native.CreateNewIn(directory, name);
+        RandomAccess.Write(handle, bytes, 0);
+        File.SetUnixFileMode(handle, mode);
     }
 }

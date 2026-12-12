@@ -60,21 +60,55 @@ internal static class GitQuarantine
         try
         {
             using var parent = root.OpenParentBelow(path);
-            var name = Path.GetFileName(path);
-            var toName = RenameToFreeName(parent, name);
-            var to = Path.Combine(Paths.GetParent(path), toName);
-            var inner = breakLayout ? MoveHeadAside(parent, toName, to) : null;
-            return new Quarantined.Moved(path, to, why, inner);
+            return MoveFrom(parent, path, why, breakLayout);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            // Native.RenameIn's message is strerror's.
-            var reason = exception is UnauthorizedAccessException denied
-                ? Out.DescribePermissionDenied(denied)
-                : exception.Message;
-            return new Quarantined.Failed(path, $"{why}. COULD NOT MOVE IT ({reason}): " +
-                "don't run git here until you've dealt with it");
+            return CouldNotMove(path, why, exception);
         }
+    }
+
+    /// <summary>
+    /// Renames <paramref name="path"/>, in the directory open as <paramref name="parent"/>, to a free
+    /// "….pen-quarantine" name there, as <see cref="Move"/> does from a root.
+    /// </summary>
+    /// <param name="parent">The directory that holds <paramref name="path"/>, reached without following a symlink.
+    /// </param>
+    /// <param name="path">What to rename.</param>
+    /// <param name="why">Why, for the warning.</param>
+    /// <returns>
+    /// The rename made, or a <see cref="Quarantined.Failed"/> whose Why says it couldn't be moved.
+    /// </returns>
+    internal static Quarantined MoveIn(SafeHandle parent, string path, string why)
+    {
+        try
+        {
+            return MoveFrom(parent, path, why, breakLayout: false);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return CouldNotMove(path, why, exception);
+        }
+    }
+
+    /// <summary>Renames <paramref name="path"/> in <paramref name="parent"/>, as <see cref="Move"/> does.</summary>
+    private static Quarantined.Moved MoveFrom(SafeHandle parent, string path, string why, bool breakLayout)
+    {
+        var toName = RenameToFreeName(parent, Path.GetFileName(path));
+        var to = Path.Combine(Paths.GetParent(path), toName);
+        var inner = breakLayout ? MoveHeadAside(parent, toName, to) : null;
+        return new(path, to, why, inner);
+    }
+
+    /// <summary>The failure for a rename of <paramref name="path"/> that <paramref name="exception"/> stopped.
+    /// </summary>
+    private static Quarantined.Failed CouldNotMove(string path, string why, Exception exception)
+    {
+        // Native.RenameIn's message is strerror's.
+        var reason = exception is UnauthorizedAccessException denied
+            ? Out.DescribePermissionDenied(denied)
+            : exception.Message;
+        return new(path, $"{why}. COULD NOT MOVE IT ({reason}): don't run git here until you've dealt with it");
     }
 
     /// <summary>
@@ -165,9 +199,28 @@ internal static class GitQuarantine
     /// </returns>
     internal static string FreeName(string path)
     {
-        var start = Path.Combine(Paths.GetParent(path), NameToQuarantine(Path.GetFileName(path)));
+        var parent = Paths.GetParent(path);
+        return Path.Combine(parent,
+            FirstFreeName(Path.GetFileName(path), name => PathChecks.ExistsOrIsLink(Path.Combine(parent, name))));
+    }
+
+    /// <summary>
+    /// Finds a name beside <paramref name="name"/>, in the directory open as <paramref name="directory"/>, to
+    /// quarantine it under, as <see cref="FreeName"/> does by path.
+    /// </summary>
+    /// <returns>The name, in that directory.</returns>
+    internal static string FreeNameIn(SafeHandle directory, string name) =>
+        FirstFreeName(name, taken => Native.StatIn(directory, taken) is not null);
+
+    /// <summary>
+    /// Gives name.pen-quarantine, or the first of name.pen-quarantine-2, -3, … that <paramref name="isTaken"/> says
+    /// nothing has, as <see cref="RenameToFreeName"/> names it.
+    /// </summary>
+    private static string FirstFreeName(string name, Func<string, bool> isTaken)
+    {
+        var start = NameToQuarantine(name);
         var to = start + Suffix;
-        for (var i = 2; PathChecks.ExistsOrIsLink(to); i++)
+        for (var i = 2; isTaken(to); i++)
             to = $"{start}{Suffix}-{i}";
         return to;
     }

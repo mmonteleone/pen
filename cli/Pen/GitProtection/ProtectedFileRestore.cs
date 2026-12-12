@@ -20,8 +20,12 @@ namespace Pen.GitProtection;
 /// (<see cref="ProtectedManifest.Vouches"/>).
 /// </para>
 /// <para>
-/// Like the rest of the check, it reads files directly and never runs git. Checks made just before a write can still
-/// race with another session's agent; the last component is never followed regardless.
+/// Like the rest of the check, it reads files directly and never runs git. Once a file's directories are checked, what
+/// it reads and writes there goes through that directory, reached from the root the check picks for it without
+/// following a symlink, so another session's agent that swaps a directory on the way for a symlink afterwards can't
+/// lead a write elsewhere; the last component is never followed regardless. Where descriptors can't be walked
+/// (<see cref="Native.CanWalkDescriptors"/>), it reads and writes by path after the checks, which such a swap can
+/// still race.
 /// </para>
 /// <para>
 /// The common git dir is the one the session started with, or null for dir/.git. What it renames or makes writable
@@ -44,6 +48,18 @@ internal sealed class ProtectedFileRestore(
     private readonly string? _commonGitDir = commonGitDir;
     private readonly Func<string, TrustedRoot> _rootFor = rootFor;
     private readonly CheckChanges _changes = changes;
+
+    /// <summary>
+    /// Gets whether what's read and written goes through each file's directory, held open
+    /// (<see cref="Native.CanWalkDescriptors"/> unless a test gives another); otherwise it goes by path.
+    /// </summary>
+    internal bool WalkDescriptors { get; init; } = Native.CanWalkDescriptors;
+
+    /// <summary>
+    /// Gets what runs with a file's path once its directories are checked and its directory opened, before anything
+    /// there is read or written: a test's way to swap a directory on the way.
+    /// </summary>
+    internal Action<string>? AfterCheckingParents { get; init; }
 
     /// <summary>Puts each file in the session's manifest back. Call it once per instance.</summary>
     /// <returns>Whether that's all done, or there was no manifest.</returns>
@@ -118,15 +134,19 @@ internal sealed class ProtectedFileRestore(
         var root = PathChecks.IsInside(_dir, file.Path) ? _dir : _commonGitDir;
         if (!CheckParents(file, root, out var failure))
             return failure;
+        using var parent = WalkDescriptors ? RootFor(file.Path).OpenParentBelow(file.Path) : null;
+        AfterCheckingParents?.Invoke(file.Path);
 
         RegularFile? current;
         try
         {
-            current = Native.ReadProtected(file.Path);
+            current = parent is null
+                ? Native.ReadProtected(file.Path)
+                : Native.ReadProtectedIn(parent, Path.GetFileName(file.Path));
         }
         catch (FileNotFoundException)
         {
-            Recreate(file, original);
+            Recreate(parent, file, original);
             return null;
         }
         catch (UnauthorizedAccessException)
@@ -135,31 +155,59 @@ internal sealed class ProtectedFileRestore(
         }
 
         if (current is not null && current.Bytes.AsSpan().SequenceEqual(original))
-            return current.Mode != file.Mode ? RestoreMode(file, current.Mode) : null;
-        if (!TryWriteInPlace(file, original, current))
+            return current.Mode != file.Mode ? RestoreMode(parent, file, current.Mode) : null;
+        if (!TryWriteInPlace(parent, file, original, current))
         {
-            ReplaceAside(file, original);
+            ReplaceAside(parent, file, original);
             return null;
         }
-        KeepChangedVersion(file, current.Bytes);
+        KeepChangedVersion(parent, file, current.Bytes);
         return null;
     }
 
     /// <summary>Recreates a file that was deleted during the session.</summary>
-    private void Recreate(ProtectedFile file, byte[] original)
+    /// <remarks><paramref name="parent"/> is the file's directory, held open, or null to go by path.</remarks>
+    private void Recreate(SafeFileHandle? parent, ProtectedFile file, byte[] original)
     {
         MakeParentWritable(file.Path);
-        ProtectedFiles.WriteNew(file.Path, original, file.Mode);
+        WriteNew(parent, file.Path, original, file.Mode);
         _changes.Add(new RestoredFile(file.Path, "it was deleted during the session, and has been recreated"));
+    }
+
+    /// <summary>
+    /// Opens the regular file at <paramref name="path"/>, in <paramref name="parent"/> or else by path, never through a
+    /// symlink at its name.
+    /// </summary>
+    /// <returns>The handle, or null if it's anything else.</returns>
+    private static SafeFileHandle? OpenFile(SafeFileHandle? parent, string path, bool write) =>
+        parent is null
+            ? Native.OpenProtected(path, write)
+            : Native.OpenProtectedIn(parent, Path.GetFileName(path), write);
+
+    /// <summary>
+    /// Creates the file at <paramref name="path"/>, in <paramref name="parent"/> or else by path, with exactly this
+    /// content and mode; it fails if anything has the name.
+    /// </summary>
+    private static void WriteNew(SafeFileHandle? parent, string path, byte[] bytes, UnixFileMode mode)
+    {
+        if (parent is null)
+            ProtectedFiles.WriteNew(path, bytes, mode);
+        else
+            ProtectedFiles.WriteNewIn(parent, Path.GetFileName(path), bytes, mode);
     }
 
     /// <summary>
     /// Writes the original contents back into the regular file that's there now (null if it couldn't be read), with
     /// its mode.
     /// </summary>
+    /// <remarks><paramref name="parent"/> is the file's directory, held open, or null to go by path.</remarks>
     /// <returns>Whether it was written back; false if it isn't a regular file it can open for writing.</returns>
     [SuppressMessage("Reliability", "CA2000", Justification = "The using block disposes it once it isn't null")]
-    private static bool TryWriteInPlace(ProtectedFile file, byte[] original, [NotNullWhen(true)] RegularFile? current)
+    private static bool TryWriteInPlace(
+        SafeFileHandle? parent,
+        ProtectedFile file,
+        byte[] original,
+        [NotNullWhen(true)] RegularFile? current)
     {
         if (current is null)
             return false;
@@ -167,7 +215,7 @@ internal sealed class ProtectedFileRestore(
         // A file made read-only or unwritable can't be restored in place.
         try
         {
-            writable = Native.OpenProtected(file.Path, write: true);
+            writable = OpenFile(parent, file.Path, write: true);
         }
         catch (UnauthorizedAccessException)
         {
@@ -185,25 +233,31 @@ internal sealed class ProtectedFileRestore(
     }
 
     /// <summary>Renames what's there aside and recreates the file, if it can be moved.</summary>
-    private void ReplaceAside(ProtectedFile file, byte[] original)
+    /// <remarks><paramref name="parent"/> is the file's directory, held open, or null to go by path.</remarks>
+    private void ReplaceAside(SafeFileHandle? parent, ProtectedFile file, byte[] original)
     {
         MakeParentWritable(file.Path);
-        var quarantined = GitQuarantine.Move(RootFor(file.Path), file.Path, "it's no longer the regular file it was " +
-            "at the start of the session (a symlink, a directory, or too big or unreadable " +
-            "to compare), so it was moved aside and the original put back", breakLayout: false);
+        const string Why = "it's no longer the regular file it was at the start of the session (a symlink, a " +
+            "directory, or too big or unreadable to compare), so it was moved aside and the original put back";
+        var quarantined = parent is null
+            ? GitQuarantine.Move(RootFor(file.Path), file.Path, Why, breakLayout: false)
+            : GitQuarantine.MoveIn(parent, file.Path, Why);
         _changes.Add(quarantined);
         if (quarantined is not Quarantined.Failed)
-            ProtectedFiles.WriteNew(file.Path, original, file.Mode);
+            WriteNew(parent, file.Path, original, file.Mode);
     }
 
     /// <summary>Keeps the changed version of a file whose original was written back, beside it.</summary>
-    private void KeepChangedVersion(ProtectedFile file, byte[] changed)
+    /// <remarks><paramref name="parent"/> is the file's directory, held open, or null to go by path.</remarks>
+    private void KeepChangedVersion(SafeFileHandle? parent, ProtectedFile file, byte[] changed)
     {
         MakeParentWritable(file.Path);
-        var to = GitQuarantine.FreeName(file.Path);
+        var to = parent is null
+            ? GitQuarantine.FreeName(file.Path)
+            : Path.Combine(Paths.GetParent(file.Path), GitQuarantine.FreeNameIn(parent, Path.GetFileName(file.Path)));
         try
         {
-            ProtectedFiles.WriteNew(to, changed, ProtectedFiles.File600);
+            WriteNew(parent, to, changed, ProtectedFiles.File600);
             _changes.Add(new Quarantined.Moved(file.Path, to, "it changed during the session, so the original " +
                 "was written back and the changed version kept here (git config on this machine during a session " +
                 "does this too)"));
@@ -315,10 +369,13 @@ internal sealed class ProtectedFileRestore(
     }
 
     /// <summary>Puts back the mode of a file whose contents didn't change.</summary>
+    /// <param name="parent">The file's directory, held open, or null to go by path.</param>
+    /// <param name="file">The file.</param>
+    /// <param name="was">Its mode now.</param>
     /// <returns>Null once it's back; otherwise why it couldn't be.</returns>
-    private string? RestoreMode(ProtectedFile file, UnixFileMode was)
+    private string? RestoreMode(SafeFileHandle? parent, ProtectedFile file, UnixFileMode was)
     {
-        using var handle = Native.OpenProtected(file.Path, write: false);
+        using var handle = OpenFile(parent, file.Path, write: false);
         if (handle is null)
             return "it can't be opened";
         File.SetUnixFileMode(handle, file.Mode);

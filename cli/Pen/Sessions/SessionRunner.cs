@@ -20,6 +20,14 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
 {
     private Project Project => context.Project;
 
+    /// <summary>Gets what tells whether the project dir is on an overlay file system (see <see cref="SessionFiles"/>).
+    /// </summary>
+    internal Func<string, bool?> IsOnOverlay { get; init; } = Native.IsOnOverlay;
+
+    /// <summary>Gets what copies the project dir up from an overlay's lower layer (see <see cref="SessionFiles"/>).
+    /// </summary>
+    internal Action<string> CopyUp { get; init; } = Native.CopyUpDirectory;
+
     private string RuntimeDir => context.Host.GetRuntimeDir(Project.Key);
 
     /// <summary>Runs <paramref name="request"/>'s command in the project's sandbox, then ends the session.</summary>
@@ -106,7 +114,7 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         if (InitHint.TryClaim(Project.PenDir, RuntimeDir))
             Out.WriteLine(InitHint.Message);
 
-        var files = new SessionFiles(context.Host, Project, clock);
+        var files = new SessionFiles(context.Host, Project, clock) { IsOnOverlay = IsOnOverlay, CopyUp = CopyUp };
         var session = files.CreateDir();
         using var sessionLock = SessionFiles.TakeLock(session);
         var env = files.Write(session, request, prepared, forwarded);

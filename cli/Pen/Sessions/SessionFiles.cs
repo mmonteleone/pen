@@ -30,6 +30,18 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
 
     private string RuntimeDir => host.GetRuntimeDir(project.Key);
 
+    /// <summary>
+    /// Gets what tells whether a directory is on an overlay file system, null when that can't be found out
+    /// (<see cref="Native.IsOnOverlay"/> unless a test gives another).
+    /// </summary>
+    internal Func<string, bool?> IsOnOverlay { get; init; } = Native.IsOnOverlay;
+
+    /// <summary>
+    /// Gets what copies a directory up from an overlay's lower layer (<see cref="Native.CopyUpDirectory"/> unless a
+    /// test gives another).
+    /// </summary>
+    internal Action<string> CopyUp { get; init; } = Native.CopyUpDirectory;
+
     /// <summary>Creates a new session's directory, with a random ID no other session has.</summary>
     public SessionDir CreateDir()
     {
@@ -286,7 +298,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             WriteEndCheckRecords(session, prepared);
         // And the directories the end may change things in, which tell a session from a Pen whose sessions' end checked
         // .git in full (SessionDir.NeedsFullCheck).
-        session.WriteTrustedRoots(PinTrustedRoots(prepared));
+        session.WriteTrustedRoots(PinTrustedRoots(PinProjectDir(), prepared));
         // Before compose.yaml, which marks the session open, so an open session started by this Pen has them all.
         File.WriteAllText(session.AttachGateFile, "");
         Directory.CreateDirectory(session.AttachDir, Dir700);
@@ -297,13 +309,56 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// Pins the directories the session's end may change things in: the project dir and the common dirs outside it
     /// the session serves.
     /// </summary>
-    /// <remarks>The project dir is a real path, so its last component isn't followed.</remarks>
-    private IEnumerable<PinnedDir> PinTrustedRoots(Preparation prepared)
+    private static IEnumerable<PinnedDir> PinTrustedRoots(PinnedDir? projectDir, Preparation prepared)
     {
-        if (Native.Stat(project.Dir, follow: false) is { IsDirectory: true } status)
-            yield return new(project.Dir, ".", status.Device, status.Inode, status.BirthTime);
+        if (projectDir is not null)
+            yield return projectDir;
         foreach (var common in prepared.Files.Worktrees.CommonDirs)
             yield return common.Dir;
+    }
+
+    /// <summary>
+    /// Pins the project dir as one the session's end may change things in, copying it up first where it's on an
+    /// overlay file system.
+    /// </summary>
+    /// <returns>The pin, or null if it isn't a directory.</returns>
+    /// <exception cref="PenException">
+    /// It's on an overlay file system and couldn't be copied up, or whether it's on one can't be found out.
+    /// </exception>
+    /// <remarks>
+    /// A directory still in an overlay's lower layer is copied up by the first change below it, which gives it the
+    /// upper layer's birth time, so the end would take it for another put in its place and change nothing in it. Once
+    /// copied up, its birth time and inode stay as they are. The project dir is a real path, so its last component
+    /// isn't followed.
+    /// </remarks>
+    internal PinnedDir? PinProjectDir()
+    {
+        switch (IsOnOverlay(project.Dir))
+        {
+            case true:
+                try
+                {
+                    CopyUp(project.Dir);
+                }
+                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                {
+                    // Native.CopyUpDirectory's own messages say what stopped it.
+                    var reason = exception is UnauthorizedAccessException denied
+                        ? Out.DescribePermissionDenied(denied)
+                        : exception.Message;
+                    throw new PenException($"not starting: {Out.Field(project.Dir)} is on an overlay file system " +
+                        $"and pen couldn't copy it up ({reason}), so it couldn't tell at the session's end whether " +
+                        "it was replaced");
+                }
+                break;
+            case null:
+                throw new PenException($"not starting: pen can't tell whether {Out.Field(project.Dir)} is on an " +
+                    "overlay file system, where it would have to copy it up to tell at the session's end whether " +
+                    "it was replaced");
+        }
+        return Native.Stat(project.Dir, follow: false) is { IsDirectory: true } status
+            ? new(project.Dir, ".", status.Device, status.Inode, status.BirthTime)
+            : null;
     }
 
     /// <summary>

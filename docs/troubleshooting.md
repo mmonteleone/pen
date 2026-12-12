@@ -15,6 +15,8 @@ Pen runs from the root of a project or repo. It refuses a subdirectory of a Git 
 
 It also refuses a project with a repo it can't serve, naming it and why, such as a repo cloned inside the project, or a linked worktree's repo outside it, on an overlay file system. See [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project) and [platforms](sessions.md#platforms).
 
+On an overlay file system, Pen refuses to start if it can't copy the project folder up from a lower layer (`… is on an overlay file system and pen couldn't copy it up …`), since it couldn't tell at the session's end whether the folder was replaced. Copying up needs permission to change the folder's permissions, so check that the folder is yours and that the overlay's upper layer is writable. See [platforms](sessions.md#platforms).
+
 ### Pen asks to approve project settings, or won't start without a terminal
 
 The project's `.pen/` asks for something that expands access, such as new domains, tools, `docker = true` or a Dockerfile. Run `pen trust --list` to see what, then `pen trust` to review and approve it. Without a terminal, a session starts only when existing approvals cover every request. See [approving project settings](configuration.md#approving-project-settings).
