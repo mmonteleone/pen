@@ -37,6 +37,24 @@ internal static class ProxyTestFiles
                 port == 443 ? "CONNECT" : "GET", host, port, decision, reason)),
             ControlJson.Default.ControlReply);
 
+    /// <summary>Makes an event log line of a .git the watcher moved aside.</summary>
+    /// <param name="tree">The tree it watched.</param>
+    /// <param name="path">Where the .git was, relative to the tree.</param>
+    /// <param name="movedTo">Where it is now, relative to the tree.</param>
+    public static string Moved(string tree, string path, string movedTo) =>
+        JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new GitMovedAside(DateTimeOffset.UnixEpoch, tree, path, movedTo)),
+            ControlJson.Default.ControlReply);
+
+    /// <summary>Makes an event log line of a .git the watcher couldn't move aside.</summary>
+    /// <param name="tree">The tree it watched.</param>
+    /// <param name="path">Where the .git is, relative to the tree.</param>
+    /// <param name="reason">Why it couldn't.</param>
+    public static string NotMoved(string tree, string path, string reason) =>
+        JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new GitNotMovedAside(DateTimeOffset.UnixEpoch, tree, path, reason)),
+            ControlJson.Default.ControlReply);
+
     /// <summary>Writes <paramref name="lines"/> as the session's current event log file, events.jsonl.</summary>
     public static void WriteEvents(SessionDir session, params string[] lines) =>
         WriteEventFile(session, EventLogFiles.Current, lines);

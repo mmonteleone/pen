@@ -46,19 +46,20 @@ internal static class SessionTeardown
     /// <para>The agent container goes first (after a hangup compose may have left it running), and in a docker
     /// session dind with it, since containers inside dind can write to the project until it's gone, then the proxy.
     /// If that fails, the session's files are kept for a retry and this throws, before Git is checked. Then the Git
-    /// check (a docker session's .git check, or any other's check of the working tree), then the sandbox home's repo
-    /// tripwire, then the stack, then the session's files except the proxy's event log.</para>
+    /// check (a docker session's .git check, or any other's check of the working tree), then the repos the proxy's
+    /// watcher moved aside, then the sandbox home's repo tripwire, then the stack, then the session's files except the
+    /// proxy's event log.</para>
     /// <para>The caller holds the session's lock and releases it after. A check that can't finish doesn't stop
-    /// any of this: it warns, and the session ends, but for a check of the working tree alone, which keeps the
-    /// session's files so the next pen command checks it again (<see cref="CheckTree"/>). A check still waiting for
-    /// worktree-admin.lock after <see cref="SessionPause.LockWait"/> isn't run: it warns, and the session's files stay
-    /// for the next pen command to end it, as when its stack won't stop.</para>
-    /// <para>An end that checks the working tree again, after one that couldn't finish, doesn't repeat the sandbox
-    /// home's tripwire or the blocked hosts.</para>
-    /// <para>An end that checks the working tree alone marks the check running
-    /// (<see cref="SessionDir.TreeCheckRunningMarker"/>) before anything else, so a session start in a project that
-    /// check covers refuses from before the agent's container goes until the check is over. If removing the containers
-    /// fails, the marker stays with the session for the next end, which deletes it.</para>
+    /// any of this: it warns, and where it couldn't look somewhere, it keeps the session's files and marks the check
+    /// pending (<see cref="SessionDir.EndCheckPendingMarker"/>), so the next pen command checks again and no session
+    /// starts meanwhile (<see cref="CheckGit"/>, <see cref="CheckTree"/>). A full check still waiting for
+    /// worktree-admin.lock after <see cref="SessionPause.LockWait"/> isn't run, and is pending too.</para>
+    /// <para>An end that checks again, after one that couldn't finish, doesn't repeat the sandbox home's tripwire, the
+    /// repos the proxy moved aside or the blocked hosts.</para>
+    /// <para>Every end marks its check running (<see cref="SessionDir.EndCheckRunningMarker"/>) before anything else,
+    /// so a session start in a project that check covers refuses from before the agent's container goes until the
+    /// check is over. If removing the containers fails, the marker stays with the session for the next end, which
+    /// deletes it.</para>
     /// </remarks>
     /// <param name="session">The session.</param>
     /// <param name="clock">The clock the wait for worktree-admin.lock is measured on.</param>
@@ -66,17 +67,19 @@ internal static class SessionTeardown
     {
         var env = session.ReadEnv();
         var fullCheck = session.NeedsFullCheck;
-        // An end that only checks the tree again has said all the rest already. One whose Pen was killed mid-check
-        // left only the running marker, so it says it all.
-        var rerun = !fullCheck && File.Exists(session.TreeCheckPendingMarker);
+        // An end that only checks again has said all the rest already. One whose Pen was killed mid-check left only
+        // the running marker, so it says it all.
+        var rerun = File.Exists(session.EndCheckPendingMarker);
         // From before the agent's container goes until the check is over, a start in a project it covers refuses.
-        if (!fullCheck)
-            MarkTreeCheckRunning(session);
+        MarkEndCheckRunning(session);
         RemoveWriters(session, fullCheck);
         // Now that the agent, dind and the proxies are gone, and before anything runs git.
         var check = fullCheck ? CheckGit(session, env, clock) : CheckTree(session, env);
         if (!rerun)
+        {
+            ReportMovedAside(session);
             WarnOfHomeRepos(env);
+        }
         // What the session ended up allowing and denying (pen allow may have changed it), so the blocked line doesn't
         // suggest a domain that's allowed by now, and says which hosts deny blocked.
         var egress = session.ReadEgress();
@@ -138,12 +141,30 @@ internal static class SessionTeardown
     /// <remarks>
     /// <para>
     /// The check holds worktree-admin.lock shared, so it never runs while pen worktree add or remove changes the
-    /// repo's worktree entries. If that's still held after <see cref="SessionPause.LockWait"/>, the check isn't run
-    /// and the session's files stay, so the next pen command here ends it.
+    /// repo's worktree entries. If that's still held after <see cref="SessionPause.LockWait"/>, the check isn't run.
+    /// </para>
+    /// <para>
+    /// A check that couldn't look somewhere (a directory it can't enter, a file it couldn't move, the lock above) is
+    /// pending: the session's files stay, with <see cref="SessionDir.EndCheckPendingMarker"/>, so the next pen command
+    /// here ends it again, which checks again, and no session starts in a project it covers until a check finishes.
+    /// A project dir that isn't the directory the session started in any more only warns and ends the session: the
+    /// directory the agent could write is elsewhere now, and a check here would never finish. So does a git dir outside
+    /// the project that isn't the one it started with any more, though the project's tree is still checked, and
+    /// anything else that check couldn't finish is pending. If the session saved protected files that nothing could
+    /// put back through such a directory, it keeps its files and stays open, not pending, and says to end it with
+    /// rm -r once the user has dealt with the copies. Repos outside the
+    /// project that it reports are what it found, not where it couldn't look: they leave the check unfinished, so no
+    /// reminder runs git, but a check again would only report them again, so they don't keep the session.
     /// </para>
     /// <para>
     /// Without a project dir there's nothing to check, unless the session saved protected files: then its record
-    /// is damaged, so they weren't compared, and its files stay.
+    /// is damaged, so they weren't compared, and the check is pending until the user deletes the session's files, as
+    /// the advice it prints says.
+    /// </para>
+    /// <para>
+    /// It deletes <see cref="SessionDir.EndCheckRunningMarker"/> once it's over, after writing the pending marker when
+    /// the check is pending, as <see cref="CheckTree"/> does. A check that finishes deletes the pending marker an
+    /// earlier end left.
     /// </para>
     /// </remarks>
     private static EndCheck CheckGit(SessionDir session, Dictionary<string, string> env, TimeProvider clock)
@@ -155,29 +176,64 @@ internal static class SessionTeardown
             {
                 Out.Warning(GitCheckWording.NotCheckedWarning(projectDir, "a pen worktree add or remove in this " +
                     "repo held its lock too long"));
-                Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks Git");
-                return new(new(false, null), KeepFiles: true);
+                return SettleFullCheck(session, new(false, null), pending: true, keepFiles: true);
             }
             var check = GitCheck.RunAtSessionEnd(projectDir, session);
             GitCheckReport.Print(projectDir, check, afterSession: true);
-            // What's left in a repo outside the project leaves the check unfinished too: the project's worktrees of
-            // that repo run it.
+            var pending = check.ChecksAgain;
+            // What's left in a repo outside the project leaves the check unfinished too, though it never pends: the
+            // project's worktrees of that repo run it. That includes CheckOutsideRepo's findings that it couldn't
+            // finish checking one or that it isn't the directory pinned any more.
             var finished = check.Failure is null && check.OutsideRepos.Count == 0;
             var isClean = finished && check.Moved.Count == 0 && check.Restored.Count == 0;
-            var result = new SessionEndResult(finished, isClean ? projectDir : null);
-            if (check.RestoreIncomplete)
+            if (check.RestoreLostWithReplacedRoots)
+                Out.Note(GitCheckWording.KeptCopiesGoneAdvice(session, check.RootsReplaced));
+            else if (check.RestoreIncomplete)
                 Out.Note(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
-            return new(result, check.RestoreIncomplete);
+            return SettleFullCheck(session, new(finished, isClean ? projectDir : null), pending,
+                keepFiles: pending || check.RestoreIncomplete);
         }
 
         if (File.Exists(session.ProtectedManifest))
         {
             Out.Warning(GitCheckWording.NotCheckedWarning(session.Path, "the session's record " +
                 "of its project is damaged, so its protected files weren't compared"));
-            Out.Note(GitCheckWording.KeptCopiesAdvice(session, null));
-            return new(new(false, null), KeepFiles: true);
+            Out.Note(GitCheckWording.KeptCopiesDamagedAdvice(session));
+            // No pen command can check it again without its project: it pends until the user deletes its files.
+            return SettleFullCheck(session, new(false, null), pending: true, keepFiles: true, rechecks: false);
         }
-        return new(new(true, null), KeepFiles: false);
+        return SettleFullCheck(session, new(true, null), pending: false, keepFiles: false);
+    }
+
+    /// <summary>
+    /// Settles the markers of a full check that's over: writes <see cref="SessionDir.EndCheckPendingMarker"/> and says
+    /// the session stays if <paramref name="pending"/>, or deletes one an earlier end left if not, then deletes
+    /// <see cref="SessionDir.EndCheckRunningMarker"/>.
+    /// </summary>
+    /// <remarks>
+    /// <paramref name="rechecks"/> says whether the next pen command checks a pending session again, so the user is
+    /// told it does: false where the session's record can't name what to check.
+    /// </remarks>
+    /// <returns>The end check, pending as <paramref name="pending"/> says.</returns>
+    private static EndCheck SettleFullCheck(
+        SessionDir session, SessionEndResult result, bool pending, bool keepFiles, bool rechecks = true)
+    {
+        // The running marker stands in for a pending one that couldn't be written.
+        var marked = !pending || MarkEndCheckPending(session);
+        if (pending && rechecks)
+        {
+            var outsideHooks = session.ReadServedCommonDirs().Count > 0
+                ? " " + GitCheckWording.RecheckMovesOutsideHooks
+                : "";
+            Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks Git again; no " +
+                $"session starts here until that check finishes.{outsideHooks}");
+        }
+        // A check that finished settles a pending marker an earlier end left, even if the files stay for a retry.
+        if (!pending)
+            UnmarkEndCheckPending(session);
+        if (marked)
+            UnmarkEndCheckRunning(session);
+        return new(result with { EndCheckPending = pending }, keepFiles);
     }
 
     /// <summary>
@@ -198,15 +254,15 @@ internal static class SessionTeardown
     /// finished: Pen's own git and pen commands that run it don't refuse for it. But a repo the sandbox planted where
     /// it couldn't look (a directory it can't enter or list, a name that isn't UTF-8, a repo it couldn't move) could be
     /// taken by the next session's start for a clone of the user's and served, so the check warns, naming where, and
-    /// keeps the session open (<see cref="SessionDir.TreeCheckPendingMarker"/>): the next pen command here ends it
+    /// keeps the session open (<see cref="SessionDir.EndCheckPendingMarker"/>): the next pen command here ends it
     /// again, which checks the tree again, and a session start refuses while that doesn't finish. Once the user fixes
     /// what it names, the check finishes and the session closes. A project dir that isn't the directory the session
     /// started in any more only warns: the directory the agent could write is elsewhere now, and a check here would
     /// never finish.
     /// </para>
     /// <para>
-    /// It deletes <see cref="SessionDir.TreeCheckRunningMarker"/> once it's over, after writing
-    /// <see cref="SessionDir.TreeCheckPendingMarker"/> when the check is pending, so a session start never finds
+    /// It deletes <see cref="SessionDir.EndCheckRunningMarker"/> once it's over, after writing
+    /// <see cref="SessionDir.EndCheckPendingMarker"/> when the check is pending, so a session start never finds
     /// neither while the check is unsettled. A check that finishes deletes the pending marker an earlier end left.
     /// </para>
     /// </remarks>
@@ -214,18 +270,18 @@ internal static class SessionTeardown
     {
         if (!env.TryGetValue("PROJECT_DIR", out var projectDir))
         {
-            UnmarkTreeCheckRunning(session);
+            UnmarkEndCheckRunning(session);
             return new(new(CheckFinished: true, ReminderDir: null), KeepFiles: false);
         }
         var check = GitCheck.RunOnTreeAtSessionEnd(projectDir, session);
         if (check.Moved.Count > 0)
             Out.Warning(GitCheckWording.TreeWarning(projectDir, check.Moved));
         GitCheckReport.PrintModeChanges(projectDir, check);
-        var pending = check.Failure is not null && !check.ProjectReplaced;
+        var pending = check.ChecksAgain;
         if (check.Failure is not null)
             Out.Warning(GitCheckWording.TreeNotCheckedWarning(projectDir, check.Failure, pending));
         // The running marker stands in for a pending one that couldn't be written.
-        var marked = !pending || MarkTreeCheckPending(session);
+        var marked = !pending || MarkEndCheckPending(session);
         if (pending)
         {
             Out.WriteLine($"session {session.Id} is retained, and the next pen command here checks its working " +
@@ -233,27 +289,27 @@ internal static class SessionTeardown
         }
         // A check that finished settles a pending marker an earlier end left, even if the files stay for a retry.
         if (!pending)
-            UnmarkTreeCheckPending(session);
+            UnmarkEndCheckPending(session);
         if (marked)
-            UnmarkTreeCheckRunning(session);
+            UnmarkEndCheckRunning(session);
         var isClean = check.Failure is null && check.Moved.Count == 0;
         var result = new SessionEndResult(CheckFinished: true, isClean ? projectDir : null)
         {
-            TreeCheckPending = pending,
+            EndCheckPending = pending,
         };
         return new(result, KeepFiles: pending);
     }
 
     /// <summary>
-    /// Writes <see cref="SessionDir.TreeCheckRunningMarker"/>, warning if it can't: then a session start can't be
+    /// Writes <see cref="SessionDir.EndCheckRunningMarker"/>, warning if it can't: then a session start can't be
     /// refused for it.
     /// </summary>
-    private static void MarkTreeCheckRunning(SessionDir session)
+    private static void MarkEndCheckRunning(SessionDir session)
     {
         string? failure;
         try
         {
-            File.WriteAllText(session.TreeCheckRunningMarker, "");
+            File.WriteAllText(session.EndCheckRunningMarker, "");
             return;
         }
         catch (IOException error)
@@ -264,48 +320,48 @@ internal static class SessionTeardown
         {
             failure = error.Message;
         }
-        Out.Warning($"couldn't mark session {session.Id}'s check of the working tree as running: {failure}",
+        Out.Warning($"couldn't mark session {session.Id}'s end check as running: {failure}",
             ["a session started in this project, or a folder holding it or inside it, before the check is over " +
                 "isn't kept out"]);
     }
 
-    /// <summary>Deletes <see cref="SessionDir.TreeCheckRunningMarker"/>.</summary>
+    /// <summary>Deletes <see cref="SessionDir.EndCheckRunningMarker"/>.</summary>
     /// <remarks>
     /// One that can't be deleted stays with the session: once the session's files are deleted, it goes with them;
     /// while the session stays open, the next end deletes it.
     /// </remarks>
-    private static void UnmarkTreeCheckRunning(SessionDir session)
+    private static void UnmarkEndCheckRunning(SessionDir session)
     {
         try
         {
-            File.Delete(session.TreeCheckRunningMarker);
+            File.Delete(session.EndCheckRunningMarker);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>Deletes <see cref="SessionDir.TreeCheckPendingMarker"/>, if there is one.</summary>
+    /// <summary>Deletes <see cref="SessionDir.EndCheckPendingMarker"/>, if there is one.</summary>
     /// <remarks>One that can't be deleted stays with the session until its files are deleted.</remarks>
-    private static void UnmarkTreeCheckPending(SessionDir session)
+    private static void UnmarkEndCheckPending(SessionDir session)
     {
         try
         {
-            File.Delete(session.TreeCheckPendingMarker);
+            File.Delete(session.EndCheckPendingMarker);
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>
-    /// Writes <see cref="SessionDir.TreeCheckPendingMarker"/>, which words the next end's output and keeps session
+    /// Writes <see cref="SessionDir.EndCheckPendingMarker"/>, which words the next end's output and keeps session
     /// starts out until a check finishes.
     /// </summary>
     /// <returns>Whether it was written.</returns>
-    private static bool MarkTreeCheckPending(SessionDir session)
+    private static bool MarkEndCheckPending(SessionDir session)
     {
         try
         {
-            File.WriteAllText(session.TreeCheckPendingMarker, "");
+            File.WriteAllText(session.EndCheckPendingMarker, "");
             return true;
         }
         catch (IOException)
@@ -316,6 +372,18 @@ internal static class SessionTeardown
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Warns of the repos the proxy's watcher moved aside while the session ran, or couldn't, as its event log records
+    /// them (<see cref="ProxyEvents.FindMovedAside"/>), if any.
+    /// </summary>
+    /// <remarks>The log is streamed, as <see cref="ReportBlocked"/> streams it again: it can be 32 MiB.</remarks>
+    private static void ReportMovedAside(SessionDir session)
+    {
+        var moves = ProxyEvents.FindMovedAside(session.ReadEventLines());
+        if (moves.Count > 0)
+            Out.Warning(GitCheckWording.WatcherWarning(moves, session.HasRotatedEventLog()));
     }
 
     /// <summary>

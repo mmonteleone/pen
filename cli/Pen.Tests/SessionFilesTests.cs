@@ -58,7 +58,8 @@ public class SessionFilesTests
         UserConfiguration? user = null,
         Action<SessionDir>? atStarted = null,
         Func<string, string>? dockerBody = null,
-        bool linked = false)
+        bool linked = false,
+        (Func<string, bool?> IsOnOverlay, Action<string> CopyUp)? overlay = null)
     {
         var host = t.Host();
         var repo = Git.Repo(t.Sub("repo"));
@@ -74,7 +75,11 @@ public class SessionFilesTests
         using var fake = new FakeDocker(t, dockerBody?.Invoke(sessions) ?? "exit 0\n");
         TimeProvider clock = atStarted is null ? TimeProvider.System : new AtStarted(project.Key, sessions, atStarted);
         var run = new SessionRunner(new ProjectContext(host, project, user ?? UserConfiguration.Empty, ProjectConfiguration.Empty),
-            new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, clock);
+            new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, clock)
+        {
+            IsOnOverlay = overlay?.IsOnOverlay ?? Native.IsOnOverlay,
+            CopyUp = overlay?.CopyUp ?? Native.CopyUpDirectory,
+        };
 
         var error = Record.Exception(() => run.Run(new(["true"]) { DockerSource = docker ? DockerSource.Flag : null }));
 
@@ -426,5 +431,181 @@ public class SessionFilesTests
         Assert.False(started.Session.IsOpen());
         Assert.Empty(Directory.EnumerateFileSystemEntries(started.Session.Path));
         AssertAgentNeverRan(started);
+    }
+
+    // ---- The project dir's pin on an overlay file system ----
+
+    /// <summary>Makes the files of a project in a new repo, with the overlay probe and copy-up given.</summary>
+    private static (SessionFiles Files, string Repo) Pinning(TempDir t, Func<string, bool?> isOnOverlay,
+        Action<string> copyUp)
+    {
+        var host = t.Host();
+        var repo = Git.Repo(t.Sub("repo"));
+        var project = Project.Resolve(repo, host);
+        return (new(host, project, TimeProvider.System) { IsOnOverlay = isOnOverlay, CopyUp = copyUp }, project.Dir);
+    }
+
+    /// <summary>
+    /// On an overlay file system the project dir is copied up before it's pinned: the pin is of what's there once the
+    /// copy-up is done, as the session's end will find it, not of the directory in the lower layer.
+    /// </summary>
+    [Fact]
+    public void OnAnOverlay_TheProjectDirIsCopiedUpBeforeItsPinned()
+    {
+        using var t = new TempDir();
+        List<string> copied = [];
+        var (files, dir) = Pinning(t, _ => true, path =>
+        {
+            copied.Add(path);
+            // As a copy-up gives the directory the upper layer's identity, which stays from then on.
+            Directory.Move(path, path + "-lower");
+            Directory.CreateDirectory(path);
+        });
+
+        var pin = files.PinProjectDir();
+
+        Assert.Equal([dir], copied);
+        var now = Native.Stat(dir, follow: false)!.Value;
+        Assert.NotNull(pin);
+        Assert.Equal(dir, pin.Path);
+        Assert.True(pin.IsSameRoot(now));
+        Assert.False(pin.IsSameRoot(Native.Stat(dir + "-lower", follow: false)!.Value));
+    }
+
+    /// <summary>Not on an overlay file system, nothing is copied up and the project dir is pinned as it is.</summary>
+    [Fact]
+    public void NotOnAnOverlay_NothingIsCopiedUp()
+    {
+        using var t = new TempDir();
+        var (files, dir) = Pinning(t, _ => false, _ => Assert.Fail("copied up"));
+
+        var pin = files.PinProjectDir();
+
+        Assert.NotNull(pin);
+        Assert.True(pin.IsSameRoot(Native.Stat(dir, follow: false)!.Value));
+    }
+
+    /// <summary>
+    /// A copy-up that fails (the user doesn't own the dir, a read-only upper layer) refuses the start: a pin that's
+    /// wrong from the start would make the end change nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OnAnOverlay_AFailedCopyUpRefuses(bool denied)
+    {
+        using var t = new TempDir();
+        var (files, dir) = Pinning(t, _ => true, path =>
+            throw (denied
+                ? new UnauthorizedAccessException($"Access to the path '{path}' is denied.")
+                : new IOException("Read-only file system")));
+
+        var error = Assert.Throws<PenException>(files.PinProjectDir).Text();
+
+        var reason = denied ? $"permission denied: {dir}" : "Read-only file system";
+        Assert.Equal($"pen: error: not starting: {dir} is on an overlay file system and pen couldn't copy it up " +
+            $"({reason}), so it couldn't tell at the session's end whether it was replaced", error);
+    }
+
+    /// <summary>Where it can't be told whether the project dir is on an overlay file system, the start refuses.
+    /// </summary>
+    [Fact]
+    public void WhereOverlayCantBeTold_TheStartRefuses()
+    {
+        using var t = new TempDir();
+        var (files, dir) = Pinning(t, _ => null, _ => Assert.Fail("copied up"));
+
+        var error = Assert.Throws<PenException>(files.PinProjectDir).Text();
+
+        Assert.Equal($"pen: error: not starting: pen can't tell whether {dir} is on an overlay file system, where it " +
+            "would have to copy it up to tell at the session's end whether it was replaced", error);
+    }
+
+    /// <summary>
+    /// The copy-up sets the directory's times to the ones it has, through a descriptor opened without following a
+    /// symlink: the mode (a setgid bit included) and the modification time stay, it works on a directory that can be
+    /// searched and not read, and a symlink in its place is refused, changing nothing it leads to.
+    /// </summary>
+    [Fact]
+    public void TheCopyUp_ChangesNeitherModeNorTimes_AndRefusesASymlink()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux has overlay file systems to copy up on");
+        using var t = new TempDir();
+        var dir = t.Sub("dir");
+        var mode = UnixFileMode.SetGroup | (UnixFileMode)0b111_001_000;
+        File.SetUnixFileMode(dir, mode);
+        var modified = new DateTime(2020, 1, 2, 3, 4, 5, 678, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(dir, modified);
+        var status = Native.Stat(dir, follow: false)!.Value;
+
+        Native.CopyUpDirectory(dir);
+
+        Assert.Equal(mode, File.GetUnixFileMode(dir));
+        Assert.Equal(modified, Directory.GetLastWriteTimeUtc(dir));
+        Assert.Equal(status.Inode, Native.Stat(dir, follow: false)!.Value.Inode);
+        var link = Path.Combine(t.Path, "link");
+        File.CreateSymbolicLink(link, dir);
+        Assert.Throws<IOException>(() => Native.CopyUpDirectory(link));
+        Assert.Equal(mode, File.GetUnixFileMode(dir));
+        Assert.Equal(modified, Directory.GetLastWriteTimeUtc(dir));
+    }
+
+    /// <summary>A directory that can be searched and not read is copied up too: it's opened without read access.
+    /// </summary>
+    [Fact]
+    public void TheCopyUp_WorksOnADirectoryThatCantBeRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux has overlay file systems to copy up on");
+        Assert.SkipWhen(Native.GetUid() == 0, "root reads any directory");
+        using var t = new TempDir();
+        var dir = t.Sub("dir");
+        File.SetUnixFileMode(dir, UnixFileMode.UserExecute | UnixFileMode.UserWrite);
+        try
+        {
+            Native.CopyUpDirectory(dir);
+        }
+        finally
+        {
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A session's start pins the project dir through <see cref="SessionFiles.PinProjectDir"/>: on an overlay it's
+    /// copied up before the pin that trusted-roots records is taken, which is of what the dir is once that's done.
+    /// </summary>
+    [Fact]
+    public void ASessionsStart_RecordsTheProjectDirAsItIsOnceCopiedUp()
+    {
+        using var t = new TempDir();
+        var repo = Path.Combine(t.Path, "repo");
+        List<string> copied = [];
+        var seen = t.Sub("seen");
+        string Body(string sessions) => $$"""
+            case "$*" in *" run --rm "*)
+              for d in '{{sessions}}'/*; do
+                cp "$d/trusted-roots" '{{seen}}/trusted-roots'
+              done
+              ;;
+            esac
+            exit 0
+
+            """;
+
+        var started = Run(t, docker: false, dockerBody: Body, overlay: (_ => true, path =>
+        {
+            copied.Add(path);
+            // As a copy-up gives the directory the upper layer's identity, which stays from then on.
+            Directory.Move(path, path + "-lower");
+            Directory.CreateDirectory(path);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(path + "-lower"))
+                Directory.Move(entry, Path.Combine(path, Path.GetFileName(entry)));
+        }));
+
+        Assert.Null(started.Error);
+        Assert.Equal([repo], copied);
+        var recorded = new SessionDir(started.Session.ProjectKey, seen).ReadTrustedRoots()![repo];
+        Assert.True(recorded.IsSameRoot(Native.Stat(repo, follow: false)!.Value));
+        Assert.False(recorded.IsSameRoot(Native.Stat(repo + "-lower", follow: false)!.Value));
     }
 }

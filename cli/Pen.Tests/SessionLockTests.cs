@@ -105,19 +105,20 @@ public sealed class SessionLockTests : IDisposable
         using (SessionRegistry.TakeForSession(_runtime, _wt))
         using (OpenSession("aaaa0002", _wt))
         {
-            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir));
+            var msg = Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir));
             Assert.Contains("refusing to remove the worktree while a session is running in it:", msg);
             Assert.Contains($"  {Key}-aaaa0002-agent", msg);
         }
-        const string Held = "refusing to remove the worktree: a session is starting or running in it, or a pen sign or " +
-            "another pen worktree remove is\n  hint: try again once it's done";
+        const string Held = "refusing to remove the worktree: a session is starting or running in it, or a session of " +
+            "another project serves it, or a pen sign or another pen worktree remove is running in it\n" +
+            "  hint: try again once it's done";
         using (SessionRegistry.TakeForSign(_host, _wt))
-            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir)));
         // A session starting holds the lock shared before it's open.
         using (SessionRegistry.TakeForSession(_runtime, _wt))
-            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir)));
+            Assert.Contains(Held, Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir)));
 
-        using var remove = SessionRegistry.TakeForWorktreeRemove(_runtime, Key, _wt.Dir);
+        using var remove = SessionRegistry.TakeForWorktreeRemove(_host, _runtime, Key, _wt.Dir);
         Assert.Equal(2, remove.Held.Count);
         Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         using (SessionRegistry.TakeForSession(_runtime, _main)) { }
@@ -298,6 +299,189 @@ public sealed class SessionLockTests : IDisposable
         }
     }
 
+    /// <summary>Pins <paramref name="dir"/> as a session's trusted-roots record does.</summary>
+    private static PinnedDir Pin(string dir)
+    {
+        var status = Native.Stat(dir, follow: false)!.Value;
+        return new(dir, dir, status.Device, status.Inode, status.BirthTime);
+    }
+
+    /// <summary>
+    /// An open session of another project started in <paramref name="dir"/>, which it pinned as its project dir, its
+    /// session.lock held.
+    /// </summary>
+    private FileLock OpenPinned(string key, string id, string dir, bool docker = false)
+    {
+        var s = new SessionDir(key, Path.Combine(_host.GetRuntimeDir(key), "sessions", id));
+        Directory.CreateDirectory(s.Path);
+        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={key}\n");
+        if (docker)
+            File.WriteAllText(s.DockerMarker, "");
+        s.WriteTrustedRoots([Pin(dir)]);
+        File.WriteAllText(s.ComposeFile, "");
+        return FileLock.TryTake(s.LockFile, exclusive: true)!;
+    }
+
+    /// <summary>
+    /// A session whose project folder was renamed while it ran still holds the repos in it, by the folder it pinned:
+    /// pen sign and pen worktree add or remove there refuse, and so does a start in one whose check is pending, worded
+    /// as a folder holding it. A session that pinned nothing is matched by path alone, and a pinned sibling folder
+    /// whose name starts the same holds nothing.
+    /// </summary>
+    [Fact]
+    public void ASessionWhoseFolderWasRenamed_StillHoldsTheReposInIt_ByThePinnedFolder()
+    {
+        var old = _t.Sub("old");
+        var oldRepo = Git.Repo(_t.Sub("old", "repo-01"));
+        using var sibling = OpenPinned("pen-old2-33333333", "cccc0001", _t.Sub("old2"), docker: true);
+        using var unpinned = OpenElsewhere("pen-other-55555555", "eeee0001", old);
+        using var session = OpenPinned("pen-old-11111111", "bbbb0001", old, docker: true);
+        var moved = Path.Combine(_t.Path, "new");
+        Directory.Move(old, moved);
+        var repo = Project.Resolve(Path.Combine(moved, "repo-01"), _host);
+        Assert.NotEqual(oldRepo, repo.Dir);
+
+        Assert.Equal($"""
+            pen: error: refusing to sign while a session hasn't ended in a directory holding this one:
+              pen-old-11111111-bbbb0001-agent in {old}
+            {ExitHint}
+            """, Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text());
+        Assert.Contains("pen-old-11111111-bbbb0001-agent in", Assert.Throws<PenException>(() =>
+            SessionRegistry.RefuseWorktreeAdminWhileServed(_host, repo, "refusing to add the worktree")).Text());
+
+        MarkTreeCheck("pen-old-11111111", "bbbb0001", "tree-check-pending");
+        MarkTreeCheck("pen-old2-33333333", "cccc0001", "tree-check-pending");
+        MarkTreeCheck("pen-other-55555555", "eeee0001", "tree-check-pending");
+        Assert.Equal(["bbbb0001"],
+            SessionRegistry.FindEndCheckOverlapping(_host, repo.Key, repo.Dir).Select(s => s.Id));
+        Assert.Contains($"session bbbb0001 in {old} (holds this project)",
+            Assert.Throws<PenException>(() => DockerRunner(repo).Run(new(["true"]))).Text());
+    }
+
+    /// <summary>
+    /// A session whose Pen has exited and whose folder was renamed since is still found by the folder it pinned, and
+    /// since pen true can't reach it there, its line gives the way out that deletes its files.
+    /// </summary>
+    [Fact]
+    public void AnExitedSessionWhoseFolderWasRenamed_GetsTheWayOutWithoutItsDirectory()
+    {
+        var old = _t.Sub("old");
+        Git.Repo(_t.Sub("old", "repo-01"));
+        const string key = "pen-old-11111111";
+        var session = new SessionDir(key, Path.Combine(_host.GetRuntimeDir(key), "sessions", "bbbb0001"));
+        Directory.CreateDirectory(session.Path);
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={old}\nPEN_PROJECT={key}\n");
+        session.WriteTrustedRoots([Pin(old)]);
+        File.WriteAllText(session.ComposeFile, "");
+        var moved = Path.Combine(_t.Path, "new");
+        Directory.Move(old, moved);
+        var repo = Project.Resolve(Path.Combine(moved, "repo-01"), _host);
+
+        var refusal = Assert.Throws<PenException>(() => SessionRegistry.RefuseSignWhileRunning(_host, repo)).Text();
+
+        Assert.Contains($"pen-old-11111111-bbbb0001-agent in {old} (its pen has exited): {old} isn't there any more, " +
+            "so no pen command checks it again", refusal);
+        Assert.Contains($"then end the session with rm -r {Shell.Quote(session.Path)}", refusal);
+        Assert.Contains("run pen true in the directory of each whose pen has exited, or as its line says where its " +
+            "directory is gone", refusal);
+    }
+
+    /// <summary>
+    /// A session that serves a clone nested in its project holds the clone's locks as a session started there would,
+    /// until its end has finished: pen sign and pen clean there refuse while it runs, naming it and where it started,
+    /// and it doesn't start while either runs, leaving nothing held or made.
+    /// </summary>
+    [Fact]
+    public void ASessionServingANestedClone_HoldsItsLocks_ToItsEnd()
+    {
+        using var repos = TempDir.OutsideContainerDirs();
+        var folder = Project.Resolve(repos.Sub("clones"), _host);
+        var clone = Project.Resolve(Git.Repo(repos.Sub("clones", "c1")), _host);
+        ProjectRuntime.EnsureRuntimeDir(_host, clone);
+
+        // The served repos' locks are taken once the image is built, which needs docker.
+        using (new FakeDocker(_t, "exit 0\n"))
+        {
+            using (SessionRegistry.TakeForSign(_host, clone))
+            {
+                Assert.Equal($"""
+                    pen: error: not starting: a pen sign is running in {clone.Dir}, which this session would serve, or pen worktree remove is removing it
+                      hint: try again once it's done
+                    """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+            }
+            using (SessionRegistry.TakeForClean(_host, clone))
+            {
+                Assert.Equal($"""
+                    pen: error: not starting: a pen clean is running in the repo of {clone.Dir}, which this session would serve
+                      hint: try again once it's done
+                    """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+            }
+        }
+        var sessions = Path.Combine(_host.GetRuntimeDir(folder.Key), "sessions");
+        Assert.Empty(Directory.GetDirectories(sessions));
+        using (SessionRegistry.TakeForClean(_host, folder)) { }
+
+        WhileASessionRuns(folder, docker: false, _ =>
+        {
+            var agent = $"{SessionRegistry.FindOpen(folder.Key, _host.GetRuntimeDir(folder.Key)).Single().Container} " +
+                $"in {folder.Dir}";
+            var sign = Refused(() => SessionRegistry.TakeForSign(_host, clone));
+            Assert.Contains("refusing to sign while a session hasn't ended in a directory holding this one:", sign);
+            Assert.Contains(agent, sign);
+            var clean = Refused(() => SessionRegistry.TakeForClean(_host, clone));
+            Assert.Contains("refusing to clean while a session hasn't ended in a directory holding this one:", clean);
+            Assert.Contains(agent, clean);
+        });
+
+        using (SessionRegistry.TakeForSign(_host, clone)) { }
+        using (SessionRegistry.TakeForClean(_host, clone)) { }
+    }
+
+    /// <summary>
+    /// A session in a folder of linked worktrees holds each worktree's locks under its repo's project: pen worktree
+    /// remove of it and pen sign in it refuse while the session runs, naming it, and the session doesn't start while pen
+    /// worktree remove holds it. The repo's main checkout, which the session doesn't serve, isn't held.
+    /// </summary>
+    [Fact]
+    public void ASessionInAFolderOfWorktrees_HoldsEachWorktreesLocks_ToItsEnd()
+    {
+        using var repos = TempDir.OutsideContainerDirs();
+        var main = Git.Repo(repos.Sub("clones", "r"));
+        var ws = repos.Sub("ws");
+        Git.Run(main, "worktree", "add", "-q", "-b", "w1", Path.Combine(ws, "w1"));
+        var folder = Project.Resolve(ws, _host);
+        var worktree = Project.Resolve(Path.Combine(ws, "w1"), _host);
+        var repo = Project.Resolve(main, _host);
+        Assert.Equal(repo.Key, worktree.Key);
+        ProjectRuntime.EnsureRuntimeDir(_host, repo);
+        var runtime = _host.GetRuntimeDir(repo.Key);
+
+        // The served repos' locks are taken once the image is built, which needs docker.
+        using (new FakeDocker(_t, "exit 0\n"))
+        using (SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir))
+        {
+            Assert.Contains($"not starting: a pen sign is running in {worktree.Dir}, which this session would serve, or " +
+                "pen worktree remove is removing it",
+                Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+        }
+
+        WhileASessionRuns(folder, docker: false, _ =>
+        {
+            var agent = $"{SessionRegistry.FindOpen(folder.Key, _host.GetRuntimeDir(folder.Key)).Single().Container} " +
+                $"in {folder.Dir}";
+            var remove = Refused(() => SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir));
+            Assert.Contains("refusing to remove the worktree while a session hasn't ended in a directory holding it:",
+                remove);
+            Assert.Contains(agent, remove);
+            var sign = Refused(() => SessionRegistry.TakeForSign(_host, worktree));
+            Assert.Contains("refusing to sign while a session hasn't ended in a directory holding this one:", sign);
+            Assert.Contains(agent, sign);
+            using (SessionRegistry.TakeForSign(_host, repo)) { }
+        });
+
+        using (SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir)) { }
+    }
+
     /// <summary>
     /// Writes <paramref name="marker"/> (tree-check-pending or tree-check-running) in the session of
     /// <paramref name="key"/> with <paramref name="id"/>.
@@ -356,6 +540,51 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// A start refuses while a docker session of another project, started in a folder holding this one, hasn't
+    /// finished its check of Git, worded as a check for git files as well as repos.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileADockerSessionInAFolderHoldingTheProject_HasntFinishedItsCheck()
+    {
+        var holding = _t.Path;
+        using var holder = OpenElsewhere("pen-ws-11111111", "bbbb0001", holding, docker: true);
+        MarkTreeCheck("pen-ws-11111111", "bbbb0001", "tree-check-pending");
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for git files and repos its session's sandbox made:
+              session bbbb0001 in {holding} (holds this project)
+              hint: run pen true in {holding} to check it again (it says what it can't check), then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+    }
+
+    /// <summary>
+    /// A start refusing for a pending session of another project whose directory isn't there any more says how to end
+    /// it, since no pen command can check it again; one still running its check gets no such line.
+    /// </summary>
+    [Fact]
+    public void ARunRefusingForAPendingSessionWhoseDirectoryIsGone_SaysHowToEndIt()
+    {
+        var gone = Path.Combine(_t.Path, "repo", "gone");
+        using var pending = OpenElsewhere("pen-gone-55555555", "ffff0001", gone);
+        MarkTreeCheck("pen-gone-55555555", "ffff0001", "tree-check-pending");
+        var path = Path.Combine(_host.GetRuntimeDir("pen-gone-55555555"), "sessions", "ffff0001");
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for repos its session's sandbox made:
+              session ffff0001 in {gone} (inside this project)
+                {gone} isn't there any more, so no pen command checks it again: if the project was moved, inspect its .git and any repos nested in it by hand, then end the session with rm -r {Shell.Quote(path)}
+              hint: end each session as its line above says, then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+
+        using var running = OpenElsewhere("pen-sub-22222222", "cccc0001", _t.Sub("repo", "sub"));
+        MarkTreeCheck("pen-sub-22222222", "cccc0001", "tree-check-running");
+
+        var text = Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text();
+        Assert.Contains("rm -r", text);
+        Assert.Contains("or end the sessions whose directories are gone as their lines above say", text);
+    }
+
+    /// <summary>
     /// Only other projects' open sessions started in a folder holding the project or inside it, whose check of the
     /// working tree hasn't finished, count: not one in a sibling folder, or one whose name only starts with the
     /// project's, or one whose check is over, or the project's own, which its recovery and start check instead.
@@ -371,23 +600,30 @@ public sealed class SessionLockTests : IDisposable
         using var own = OpenSession("aaaa0001", _main);
         MarkTreeCheck(Key, "aaaa0001", "tree-check-pending");
 
-        Assert.Empty(SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir));
+        Assert.Empty(SessionRegistry.FindEndCheckOverlapping(_host, Key, _main.Dir));
 
         MarkTreeCheck("pen-ws-33333333", "dddd0001", "tree-check-running");
 
-        Assert.Equal(["dddd0001"], SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir).Select(s => s.Id));
+        Assert.Equal(["dddd0001"], SessionRegistry.FindEndCheckOverlapping(_host, Key, _main.Dir).Select(s => s.Id));
     }
 
     /// <summary>
     /// Runs a --docker session in <paramref name="first"/> whose compose run waits, calls
     /// <paramref name="whileRunning"/> with the number of docker calls so far, then lets the first end normally.
     /// </summary>
-    private void WhileADockerSessionRuns(Project first, Action<int> whileRunning)
+    private void WhileADockerSessionRuns(Project first, Action<int> whileRunning) =>
+        WhileASessionRuns(first, docker: true, whileRunning);
+
+    /// <summary>
+    /// Runs a session in <paramref name="first"/>, a --docker one if <paramref name="docker"/>, as
+    /// <see cref="WhileADockerSessionRuns"/> does.
+    /// </summary>
+    private void WhileASessionRuns(Project first, bool docker, Action<int> whileRunning)
     {
         var running = Path.Combine(_t.Path, "first-running");
         var release = Path.Combine(_t.Path, "release-first");
         // Only the first compose run waits, so a second session that isn't refused fails the test at once.
-        using var docker = new FakeDocker(_t, $$"""
+        using var fake = new FakeDocker(_t, $$"""
             case " $* " in *" compose "*" run "*)
               if mkdir '{{running}}' 2>/dev/null; then
                 i=0; while [ ! -e '{{release}}' ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done
@@ -398,7 +634,7 @@ public sealed class SessionLockTests : IDisposable
             """);
         var firstExit = -1;
         var thread = new Thread(() =>
-            firstExit = DockerRunner(first).Run(new(["true"]) { DockerSource = DockerSource.Flag }));
+            firstExit = DockerRunner(first).Run(new(["true"]) { DockerSource = docker ? DockerSource.Flag : null }));
         thread.Start();
         try
         {

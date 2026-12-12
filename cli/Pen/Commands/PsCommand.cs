@@ -16,7 +16,7 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
 
     /// <summary>
     /// Writes the table of running sessions to stdout, or a note that there are none, then a warning for each session
-    /// whose check of the working tree at its end is pending.
+    /// whose check at its end is pending.
     /// </summary>
     /// <param name="showHeader">Whether the table starts with its header row: false for --no-header.</param>
     /// <returns>0.</returns>
@@ -27,19 +27,37 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
             Out.WriteLine("no sessions running");
         else
             Out.WriteTable(Header, ListRows(host, sessions, clock.GetUtcNow().UtcDateTime), showHeader);
-        foreach (var pending in SessionRegistry.FindTreeCheckPendingEverywhere(host))
+        foreach (var pending in SessionRegistry.FindEndCheckPendingEverywhere(host))
             Out.Warning(DescribePendingCheck(host, pending));
         return 0;
     }
 
     /// <summary>
-    /// Words the warning for <paramref name="session"/>, whose end couldn't check all of its working tree, so it's
-    /// kept open for the next pen command in its project to check again
-    /// (<see cref="SessionDir.TreeCheckPendingMarker"/>).
+    /// Words the warning for <paramref name="session"/>, whose end check couldn't finish, so it's kept open for the
+    /// next pen command in its project to check again (<see cref="SessionDir.EndCheckPendingMarker"/>): its check of
+    /// the working tree, or a docker session's check of Git.
     /// </summary>
+    /// <remarks>
+    /// A session whose project dir isn't there any more can't be checked again, so the hint names how to end it.
+    /// </remarks>
     private static MessageParts DescribePendingCheck(HostEnv host, SessionDir session)
     {
-        var project = session.ReadEnv().TryGetValue("PROJECT_DIR", out var dir) ? Out.Field(host.Display(dir)) : "?";
+        var dir = session.ReadEnv().GetValueOrDefault("PROJECT_DIR");
+        var project = dir is null ? "?" : Out.Field(host.Display(dir));
+        var hint = GitCheckWording.GoneProjectWayOut(session, dir)
+            ?? $"run {GitCheckWording.RetryCommand} there to see what it couldn't check";
+        if (session.NeedsFullCheck)
+        {
+            List<string> details =
+            [
+                "Git run there could run code the sandbox planted where the check couldn't look. The next pen " +
+                    "command there checks again, and no session starts there until that check finishes.",
+            ];
+            if (session.ReadServedCommonDirs().Count > 0)
+                details.Add(GitCheckWording.RecheckMovesOutsideHooks);
+            return new($"session {Out.Field(session.Id)} ended, but pen couldn't finish checking Git in {project}",
+                details, hint);
+        }
         return new(
             $"session {Out.Field(session.Id)} ended, but pen couldn't check all of {project} for repos its " +
                 "sandbox made",
@@ -47,7 +65,7 @@ internal sealed partial class PsCommand(HostEnv host, TimeProvider clock)
                 "Git run there could use a repo the sandbox planted where the check couldn't look. The next pen " +
                     "command there checks again, and no session starts there until that check finishes.",
             ],
-            $"run {GitCheckWording.RetryCommand} there to see what it couldn't check");
+            hint);
     }
 
     /// <summary>One session's row, and what the rows are sorted by.</summary>

@@ -31,6 +31,11 @@ internal static class RepoScan
     /// Where to walk from instead of the root: directories below it, such as a nested .git directory just moved
     /// aside, whose contents the walk that found it didn't enter.
     /// </param>
+    /// <param name="trustWorktrees">
+    /// Whether a .git file that's a worktree of <paramref name="commonGitDir"/> is the project's own; false where that
+    /// git dir isn't the one the session started with any more, since a worktree's record there is whoever's is at its
+    /// path now, so every such file is noted.
+    /// </param>
     /// <remarks>
     /// Host git could run in a repo in a directory that can't be listed, so callers must not treat the scan as
     /// complete when there are any (<see cref="NestedScan.UnlistableDirs"/>).
@@ -40,11 +45,13 @@ internal static class RepoScan
         string commonGitDir,
         IReadOnlyCollection<string> moduleRepos,
         Func<string, bool>? tryMakeListable,
-        IEnumerable<string>? from = null)
+        IEnumerable<string>? from = null,
+        bool trustWorktrees = true)
     {
         var modules = new HashSet<string>(moduleRepos, StringComparer.Ordinal);
         var links = GitDirLinkCheck.ForProject(root, commonGitDir);
-        return new NestedWalk(root, commonGitDir, modules, tryMakeListable, links).Run(from ?? [root]);
+        var worktreesOf = trustWorktrees ? commonGitDir : null;
+        return new NestedWalk(root, commonGitDir, worktreesOf, modules, tryMakeListable, links).Run(from ?? [root]);
     }
 
     /// <summary>
@@ -76,7 +83,7 @@ internal static class RepoScan
         IEnumerable<string>? from = null)
     {
         var modules = new HashSet<string>(moduleRepos, StringComparer.Ordinal);
-        return new NestedWalk(gitDir, gitDir, modules, tryMakeListable, links: null).Run(from ?? [gitDir]);
+        return new NestedWalk(gitDir, gitDir, gitDir, modules, tryMakeListable, links: null).Run(from ?? [gitDir]);
     }
 
     private static bool HasReplacement(string name) => name.Contains('\uFFFD');
@@ -498,7 +505,8 @@ internal static class RepoScan
     /// <remarks>
     /// <para>
     /// The root is the project dir or the git dir; <paramref name="commonGitDir"/> is the project's common git dir,
-    /// the root itself in a walk of the git dir. <paramref name="links"/> decides whether a symlink in the tree leads
+    /// the root itself in a walk of the git dir, and <paramref name="worktreesOf"/> the git dir whose worktrees are the
+    /// project's own, or null where none are. <paramref name="links"/> decides whether a symlink in the tree leads
     /// into the git dir; it's null in a walk of the git dir or of a tree with no git dir, where symlinks aren't looked
     /// at. Names compare case-insensitively, because on the Mac's file system .GIT is .git.
     /// </para>
@@ -535,6 +543,7 @@ internal static class RepoScan
     private sealed class NestedWalk(
         string root,
         string commonGitDir,
+        string? worktreesOf,
         IReadOnlySet<string> moduleRepos,
         Func<string, bool>? tryMakeListable,
         GitDirLinkCheck? links)
@@ -790,7 +799,8 @@ internal static class RepoScan
             {
                 AddRepo(dir, path, NestedKind.GitDir);
             }
-            else if (ResolveWorktree(path) != commonGitDir && ResolveModuleCheckout(path, moduleRepos) is null)
+            else if ((worktreesOf is null || ResolveWorktree(path) != worktreesOf)
+                && ResolveModuleCheckout(path, moduleRepos) is null)
             {
                 AddRepo(dir, path, NestedKind.GitFile);
             }

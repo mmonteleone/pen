@@ -97,23 +97,25 @@ internal sealed class SessionDir(string projectKey, string path)
     public string ProxyPausedMarker => GetPath("proxy-paused");
 
     /// <summary>
-    /// Gets the path of the marker the end of a session without Docker-in-Docker writes when its check of the working
-    /// tree couldn't finish, keeping the session open for the next pen command to check it again.
-    /// </summary>
-    /// <remarks>Its containers are gone by then, so the next end only checks the tree and closes the session.</remarks>
-    public string TreeCheckPendingMarker => GetPath("tree-check-pending");
-
-    /// <summary>
-    /// Gets the path of the marker the end of a session without Docker-in-Docker keeps from before it removes the
-    /// session's containers until its check of the working tree is over, so a session start in a project that check
-    /// covers refuses meanwhile.
+    /// Gets the path of the marker a session's end writes when its check couldn't finish (the check of the working
+    /// tree, or a docker session's full .git check), keeping the session open for the next pen command to check again.
     /// </summary>
     /// <remarks>
-    /// A check that can't finish writes <see cref="TreeCheckPendingMarker"/> before this is deleted, so there's never a
-    /// moment with neither. One a killed Pen leaves stays until the next end of the session deletes it; only
-    /// <see cref="TreeCheckPendingMarker"/> words that end's output.
+    /// Its containers are gone by then, so the next end only checks again and closes the session. Its name is the one
+    /// older Pens wrote for the check of the working tree, so the sessions they left are read the same way.
     /// </remarks>
-    public string TreeCheckRunningMarker => GetPath("tree-check-running");
+    public string EndCheckPendingMarker => GetPath("tree-check-pending");
+
+    /// <summary>
+    /// Gets the path of the marker a session's end keeps from before it removes the session's containers until its
+    /// check is over, so a session start in a project that check covers refuses meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// A check that can't finish writes <see cref="EndCheckPendingMarker"/> before this is deleted, so there's never a
+    /// moment with neither. One a killed Pen leaves stays until the next end of the session deletes it; only
+    /// <see cref="EndCheckPendingMarker"/> words that end's output.
+    /// </remarks>
+    public string EndCheckRunningMarker => GetPath("tree-check-running");
 
     /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
     public string EventsDir => GetPath("events");
@@ -193,6 +195,12 @@ internal sealed class SessionDir(string projectKey, string path)
                 yield return line;
         }
     }
+
+    /// <summary>
+    /// Tells whether the proxy's event log has rotated, so the events at the start of the session may be gone: it keeps
+    /// only <see cref="EventLogFiles.Current"/> and the file before it.
+    /// </summary>
+    public bool HasRotatedEventLog() => File.Exists(System.IO.Path.Combine(EventsDir, EventLogFiles.Previous));
 
     /// <summary>Gets the path of the session's lock, which its Pen holds exclusive while it runs.</summary>
     public string LockFile => GetPath("session.lock");

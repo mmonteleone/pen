@@ -388,7 +388,7 @@ public sealed class AttachLockTests : IDisposable
     public void RecoverySkipsAPendingSessionWithAttachedShells_AndKeepsItPending()
     {
         var session = OpenSession();
-        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        File.WriteAllText(session.EndCheckPendingMarker, "");
         using var docker = new FakeDocker(_t, "exit 0\n");
         RecoveryResult recovered = default;
 
@@ -399,7 +399,7 @@ public sealed class AttachLockTests : IDisposable
         }
 
         Assert.True(recovered.EveryCheckFinished);
-        Assert.True(recovered.AnyTreeCheckPending);
+        Assert.True(recovered.AnyEndCheckPending);
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(Path.Combine(_t.Path, "calls")));
     }
@@ -676,7 +676,7 @@ public sealed class AttachLockTests : IDisposable
         using var attacher = Attach(session, worktree);
 
         var error = Assert.Throws<PenException>(() =>
-            SessionRegistry.TakeForWorktreeRemove(_runtime, _project.Key, worktree.Dir).Dispose());
+            SessionRegistry.TakeForWorktreeRemove(_host, _runtime, _project.Key, worktree.Dir).Dispose());
 
         Assert.Equal(
             "pen: error: refusing to remove the worktree while a session is running in it:\n" + Ownerless(session) + "\n"

@@ -17,10 +17,11 @@ namespace Pen.Commands;
 /// The worktree is found and checked first (<see cref="WorktreeToRemove"/>): a linked worktree of this repo, never the
 /// main checkout, with no other checkout of the repo or directory a sandbox writes inside it, and not inside a
 /// directory another repo's sandbox writes. Then the order matters: project.lock is taken shared (so pen clean can't
-/// run) and the worktree's own lock exclusive (so no session runs there or starts), dead sessions are ended and every
-/// open docker session is paused with its protected files checked (<see cref="PausedRepo"/>), it refuses while a docker
-/// session of another project serves the repo (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>), the
-/// worktree is checked again, as an agent may have changed its entry meanwhile, and, if any docker session was paused,
+/// run) and the worktree's own lock exclusive (so no session runs there or starts, nor one that would serve it), dead
+/// sessions are ended, worktree-admin.lock is taken exclusive, and before anything is paused it refuses while a docker
+/// session of another project serves the repo (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>); then
+/// every open docker session is paused with its protected files checked (<see cref="PausedRepo"/>), the worktree is
+/// checked again, as an agent may have changed its entry meanwhile, and, if any docker session was paused,
 /// so is its .git with the session-end check (<see cref="GitCheck.RunWithoutSession"/>): containers a docker session's
 /// agent starts in Docker-in-Docker can write it past the git filter. Other sessions aren't paused, as their agents
 /// reach the repo's git dirs only through the filter. Only then does Git run: <c>git worktree remove</c> from the main
@@ -62,14 +63,14 @@ internal sealed class WorktreeRemoveCommand(HostEnv host, Project project, strin
         var shellInside = Native.RealPath(startDir) is { } start && PathChecks.IsInside(worktree.Dir, start);
         ProjectRuntime.EnsureRuntimeDir(host, project);
         var runtimeDir = host.GetRuntimeDir(project.Key);
-        using var locks = SessionRegistry.TakeForWorktreeRemove(runtimeDir, project.Key, worktree.Dir);
+        using var locks = SessionRegistry.TakeForWorktreeRemove(host, runtimeDir, project.Key, worktree.Dir);
         string branch;
         Removal removal;
         string? recordLeft;
-        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal))
+        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal,
+            () => SessionRegistry.RefuseWorktreeAdminWhileServed(host, project, Refusal)))
         {
             AfterPaused?.Invoke();
-            SessionRegistry.RefuseWorktreeAdminWhileServed(host, project, Refusal);
             CheckAgain(worktree, request.Path);
             if (paused.Sessions.Count > 0)
                 CheckGitDir(worktree, common);

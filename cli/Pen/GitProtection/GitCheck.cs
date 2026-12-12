@@ -44,8 +44,17 @@ internal sealed class GitCheck
     /// <summary>The pinned directories that aren't the ones pinned any more, which nothing is changed in.</summary>
     private readonly HashSet<string> _replacedRoots = new(StringComparer.Ordinal);
 
-    /// <summary>Whether something other than the pinned project dir is at its path.</summary>
-    private bool _projectReplaced;
+    /// <summary>
+    /// The project dir, or the git dir it started with outside it, where it isn't the directory the session pinned any
+    /// more: moved away, removed or replaced.
+    /// </summary>
+    private readonly List<string> _rootsReplaced = [];
+
+    /// <summary>
+    /// Why the git dir the session started with outside the project wasn't checked, where it isn't the directory the
+    /// session pinned any more; null otherwise. Nothing in it is checked or changed, but the project's tree still is.
+    /// </summary>
+    private string? _lostGitDir;
 
     /// <summary>The directories this run holds open for its roots, which it closes once it's done.</summary>
     private readonly List<SafeFileHandle> _rootHandles = [];
@@ -373,9 +382,35 @@ internal sealed class GitCheck
             RestoreIncomplete = !_restoreDone,
             RestoreBlocked = [.. _changes.Blocked.Distinct(StringComparer.Ordinal)],
             OutsideRepos = [.. _outsideRepos],
-            ProjectReplaced = _projectReplaced,
+            RootsReplaced = [.. _rootsReplaced],
+            ProjectReplaced = _rootsReplaced.Contains(_dir),
+            RestoreLostWithReplacedRoots = !_restoreDone && IsRestoreLostWithReplacedRoots(),
         };
     }
+
+    /// <summary>
+    /// Whether what kept the protected files from all being put back is only a root that isn't the pinned directory:
+    /// the project dir, so none were, or else every file that couldn't be is under the git dir outside it.
+    /// </summary>
+    private bool IsRestoreLostWithReplacedRoots()
+    {
+        if (_rootsReplaced.Contains(_dir))
+            return true;
+        var failed = FindFailedMoves();
+        return failed.Count > 0 && failed.All(move => IsUnderReplacedRoot(move.From));
+    }
+
+    /// <summary>What the check couldn't move or restore, apart from in the repos outside the project.</summary>
+    private List<Quarantined> FindFailedMoves() =>
+        [.. _changes.Moved.Where(moved => moved is Quarantined.Failed && !_outsideFailedMoves.Contains(moved))];
+
+    /// <summary>Whether <paramref name="path"/> is in a root that isn't the pinned directory any more.</summary>
+    /// <remarks>
+    /// By the root it's reached from, the deepest holding it, not by path alone: a project dir inside the lost git
+    /// dir's path (a worktree in a bare repo's dir) is a root of its own, whose failures aren't the lost dir's.
+    /// </remarks>
+    private bool IsUnderReplacedRoot(string path) =>
+        RootFor(path) is { IsRefused: true } root && _rootsReplaced.Contains(root.Path);
 
     /// <summary>Builds the result of the run, stating why it can't be vouched for, if it can't.</summary>
     /// <param name="stopped">What stopped the run early, or null if nothing did.</param>
@@ -383,6 +418,8 @@ internal sealed class GitCheck
     private CheckResult Summarize(string? stopped)
     {
         var failures = new List<string>();
+        if (_lostGitDir is not null)
+            failures.Add(_lostGitDir);
         if (stopped is not null)
             failures.Add(stopped);
         if (_unlistable.Count > 0)
@@ -396,11 +433,9 @@ internal sealed class GitCheck
                 + "this machine can still enter them and run what's there (shown with octal escapes): "
                 + string.Join(", ", RepoGuard.FormatBadNames(_dir, badNames)));
         }
-        if (_changes.Moved.Any(quarantined =>
-                quarantined is Quarantined.Failed && !_outsideFailedMoves.Contains(quarantined)))
-        {
+        var failedMoves = FindFailedMoves();
+        if (failedMoves.Count > 0)
             failures.Add("a file named above couldn't be moved out of git's way, removed or restored");
-        }
         if (_leftNested.Count > 0)
             failures.Add(DescribeLeftNested());
         if (_unreadHooks.Count > 0)
@@ -409,7 +444,17 @@ internal sealed class GitCheck
                 $"can't tell whether they changed: {CappedList.Join(_unreadHooks, RepoGuard.MaxListed)}");
         }
         var failure = failures.Count == 0 ? null : string.Join("; ", failures);
-        return new() { Moved = [.. _changes.Moved], Failure = failure, Paused = [.. _paused] };
+        // A file in the lost git dir that couldn't be put back is the lost dir's doing, which a check again would meet.
+        var lostOnly = _lostGitDir is not null ? 1 : 0;
+        if (failedMoves.Count > 0 && failedMoves.All(move => IsUnderReplacedRoot(move.From)))
+            lostOnly++;
+        return new()
+        {
+            Moved = [.. _changes.Moved],
+            Failure = failure,
+            Paused = [.. _paused],
+            FailedBeyondReplacedRoots = failures.Count > lostOnly,
+        };
     }
 
     /// <summary>Words the failure for the nested repos left where they are, naming the first few.</summary>
@@ -446,7 +491,7 @@ internal sealed class GitCheck
         OpenRoots(commonGitDir);
         var atStart = session is null ? null : ProtectedFiles.AtStart(session);
         _records = session is null ? null : new WorktreeRecords(session.RuntimeDir);
-        var swept = _treeOnly ? null : FindSweptGitDir(startedWithGit, commonGitDir);
+        var swept = _treeOnly || _lostGitDir is not null ? null : FindSweptGitDir(startedWithGit, commonGitDir);
         try
         {
             if (session is not null)
@@ -454,6 +499,8 @@ internal sealed class GitCheck
                 RestoreProtectedFiles(session, commonGitDir);
                 if (!Directory.Exists(_dir))
                 {
+                    // A session that pinned no roots: checking again here would meet the same.
+                    _rootsReplaced.Add(_dir);
                     throw new PenException($"{Out.Field(_dir)} isn't there any more or can't be reached, so pen " +
                         "couldn't check it. If it was moved, inspect its .git by hand before running git in it");
                 }
@@ -473,21 +520,32 @@ internal sealed class GitCheck
     /// (<see cref="UseRoot"/>).
     /// </summary>
     /// <exception cref="PenException">
-    /// Something other than the directory the session pinned is at the project dir's path, or that git dir's, so
-    /// nothing is checked. One that's gone is left to the checks that say so, which can change nothing in it.
+    /// The project dir isn't the directory the session pinned any more (moved away, removed, or something else at its
+    /// path) or can't be entered, or that git dir can't be entered, so nothing is checked.
     /// </exception>
     /// <remarks>
+    /// <para>
     /// A root inside the project dir would be opened by its path, which a symlink there could redirect, so what's
     /// there is reached from the project dir.
+    /// </para>
+    /// <para>
+    /// A git dir outside the project that isn't the one pinned any more is left out of the check (<see
+    /// cref="_lostGitDir"/>), but the project's tree is still checked: a repo the sandbox planted there would otherwise
+    /// stay to be taken for one of the user's.
+    /// </para>
     /// </remarks>
     private void OpenRoots(string? commonGitDir)
     {
-        if (UseRoot(_dir) is null && PathChecks.ExistsOrIsLink(_dir))
+        if (UseRoot(_dir) is null)
             throw RefuseReplaced(_dir);
         if (!_treeOnly && commonGitDir is not null && !PathChecks.IsInside(_dir, commonGitDir)
-            && UseRoot(commonGitDir) is null && PathChecks.ExistsOrIsLink(commonGitDir))
+            && UseRoot(commonGitDir) is null)
         {
-            throw RefuseReplaced(commonGitDir);
+            var refusal = RefuseReplaced(commonGitDir);
+            // Pinned but shut: once its mode is fixed, a check again reaches it.
+            if (!_rootsReplaced.Contains(commonGitDir))
+                throw refusal;
+            _lostGitDir = refusal.Message;
         }
         foreach (var common in _commonDirs.Where(common => !PathChecks.IsInside(_dir, common.Dir)))
             UseRoot(common.Dir);
@@ -575,9 +633,14 @@ internal sealed class GitCheck
     }
 
     /// <summary>
-    /// Refuses to check <paramref name="dir"/>, which isn't the directory the session pinned any more, or which pen
-    /// can't open, noting that in Blocked.
+    /// Refuses to check <paramref name="dir"/>, the project dir or the git dir it started with, which isn't the
+    /// directory the session pinned any more, or which pen can't open, noting that in Blocked.
     /// </summary>
+    /// <remarks>
+    /// One that isn't the pinned directory, whether it's gone or something else is at its path, is added to
+    /// <see cref="_rootsReplaced"/>: the directory the agent could write is elsewhere now, if anywhere, so checking
+    /// again here would never finish.
+    /// </remarks>
     private PenException RefuseReplaced(string dir)
     {
         // The pinned directory, which pen just couldn't open (macOS opens it only with search permission), rather
@@ -590,7 +653,14 @@ internal sealed class GitCheck
             return new($"pen can't enter {Out.Field(dir)}. Once its permissions are fixed, git can run whatever " +
                 "was planted there, until pen has checked it again");
         }
-        _projectReplaced |= dir == _dir;
+        _rootsReplaced.Add(dir);
+        if (!PathChecks.ExistsOrIsLink(dir))
+        {
+            return new($"{Out.Field(dir)} isn't there any more: it was moved or removed during the session (another " +
+                "session's sandbox can do that to a directory inside its own project), so pen couldn't check it, and " +
+                "Git there, wherever it went, wasn't checked. If it was moved, find where it went, and inspect its " +
+                ".git and any repos nested in it by hand before running git in it");
+        }
         return new($"{Out.Field(dir)} isn't the directory the session started with any more: it was moved or " +
             "replaced during the session (another session's sandbox can do that to a directory inside its own " +
             "project), so pen changed nothing through it. Find where the directory went, and inspect its .git and " +
@@ -598,8 +668,9 @@ internal sealed class GitCheck
     }
 
     /// <summary>Puts the session's protected files back, recording what the restore does even if it stops.</summary>
-    private void RestoreProtectedFiles(SessionDir session, string? commonGitDir) =>
-        _restoreDone = new ProtectedFileRestore(session, _dir, commonGitDir, RootFor, _changes).Run();
+    private void RestoreProtectedFiles(SessionDir session, string? commonGitDir)
+        => _restoreDone = new ProtectedFileRestore(
+            session, _dir, commonGitDir, RootFor, _changes, root => _rootsReplaced.Contains(root.Path)).Run();
 
     /// <summary>Finds the git dir whose prompt hazards are swept if the check stops.</summary>
     /// <returns>The git dir the session started with, or null if it started with none.</returns>
@@ -642,6 +713,11 @@ internal sealed class GitCheck
         {
             QuarantineNewRepo(git);
         }
+        else if (_lostGitDir is not null)
+        {
+            // Nothing in a git dir that isn't the one pinned is read: what's at its path now could be anyone's.
+            git = commonGitDir ?? git;
+        }
         else if (_treeOnly)
         {
             git = commonGitDir ?? git;
@@ -654,7 +730,8 @@ internal sealed class GitCheck
             QuarantineGitDirRepos(git, known);
         }
 
-        if (startedWithGit && !_treeOnly)
+        var checkGitDir = startedWithGit && !_treeOnly && _lostGitDir is null;
+        if (checkGitDir)
             CheckHooks(git);
         if (_scanTree)
             QuarantineNestedRepos(git, known);
@@ -662,7 +739,7 @@ internal sealed class GitCheck
             CheckKeptClone(clone, atStart);
 
         // Last, so what was just quarantined isn't looked through.
-        if (startedWithGit && !_treeOnly)
+        if (checkGitDir)
         {
             SweepHazards(git, atStart);
             _paused.AddRange(PausedGit.Find(git));
@@ -832,13 +909,17 @@ internal sealed class GitCheck
     /// Quarantines the repos nested in the tree that aren't the project's own, and removes the symlinks in it that
     /// lead into the git dir.
     /// </summary>
-    /// <param name="git">The git dir the tree's own worktrees belong to.</param>
+    /// <param name="git">
+    /// The git dir the tree's own worktrees belong to, unless it isn't the one the session started with any more
+    /// (<see cref="_lostGitDir"/>): then none are, so a worktree there can't vouch for a .git file in the tree.
+    /// </param>
     /// <param name="known">The module repos whose checkouts in the tree are the project's own.</param>
     private void QuarantineNestedRepos(string git, HashSet<string> known) =>
         QuarantineFound(
-            LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable)),
+            LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable, trustWorktrees: _lostGitDir is null)),
             repo => NestedRepoWording.DescribeQuarantined(repo.Kind),
-            movedAside => LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable, from: movedAside)));
+            movedAside => LeaveKept(RepoScan.ScanNested(_dir, git, known, _tryMakeListable, from: movedAside,
+                trustWorktrees: _lostGitDir is null)));
 
     /// <summary>
     /// Drops from <paramref name="scan"/> the nested repos that stay (<see cref="_chooseNested"/>), noting those

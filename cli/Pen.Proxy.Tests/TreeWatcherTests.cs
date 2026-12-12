@@ -1098,7 +1098,9 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Build(""" "RewatchInterval": "00:00:00.100", """, notifier);
         await Host.StartAsync(Cancellation);
 
-        Git.Run(_tree, "init", "-q", "src/a");
+        // Made outside and moved in, so a scan on the clock never meets a .git git init is still writing.
+        Directory.CreateDirectory(At("src"));
+        Directory.Move(Outside("a"), At("src/a"));
 
         await WaitForNoPlantedDotGitAsync();
         Assert.Equal(["src/a/.git"], Moves().Select(move => move.Path));

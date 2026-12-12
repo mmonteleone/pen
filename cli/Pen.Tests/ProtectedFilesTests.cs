@@ -1474,4 +1474,270 @@ public class ProtectedFilesTests
         Assert.Null(check.Failure);
         AssertDoesntRun(checkout, marker);
     }
+
+    // ---- Restores through the directory reached from the root ----
+
+    /// <summary>How the agent changed a protected file, which picks the way it's put back.</summary>
+    public enum Change
+    {
+        /// <summary>Deleted: recreated.</summary>
+        Deleted,
+
+        /// <summary>Its content changed: written back in place, and the changed version kept beside it.</summary>
+        Content,
+
+        /// <summary>Only its mode changed: the mode put back.</summary>
+        Mode,
+
+        /// <summary>A directory in its place: moved aside, and the original written.</summary>
+        Directory,
+    }
+
+    private const UnixFileMode Mode644 = (UnixFileMode)0b110_100_100;
+
+    /// <summary>
+    /// A session that protects sub/i.cfg, an include of the repo's config, which <paramref name="change"/> then
+    /// changes as the agent would.
+    /// </summary>
+    private static (string Repo, string Sub, string Include, byte[] Original, SessionDir Session) Including(
+        TempDir t, Change change)
+    {
+        var (repo, git) = Repo(t);
+        var sub = t.Sub("repo", "sub");
+        var include = Path.Combine(sub, "i.cfg");
+        File.WriteAllText(include, "[user]\n name = original\n");
+        File.SetUnixFileMode(include, Mode644);
+        File.AppendAllText(Path.Combine(git, "config"), "[include]\n path = ../sub/i.cfg\n");
+        var s = Started(t, repo, git);
+        var original = File.ReadAllBytes(include);
+        switch (change)
+        {
+            case Change.Deleted:
+                File.Delete(include);
+                break;
+            case Change.Content:
+                File.WriteAllText(include, "[core]\n fsmonitor = /evil\n");
+                break;
+            case Change.Mode:
+                File.SetUnixFileMode(include, (UnixFileMode)0b111_111_111);
+                break;
+            case Change.Directory:
+                File.Delete(include);
+                Directory.CreateDirectory(include);
+                break;
+        }
+        return (repo, sub, include, original, s);
+    }
+
+    /// <summary>Runs the restore alone, from the project dir opened as named, as the check would for that root.
+    /// </summary>
+    private static (bool Done, CheckChanges Changes) Restore(
+        string repo, SessionDir s, Action<string>? afterCheckingParents, bool walkDescriptors = true)
+    {
+        var changes = new CheckChanges();
+        TrustedRoot[] roots = [TrustedRoot.AsNamed(repo)];
+        var restore = new ProtectedFileRestore(s, repo, commonGitDir: null,
+            path => GitQuarantine.RootFor(roots, path), changes)
+        {
+            AfterCheckingParents = afterCheckingParents,
+            WalkDescriptors = walkDescriptors,
+        };
+        return (restore.Run(), changes);
+    }
+
+    /// <summary>
+    /// Every way a file is put back reads and writes through its directory as it was reached from the root once the
+    /// checks passed: another session's agent that swaps that directory for a symlink to the user's files then gets
+    /// nothing written there, and the file is put back in the directory that was checked.
+    /// </summary>
+    [Theory]
+    [InlineData(Change.Deleted)]
+    [InlineData(Change.Content)]
+    [InlineData(Change.Mode)]
+    [InlineData(Change.Directory)]
+    public void ADirectorySwappedForASymlinkAfterTheChecks_GetsNothingWrittenThroughIt(Change change)
+    {
+        Assert.True(Native.CanWalkDescriptors);
+        using var t = new TempDir();
+        var (repo, sub, include, original, s) = Including(t, change);
+        var agentsChange = change == Change.Content ? File.ReadAllBytes(include) : null;
+        // The user's directory the symlink leads to, with a file of the include's name where one would be written over
+        // or have its mode changed.
+        var ssh = t.Sub("ssh");
+        var victim = Path.Combine(ssh, "i.cfg");
+        const UnixFileMode VictimMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        if (change is Change.Content or Change.Mode)
+        {
+            File.WriteAllText(victim, "the user's");
+            File.SetUnixFileMode(victim, VictimMode);
+        }
+        var moved = sub + "2";
+        var swapped = false;
+
+        var (done, changes) = Restore(repo, s, path =>
+        {
+            if (path != include)
+                return;
+            Directory.Move(sub, moved);
+            File.CreateSymbolicLink(sub, ssh);
+            swapped = true;
+        });
+
+        Assert.True(swapped);
+        Assert.True(done, string.Join("\n", changes.Moved.Select(q => q.Why)));
+        if (change is Change.Content or Change.Mode)
+        {
+            Assert.Equal(["i.cfg"], List(ssh));
+            Assert.Equal("the user's", File.ReadAllText(victim));
+            Assert.Equal(VictimMode, File.GetUnixFileMode(victim));
+        }
+        else
+        {
+            Assert.Empty(List(ssh));
+        }
+        var restored = Path.Combine(moved, "i.cfg");
+        Assert.Equal(original, File.ReadAllBytes(restored));
+        Assert.Equal(Mode644, File.GetUnixFileMode(restored));
+        if (agentsChange is not null)
+            Assert.Equal(agentsChange, File.ReadAllBytes(restored + GitQuarantine.Suffix));
+        if (change == Change.Directory)
+            Assert.True(Directory.Exists(restored + GitQuarantine.Suffix));
+    }
+
+    /// <summary>
+    /// A file below a refused root is a failure whose reason tells a replaced root from a pinned one that's only shut:
+    /// the first isn't the session's directory any more, the second is denied, and its directory is named to fix.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "its directory isn't the one the session started with any more")]
+    [InlineData(false, "permission denied: ")]
+    public void AFileBelowARefusedRoot_IsAFailureThatSaysWhetherTheRootWasReplacedOrOnlyShut(
+        bool replaced, string reason)
+    {
+        using var t = new TempDir();
+        var (repo, _, include, _, s) = Including(t, Change.Deleted);
+        var changes = new CheckChanges();
+        var restore = new ProtectedFileRestore(s, repo, commonGitDir: null, _ => TrustedRoot.Refused(repo), changes,
+            _ => replaced);
+
+        Assert.False(restore.Run());
+        var failed = Assert.IsType<Quarantined.Failed>(Assert.Single(changes.Moved, q => q.From == include));
+        Assert.Contains(reason, failed.Why, StringComparison.Ordinal);
+        if (!replaced)
+        {
+            Assert.Contains(repo, failed.Why, StringComparison.Ordinal);
+            Assert.NotEmpty(changes.Blocked);
+            Assert.All(changes.Blocked, blocked => Assert.Equal(repo, blocked));
+        }
+        else
+        {
+            Assert.Empty(changes.Blocked);
+        }
+    }
+
+    /// <summary>
+    /// A directory swapped for a symlink before the restore opens the file's directory is refused by the walk from
+    /// the root: a failure, with nothing written through it and the copies kept.
+    /// </summary>
+    [Fact]
+    public void ADirectoryTheWalkFromTheRootFindsASymlink_IsAFailure_WithNothingWrittenThroughIt()
+    {
+        using var t = new TempDir();
+        var (repo, sub, include, _, s) = Including(t, Change.Deleted);
+        var ssh = t.Sub("ssh");
+        var changes = new CheckChanges();
+        // The restore picks the file's root before checking the directories on the way and again, to open its
+        // directory from, after: the swap comes between.
+        var picks = 0;
+        var restore = new ProtectedFileRestore(s, repo, commonGitDir: null,
+            path => GitQuarantine.RootFor([TrustedRoot.AsNamed(repo)], path) is var root && path == include
+                && ++picks == 2
+                ? Swapped(root)
+                : root,
+            changes);
+
+        TrustedRoot Swapped(TrustedRoot root)
+        {
+            Directory.Move(sub, sub + "2");
+            File.CreateSymbolicLink(sub, ssh);
+            return root;
+        }
+
+        Assert.False(restore.Run());
+        var failed = Assert.IsType<Quarantined.Failed>(Assert.Single(changes.Moved, q => q.From == include));
+        Assert.Contains("COULD NOT RESTORE IT", failed.Why, StringComparison.Ordinal);
+        Assert.Empty(List(ssh));
+        Assert.True(File.Exists(s.ProtectedManifest));
+    }
+
+    /// <summary>
+    /// Where descriptors can't be walked, each way a file is put back still works, by path after the checks.
+    /// </summary>
+    [Theory]
+    [InlineData(Change.Deleted)]
+    [InlineData(Change.Content)]
+    [InlineData(Change.Mode)]
+    [InlineData(Change.Directory)]
+    public void WhereDescriptorsCantBeWalked_FilesArePutBackByPath(Change change)
+    {
+        using var t = new TempDir();
+        var (repo, _, include, original, s) = Including(t, change);
+
+        var (done, changes) = Restore(repo, s, afterCheckingParents: null, walkDescriptors: false);
+
+        Assert.True(done, string.Join("\n", changes.Moved.Select(q => q.Why)));
+        Assert.Equal(original, File.ReadAllBytes(include));
+        Assert.Equal(Mode644, File.GetUnixFileMode(include));
+    }
+
+    /// <summary>
+    /// The by-path fallback is only for where descriptors can't be walked: with it, a directory swapped after the
+    /// checks leads the write through the symlink, which the walk through descriptors doesn't
+    /// (<see cref="ADirectorySwappedForASymlinkAfterTheChecks_GetsNothingWrittenThroughIt"/>).
+    /// </summary>
+    [Fact]
+    public void ByPath_ASwapAfterTheChecksLeadsTheWriteElsewhere_SoItsOnlyTheFallback()
+    {
+        using var t = new TempDir();
+        var (repo, sub, include, original, s) = Including(t, Change.Deleted);
+        var ssh = t.Sub("ssh");
+
+        Restore(repo, s, path =>
+        {
+            if (path != include)
+                return;
+            Directory.Move(sub, sub + "2");
+            File.CreateSymbolicLink(sub, ssh);
+        }, walkDescriptors: false);
+
+        Assert.Equal(original, File.ReadAllBytes(Path.Combine(ssh, "i.cfg")));
+        Assert.True(new ProtectedFileRestore(s, repo, null, TrustedRoot.AsNamed, new()).WalkDescriptors);
+    }
+
+    /// <summary>A file created in a directory held open replaces nothing that has its name, a symlink included.
+    /// </summary>
+    [Fact]
+    public void WriteNewIn_ReplacesNothing_AndLeavesNoOtherName()
+    {
+        using var t = new TempDir();
+        var dir = t.Sub("dir");
+        var target = Path.Combine(t.Path, "target");
+        File.WriteAllText(target, "the user's");
+        File.CreateSymbolicLink(Path.Combine(dir, "link"), target);
+        File.WriteAllText(Path.Combine(dir, "file"), "there");
+        using var handle = Native.OpenDirectoryToSearch(dir)!;
+
+        ProtectedFiles.WriteNewIn(handle, "new", Binary, Mode644);
+
+        Assert.Equal(Binary, File.ReadAllBytes(Path.Combine(dir, "new")));
+        Assert.Equal(Mode644, File.GetUnixFileMode(Path.Combine(dir, "new")));
+        Assert.Throws<IOException>(() => ProtectedFiles.WriteNewIn(handle, "link", Binary, Mode644));
+        Assert.Throws<IOException>(() => ProtectedFiles.WriteNewIn(handle, "file", Binary, Mode644));
+        Assert.Equal("the user's", File.ReadAllText(target));
+        Assert.Equal("there", File.ReadAllText(Path.Combine(dir, "file")));
+        Assert.Equal(["file", "link", "new"], List(dir));
+    }
+
+    private static string[] List(string dir) =>
+        [.. Directory.EnumerateFileSystemEntries(dir).Select(Path.GetFileName).Order(StringComparer.Ordinal)!];
 }

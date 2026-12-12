@@ -15,6 +15,8 @@ Pen runs from the root of a project or repo. It refuses a subdirectory of a Git 
 
 It also refuses a project with a repo it can't serve, naming it and why, such as a repo cloned inside the project, or a linked worktree's repo outside it, on an overlay file system. See [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project) and [platforms](sessions.md#platforms).
 
+On an overlay file system, Pen refuses to start if it can't copy the project folder up from a lower layer (`… is on an overlay file system and pen couldn't copy it up …`), since it couldn't tell at the session's end whether the folder was replaced. Copying up needs permission to change the folder's timestamps, so check that the folder is yours and that the overlay's upper layer is writable. See [platforms](sessions.md#platforms).
+
 ### Pen asks to approve project settings, or won't start without a terminal
 
 The project's `.pen/` asks for something that expands access, such as new domains, tools, `docker = true` or a Dockerfile. Run `pen trust --list` to see what, then `pen trust` to review and approve it. Without a terminal, a session starts only when existing approvals cover every request. See [approving project settings](configuration.md#approving-project-settings).
@@ -33,11 +35,11 @@ Messages that name an open or unfinished session usually mean an earlier session
 
 ### Pen hasn't finished checking for repos a sandbox made
 
-A session without `--docker` ends by checking the project's working tree for repos its sandbox made (see [at session end](git-safety.md#at-session-end)). Until that check finishes, Pen doesn't start a session in the project, or in a folder that holds it or lies inside it.
+A session without `--docker` ends by checking the project's working tree for repos its sandbox made, and a `--docker` session by checking its Git (see [at session end](git-safety.md#at-session-end)). Until that check finishes, Pen doesn't start a session in the project, or in a folder that holds it or lies inside it.
 
-- **`pen is still checking the working tree at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
-- **`pen couldn't check all of the project …`:** the warning above it names what stopped the check. Fix that, then try again.
-- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
+- **`pen is still checking the working tree at the end of session …`** or **`pen is still checking Git at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
+- **`pen couldn't check all of the project …`** or **`pen couldn't finish checking the project's Git after an earlier session`:** the warning above it names what stopped the check. Fix that, then try again.
+- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, the refusal says how to end a session whose check is pending, and `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
 
 ### Pen can't get its proxy image
 
@@ -157,4 +159,8 @@ Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo
 
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. A session in another project that serves the repo, in a folder of clones that holds it or of linked worktrees that holds one of its worktrees, also blocks them: `pen clean` refuses while one serves any of the repo's dirs, and `pen sign` while one serves the checkout it runs in (`pen worktree remove` of a served worktree refuses too). Exit them, or run `pen true` if a Pen was killed.
+
+### A session won't start because of a repo it would serve
+
+A session in a folder of clones or of linked worktrees takes the locks of each repo it serves, as a session started in that repo would. It refuses to start while `pen sign` runs in one of them (`a pen sign is running in <dir>, which this session would serve`), `pen worktree remove` removes one, or `pen clean` runs in one's repo. A `--docker` session also waits, saying so, while `pen worktree add` or `remove` runs in one of those repos, and refuses if it's still running after 10 minutes. Let the command finish, then start the session again.

@@ -28,6 +28,86 @@ public class EventLogReadingTests
         Assert.Equal(["old.example", "both.example"], ProxyEvents.FindBlockedHosts(s.ReadEventLines()));
     }
 
+    /// <summary>
+    /// The watcher's moves are read from both files in the log's order; one it couldn't make is listed once, where it
+    /// was last reported, and only while no later event says it moved what was at that path; other lines are skipped.
+    /// </summary>
+    [Fact]
+    public void FindMovedAside_ListsEachMove_AndOnlyTheFailuresNothingLaterMoved()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        ProxyTestFiles.WriteEventFile(s, EventLogFiles.Previous,
+            ProxyTestFiles.NotMoved("/p", "late/.git", "permission was denied"),
+            ProxyTestFiles.Moved("/p", "a/.git", "a/.git.pen-quarantine"),
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", EgressReason.NotAllowed));
+        ProxyTestFiles.WriteEvents(s,
+            ProxyTestFiles.NotMoved("/p", "stuck/.git", "permission was denied"),
+            "not an event",
+            ProxyTestFiles.Moved("/p", "late/.git", "late/.git.pen-quarantine"),
+            ProxyTestFiles.NotMoved("/p", "stuck/.git", "every name tried for it was taken"),
+            ProxyTestFiles.Moved("/p", "bare/HEAD", "bare/HEAD.pen-quarantine"),
+            ProxyTestFiles.Moved("/p", "a/.git", "a/.git.pen-quarantine-2"));
+
+        Assert.Equal(
+            [
+                new MovedAside("/p", "a/.git", "a/.git.pen-quarantine", null),
+                new MovedAside("/p", "late/.git", "late/.git.pen-quarantine", null),
+                new MovedAside("/p", "stuck/.git", null, "every name tried for it was taken"),
+                new MovedAside("/p", "bare/HEAD", "bare/HEAD.pen-quarantine", null),
+                new MovedAside("/p", "a/.git", "a/.git.pen-quarantine-2", null),
+            ],
+            ProxyEvents.FindMovedAside(s.ReadEventLines()));
+        Assert.Empty(ProxyEvents.FindMovedAside(
+            [ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", EgressReason.NotAllowed)]));
+    }
+
+    /// <summary>
+    /// The warning lists each move in full, escaping what the agent named, with the command that puts each back
+    /// (quoted for a shell, never for one Git quoted), words a git dir layout's HEAD as such, and caps the listing.
+    /// </summary>
+    [Fact]
+    public void WatcherWarning_ListsTheMoves_Escaped_WithTheWayBack_AndCapsTheListing()
+    {
+        List<MovedAside> moves =
+        [
+            new("/p", "evil\u001b[2J\n/.git", "evil\u001b[2J\n/.git.pen-quarantine", null),
+            new("/p", "bare/HEAD", "bare/HEAD.pen-quarantine", null),
+            new("/p", "\"bad\\303/.git\"", "\"bad\\303/.git.pen-quarantine\"", null),
+            new("/p", "stuck/.git", null, "permission was denied"),
+        ];
+
+        var warning = GitCheckWording.WatcherWarning(moves, logRotated: false);
+        var text = string.Join("\n", [warning.Headline, .. warning.Details]);
+
+        Assert.Equal("while the session ran, the proxy found 4 repos the sandbox made in the project, and moved aside " +
+            "those it could, so git on this machine doesn't use them.", warning.Headline);
+        Assert.Contains("  /p/evil\\x1b[2J\\n/.git → /p/evil\\x1b[2J\\n/.git.pen-quarantine", warning.Details);
+        Assert.Contains("  /p/bare/HEAD → /p/bare/HEAD.pen-quarantine (its directory was laid out as a git dir: with " +
+            "its HEAD moved, git doesn't take it for one)", warning.Details);
+        Assert.Contains("  /p/stuck/.git couldn't be moved: permission was denied", warning.Details);
+        Assert.Contains("  mv -n \"$(printf '/p/evil\\033\\1332J\\012/.git.pen-quarantine')\" " +
+            "\"$(printf '/p/evil\\033\\1332J\\012/.git')\"", warning.Details);
+        Assert.Contains("  mv -n '/p/bare/HEAD.pen-quarantine' '/p/bare/HEAD'", warning.Details);
+        Assert.Contains("  pen can't write a command for /p/\"bad\\303/.git\", since its path is shown quoted, as " +
+            "git quotes one that isn't UTF-8: rename it back by hand", warning.Details);
+        Assert.DoesNotContain("mv '/p/stuck", text);
+        Assert.DoesNotContain('\u001b', text);
+        Assert.DoesNotContain("rotated", text);
+        Assert.Contains("HEAD.pen-quarantine: rename that back too.", text);
+        Assert.EndsWith("If one is yours, inspect it, then put it back as above.", warning.Details[^1]);
+
+        List<MovedAside> many = [.. Enumerable.Range(0, 25).Select(i => new MovedAside("/p", $"r{i}/.git", $"r{i}/.git.pen-quarantine", null))];
+        var capped = GitCheckWording.WatcherWarning(many, logRotated: true);
+
+        Assert.StartsWith("while the session ran, the proxy moved aside 25 repos", capped.Headline);
+        Assert.Equal(GitCheckWording.MaxWatcherMovesListed, capped.Details.Count(line => line.Contains(" → ", StringComparison.Ordinal)));
+        Assert.Contains("  … and 5 more", capped.Details);
+        Assert.Equal(GitCheckWording.MaxWatcherMovesListed, capped.Details.Count(line => line.StartsWith("  mv ", StringComparison.Ordinal)));
+        Assert.Contains(capped.Details, line => line.StartsWith("The proxy's event log rotated during the session", StringComparison.Ordinal));
+        Assert.DoesNotContain(capped.Details, line => line.Contains("r20/", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ASessionWithoutAnEventLogHasNoLines()
     {

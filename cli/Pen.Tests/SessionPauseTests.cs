@@ -342,6 +342,7 @@ public class SessionPauseTests
         Assert.Contains("git wasn't checked", output);
         Assert.Contains($"session {session.Id} is retained, and the next pen command here checks Git", output);
         Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
         Assert.True(File.Exists(commondir));
         Assert.Contains(f.ReadCalls(), call => call.StartsWith("compose ", StringComparison.Ordinal) && call.Contains(" down "));
 
@@ -349,7 +350,8 @@ public class SessionPauseTests
         output = CapturingStderr(() => recovery = SessionRecovery.FinishAbandoned(f.Project.Key, f.Runtime, TimeProvider.System));
 
         Assert.True(recovery.EveryCheckFinished);
-        Assert.Contains($"ending session {session.Id}, whose pen exited without ending it", output);
+        Assert.False(recovery.AnyEndCheckPending);
+        Assert.Contains($"checking Git again for session {session.Id}", output);
         Assert.False(session.IsOpen());
         Assert.False(File.Exists(commondir));
         Assert.True(File.Exists(commondir + ".pen-quarantine"));
@@ -836,6 +838,119 @@ public class SessionPauseTests
             new(configWorktree, ReadOnly: true, Verify: true), new(config, ReadOnly: true, Verify: true)],
             f.Project.Dir, [], []);
         return (session, entry, config);
+    }
+
+    private static readonly Dictionary<string, string> NoUserConfig = new()
+    {
+        ["GIT_CONFIG_GLOBAL"] = "/dev/null",
+        ["GIT_CONFIG_NOSYSTEM"] = "1",
+    };
+
+    /// <summary>
+    /// pen worktree add refuses while a docker session of another project serves the repo before it pauses anything:
+    /// the repo's own docker session isn't paused, and no paused file is written.
+    /// </summary>
+    [Fact]
+    public void WorktreeAdd_RefusesForAnotherProjectsServingSession_BeforePausingAnything()
+    {
+        using var t = new TempDir();
+        using var f = Create(t);
+        using var docker = Pausing(f);
+        var own = Open(f, "aaaa0001");
+        f.Run(own.Container);
+        const string otherKey = "pen-ws-11111111";
+        var serving = new SessionDir(otherKey, Path.Combine(f.Host.GetRuntimeDir(otherKey), "sessions", "bbbb0001"));
+        Directory.CreateDirectory(serving.Path);
+        File.WriteAllText(serving.EnvFile, $"PROJECT_DIR={t.Path}\nPEN_PROJECT={otherKey}\n");
+        File.WriteAllText(serving.DockerMarker, "");
+        File.WriteAllText(serving.ComposeFile, "");
+        f.SessionLocks.Add(FileLock.TryTake(serving.LockFile, exclusive: true)!);
+        var command = new WorktreeAddCommand(f.Host, f.Project, f.Project.Dir, TimeProvider.System)
+        {
+            GitEnv = NoUserConfig,
+        };
+
+        PenException? error = null;
+        CapturingStderr(() => error = Assert.Throws<PenException>(() =>
+            command.Run(new(Path.Combine(t.Path, "repo-wt"), null, false, null))));
+
+        Assert.StartsWith("pen: error: refusing to add the worktree while a session hasn't ended in another project " +
+            "that serves this repo:", error!.Text());
+        Assert.DoesNotContain(f.ReadLog(), line => line.StartsWith("pause ", StringComparison.Ordinal));
+        Assert.False(f.IsPaused(own.Container));
+        Assert.False(File.Exists(f.PausedFile));
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "repo-wt")));
+        AssertFree(f.AdminLock);
+    }
+
+    /// <summary>
+    /// A docker session that serves a nested clone waits, once it holds its own repo's lock, for the clone's lock held
+    /// exclusive, as pen worktree add there holds it, saying so, and goes on only once it's released: what the holder
+    /// did meanwhile (a worktree added and checked out) is done by the time the session runs. (The holder is this
+    /// process's own take of the file, since a Pen's admin lock refuses to wait on itself.)
+    /// </summary>
+    [Fact]
+    public void ADockerSessionStart_WaitsForAServedClonesLockHeldExclusive_ToBeReleased()
+    {
+        using var t = new TempDir();
+        using var repos = TempDir.OutsideContainerDirs();
+        var host = t.Host();
+        Directory.CreateDirectory(host.Home);
+        var cloneDir = Git.Repo(repos.Sub("clones", "c1"));
+        File.WriteAllText(Path.Combine(cloneDir, "f"), "committed\n");
+        Git.Run(cloneDir, "add", "f");
+        Git.Run(cloneDir, "commit", "-qm", "f");
+        var folder = Project.Resolve(repos.Sub("clones"), host);
+        var clone = Project.Resolve(cloneDir, host);
+        ProjectRuntime.EnsureRuntimeDir(host, clone);
+        var added = Path.Combine(repos.Path, "c1-feat");
+        var probe = Path.Combine(t.Path, "probe");
+        using var docker = new FakeDocker(t, $$"""
+            case " $* " in *" compose "*" run "*)
+              if [ -f '{{added}}/f' ]; then echo added; else echo missing; fi >> '{{probe}}' ;;
+            esac
+            exit 0
+
+            """);
+        var waiting = $"waiting for pen worktree add or remove to finish in the repo of {cloneDir}, which this session " +
+            "would serve";
+        var stderr = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        // Console's writer is synchronized on itself, so a read holding it sees no write half done.
+        var synchronized = Console.Error;
+        bool Printed(string text)
+        {
+            lock (synchronized)
+                return captured.ToString().Contains(text, StringComparison.Ordinal);
+        }
+        var held = FileLock.TryTake(SessionPause.GetAdminLockFile(host.GetRuntimeDir(clone.Key)), exclusive: true)!;
+        var sessionExit = -1;
+        Exception? sessionError = null;
+        var session = new Thread(() => sessionError = Record.Exception(() => sessionExit =
+            new SessionRunner(new ProjectContext(host, folder, UserConfiguration.Empty, ProjectConfiguration.Empty),
+                    new Answers(new StringReader(""), IsTerminal: false), RecipeCatalog.Embedded, TimeProvider.System)
+                .Run(new(["true"]) { DockerSource = DockerSource.Flag })));
+        try
+        {
+            session.Start();
+            Assert.True(SpinWait.SpinUntil(() => Printed(waiting) || !session.IsAlive, TimeSpan.FromSeconds(60)),
+                "the session never waited");
+            Assert.True(session.IsAlive, "the session didn't wait");
+            Git.Run(cloneDir, "worktree", "add", "-q", "-b", "feat", added);
+            held.Dispose();
+            Assert.True(session.Join(TimeSpan.FromSeconds(60)), "the session never ended");
+        }
+        finally
+        {
+            held.Dispose();
+            Console.SetError(stderr);
+            session.Join();
+        }
+
+        Assert.Null(sessionError);
+        Assert.Equal(0, sessionExit);
+        Assert.Equal(["added"], File.ReadAllLines(probe));
     }
 
     private static PausedRepo Pause(Fixture f) =>
