@@ -22,9 +22,11 @@ namespace Pen.Sessions;
 /// last look (<see cref="ControlReply.Status.Stalls"/>: stopped, then let go on before a status went unanswered), it
 /// pauses the agent's container, and dind's in a docker session, whose containers can write to the project too, first
 /// and at once. Once the proxy is ready again (a restarted one has scanned the whole tree first), it unpauses what it
-/// paused. A status that's overdue pauses the agent at once, and the look waits on for it until the exchange's
-/// deadline: one that comes by then tells how the proxy is, as on time, and the proxy is unanswering only without it.
-/// The proxy is never paused.
+/// paused. While the agent is paused for the proxy starting or its watcher scanning, it looks again after
+/// <see cref="ProxyLivenessTiming.SoonAfterStarting"/>, for up to <see cref="ProxyLivenessTiming.QuietFor"/>, so a
+/// start holds the agent only about as long as the proxy takes to be ready. A status that's overdue pauses the agent
+/// at once, and the look waits on for it until the exchange's deadline: one that comes by then tells how the proxy
+/// is, as on time, and the proxy is unanswering only without it. The proxy is never paused.
 /// </para>
 /// <para>
 /// Until the proxy first answers, one that doesn't is taken to be starting, and nothing is paused, while its first run
@@ -32,6 +34,7 @@ namespace Pen.Sessions;
 /// <see cref="ProxyLivenessTiming.FirstAnswerWithin"/> of the start: start.sh waits for the agent's
 /// entrypoint to drop its capabilities, which a pause would hold up, and the entrypoint holds the agent back until
 /// pen-proxy listens. A proxy that has run again since (Docker restarted it), or has stopped, is past start.sh's wait.
+/// A docker inspect that fails tells neither, so within that window the proxy is still taken to be starting.
 /// </para>
 /// <para>
 /// It takes no lock: a pause can't wait. It pauses only what runs and unpauses only what it paused, so the pauses of
@@ -128,12 +131,15 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>When the proxy's run that was ready last started, by Docker's clock; null until read.</summary>
     private string? _startedAt;
 
-    /// <summary>The live stream of the proxy's starts and exits, from its first start that this read; null until
-    /// that's read, or when it couldn't be opened.</summary>
+    /// <summary>The live stream of the proxy's starts and exits, from its first start that this read, which says
+    /// nothing until it's trusted; null until that's read, or when it couldn't be opened.</summary>
     private ProxyRunEvents? _runEvents;
 
     /// <summary>Whether the stream of the proxy's run events was opened, or tried.</summary>
     private bool _runEventsOpened;
+
+    /// <summary>Whether the stream of the proxy's run events is open but hasn't yet caught up, or failed to.</summary>
+    private bool _runEventsCatchingUp;
 
     /// <summary>The proxy's count of stalls at the last look.</summary>
     private long _stallsSeen;
@@ -174,8 +180,8 @@ internal sealed class ProxyLiveness : IDisposable
     }
 
     /// <summary>Starts looking at a session's proxy, which pen has just started, and in a docker session at its
-    /// proxy-dind too, which is ready, each on a thread of its own, sharing what they hold paused and the stops they
-    /// count.</summary>
+    /// proxy-dind too, which is ready, each on a thread of its own, which reads its baseline first, sharing what they
+    /// hold paused and the stops they count.</summary>
     /// <param name="session">The session.</param>
     /// <param name="env">The env the session started with.</param>
     /// <param name="clock">The clock.</param>
@@ -204,10 +210,9 @@ internal sealed class ProxyLiveness : IDisposable
         }
     }
 
-    /// <summary>Reads the baseline and starts looking, on a thread of its own.</summary>
-    private static ProxyLiveness Launch(ProxyLiveness liveness)
+    /// <summary>Starts reading the baseline and then looking, on a thread of its own.</summary>
+    internal static ProxyLiveness Launch(ProxyLiveness liveness)
     {
-        liveness.ReadBaseline();
         // Background, so a docker call that never returns can't keep Pen running.
         liveness._thread = new Thread(liveness.Run) { IsBackground = true, Name = "proxy liveness" };
         liveness._running = true;
@@ -216,12 +221,13 @@ internal sealed class ProxyLiveness : IDisposable
     }
 
     /// <summary>Notes when the proxy's current run started, which the first stop's restarts are told from, and opens
-    /// the stream of its run events from then.</summary>
+    /// the stream of its run events from then, waiting up to <see cref="RunEventsCatchUp"/> for it to catch up.
+    /// </summary>
     /// <remarks>When Docker can't say, the first look that finds the proxy ready tries again.</remarks>
     internal void ReadBaseline()
     {
         _startedAt = ReadContainers()?.StartedAt(_proxy);
-        OpenRunEvents();
+        OpenRunEvents(wait: true);
     }
 
     /// <summary>Stops looking, waiting up to <see cref="ProxyLivenessTiming.DockerTimeout"/> for a look under way to
@@ -263,12 +269,16 @@ internal sealed class ProxyLiveness : IDisposable
         _runEvents?.Dispose();
     }
 
-    /// <summary>Looks at once, then every <see cref="ProxyLivenessTiming.Interval"/> until disposed or done.</summary>
+    /// <summary>Reads the baseline, then looks at once, and again after each <see cref="NextLookIn"/> until disposed
+    /// or done.</summary>
     [SuppressMessage("Design", "CA1031", Justification = "A thread's exception would end Pen without its teardown")]
     private void Run()
     {
         try
         {
+            ReadBaseline();
+            if (IsDisposed())
+                return;
             while (Check() && WaitForNextLook())
             {
             }
@@ -291,17 +301,37 @@ internal sealed class ProxyLiveness : IDisposable
         }
     }
 
-    /// <summary>Waits <see cref="ProxyLivenessTiming.Interval"/>, or until disposed.</summary>
+    /// <summary>Waits <see cref="NextLookIn"/>, or until disposed.</summary>
     /// <returns>False once disposed.</returns>
     private bool WaitForNextLook()
     {
+        var wait = NextLookIn;
         lock (_gate)
         {
             if (!_disposed)
-                Monitor.Wait(_gate, _timing.Interval);
+                Monitor.Wait(_gate, wait);
             return !_disposed;
         }
     }
+
+    private bool IsDisposed()
+    {
+        lock (_gate)
+            return _disposed;
+    }
+
+    /// <summary>Gets how long after the last look the next comes: <see cref="ProxyLivenessTiming.SoonAfterStarting"/>
+    /// while the stop under way is the proxy starting or its watcher scanning and hasn't lasted
+    /// <see cref="ProxyLivenessTiming.QuietFor"/>, so a start that pauses the agent holds it only about as long as the
+    /// proxy takes to be ready; otherwise <see cref="ProxyLivenessTiming.Interval"/>.</summary>
+    /// <remarks>Neither what counts nor a look's lateness goes by looks: the stop's bounds are measured from when it
+    /// began, and a look is late only past <see cref="ProxyLivenessTiming.Interval"/> and
+    /// <see cref="ProxyLivenessTiming.Late"/> after the last ended.</remarks>
+    internal TimeSpan NextLookIn =>
+        _stop is { Problem.Kind: ProblemKind.Starting or ProblemKind.Scanning } stop
+            && _clock.GetElapsedTime(stop.Started) < _timing.QuietFor
+                ? _timing.SoonAfterStarting
+                : _timing.Interval;
 
     /// <summary>Looks at the proxy once, pausing, restarting, unpausing or ending the session as it finds it.</summary>
     /// <returns>Whether to look again: false once the session is ending, or this ended it.</returns>
@@ -355,8 +385,8 @@ internal sealed class ProxyLiveness : IDisposable
             if (!Recover())
                 return false;
             // With the proxy ready and nothing paused, the stream can be opened as a baseline Docker couldn't give
-            // left it.
-            OpenRunEvents();
+            // left it, and followed until it has caught up, without holding up the next look.
+            OpenRunEvents(wait: false);
             return true;
         }
         if (problem?.Kind == ProblemKind.NoAnswer && (firstStart ?? IsFirstStart(TimeSpan.Zero)))
@@ -384,10 +414,7 @@ internal sealed class ProxyLiveness : IDisposable
         if (_clock.GetElapsedTime(stop.Started) > limit)
         {
             End($"{_label} hasn't been ready for {Describe(limit)}, so the session is " +
-                $"ending: {stop.Problem.Text}", stop.Problem.Kind == ProblemKind.Unwatched
-                    ? "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then " +
-                        "start the session again"
-                    : "start the session again");
+                $"ending: {stop.Problem.Text}", stop.Problem.Hint ?? "start the session again");
             return false;
         }
         if (problem.Kind == ProblemKind.NoAnswer && containers is not null)
@@ -397,29 +424,43 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>Opens the live stream of the proxy's starts and exits from the run it first read, once it has read one,
     /// and trusts it from the run it then finds running.</summary>
+    /// <param name="wait">Whether to wait for the stream to catch up, as the baseline does before the first look;
+    /// otherwise this and each later look that finds the proxy ready read what it has read ahead, until it has.
+    /// </param>
     /// <remarks>Opened once, at the baseline or by a look that found the proxy ready, which paused nothing: one that
-    /// can't be opened, doesn't read that first start within <see cref="RunEventsCatchUp"/>, or finds the proxy no
-    /// longer running leaves each stop the stream can't say for to Docker's replay. The proxy is read after the
-    /// stream has read that start, as Docker has subscribed it to new events by then: a run found running then ends,
-    /// if it does, while the stream is live, but the runs before it may have ended in a gap Docker's replay
-    /// lost.</remarks>
-    private void OpenRunEvents()
+    /// can't be opened, doesn't read that first start within <see cref="RunEventsCatchUp"/> of being opened, or finds
+    /// the proxy no longer running leaves each stop the stream can't say for to Docker's replay, as does a stream not
+    /// yet trusted. The proxy is read after the stream has read that start, as Docker has subscribed it to new events
+    /// by then: a run found running then ends, if it does, while the stream is live, but the runs before it may have
+    /// ended in a gap Docker's replay lost.</remarks>
+    private void OpenRunEvents(bool wait)
     {
-        if (_runEventsOpened || _startedAt is not { } since)
-            return;
-        _runEventsOpened = true;
-        var runEvents = ProxyRunEvents.Open(_proxy, since, _clock);
-        if (runEvents is not null && runEvents.WaitUntilLive(RunEventsCatchUp))
-            runEvents.TrustFrom(ReadContainers()?.Find(_proxy) is { Status: "running" } proxy ? proxy.StartedAt : null);
-        lock (_gate)
+        if (!_runEventsOpened && _startedAt is { } since)
         {
-            if (!_disposed)
+            _runEventsOpened = true;
+            if (IsDisposed())
+                return;
+            var opened = ProxyRunEvents.Open(_proxy, since, _clock);
+            lock (_gate)
             {
-                _runEvents = runEvents;
-                runEvents = null;
+                // Held where Dispose kills it, should a wait for it hang.
+                if (!_disposed)
+                {
+                    _runEvents = opened;
+                    opened = null;
+                }
             }
+            opened?.Dispose();
+            _runEventsCatchingUp = _runEvents is not null;
         }
-        runEvents?.Dispose();
+        if (!_runEventsCatchingUp || _runEvents is not { } runEvents)
+            return;
+        var live = wait ? runEvents.WaitUntilLive(RunEventsCatchUp) : runEvents.PollUntilLive(RunEventsCatchUp);
+        if (live is null)
+            return;
+        _runEventsCatchingUp = false;
+        if (live == true)
+            runEvents.TrustFrom(ReadContainers()?.Find(_proxy) is { Status: "running" } proxy ? proxy.StartedAt : null);
     }
 
     /// <summary>Notes a look of its own that comes more than <see cref="ProxyLivenessTiming.Late"/> after it was due,
@@ -452,24 +493,31 @@ internal sealed class ProxyLiveness : IDisposable
     }
 
     /// <summary>Tells whether a proxy that doesn't answer may still be starting: it hasn't answered yet, its first
-    /// run goes on (running, not restarted, started when it was first seen), and the next look, which pauses the
-    /// agent if it's still unanswered, would do so within <see cref="ProxyLivenessTiming.FirstAnswerWithin"/> of
-    /// the start. Once it isn't, it never is again.</summary>
+    /// run goes on (running, not restarted, started when it was first seen) or Docker can't say for now, and the next
+    /// look, which pauses the agent if it's still unanswered, would do so within
+    /// <see cref="ProxyLivenessTiming.FirstAnswerWithin"/> of the start. Once it isn't, it never is again.</summary>
     /// <param name="rest">The longest the look under way goes on for.</param>
     /// <remarks>The time is checked before the containers are read, so a look past the window pauses the agent
-    /// without waiting on Docker, and again after, so the read is counted in the window.</remarks>
+    /// without waiting on Docker, and again after, so the read is counted in the window. A read that fails (Docker
+    /// busy, or slow past its timeout) tells nothing either way, so only the window ends the grace then.</remarks>
     private bool IsFirstStart(TimeSpan rest)
     {
         if (_answeredOnce || _firstStartOver)
             return false;
-        if (IsWithinFirstStart(rest)
-            && ReadContainers() is { } containers
-            && IsWithinFirstStart(rest)
-            && containers.Find(_proxy) is { Status: "running", RestartCount: 0 } proxy)
+        if (IsWithinFirstStart(rest))
         {
-            _startedAt ??= proxy.StartedAt;
-            if (proxy.StartedAt == _startedAt)
-                return true;
+            var containers = ReadContainers();
+            if (IsWithinFirstStart(rest))
+            {
+                if (containers is null)
+                    return true;
+                if (containers.Find(_proxy) is { Status: "running", RestartCount: 0 } proxy)
+                {
+                    _startedAt ??= proxy.StartedAt;
+                    if (proxy.StartedAt == _startedAt)
+                        return true;
+                }
+            }
         }
         _firstStartOver = true;
         return false;
@@ -539,7 +587,19 @@ internal sealed class ProxyLiveness : IDisposable
             "git-filter" when detail.StartsWith("to mount ", StringComparison.Ordinal) => new(ProblemKind.Remount,
                 $"{Out.Field(detail["to mount ".Length..])} is back, and the proxy is mounting the git filter there"),
             "watcher" when detail.Contains("isn't watched", StringComparison.Ordinal) => new(ProblemKind.Unwatched,
-                "the proxy can't watch the whole project: the inotify instances or watches it needs have run out"),
+                "the proxy can't watch the whole project: the inotify instances or watches it needs have run out",
+                "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then start " +
+                    "the session again"),
+            // It clears at the watcher's next scan, which tries the directory again.
+            "watcher" when detail == WatcherDetails.Refused => new(ProblemKind.Behind,
+                "the proxy's watcher was refused a directory in the project whose permissions changed, and is " +
+                    "looking at it again"),
+            // The watcher checks its kept and waiting .git files again however many there are, rather than move the
+            // user's aside, and isn't ready while there are more than it's meant to.
+            "watcher" when detail.StartsWith(WatcherDetails.TooManyGitFiles, StringComparison.Ordinal) =>
+                new(ProblemKind.Other, "the project holds more .git files (submodules' and linked worktrees') than " +
+                    $"the proxy's watcher checks again ({WatcherDetails.MaxTracked})",
+                    "start the session in a folder with fewer submodules and linked worktrees"),
             "watcher" when component.State == "starting" =>
                 new(ProblemKind.Scanning, "the proxy's watcher is scanning the project"),
             "watcher" => new(ProblemKind.Behind, "the proxy's watcher is catching up with changes in the project"),
@@ -655,16 +715,18 @@ internal sealed class ProxyLiveness : IDisposable
             yield return _session.DindContainer;
     }
 
-    /// <summary>Says why the agent is paused, once a stop, unless it's the proxy starting or its watcher scanning or
-    /// catching up and that hasn't lasted <see cref="ProxyLivenessTiming.QuietFor"/>; and again when the stop turns out
-    /// to need the user (the watcher can't watch, or a part other than the watcher isn't ready).</summary>
+    /// <summary>Says why the agent is paused, once a stop, unless it's the proxy starting, its watcher scanning or
+    /// catching up, or its git filter mounting an export again (host Git took the mount away, as a checkout can) and
+    /// that hasn't lasted <see cref="ProxyLivenessTiming.QuietFor"/>; and again when the stop turns out to need the
+    /// user (the watcher can't watch or keeps too many <c>.git</c> files, or a part other than the watcher isn't
+    /// ready).</summary>
     private void Announce(Stop stop)
     {
         var kind = stop.Problem.Kind;
         if (stop.Said.Contains(kind))
             return;
         if (stop.Said.Count > 0 ? kind is not (ProblemKind.Unwatched or ProblemKind.Other)
-            : kind is ProblemKind.Starting or ProblemKind.Scanning or ProblemKind.Behind
+            : kind is ProblemKind.Starting or ProblemKind.Scanning or ProblemKind.Behind or ProblemKind.Remount
                 && _clock.GetElapsedTime(stop.Started) < _timing.QuietFor)
         {
             return;
@@ -939,7 +1001,8 @@ internal sealed class ProxyLiveness : IDisposable
         /// <summary>The watcher can't watch the whole project.</summary>
         Unwatched,
 
-        /// <summary>A component other than the watcher isn't ready.</summary>
+        /// <summary>A component other than the watcher isn't ready, or the watcher keeps more <c>.git</c> files than
+        /// it checks again.</summary>
         Other,
 
         /// <summary>The watcher is catching up.</summary>
@@ -955,7 +1018,8 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>Why the proxy isn't ready.</summary>
     /// <param name="Kind">What's wrong.</param>
     /// <param name="Text">What to tell the user, escaped.</param>
-    internal sealed record Problem(ProblemKind Kind, string Text);
+    /// <param name="Hint">What to tell the user to do when it ends the session, if not to start it again.</param>
+    internal sealed record Problem(ProblemKind Kind, string Text, string? Hint = null);
 
     /// <summary>A time the proxy wasn't ready.</summary>
     /// <param name="started">When it began.</param>
@@ -1073,6 +1137,11 @@ internal sealed record ProxyLivenessTiming(
     TimeSpan LateGrace,
     int FreeRemounts = 20)
 {
+    /// <summary>Gets how long between looks while the agent is paused for the proxy starting or its watcher scanning,
+    /// for up to <see cref="QuietFor"/>, so a start holds the agent little longer than the proxy takes to be ready.
+    /// </summary>
+    public TimeSpan SoonAfterStarting { get; init; } = TimeSpan.FromMilliseconds(150);
+
     /// <summary>Gets the timing sessions use.</summary>
     /// <remarks>Late matches the proxy's own threshold for a stall: a look held up that long means the host was.
     /// </remarks>

@@ -25,10 +25,12 @@ namespace Pen.Proxy.Watching;
 /// directory, not a path. It names an event's entry from those when the loop reads it, and only when the event can
 /// ask something of the scanner: a new directory, or a <c>.git</c> made, moved in or written to.</para>
 /// <para>Watching a directory can fail past the user's limit on watches, which the agent, as the same user, can use
-/// up: the watch is then not <see cref="Complete"/> until a full scan finds every directory watched. A directory moved
-/// out of the watched tree, as into a <c>.git</c>, keeps its watch until a full scan finds it gone, and its events are
-/// named by where it was; the scanner reaches every path from the tree's root, so such a name leads nowhere outside
-/// the tree.</para>
+/// up: the watch is then not <see cref="Complete"/> until a full scan finds every directory watched. It can also be
+/// refused for want of permission, once the directory's mode changed after the scanner opened it: the watch is then
+/// not complete until the scanner, trying again, watches that directory, or a full scan finds every directory watched.
+/// A directory moved out of the watched tree, as into a <c>.git</c>, keeps its watch until a full scan finds it gone,
+/// and its events are named by where it was; the scanner reaches every path from the tree's root, so such a name leads
+/// nowhere outside the tree.</para>
 /// </remarks>
 internal sealed class InotifyTreeWatch : ITreeWatch
 {
@@ -57,15 +59,21 @@ internal sealed class InotifyTreeWatch : ITreeWatch
     private int _stopping;
 
     // The loop's: each directory watched, by its watch descriptor; the tree's root's; the full scans started; whether
-    // a directory couldn't be watched since the last started; and a path named last.
+    // one has finished; whether a directory couldn't be watched since the last started; the directories whose watch
+    // was refused for want of permission since then, by device and inode, until each is watched; and a path named
+    // last.
     private readonly Dictionary<int, WatchedDirectory> _directories = [];
+    private readonly HashSet<FileId> _denied = [];
     private int _root;
     private int _scan;
+    private bool _scanned;
     private bool _missed;
     private byte[] _path = new byte[256];
 
-    // Whether every directory is watched, which the heartbeat reads.
+    // Whether every directory is watched, and whether those that aren't are only ones whose watch was refused for
+    // want of permission, which the heartbeat reads.
     private volatile bool _complete;
+    private volatile bool _refused;
 
     // The canary sent last, and whether the watch is disposed: Ping's and Dispose's.
     private long _lastPing;
@@ -91,6 +99,8 @@ internal sealed class InotifyTreeWatch : ITreeWatch
     }
 
     public bool Complete => _complete;
+
+    public bool Refused => _refused;
 
     /// <summary>Starts an inotify instance with the canary's directory, which it makes under
     /// <paramref name="canaryParent"/>, watched, and its reader. Nothing in the tree is watched until the scanner
@@ -157,8 +167,19 @@ internal sealed class InotifyTreeWatch : ITreeWatch
                 Remember(watch, parent, name);
                 if (root)
                     _root = watch;
+                if (_denied.Count > 0 && TryGetId(directory, out var id) && _denied.Remove(id))
+                    UpdateComplete();
                 return DirectoryWatch.Watched;
-            case AddWatchOutcome.Denied or AddWatchOutcome.Gone:
+            case AddWatchOutcome.Denied:
+                watch = 0;
+                // Unwatched from now until the scanner's next try watches it, not complete meanwhile: what's made
+                // in it is reported only by that try's scan.
+                if (!TryGetId(directory, out var denied))
+                    return Missed();
+                _denied.Add(denied);
+                UpdateComplete();
+                return DirectoryWatch.Denied;
+            case AddWatchOutcome.Gone:
                 watch = 0;
                 return DirectoryWatch.Denied;
             default:
@@ -171,6 +192,8 @@ internal sealed class InotifyTreeWatch : ITreeWatch
     {
         _scan++;
         _missed = false;
+        // The scan enters each again, refused again if it still is.
+        _denied.Clear();
     }
 
     public void FullScanFinished()
@@ -188,8 +211,8 @@ internal sealed class InotifyTreeWatch : ITreeWatch
             _directories.Remove(watch);
             Native.RemoveWatch(_inotify, watch);
         }
-        if (!_missed)
-            _complete = true;
+        _scanned = true;
+        UpdateComplete();
     }
 
     public TreeNotice? Resolve(in TreeEvent change)
@@ -293,11 +316,35 @@ internal sealed class InotifyTreeWatch : ITreeWatch
         return false;
     }
 
+    /// <summary>Works out whether every directory is watched: a full scan has finished, and no directory entered since
+    /// the last started is unwatched; and whether those that aren't are only ones whose watch was refused.</summary>
+    private void UpdateComplete()
+    {
+        _refused = _scanned && !_missed && _denied.Count > 0;
+        _complete = _scanned && !_missed && _denied.Count == 0;
+    }
+
+    /// <summary>Gets the device and inode of the open directory <paramref name="directory"/>.</summary>
+    /// <returns>False when it can't be stat'ed.</returns>
+    private static bool TryGetId(SafeFileHandle directory, out FileId id)
+    {
+        try
+        {
+            id = Native.FileIdOf(directory);
+            return true;
+        }
+        catch (IOException)
+        {
+            id = default;
+            return false;
+        }
+    }
+
     /// <summary>Notes that a directory couldn't be watched.</summary>
     private DirectoryWatch Missed()
     {
         _missed = true;
-        _complete = false;
+        UpdateComplete();
         return DirectoryWatch.Unwatched;
     }
 

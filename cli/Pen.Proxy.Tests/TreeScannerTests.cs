@@ -38,6 +38,19 @@ public sealed class TreeScannerTests : IDisposable
     }
 
     [Fact]
+    public void WhatAGitFileHeldIsKeptByLengthAndHash_SoAChangeOfTheSameLengthIsCaught()
+    {
+        var read = TreeScanner.GitFileRead.Of(default, "gitdir: ../.git/modules/a\n"u8);
+
+        Assert.Equal(26, read.Length);
+        Assert.True(read.Holds("gitdir: ../.git/modules/a\n"u8));
+        Assert.False(read.Holds("gitdir: ../.git/modules/b\n"u8));
+        Assert.False(read.Holds("gitdir: ../.git/modules/a\n\n"u8));
+        Assert.False(read.Holds("gitdir: ../.git/modules/a"u8));
+        Assert.True(TreeScanner.GitFileRead.Of(default, ""u8).Holds(""u8));
+    }
+
+    [Fact]
     public void AKeptDirectoryStaysOnlyWhileItsTheOneItWas_ByWhicheverSpellingANoticeNamesIt()
     {
         Git.Run(_tree, "init", "-q", "vendor/lib");

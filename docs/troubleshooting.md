@@ -81,7 +81,7 @@ The session has no network: its proxy stopped and nothing restarted it. Docker r
 
 ### The agent stops responding for a moment
 
-Pen pauses the agent while the session's proxy isn't ready, and says why, except for a pause of a few seconds while the proxy catches up with changes, as after a large `npm install`. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
+Pen pauses the agent while the session's proxy isn't ready, and says why, except for a pause shorter than about 3 seconds while the proxy starts, catches up with changes (as after a large `npm install`), or mounts a directory again after host Git replaced it. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
 
 ### The agent asks me to log in in every repo
 

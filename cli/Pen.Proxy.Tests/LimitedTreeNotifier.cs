@@ -29,6 +29,8 @@ internal sealed class LimitedTreeNotifier(ITreeNotifier inner) : ITreeNotifier
 
         public bool Complete => _complete && inner.Complete;
 
+        public bool Refused => _complete && inner.Refused;
+
         public void Ping(long sequence) => inner.Ping(sequence);
 
         public DirectoryWatch WatchDirectory(

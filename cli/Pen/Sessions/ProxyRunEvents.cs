@@ -32,6 +32,12 @@ namespace Pen.Sessions;
 /// Each look drains what the stream has read ahead (<see cref="Drain"/>), dropping the events no later read can ask
 /// for, so a long session holds only those since the run that was ready last.
 /// </para>
+/// <para>
+/// <c>docker events</c> runs under a shell that starts a watcher on its stdin, which Pen holds open and never writes,
+/// then becomes <c>docker events</c>. Once Pen ends, killed or not, the watcher reads the end of its stdin and stops
+/// <c>docker events</c>, which would otherwise run on until Docker sends it another event. It does so only while
+/// <c>docker events</c> is still its parent, so a PID reused after that has ended is never signalled.
+/// </para>
 /// </remarks>
 internal sealed class ProxyRunEvents : IDisposable
 {
@@ -44,12 +50,28 @@ internal sealed class ProxyRunEvents : IDisposable
     private const string Format =
         "{{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} {{index .Actor.Attributes \"exitCode\"}}";
 
+    /// <summary>The shell that starts the watcher (its first argument) on its stdin, its stdout and stderr shut out
+    /// of the stream's, and then becomes <c>docker</c> with the rest of its arguments.</summary>
+    /// <remarks>The watcher's stdin goes by way of descriptor 3, as a shell gives a command it runs in the background
+    /// /dev/null for stdin otherwise.</remarks>
+    private const string Wrapper =
+        "w=$1; shift; exec 3<&0; /bin/sh -c \"$w\" <&3 3<&- >/dev/null 2>&1 & exec docker \"$@\" 3<&-";
+
+    /// <summary>The watcher: once its stdin ends, it stops its parent, <c>docker events</c>, unless that has ended and
+    /// left it to another parent.</summary>
+    /// <remarks>ps pads the PID it prints, so <c>$p</c> is left unquoted; where ps fails, nothing is stopped.
+    /// </remarks>
+    private const string Watcher = "read -r _; p=$(ps -o ppid= -p $$) && [ $p -eq \"$PPID\" ] && kill \"$PPID\"";
+
     private readonly ProcLink _link;
     private readonly string _container;
     private readonly TimeProvider _clock;
 
     /// <summary>When the stream starts from, in nanoseconds since the Unix epoch.</summary>
     private readonly long _since;
+
+    /// <summary>When the stream was opened, by <see cref="_clock"/>.</summary>
+    private readonly long _opened;
 
     /// <summary>The events read, in Docker's order.</summary>
     private readonly List<RunEvent> _events = [];
@@ -72,8 +94,7 @@ internal sealed class ProxyRunEvents : IDisposable
         _container = container;
         _clock = clock;
         _since = since;
-        // It reads nothing.
-        _link.CloseInput();
+        _opened = clock.GetTimestamp();
     }
 
     /// <summary>Opens the stream of a container's starts and exits from <paramref name="since"/>.</summary>
@@ -82,18 +103,19 @@ internal sealed class ProxyRunEvents : IDisposable
     /// docker inspect gives it.</param>
     /// <param name="clock">The clock a wait for the stream to catch up is timed by.</param>
     /// <returns>The stream, which the caller disposes and which says nothing until <see cref="TrustFrom"/>; or null
-    /// when <paramref name="since"/> isn't a time or docker can't be run.</returns>
+    /// when <paramref name="since"/> isn't a time or the shell can't be run.</returns>
     /// <remarks>Unlike other docker calls, it has no timeout: it runs until disposed, and each read of it is bounded.
-    /// </remarks>
+    /// A docker that can't be run ends the stream at once, which fails it.</remarks>
     public static ProxyRunEvents? Open(string container, string since, TimeProvider clock)
     {
         if (!TryParseTime(since, out var from))
             return null;
         try
         {
-            return new(Proc.StartLink(Proc.CreateStartInfo("docker",
-                ["events", "--since", since, "--filter", $"container={container}", "--filter", "event=die",
-                    "--filter", "event=start", "--format", Format]), MaxLineBytes), container, clock, from);
+            return new(Proc.StartLink(Proc.CreateStartInfo("/bin/sh",
+                ["-c", Wrapper, "sh", Watcher, "events", "--since", since, "--filter", $"container={container}",
+                    "--filter", "event=die", "--filter", "event=start", "--format", Format]), MaxLineBytes),
+                container, clock, from);
         }
         catch (PenException)
         {
@@ -109,6 +131,29 @@ internal sealed class ProxyRunEvents : IDisposable
     {
         if (ReadUntilStartFrom(_since, catchUp))
             return true;
+        Fail();
+        return false;
+    }
+
+    /// <summary>Reads what the stream has read ahead, without waiting, until it has read the start it asks from, which
+    /// tells that Docker has subscribed it to what comes next.</summary>
+    /// <param name="catchUp">How long after it was opened it has to read that start.</param>
+    /// <returns>True once it has; false once it has failed, or hasn't read it within <paramref name="catchUp"/> of
+    /// being opened, which fails it; null while it may still.</returns>
+    /// <remarks>Called from one thread at a time.</remarks>
+    public bool? PollUntilLive(TimeSpan catchUp)
+    {
+        for (var lines = 0; lines < MaxDrainLines && !_failed && !HasStartFrom(_since); lines++)
+        {
+            if (!TryReadEvent(TimeSpan.Zero))
+                break;
+        }
+        if (_failed)
+            return false;
+        if (HasStartFrom(_since))
+            return true;
+        if (_clock.GetElapsedTime(_opened) < catchUp)
+            return null;
         Fail();
         return false;
     }
@@ -228,7 +273,12 @@ internal sealed class ProxyRunEvents : IDisposable
     {
         _failed = true;
         _link.Kill();
+        // Its watcher, left behind where docker events had ended, ends too.
+        _link.CloseInput();
     }
+
+    /// <summary>Closes the stream's stdin, as Pen's end does, which has its watcher stop it.</summary>
+    internal void CloseInput() => _link.CloseInput();
 
     /// <summary>Stops the stream; safe to call from another thread while a read is under way.</summary>
     public void Kill() => _link.Kill();

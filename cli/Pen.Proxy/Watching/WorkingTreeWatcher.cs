@@ -31,12 +31,14 @@ namespace Pen.Proxy.Watching;
 /// nothing), and handles what they ask before it looks again at anything on the clock, which it does a step at a time
 /// (<see cref="TreeScanner.RecheckDue"/>). Once ready, it reports itself not ready while it's behind, and ready again
 /// once it has caught up (<see cref="WatcherHeartbeat"/>): while it scans the whole tree for what lost or failed
-/// notifications, or running out of descriptors, may have left unseen; while a change, waiting or being handled, has
-/// waited more than <see cref="WatcherOptions.MaxLag"/>; while a look again on the clock is more than that past its
-/// time; while it has worked that long without a checkpoint; while the tree, or part of it, isn't watched; and while a
-/// canary sent through the running watch hasn't come back within that. It works that out at each of
-/// <see cref="TreeScanner"/>'s checkpoints and on a timer of its own, not only between pieces of work, so Pen, which
-/// pauses the agent while the watcher isn't ready, sees a long piece of work as it runs.</para>
+/// notifications, or running out of descriptors, may have left unseen, and from when they were lost or failed until
+/// it starts; while a change, waiting or being handled, has waited more than <see cref="WatcherOptions.MaxLag"/>;
+/// while a look again on the clock is more than that past its time; while it has worked that long without a
+/// checkpoint; while the tree, or part of it, isn't watched; while it keeps or waits on more <c>.git</c> files than
+/// <see cref="TreeScanner.MaxTracked"/>; and while a canary sent through the running watch hasn't come back within
+/// that. It works that out at each of <see cref="TreeScanner"/>'s checkpoints and on a timer of its own, not only
+/// between pieces of work, so Pen, which pauses the agent while the watcher isn't ready, sees a long piece of work as
+/// it runs.</para>
 /// </remarks>
 internal sealed partial class WorkingTreeWatcher : ProxyService
 {
@@ -121,7 +123,8 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             _logger,
             heartbeat.Checkpoint,
             _kept,
-            _commonDirs);
+            _commonDirs,
+            heartbeat.TooManyGitFiles);
         var watch = TryWatch(notices);
         heartbeat.Watching(watch);
         scanner.Watch = watch;
