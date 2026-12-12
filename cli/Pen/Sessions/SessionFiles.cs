@@ -42,6 +42,12 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// </summary>
     internal Action<string> CopyUp { get; init; } = Native.CopyUpDirectory;
 
+    /// <summary>
+    /// Gets the repos the session serves that are projects of their own, in path order, each of whose runtime dirs
+    /// exists: a docker session's writing holds each one's worktree-admin.lock shared too.
+    /// </summary>
+    internal IReadOnlyList<Project> Served { get; init; } = [];
+
     /// <summary>Creates a new session's directory, with a random ID no other session has.</summary>
     public SessionDir CreateDir()
     {
@@ -76,7 +82,10 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// The caller holds the new session's lock. A docker session's writing holds worktree-admin.lock shared
     /// (<see cref="SessionPause"/>), so the protected files and module list aren't saved from a worktree entry being
     /// made or deleted, and the session doesn't open while pen worktree add or remove has the repo's docker sessions
-    /// paused. Any other session saves neither, and isn't paused.
+    /// paused. It holds each served repo's (<see cref="Served"/>) shared too, taken after its own, so what it saves of
+    /// those repos isn't saved while pen worktree add or remove runs there, and one that runs there next finds the
+    /// session open (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>). Any other session saves neither,
+    /// and isn't paused.
     /// </remarks>
     public IReadOnlyDictionary<string, string> Write(
         SessionDir session,
@@ -88,6 +97,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         return WriteOrDelete(session, () =>
         {
             using var adminLock = request.Docker ? SessionPause.TakeShared(RuntimeDir, clock, "not starting") : null;
+            using var servedLocks = request.Docker ? SessionPause.TakeSharedForServing(host, Served, clock) : null;
             return WriteAll(session, request, prepared, forwarded);
         });
     }

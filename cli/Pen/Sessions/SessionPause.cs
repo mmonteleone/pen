@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Projects;
 
 namespace Pen.Sessions;
 
@@ -10,17 +11,21 @@ namespace Pen.Sessions;
 /// <remarks>
 /// <para>
 /// &lt;runtime dir&gt;/worktree-admin.lock is held exclusive by <see cref="PausedRepo"/> (pen worktree add and remove),
-/// and shared by a docker session's start around its repo check, its planning and the writing of its files, by its
-/// end check, by its owner's stop of the agent while processes are attached (docker exec needs the container
+/// and shared by a docker session's start around its repo check, its planning and the writing of its files (the
+/// writing holds each served repo's that's another project's too, <see cref="TakeSharedForServing"/>), by its end
+/// check, by its owner's stop of the agent while processes are attached (docker exec needs the container
 /// unpaused), by pen attach to a docker session around its check that the container runs and around each signal it
 /// passes on, by pen sign around its check and Git calls, and by recovery's unpausing. Every taker waits for it, up to
 /// <see cref="LockWait"/>. Other sessions never take it: pen worktree add and remove don't pause them.
 /// </para>
 /// <para>
 /// Lock order: project.lock, a worktree lock, a dind lock, a session's lock, the session's gate, an attach file, then
-/// this lock. Those six are only ever tried once, never waited for, and nothing that holds this lock takes any other
-/// Pen lock; the other locks Pen waits for (a layer build's, sandbox-dirs.lock, a trust store's, a session's acl.lock)
-/// are never held while this one is taken. So no wait can close a cycle between Pens. Within one Pen, flock(2) makes a
+/// this lock, and after a docker session's own, each served repo's in path order. Those six are only ever tried once,
+/// never waited for. Nothing that holds this lock takes any other Pen lock, but for a docker session's start, which
+/// holds it shared and waits for served repos' locks shared; it waits only on an exclusive holder, which takes and
+/// waits for nothing while it holds this lock. The other locks Pen waits for (a layer build's, sandbox-dirs.lock, a
+/// trust store's, a session's acl.lock) are never held while this one is taken. So no wait can close a cycle between
+/// Pens. Within one Pen, flock(2) makes a
 /// second take of it conflict with the first, so a take while this process holds it exclusive, or an exclusive take
 /// while it holds it shared, would wait on itself: <see cref="AdminLock"/> throws instead, and a
 /// <see cref="PausedRepo"/> ends abandoned sessions, whose end checks take it shared, before it takes the lock.
@@ -59,6 +64,50 @@ internal static class SessionPause
     public static AdminLock? WaitShared(string runtimeDir, TimeProvider clock) =>
         Wait(runtimeDir, exclusive: false, clock, "waiting for pen worktree add or remove to finish in this repo");
 
+    /// <summary>
+    /// Takes, for a docker session's start, the lock of each repo it serves that's a project of its own, shared and in
+    /// path order, as <see cref="WaitShared"/> does, refusing if one is still held exclusive after
+    /// <see cref="LockWait"/>.
+    /// </summary>
+    /// <param name="host">The host, whose state root holds the runtime dirs.</param>
+    /// <param name="served">
+    /// The served repos, in path order, none of them the session's own project's, each of whose runtime dirs exists.
+    /// A runtime dir two of them share is taken once.
+    /// </param>
+    /// <param name="clock">The clock the waits are measured on.</param>
+    /// <returns>The locks, which the caller holds until it has written the session's compose.yaml.</returns>
+    /// <exception cref="PenException">One is still held exclusive after the wait; nothing is left held.</exception>
+    /// <remarks>
+    /// A pen worktree add or remove in a served repo then either finishes before the start saves what its end checks
+    /// the repo against, or finds the session open (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>).
+    /// </remarks>
+    public static AdminLocks TakeSharedForServing(HostEnv host, IReadOnlyList<Project> served, TimeProvider clock)
+    {
+        var locks = new AdminLocks();
+        try
+        {
+            HashSet<string> taken = new(StringComparer.Ordinal);
+            foreach (var repo in served)
+            {
+                var runtimeDir = host.GetRuntimeDir(repo.Key);
+                if (!taken.Add(runtimeDir))
+                    continue;
+                var dir = Out.Field(host.Display(repo.Dir));
+                locks.Add(Wait(runtimeDir, exclusive: false, clock,
+                        $"waiting for pen worktree add or remove to finish in the repo of {dir}, which this session " +
+                        "would serve")
+                    ?? throw new PenException($"not starting: a pen worktree add or remove is still running in the " +
+                        $"repo of {dir}, which this session would serve", hint: "try again once it's done"));
+            }
+            return locks;
+        }
+        catch
+        {
+            locks.Dispose();
+            throw;
+        }
+    }
+
     /// <summary>Takes the lock shared, as <see cref="WaitShared"/> does, refusing if it can't.</summary>
     /// <param name="runtimeDir">The project's runtime dir, which exists.</param>
     /// <param name="clock">The clock the wait is measured on.</param>
@@ -73,7 +122,8 @@ internal static class SessionPause
     /// <exception cref="InvalidOperationException">This process holds it already.</exception>
     internal static AdminLock? WaitExclusive(string runtimeDir, TimeProvider clock) =>
         Wait(runtimeDir, exclusive: true, clock,
-            "waiting for this repo's docker sessions to finish starting or ending, and for pen sign or pen worktree");
+            "waiting for docker sessions that serve this repo to finish starting or ending, and for pen sign or " +
+            "pen worktree");
 
     [SuppressMessage("Reliability", "CA2000", Justification = "The lock is returned to the caller, which disposes it")]
     private static AdminLock? Wait(string runtimeDir, bool exclusive, TimeProvider clock, string waiting)
@@ -254,6 +304,22 @@ internal static class SessionPause
     {
         for (var i = 0; i < failures.Count; i++)
             Out.Warning(failures[i], hint: i == failures.Count - 1 ? "the next pen command here tries again" : null);
+    }
+
+    /// <summary>Several repos' worktree-admin.lock, released in reverse order.</summary>
+    internal sealed class AdminLocks : IDisposable
+    {
+        private readonly List<AdminLock> _held = [];
+
+        public void Add(AdminLock adminLock) => _held.Add(adminLock);
+
+        /// <summary>Releases the locks, the last taken first.</summary>
+        public void Dispose()
+        {
+            for (var i = _held.Count - 1; i >= 0; i--)
+                _held[i].Dispose();
+            _held.Clear();
+        }
     }
 
     /// <summary>

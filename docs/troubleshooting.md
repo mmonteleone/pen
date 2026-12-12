@@ -159,4 +159,8 @@ Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo
 
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. Exit them, or run `pen true` if a Pen was killed.
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. A session in another project that serves the repo, in a folder of clones that holds it or of linked worktrees that holds one of its worktrees, also blocks them: `pen clean` refuses while one serves any of the repo's dirs, and `pen sign` while one serves the checkout it runs in (`pen worktree remove` of a served worktree refuses too). Exit them, or run `pen true` if a Pen was killed.
+
+### A session won't start because of a repo it would serve
+
+A session in a folder of clones or of linked worktrees takes the locks of each repo it serves, as a session started in that repo would. It refuses to start while `pen sign` runs in one of them (`a pen sign is running in <dir>, which this session would serve`), `pen worktree remove` removes one, or `pen clean` runs in one's repo. A `--docker` session also waits, saying so, while `pen worktree add` or `remove` runs in one of those repos, and refuses if it's still running after 10 minutes. Let the command finish, then start the session again.

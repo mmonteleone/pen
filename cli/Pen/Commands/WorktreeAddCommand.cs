@@ -15,10 +15,10 @@ namespace Pen.Commands;
 /// <para>
 /// Containers a running docker session's agent starts in Docker-in-Docker can write the repo's .git past the git
 /// filter, and a checkout reads it, so the order matters: the path is checked, then project.lock is taken shared (so
-/// pen clean can't run), dead sessions are ended, worktree-admin.lock is taken exclusive and every open docker session
-/// is paused with its protected files checked (<see cref="PausedRepo"/>), it refuses while a docker session of another
-/// project serves the repo, which it can't pause (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>), the
-/// common git dir is checked
+/// pen clean can't run), dead sessions are ended, worktree-admin.lock is taken exclusive, and before anything is paused
+/// it refuses while a docker session of another project serves the repo, which it can't pause
+/// (<see cref="SessionRegistry.RefuseWorktreeAdminWhileServed"/>); then every open docker session is paused with its
+/// protected files checked (<see cref="PausedRepo"/>), the common git dir is checked
 /// (<see cref="GitCheck.RunOnCommonGitDir"/>) if any was, and the path is checked again, as it may have been taken
 /// meanwhile. Other sessions aren't paused: their agents reach .git only through the filter. Only then does Git run,
 /// through <see cref="HostGit"/> with every filter driver off (<see cref="HostGit.WithoutFilters"/>), as every hook is
@@ -56,10 +56,10 @@ internal sealed class WorktreeAddCommand(HostEnv host, Project project, string s
         var runtimeDir = host.GetRuntimeDir(project.Key);
         using var projectLock = SessionRegistry.TakeForWorktreeAdmin(runtimeDir, Refusal);
         Finished finished;
-        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal))
+        using (var paused = PausedRepo.Pause(project, runtimeDir, clock, Refusal,
+            () => SessionRegistry.RefuseWorktreeAdminWhileServed(host, project, Refusal)))
         {
             AfterPaused?.Invoke();
-            SessionRegistry.RefuseWorktreeAdminWhileServed(host, project, Refusal);
             CheckCommonGitDir(common, paused.Sessions.Count > 0);
             CheckPathAgain(path, request);
             Add(path, request);

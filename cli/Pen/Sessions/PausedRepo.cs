@@ -57,9 +57,13 @@ internal sealed class PausedRepo : IDisposable
     /// <param name="refusal">
     /// What to say before the reason when this refuses, such as "refusing to add the worktree".
     /// </param>
+    /// <param name="beforePausing">
+    /// A check to run once the lock is held and before anything is paused, which refuses by throwing, or null.
+    /// </param>
     /// <returns>The paused repo, to dispose once the Git calls are done.</returns>
     /// <exception cref="PenException">
-    /// An abandoned docker session's check didn't finish; the lock is still held by others after
+    /// <paramref name="beforePausing"/> refused; an abandoned docker session's check didn't finish; the lock is still
+    /// held by others after
     /// <see cref="SessionPause.LockWait"/>; containers a Pen that exited left paused are still paused; a docker session
     /// is starting or ending; a container can't be paused; or a protected file changed or can't be checked. Nothing is
     /// left paused.
@@ -80,17 +84,26 @@ internal sealed class PausedRepo : IDisposable
     /// Each file the open sessions saved is compared with the oldest saved copy, which catches an edit through
     /// another spelling of its name on a case-insensitive filesystem (.git/CONFIG for .git/config).
     /// </para>
+    /// <para>
+    /// A docker session of another project that serves the repo holds the lock shared while its start saves what its
+    /// end checks the repo against, until it's open (<see cref="SessionPause.TakeSharedForServing"/>), so a look for
+    /// such sessions in <paramref name="beforePausing"/> is final while the lock is held. That doesn't hold for a bare
+    /// repo's worktrees: <see cref="Project.Resolve"/> keys each by its own dir, so a served one's lock isn't the one
+    /// a command run from a sibling worktree takes.
+    /// </para>
     /// </remarks>
-    public static PausedRepo Pause(Project project, string runtimeDir, TimeProvider clock, string refusal)
+    public static PausedRepo Pause(
+        Project project, string runtimeDir, TimeProvider clock, string refusal, Action? beforePausing = null)
     {
         if (!SessionRecovery.FinishAbandoned(project.Key, runtimeDir, clock).EveryCheckFinished)
             throw new PenException($"{refusal}: deal with the warning above first");
         var adminLock = SessionPause.WaitExclusive(runtimeDir, clock)
-            ?? throw new PenException($"{refusal}: a docker session is still starting or ending, or pen sign or " +
-                "another pen worktree is still running, in this repo", hint: "try again once it's done");
+            ?? throw new PenException($"{refusal}: a docker session that serves this repo is still starting or " +
+                "ending, or pen sign or another pen worktree is still running in it", hint: "try again once it's done");
         PausedRepo? paused = null;
         try
         {
+            beforePausing?.Invoke();
             var file = SessionPause.GetPausedFile(runtimeDir);
             if (PathChecks.ExistsOrIsLink(file))
             {

@@ -35,11 +35,11 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <remarks>
     /// The steps, in this order: ensure the runtime dir; take the project and worktree locks; end abandoned sessions;
     /// refuse while a check of the working tree here, or in a project overlapping this one, isn't over; prepare and
-    /// approve; take the dind lock; choose the ports, create the dind volume, the sandbox home and the
-    /// shared NuGet dirs; hold the signals; warn and claim the init hint; create and lock the session dir; write its
-    /// files; run the agent; end.
-    /// The project and worktree locks, the dind lock, the signal handling and the session's lock are all held until
-    /// the end (teardown and the Git check) has finished, and released in reverse order.
+    /// approve; take the dind lock; take the locks of the repos it serves that are projects of their own; choose the
+    /// ports, create the dind volume, the sandbox home and the shared NuGet dirs; hold the signals; warn and claim the
+    /// init hint; create and lock the session dir; write its files; run the agent; end.
+    /// The project and worktree locks, the dind lock, the served repos' locks, the signal handling and the session's
+    /// lock are all held until the end (teardown and the Git check) has finished, and released in reverse order.
     /// </remarks>
     public int Run(SessionRequest request)
     {
@@ -76,6 +76,12 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         // two daemons can't share one. A dind still using it (an earlier session's teardown failed) would be corrupted
         // by a second, so that's refused too.
         using var dindLock = request.DockerSource is { } dockerSource ? TakeDindLock(dockerSource) : null;
+
+        // Each repo the session serves that's a project of its own is held as a session started there would hold it,
+        // so pen sign or pen worktree remove there, or pen clean in its project, is refused until this session's end
+        // has finished, and this session doesn't start while one of them runs.
+        var served = FindServedProjects(prepared.Files);
+        using var servedLocks = SessionRegistry.TakeForServing(context.Host, served);
 
         // Ports already in use on the host: a --port is refused, a config port skipped. One taken between here and
         // compose run fails the run.
@@ -116,7 +122,12 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         if (InitHint.TryClaim(Project.PenDir, RuntimeDir))
             Out.WriteLine(InitHint.Message);
 
-        var files = new SessionFiles(context.Host, Project, clock) { IsOnOverlay = IsOnOverlay, CopyUp = CopyUp };
+        var files = new SessionFiles(context.Host, Project, clock)
+        {
+            IsOnOverlay = IsOnOverlay,
+            CopyUp = CopyUp,
+            Served = served,
+        };
         var session = files.CreateDir();
         using var sessionLock = SessionFiles.TakeLock(session);
         var env = files.Write(session, request, prepared, forwarded);
@@ -137,6 +148,45 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         else
             SessionTeardown.End(session, clock);
         return exitCode;
+    }
+
+    /// <summary>
+    /// Finds the repos the session serves that are projects of their own: each nested clone, and each linked worktree
+    /// in a folder of worktrees that isn't one of this project's own repo's. Ensures each one's runtime dir.
+    /// </summary>
+    /// <returns>Each as the project a command run in its dir finds, in path order.</returns>
+    /// <remarks>
+    /// The project itself, when it's a linked worktree, and any other worktree of its own repo share its key: the
+    /// session holds that project.lock, and a docker session's start that worktree-admin.lock, already.
+    /// </remarks>
+    /// <exception cref="PenException">A served dir can't be resolved: it changed since the plan.</exception>
+    private List<Project> FindServedProjects(ProxyFilePlan files)
+    {
+        var dirs = files.Nested.GitDirs.Select(gitDir => Paths.GetParent(gitDir.Path))
+            .Concat(files.Worktrees.Worktrees.Where(worktree => worktree.RelativeGitFile != ".git")
+                .Select(worktree => Paths.GetParent(worktree.GitFile)))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal);
+        List<Project> served = [];
+        foreach (var dir in dirs)
+        {
+            Project repo;
+            try
+            {
+                repo = Project.Resolve(dir, context.Host);
+            }
+            catch (PenException exception)
+            {
+                throw new PenException($"not starting: the repo at {Out.Field(context.Host.Display(dir))}, which " +
+                    "this session would serve, changed while the session was being prepared, so run pen again",
+                    hint: exception.Message);
+            }
+            if (repo.Key == Project.Key)
+                continue;
+            ProjectRuntime.EnsureRuntimeDir(context.Host, repo);
+            served.Add(repo);
+        }
+        return served;
     }
 
     /// <summary>
@@ -187,13 +237,15 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             var shown = Out.Field(context.Host.Display(started));
             if (!dirs.Contains(shown))
                 dirs.Add(shown);
+            // A folder holding this project is found by its pin as well once it's been renamed, so its recorded path
+            // may hold nothing.
             string relation;
             if (started == Project.Dir)
                 relation = "this project's directory";
-            else if (PathChecks.IsInside(started, Project.Dir))
-                relation = "holds this project";
-            else
+            else if (PathChecks.IsInside(Project.Dir, started))
                 relation = "inside this project";
+            else
+                relation = "holds this project";
             details.Add($"session {Out.Field(session.Id)} in {shown} ({relation})");
             // No pen command reaches a session whose project dir is gone, so its pending check never runs again.
             if (File.Exists(session.EndCheckPendingMarker)
