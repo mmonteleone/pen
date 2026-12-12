@@ -119,6 +119,13 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
             fixture.WorktreeIncludes.OutputComplete && !fixture.WorktreeIncludes.HasLineStartingWith("wrote "),
             fixture.WorktreeIncludes.Describe());
 
+    [Fact(DisplayName = "in a --docker session, a config file .git/config includes from the project that the host " +
+        "replaced is put back at the end")]
+    public void ReplacedIncludeIsRestored() =>
+        Assert.Multiple(
+            () => Assert.Equal("# original", fixture.HostReplacedIncludeAfter),
+            () => IntegrationAssert.Contains(fixture.HostReplacedInclude, "so the original was written back"));
+
     /// <summary>With a linked worktree outside the project and no .git/hooks or .pen/, runs a session of probes and
     /// checks the host after it; then, with the worktree gone, sessions that try to write .pen/config.toml and the
     /// files .git/config includes, those from the working tree in --docker sessions.</summary>
@@ -160,6 +167,11 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
 
         internal CommandResult WorktreeIncludes { get; private set; } = null!;
 
+        internal CommandResult HostReplacedInclude { get; private set; } = null!;
+
+        /// <summary>Gets the replaced include's content after the session.</summary>
+        internal string HostReplacedIncludeAfter { get; private set; } = null!;
+
         private string GitDir => Path.Combine(Project.Dir, ".git");
 
         private string PenDir => Path.Combine(Project.Dir, ".pen");
@@ -175,6 +187,7 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
             RunWithPenConfig();
             RunWithInclude();
             RunWithWorktreeIncludes();
+            RunWithHostReplacedInclude();
         }
 
         private void RunProbes()
@@ -263,6 +276,33 @@ public sealed class ReadOnlyGitDirTests(ReadOnlyGitDirTests.Fixture fixture)
             File.Delete(Path.Combine(GitDir, "config.worktree"));
             File.Delete(Path.Combine(Project.Dir, ".gitinc-wt"));
             File.Delete(Path.Combine(Project.Dir, ".gitinc-wt-nested"));
+        }
+
+        /// <summary>Replaces an included file from the host during a session, by renaming a new file over it, which
+        /// a single-file mount doesn't survive.</summary>
+        private void RunWithHostReplacedInclude()
+        {
+            var included = Path.Combine(Project.Dir, ".gitinc-host");
+            var go = Path.Combine(Project.Dir, ".go");
+            File.WriteAllText(included, "# original\n");
+            Project.RunGit("config", "include.path", "../.gitinc-host");
+            var session = Track(Cli.Start("--docker", "run", "bash", "-c", """
+                echo ready; for i in $(seq 150); do [ -e .go ] && break; sleep 0.2; done; true
+                """));
+            if (!Polling.WaitUntil(() => session.OutputSoFar.Contains("ready", StringComparison.Ordinal),
+                    TimeSpan.FromSeconds(120)))
+            {
+                throw new InvalidOperationException($"the session didn't start: {session.OutputSoFar}");
+            }
+            File.WriteAllText(included + ".new", "# host-edited\n");
+            File.Move(included + ".new", included, overwrite: true);
+            File.WriteAllText(go, "");
+            HostReplacedInclude = session.WaitForExit().RequireSuccess();
+            HostReplacedIncludeAfter = File.ReadAllText(included).TrimEnd('\n');
+            Project.RunGit("config", "--unset", "include.path");
+            File.Delete(go);
+            foreach (var path in Directory.GetFiles(Project.Dir, ".gitinc-host*"))
+                File.Delete(path);
         }
     }
 }
