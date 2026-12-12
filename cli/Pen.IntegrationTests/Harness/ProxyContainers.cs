@@ -1,5 +1,6 @@
 using System.Text;
 using Pen.Images;
+using Pen.Sessions;
 using Pen.TestSupport;
 
 namespace Pen.IntegrationTests.Harness;
@@ -57,15 +58,16 @@ internal static class ProxyContainers
         }
     }
 
-    /// <summary>Runs <c>pen-proxy control</c> in <paramref name="container"/> as <paramref name="user"/>, sending a
-    /// hello and then <paramref name="requests"/>, and closing stdin.</summary>
+    /// <summary>Runs the control bridge (<see cref="ProxyControl.BridgeCommand"/>) in <paramref name="container"/> as
+    /// <paramref name="user"/>, sending a hello and then <paramref name="requests"/>, and closing stdin.</summary>
     /// <param name="container">The container.</param>
     /// <param name="user">The user, uid:gid.</param>
     /// <param name="requests">More request lines, each ending in a newline.</param>
     /// <returns>The bridge's output: the replies on stdout.</returns>
     public static CommandResult Converse(string container, string user, string requests) =>
         new HostCommand(
-            IntegrationEnvironment.DockerPath, ["exec", "-i", "-u", user, container, "pen-proxy", "control"])
+            IntegrationEnvironment.DockerPath,
+            ["exec", "-i", "-u", user, container, .. ProxyControl.BridgeCommand(user)])
         {
             Stdin = "{\"type\":\"hello\",\"version\":1}\n" + requests,
             Timeout = StartTimeout,

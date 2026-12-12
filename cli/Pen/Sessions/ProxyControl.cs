@@ -102,6 +102,27 @@ internal sealed class ProxyControl(
             ? id
             : throw new PenException($"the session's env has no valid {name}");
 
+    /// <summary>The command the bridge runs in the proxy's container as <paramref name="user"/>.</summary>
+    /// <remarks>Root there (the host user, under rootless Docker) gets the container's added capabilities on exec, so
+    /// it runs <c>pen-proxy control</c> through setpriv with the drop the proxy's start script makes before it runs
+    /// pen-proxy. It needs none: pen-proxy runs as root too then, so the control socket is root's own. Any other user
+    /// gets no effective capabilities on exec, and couldn't change its bounding set or securebits.</remarks>
+    /// <param name="user">The user, uid:gid, both decimal IDs.</param>
+    internal static string[] BridgeCommand(string user)
+    {
+        if (!user.StartsWith("0:", StringComparison.Ordinal))
+            return ["pen-proxy", "control"];
+        return
+        [
+            // Mirrors proxy/start.sh's drop: no supplementary groups, no capabilities in any set, root given none on
+            // exec, and no way to gain privileges again.
+            "/bin/setpriv", "--reuid=0", $"--regid={user[2..]}", "--clear-groups",
+            "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all",
+            "--securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked",
+            "--no-new-privs", "--", "/usr/local/bin/pen-proxy", "control",
+        ];
+    }
+
     /// <summary>Puts <paramref name="policy"/> in force as <paramref name="revision"/>, unless a newer revision is in
     /// force already.</summary>
     /// <returns>The revision in force: <paramref name="revision"/>, or a newer one the proxy already held.</returns>
@@ -379,7 +400,7 @@ internal sealed class ProxyControl(
     private ProcLink Open()
     {
         var bridge = Proc.StartLink(
-            compose.CreateStartInfo(["exec", "-T", "-u", user, service, "pen-proxy", "control"]),
+            compose.CreateStartInfo(["exec", "-T", "-u", user, service, .. BridgeCommand(user)]),
             ControlProtocol.MaxLineBytes);
         try
         {

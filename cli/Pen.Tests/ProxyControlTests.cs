@@ -288,6 +288,26 @@ public class ProxyControlTests
         Assert.Equal($"{uid}:{gid}", ProxyControl.ReadUser(env));
     }
 
+    [Fact]
+    public void BridgeCommand_AsRoot_DropsEveryCapabilityBeforeRunningTheBridge()
+    {
+        Assert.Equal(
+            [
+                "/bin/setpriv", "--reuid=0", "--regid=0", "--clear-groups",
+                "--inh-caps=-all", "--ambient-caps=-all", "--bounding-set=-all",
+                "--securebits=+noroot,+noroot_locked,+no_setuid_fixup,+no_setuid_fixup_locked,+keep_caps_locked",
+                "--no-new-privs", "--", "/usr/local/bin/pen-proxy", "control",
+            ],
+            ProxyControl.BridgeCommand("0:0"));
+    }
+
+    [Theory]
+    [InlineData("501:20")]
+    [InlineData("1000:0")]
+    [InlineData("10:10")]
+    public void BridgeCommand_AsAnotherUser_RunsTheBridgeAsItIs(string user) =>
+        Assert.Equal(["pen-proxy", "control"], ProxyControl.BridgeCommand(user));
+
     [Theory]
     [InlineData(null, "20", "PEN_UID")]
     [InlineData("501", null, "PEN_GID")]

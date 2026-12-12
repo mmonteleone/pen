@@ -153,8 +153,9 @@ services:
   # nothing here may be dumpable (see proxy/Dockerfile): no capabilities but the
   # five start.sh needs to mount the filter and drop to PEN_UID:PEN_GID, never
   # DAC_OVERRIDE or DAC_READ_SEARCH, and no Docker init, whose process would be
-  # readable. start.sh uses them and pen-proxy drops them, but Pen's rootless
-  # control bridge (docker exec -u 0:0) runs `pen-proxy control` with them.
+  # readable. start.sh uses them and pen-proxy drops them, and Pen's rootless
+  # control bridge (docker exec -u 0:0) drops them too, through setpriv with
+  # start.sh's drop, before it runs `pen-proxy control`.
   # Docker's default AppArmor profile refuses the mount on hosts that have
   # AppArmor, so this container alone runs without one. Only the CLI's build or the host's environment
   # chooses the image.
