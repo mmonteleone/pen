@@ -369,7 +369,8 @@ public class SessionEndTests
 
     /// <summary>
     /// pen clean, pen allow, pen deny (also with --global) and the blocked listing run no git, so an abandoned
-    /// session's check that didn't finish only warns: the session ends, no git runs, and the command does its work.
+    /// session's check that didn't finish only warns: the session stays pending for a check again, no git runs, and
+    /// the command does its work.
     /// </summary>
     [Theory]
     [InlineData("clean")]
@@ -404,7 +405,8 @@ public class SessionEndTests
 
         Assert.Equal(0, exit);
         Assert.Contains("git wasn't checked", output);
-        Assert.False(dead.IsOpen());
+        Assert.True(dead.IsOpen());
+        Assert.True(File.Exists(dead.EndCheckPendingMarker));
         Assert.False(File.Exists(gitCalls));
         switch (command)
         {
@@ -755,6 +757,56 @@ public class SessionEndTests
     /// The end's tripwire names a repo the agent made in the sandbox home its record names, after the .git check, and
     /// leaves it there: other sessions may be using the home.
     /// </summary>
+    /// <summary>
+    /// The end lists what the proxy's watcher moved aside and couldn't, from its event log, with the way to put each
+    /// back, in an end recovery runs as in a live one; one whose watcher moved nothing says nothing of it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, true)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, true)]
+    public void TheEndListsWhatTheWatcherMovedAside_AndNothingWhenItMovedNothing(bool docker, bool recovered, bool moves)
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        if (moves)
+        {
+            ProxyTestFiles.WriteEvents(session,
+                ProxyTestFiles.Moved(repo, "sub/.git", "sub/.git.pen-quarantine"),
+                ProxyTestFiles.NotMoved(repo, "stuck/.git", "permission was denied"));
+        }
+        var (fake, _) = FakeHost(t);
+        using var _ = fake;
+
+        var output = CapturingStderr(() =>
+        {
+            if (recovered)
+                SessionRecovery.FinishAbandoned("pen-test-12345678", Path.Combine(t.Path, "runtime"), TimeProvider.System);
+            else
+                SessionTeardown.End(session, TimeProvider.System);
+        });
+
+        Assert.False(session.IsOpen());
+        if (!moves)
+        {
+            Assert.DoesNotContain("moved aside", output);
+            Assert.DoesNotContain("pen-quarantine", output);
+            return;
+        }
+        Assert.Contains("pen: warning: while the session ran, the proxy found 2 repos the sandbox made in the project, " +
+            "and moved aside those it could, so git on this machine doesn't use them.", output);
+        Assert.Contains($"{repo}/sub/.git → {repo}/sub/.git.pen-quarantine", output);
+        Assert.Contains($"{repo}/stuck/.git couldn't be moved: permission was denied", output);
+        Assert.Contains($"mv -n '{repo}/sub/.git.pen-quarantine' '{repo}/sub/.git'", output);
+    }
+
     [Fact]
     public void ARepoInTheSandboxHome_IsNamedAtTheEnd_AndLeftThere()
     {
@@ -1589,7 +1641,8 @@ public class SessionEndTests
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         ProxyTestFiles.WriteEvents(session,
-            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed));
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed),
+            ProxyTestFiles.Moved(repo, "made/.git", "made/.git.pen-quarantine"));
         var blocker = Blocker.Plant(repo);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
@@ -1601,38 +1654,41 @@ public class SessionEndTests
             var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
 
             Assert.True(result.CheckFinished);
-            Assert.True(result.TreeCheckPending);
+            Assert.True(result.EndCheckPending);
             Assert.Null(result.ReminderDir);
             Assert.Contains("couldn't check all of", output);
             Assert.Contains(blocker.Why, output);
             Assert.Contains("no session starts here until that check finishes", output);
             Assert.Contains("session 12345678 is retained, and the next pen command here checks its working tree again", output);
             Assert.True(session.IsOpen());
-            Assert.True(File.Exists(session.TreeCheckPendingMarker));
-            Assert.False(File.Exists(session.TreeCheckRunningMarker));
+            Assert.True(File.Exists(session.EndCheckPendingMarker));
+            Assert.False(File.Exists(session.EndCheckRunningMarker));
             Assert.Contains("blocked.example", output);
+            Assert.Contains("the proxy moved aside 1 repo the sandbox made", output);
 
             RecoveryResult again = default;
             output = CapturingStderr(() => again = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
 
             Assert.True(again.EveryCheckFinished);
-            Assert.True(again.AnyTreeCheckPending);
+            Assert.True(again.AnyEndCheckPending);
+            Assert.False(again.AnyFullCheckPending);
             Assert.Contains("checking the working tree again for session 12345678", output);
             Assert.Contains("couldn't check all of", output);
             Assert.DoesNotContain("blocked.example", output);
+            Assert.DoesNotContain("moved aside", output);
             Assert.True(session.IsOpen());
-            Assert.True(File.Exists(session.TreeCheckPendingMarker));
-            Assert.False(File.Exists(session.TreeCheckRunningMarker));
+            Assert.True(File.Exists(session.EndCheckPendingMarker));
+            Assert.False(File.Exists(session.EndCheckRunningMarker));
             Assert.Empty(RepoGitCalls(gitCalls));
 
             blocker.Remove();
             output = CapturingStderr(() => again = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
 
             Assert.True(again.EveryCheckFinished);
-            Assert.False(again.AnyTreeCheckPending);
+            Assert.False(again.AnyEndCheckPending);
             Assert.DoesNotContain("for repos the sandbox made", output);
             Assert.False(session.IsOpen());
-            Assert.False(File.Exists(session.TreeCheckPendingMarker));
+            Assert.False(File.Exists(session.EndCheckPendingMarker));
             if (blocker.Planted is { } planted)
             {
                 Assert.False(Directory.Exists(planted));
@@ -1648,15 +1704,15 @@ public class SessionEndTests
     }
 
     /// <summary>
-    /// The end of a session whose end checks the working tree alone marks the check running before it removes the
-    /// session's containers, so a start in a project the check covers refuses meanwhile, and deletes the marker once the
-    /// check is over, even when the session's files stay for a retry (here compose down fails); a docker session's end,
-    /// which checks .git in full, never writes it.
+    /// The end of a session marks its check running before it removes the session's containers, a docker session's
+    /// .git check as a check of the working tree alone, so a start in a project the check covers refuses meanwhile, and
+    /// deletes the marker once the check is over, even when the session's files stay for a retry (here compose down
+    /// fails).
     /// </summary>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void TheEndMarksATreeCheckRunning_BeforeRemovingTheContainers_AndUnmarksItOnceItsOver(bool docker)
+    public void TheEndMarksItsCheckRunning_BeforeRemovingTheContainers_AndUnmarksItOnceItsOver(bool docker)
     {
         using var t = new TempDir();
         var session = Create(t, docker);
@@ -1664,7 +1720,7 @@ public class SessionEndTests
         var seen = Path.Combine(t.Path, "marker-at-rm");
         var (fake, _) = FakeHost(t, $$"""
             case "$1" in
-              rm) if [ -e '{{session.TreeCheckRunningMarker}}' ]; then echo present >> '{{seen}}'; else echo absent >> '{{seen}}'; fi; exit 0 ;;
+              rm) if [ -e '{{session.EndCheckRunningMarker}}' ]; then echo present >> '{{seen}}'; else echo absent >> '{{seen}}'; fi; exit 0 ;;
               compose) exit 1 ;;
               *) exit 99 ;;
             esac
@@ -1677,13 +1733,13 @@ public class SessionEndTests
 
         var atRemovals = File.ReadAllLines(seen);
         Assert.Equal(docker ? 4 : 2, atRemovals.Length);
-        Assert.All(atRemovals, line => Assert.Equal(docker ? "absent" : "present", line));
+        Assert.All(atRemovals, line => Assert.Equal("present", line));
         Assert.True(result.CheckFinished);
-        Assert.False(result.TreeCheckPending);
+        Assert.False(result.EndCheckPending);
         Assert.Contains("stopping session 12345678's stack failed", output);
         Assert.True(session.IsOpen());
-        Assert.False(File.Exists(session.TreeCheckRunningMarker));
-        Assert.False(File.Exists(session.TreeCheckPendingMarker));
+        Assert.False(File.Exists(session.EndCheckRunningMarker));
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
     }
 
     /// <summary>
@@ -1696,7 +1752,7 @@ public class SessionEndTests
         using var t = new TempDir();
         var session = Create(t, docker: false);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
-        File.WriteAllText(session.TreeCheckPendingMarker, "");
+        File.WriteAllText(session.EndCheckPendingMarker, "");
         var (fake, _) = FakeHost(t, """
             case "$1" in
               rm) exit 0 ;;
@@ -1711,12 +1767,12 @@ public class SessionEndTests
         var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
 
         Assert.True(result.CheckFinished);
-        Assert.False(result.TreeCheckPending);
+        Assert.False(result.EndCheckPending);
         Assert.Contains("stopping session 12345678's stack failed", output);
         Assert.True(session.IsOpen());
-        Assert.False(File.Exists(session.TreeCheckPendingMarker));
-        Assert.False(File.Exists(session.TreeCheckRunningMarker));
-        Assert.False(SessionRegistry.IsTreeCheckUnsettled(session));
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+        Assert.False(File.Exists(session.EndCheckRunningMarker));
+        Assert.False(SessionRegistry.IsEndCheckUnsettled(session));
     }
 
     /// <summary>
@@ -1731,7 +1787,7 @@ public class SessionEndTests
         var repo = Path.Combine(t.Path, "repo");
         File.Delete(Path.Combine(repo, ".git", "commondir"));
         // A directory where the marker goes: writing it fails.
-        Directory.CreateDirectory(session.TreeCheckPendingMarker);
+        Directory.CreateDirectory(session.EndCheckPendingMarker);
         var blocker = Blocker.Plant(repo);
         var (docker, _) = FakeHost(t);
         using var fake = docker;
@@ -1741,10 +1797,10 @@ public class SessionEndTests
             SessionEndResult result = default;
             CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
 
-            Assert.True(result.TreeCheckPending);
+            Assert.True(result.EndCheckPending);
             Assert.True(session.IsOpen());
-            Assert.True(File.Exists(session.TreeCheckRunningMarker));
-            Assert.True(SessionRegistry.IsTreeCheckUnsettled(session));
+            Assert.True(File.Exists(session.EndCheckRunningMarker));
+            Assert.True(SessionRegistry.IsEndCheckUnsettled(session));
         }
         finally
         {
@@ -1767,7 +1823,7 @@ public class SessionEndTests
         using var t = new TempDir();
         var session = Create(t, docker: false);
         File.Delete(Path.Combine(t.Path, "repo", ".git", "commondir"));
-        File.WriteAllText(session.TreeCheckRunningMarker, "");
+        File.WriteAllText(session.EndCheckRunningMarker, "");
         var home = t.Sub("state", "home");
         Directory.CreateDirectory(Path.Combine(home, ".claude", "x", ".git"));
         File.AppendAllText(session.EnvFile, $"PEN_HOME={home}\n");
@@ -1784,9 +1840,9 @@ public class SessionEndTests
         Assert.Contains($"the sandbox home {home} has Git repos the agent may have made", output);
         Assert.Contains("blocked.example", output);
         Assert.True(result.EveryCheckFinished);
-        Assert.False(result.AnyTreeCheckPending);
+        Assert.False(result.AnyEndCheckPending);
         Assert.False(session.IsOpen());
-        Assert.False(File.Exists(session.TreeCheckRunningMarker));
+        Assert.False(File.Exists(session.EndCheckRunningMarker));
     }
 
     /// <summary>
@@ -1852,24 +1908,156 @@ public class SessionEndTests
     /// A project dir that isn't the directory the session started in any more only warns: what the agent could write
     /// is elsewhere now, and a check here would never finish, so the session closes.
     /// </summary>
-    [Fact]
-    public void ASessionWithoutDocker_WhoseProjectDirWasReplaced_WarnsAndCloses()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASession_WhoseProjectDirWasReplaced_WarnsAndCloses_WithoutPending(bool docker)
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker);
         var repo = Path.Combine(t.Path, "repo");
         Directory.Move(repo, Path.Combine(t.Path, "moved"));
         Git.Repo(t.Sub("repo"));
-        var (docker, _) = FakeHost(t);
-        using var fake = docker;
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
 
         SessionEndResult result = default;
         var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
 
-        Assert.False(result.TreeCheckPending);
+        Assert.False(result.EndCheckPending);
+        Assert.Equal(!docker, result.CheckFinished);
         Assert.Contains("isn't the directory the session started with any more", output);
-        Assert.Contains("Inspect those directories by hand", output);
+        Assert.Contains(docker ? "git wasn't checked" : "Inspect those directories by hand", output);
+        Assert.DoesNotContain("is retained", output);
         Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+    }
+
+    /// <summary>
+    /// A project dir moved away during the session, with nothing in its place, warns and closes the session as a
+    /// replaced one does: no pen command could reach the session to check it again.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ASession_WhoseProjectDirWasMovedAway_WarnsAndCloses_WithoutPending(bool docker)
+    {
+        using var t = new TempDir();
+        var session = Create(t, docker);
+        Directory.Move(Path.Combine(t.Path, "repo"), Path.Combine(t.Path, "moved"));
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.EndCheckPending);
+        Assert.Equal(!docker, result.CheckFinished);
+        Assert.Contains("isn't there any more: it was moved or removed during the session", output);
+        Assert.Contains("Git there, wherever it went, wasn't checked", output);
+        Assert.DoesNotContain("is retained", output);
+        Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+    }
+
+    /// <summary>
+    /// A docker session that saved protected files can't put them back through a project dir that isn't the directory
+    /// it started in any more: it keeps them and stays open, though not pending, and says to end it with rm -r.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADockerSession_WithProtectedFiles_WhoseProjectDirIsGone_KeepsThemAndSaysHowToEndIt(bool replaced)
+    {
+        using var t = new TempDir();
+        var (session, _) = WithProtectedConfig(t);
+        var repo = Path.Combine(t.Path, "repo");
+        Directory.Move(repo, Path.Combine(t.Path, "moved"));
+        if (replaced)
+            Git.Repo(t.Sub("repo"));
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.EndCheckPending);
+        Assert.False(result.CheckFinished);
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.ProtectedManifest));
+        Assert.Contains($"rm -r {Shell.Quote(session.Path)}", output);
+        Assert.Contains(Shell.Quote(session.ProtectedDir), output);
+        Assert.DoesNotContain(GitCheckWording.RetryCommand, output);
+        Assert.DoesNotContain("is retained", output);
+    }
+
+    /// <summary>
+    /// A docker session whose pinned project dir is only shut (chmod 000) is still the pinned directory, so a retry can
+    /// put the protected files back: it gives the way out with chmod and pen true, not the advice for a gone dir.
+    /// </summary>
+    [Fact]
+    public void ADockerSession_WithProtectedFiles_WhoseProjectDirIsShut_SaysHowToRetry()
+    {
+        using var t = new TempDir();
+        var (session, config) = WithProtectedConfig(t);
+        File.AppendAllText(config, "# planted\n");
+        var repo = Path.Combine(t.Path, "repo");
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        string output;
+        File.SetUnixFileMode(repo, UnixFileMode.None);
+        try
+        {
+            output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+        }
+        finally { File.SetUnixFileMode(repo, (UnixFileMode)0b111_101_101); }
+
+        Assert.True(result.EndCheckPending);
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.ProtectedManifest));
+        Assert.Contains($"chmod u+rwx {Shell.Quote(repo)} && pen true", output);
+        Assert.DoesNotContain("no pen command can", output);
+        Assert.DoesNotContain($"you end it with rm -r", output);
+    }
+
+    /// <summary>
+    /// A docker session in a linked worktree whose common git dir, outside the project, was moved away warns and
+    /// closes: checking again would meet the same.
+    /// </summary>
+    [Fact]
+    public void ADockerSessionInALinkedWorktree_WhoseCommonDirWasMovedAway_WarnsAndCloses_WithoutPending()
+    {
+        using var t = new TempDir();
+        var main = Git.Repo(t.Sub("main"));
+        var worktree = Path.Combine(t.Path, "wt");
+        Git.Run(main, "worktree", "add", "-q", worktree);
+        var common = Path.Combine(main, ".git");
+        var session = new SessionDir("pen-test-12345678", t.Sub("runtime", "sessions", "12345678"));
+        File.WriteAllText(session.ComposeFile, "stack");
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={worktree}\n");
+        File.WriteAllText(session.StartedWithGit, common + "\n");
+        File.WriteAllText(session.ModulesFile, "");
+        session.WriteServedRepos([]);
+        session.WriteServedWorktrees([]);
+        session.WriteTrustedRoots([Pin(worktree), Pin(common)]);
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.Move(main, Path.Combine(t.Path, "moved"));
+        var (fakeDocker, _) = FakeHost(t);
+        using var fake = fakeDocker;
+
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionTeardown.End(session, TimeProvider.System));
+
+        Assert.False(result.EndCheckPending);
+        Assert.False(result.CheckFinished);
+        Assert.Contains($"{common} isn't there any more", output);
+        Assert.DoesNotContain("is retained", output);
+        Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
     }
 
     /// <summary>
@@ -2092,8 +2280,9 @@ public class SessionEndTests
         Assert.False(ok);
         Assert.Contains("git wasn't checked", output);
         Assert.False(File.Exists(gitCalls));
-        Assert.False(first.IsOpen());
-        Assert.False(second.IsOpen());
+        // The one whose check couldn't finish stays open for the next command to check again.
+        Assert.Equal(breakFirst, first.IsOpen());
+        Assert.Equal(!breakFirst, second.IsOpen());
     }
 
     [Fact]
@@ -2136,7 +2325,7 @@ public class SessionEndTests
     }
 
     [Fact]
-    public void AFailedCheckWarnsRunsNoGitAndStillEndsTheSession()
+    public void AFailedCheckWarnsRunsNoGit_StopsTheStack_AndKeepsTheSessionPending()
     {
         using var t = new TempDir();
         var session = Create(t, docker: true);
@@ -2145,35 +2334,87 @@ public class SessionEndTests
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
 
-        var ok = true;
-        var output = CapturingStderr(() => ok = SessionRunner.EndAndRemind(session, TimeProvider.System).CheckFinished);
+        SessionEndResult result = default;
+        var output = CapturingStderr(() => result = SessionRunner.EndAndRemind(session, TimeProvider.System));
 
-        Assert.False(ok);
+        Assert.False(result.CheckFinished);
+        Assert.True(result.EndCheckPending);
         Assert.Contains("git wasn't checked: don't run git here", output);
         Assert.Contains("permission denied", output);
+        Assert.Contains("session 12345678 is retained, and the next pen command here checks Git again; no session " +
+            "starts here until that check finishes", output);
         Assert.False(File.Exists(gitCalls));
         Assert.Contains("compose", File.ReadAllText(Path.Combine(t.Path, "calls")));
-        Assert.False(session.IsOpen());
-        Assert.False(File.Exists(session.EnvFile));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.EnvFile));
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
+        Assert.False(File.Exists(session.EndCheckRunningMarker));
     }
 
+    /// <summary>
+    /// A dead docker session whose check can't finish stays open, marked pending, and the next pen command's recovery
+    /// checks Git again, without repeating the blocked hosts, the repos the proxy moved aside or the sandbox home's
+    /// warning, until a check finishes: then the marker goes, the session closes and the next command gets through.
+    /// </summary>
     [Fact]
-    public void AFailedCheckInADeadSessionDoesntWedgeTheProject()
+    public void AFailedCheckInADeadSession_StaysPending_UntilARerunFinishes()
     {
         using var t = new TempDir();
         var session = Create(t, docker: true);
+        var repo = Path.Combine(t.Path, "repo");
+        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        var home = t.Sub("state", "home");
+        Directory.CreateDirectory(Path.Combine(t.Sub("state", "home", ".claude", "plugins", "x"), ".git"));
+        File.AppendAllText(session.EnvFile, $"PEN_HOME={home}\n");
+        ProxyTestFiles.WriteEvents(session,
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", Pen.Shared.Control.EgressReason.NotAllowed),
+            ProxyTestFiles.Moved(repo, "made/.git", "made/.git.pen-quarantine"));
         BreakCheck(session);
         var (docker, gitCalls) = FakeHost(t);
         using var _ = docker;
         var runtime = Path.Combine(t.Path, "runtime");
 
-        var ok = true;
-        var output = CapturingStderr(() => ok = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System).EveryCheckFinished);
+        RecoveryResult recovered = default;
+        var output = CapturingStderr(() => recovered = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
 
-        Assert.False(ok);
+        Assert.False(recovered.EveryCheckFinished);
+        Assert.True(recovered.AnyEndCheckPending);
+        Assert.True(recovered.AnyFullCheckPending);
+        Assert.Contains("ending session 12345678, whose pen exited without ending it", output);
         Assert.Contains("git wasn't checked", output);
+        Assert.Contains("blocked.example", output);
+        Assert.Contains("the proxy moved aside 1 repo the sandbox made", output);
+        Assert.Contains("the sandbox home", output);
         Assert.False(File.Exists(gitCalls));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
+
+        output = CapturingStderr(() => recovered = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
+
+        Assert.False(recovered.EveryCheckFinished);
+        Assert.True(recovered.AnyEndCheckPending);
+        Assert.True(recovered.AnyFullCheckPending);
+        Assert.Contains("checking Git again for session 12345678, whose end couldn't finish checking it", output);
+        Assert.Contains("git wasn't checked", output);
+        Assert.DoesNotContain("blocked.example", output);
+        Assert.DoesNotContain("moved aside", output);
+        Assert.DoesNotContain("the sandbox home", output);
+        Assert.False(File.Exists(gitCalls));
+        Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
+        Assert.False(File.Exists(session.EndCheckRunningMarker));
+
+        File.SetUnixFileMode(session.StartedWithGit, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        output = CapturingStderr(() => recovered = SessionRecovery.FinishAbandoned("pen-test-12345678", runtime, TimeProvider.System));
+
+        Assert.True(recovered.EveryCheckFinished);
+        Assert.False(recovered.AnyEndCheckPending);
+        Assert.Contains("checking Git again for session 12345678", output);
+        Assert.DoesNotContain("git wasn't checked", output);
+        Assert.DoesNotContain("blocked.example", output);
+        Assert.DoesNotContain("moved aside", output);
         Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
 
         // Nothing is left to retry, so the next command gets through.
         var calls = File.ReadAllText(Path.Combine(t.Path, "calls"));
@@ -2246,7 +2487,8 @@ public class SessionEndTests
             Assert.Contains("COULD NOT MOVE", output);
             Assert.Contains("git wasn't checked", output);
             Assert.False(File.Exists(gitCalls));
-            Assert.False(session.IsOpen());
+            Assert.True(session.IsOpen());
+            Assert.True(File.Exists(session.EndCheckPendingMarker));
         }
         finally { File.SetUnixFileMode(git, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
     }
@@ -2288,11 +2530,16 @@ public class SessionEndTests
         var calls = Path.Combine(t.Path, "calls");
         Assert.All(File.ReadAllLines(calls), c => Assert.True(c.StartsWith("rm ", StringComparison.Ordinal) || c.StartsWith("compose ", StringComparison.Ordinal), c));
 
-        // The dead session is gone, so the next run gets past that point. The
-        // fake docker has no images, so it stops at the first image call.
-        File.Delete(Path.Combine(repo, ".git", "commondir"));
+        // Its check stays pending until it can finish. Once it can, the next run's recovery checks it again and
+        // closes the session, so the run gets past that point. The fake docker has no images, so it stops at the
+        // first image call.
+        error = Assert.Throws<PenException>(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag }));
+        Assert.Contains("not starting", error.Message);
+        Assert.False(File.Exists(gitCalls));
+        File.SetUnixFileMode(Path.Combine(sessions, "12345678", "started-with-git"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
         var next = Record.Exception(() => run.Run(new(["true"]) { DockerSource = DockerSource.Flag }));
         Assert.DoesNotContain("not starting", next?.Message ?? "");
+        Assert.DoesNotContain(Directory.GetDirectories(sessions), dir => File.Exists(Path.Combine(dir, "compose.yaml")));
         Assert.Contains(File.ReadAllLines(calls), c => !c.StartsWith("rm ", StringComparison.Ordinal) && !c.StartsWith("compose ", StringComparison.Ordinal));
     }
 
@@ -2303,7 +2550,7 @@ public class SessionEndTests
     /// </summary>
     [Fact]
     public void ARunRefuses_WhileAPendingSessionsLockIsHeldByAnotherPen() =>
-        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.TreeCheckPendingMarker);
+        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.EndCheckPendingMarker);
 
     /// <summary>
     /// A start refuses while another Pen is ending a session here, whose check of the working tree is running: its
@@ -2311,15 +2558,24 @@ public class SessionEndTests
     /// </summary>
     [Fact]
     public void ARunRefuses_WhileAnotherPenIsEndingASessionHere() =>
-        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.TreeCheckRunningMarker);
+        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.EndCheckRunningMarker);
 
-    private static void ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(Func<SessionDir, string> marker)
+    /// <summary>
+    /// A start refuses while another Pen is ending a docker session here, whose check of Git is running, as for a
+    /// check of the working tree, saying what it checks.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileAnotherPenIsEndingADockerSessionHere() =>
+        ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(session => session.EndCheckRunningMarker, docker: true);
+
+    private static void ARunRefuses_WhileASessionsLockIsHeldByAnotherPen(Func<SessionDir, string> marker,
+        bool docker = false)
     {
         using var t = new TempDir();
-        var session = Create(t, docker: false);
+        var session = Create(t, docker);
         File.WriteAllText(marker(session), "");
-        var (docker, gitCalls) = FakeHost(t);
-        using var fakeDocker = docker;
+        var (fake, gitCalls) = FakeHost(t);
+        using var fakeDocker = fake;
         var host = t.Host();
         var project = Project.Resolve(Path.Combine(t.Path, "repo"), host);
         var sessions = Path.Combine(host.GetRuntimeDir(project.Key), "sessions");
@@ -2333,9 +2589,9 @@ public class SessionEndTests
 
         var error = Assert.Throws<PenException>(() => run.Run(new(["true"])));
 
-        Assert.Equal("""
-            pen: error: not starting: pen is still checking the working tree at the end of session 12345678
-              hint: wait for that session's end to finish, then run pen again
+        Assert.Equal($"""
+            pen: error: not starting: pen is still checking {(docker ? "Git" : "the working tree")} at the end of session 12345678
+              hint: wait for that session's end to finish, or run pen true here to end it again
             """, error.Text());
         Assert.True(session.IsOpen());
         Assert.False(File.Exists(gitCalls));
@@ -2357,11 +2613,12 @@ public class SessionEndTests
     }
 
     /// <summary>
-    /// A docker session's check that didn't finish doesn't stop a session without Docker-in-Docker from starting: it
-    /// takes no baseline and runs no check. (This one then stops at the start's own refusal of the planted commondir.)
+    /// While a dead docker session's check is pending, a session without Docker-in-Docker doesn't start in the project,
+    /// or in a folder holding it, since a repo its sandbox planted where the check couldn't look would be served; once
+    /// a rerun of the check finishes, it does. (This one then stops at the image, which the fake docker hasn't got.)
     /// </summary>
     [Fact]
-    public void ARunWithoutDocker_ProceedsAfterADeadSessionsCheckFailed()
+    public void ARunWithoutDocker_RefusesWhileADeadSessionsCheckIsPending_HereAndInAFolderHoldingIt()
     {
         using var t = new TempDir();
         var session = Create(t, docker: true);
@@ -2377,9 +2634,19 @@ public class SessionEndTests
         var run = new SessionRunner(new ProjectContext(host, project, UserConfiguration.Empty, ProjectConfiguration.Empty), new Answers(Console.In, Native.IsATty(0)), RecipeCatalog.Embedded, TimeProvider.System);
 
         string? message = null;
+        var output = CapturingStderr(() => message = Record.Exception(() => run.Run(new(["true"])))?.Message);
+
+        Assert.Equal("not starting: pen couldn't finish checking the project's Git after an earlier session", message);
+        Assert.Contains("git wasn't checked", output);
+
+        // A start in a folder holding the project refuses for it too.
+        Assert.Equal(["12345678"], SessionRegistry.FindEndCheckOverlapping(host, "pen-ws-11111111", t.Path).Select(s => s.Id));
+
+        File.SetUnixFileMode(Path.Combine(sessions, "12345678", "started-with-git"), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        message = null;
         CapturingStderr(() => message = Record.Exception(() => run.Run(new(["true"])))?.Message);
 
         Assert.DoesNotContain("not starting", message ?? "");
-        Assert.Contains("commondir", message ?? "");
+        Assert.Empty(SessionRegistry.FindEndCheckOverlapping(host, "pen-ws-11111111", t.Path));
     }
 }

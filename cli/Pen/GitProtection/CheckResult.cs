@@ -39,10 +39,11 @@ internal sealed record CheckResult
     public IReadOnlyList<OutsideRepo> OutsideRepos { get; init; } = [];
 
     /// <summary>
-    /// Gets whether something other than the directory the session pinned is at the project dir's path, so the check
-    /// changed nothing there, and checking again would meet the same.
+    /// Gets whether the project dir, or the git dir it started with outside it, isn't the directory the session pinned
+    /// any more (moved away, removed, or something else at its path), so the check changed nothing there, and checking
+    /// again would meet the same.
     /// </summary>
-    public bool ProjectReplaced { get; init; }
+    public bool RootReplaced { get; init; }
 }
 
 /// <summary>A repo outside the checked directory, by its git dir, and what the check found there that it left.

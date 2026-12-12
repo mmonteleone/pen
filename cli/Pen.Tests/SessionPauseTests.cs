@@ -342,6 +342,7 @@ public class SessionPauseTests
         Assert.Contains("git wasn't checked", output);
         Assert.Contains($"session {session.Id} is retained, and the next pen command here checks Git", output);
         Assert.True(session.IsOpen());
+        Assert.True(File.Exists(session.EndCheckPendingMarker));
         Assert.True(File.Exists(commondir));
         Assert.Contains(f.ReadCalls(), call => call.StartsWith("compose ", StringComparison.Ordinal) && call.Contains(" down "));
 
@@ -349,7 +350,8 @@ public class SessionPauseTests
         output = CapturingStderr(() => recovery = SessionRecovery.FinishAbandoned(f.Project.Key, f.Runtime, TimeProvider.System));
 
         Assert.True(recovery.EveryCheckFinished);
-        Assert.Contains($"ending session {session.Id}, whose pen exited without ending it", output);
+        Assert.False(recovery.AnyEndCheckPending);
+        Assert.Contains($"checking Git again for session {session.Id}", output);
         Assert.False(session.IsOpen());
         Assert.False(File.Exists(commondir));
         Assert.True(File.Exists(commondir + ".pen-quarantine"));

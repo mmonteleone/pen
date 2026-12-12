@@ -356,6 +356,51 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// A start refuses while a docker session of another project, started in a folder holding this one, hasn't
+    /// finished its check of Git, worded as a check for git files as well as repos.
+    /// </summary>
+    [Fact]
+    public void ARunRefuses_WhileADockerSessionInAFolderHoldingTheProject_HasntFinishedItsCheck()
+    {
+        var holding = _t.Path;
+        using var holder = OpenElsewhere("pen-ws-11111111", "bbbb0001", holding, docker: true);
+        MarkTreeCheck("pen-ws-11111111", "bbbb0001", "tree-check-pending");
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for git files and repos its session's sandbox made:
+              session bbbb0001 in {holding} (holds this project)
+              hint: run pen true in {holding} to check it again (it says what it can't check), then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+    }
+
+    /// <summary>
+    /// A start refusing for a pending session of another project whose directory isn't there any more says how to end
+    /// it, since no pen command can check it again; one still running its check gets no such line.
+    /// </summary>
+    [Fact]
+    public void ARunRefusingForAPendingSessionWhoseDirectoryIsGone_SaysHowToEndIt()
+    {
+        var gone = Path.Combine(_t.Path, "repo", "gone");
+        using var pending = OpenElsewhere("pen-gone-55555555", "ffff0001", gone);
+        MarkTreeCheck("pen-gone-55555555", "ffff0001", "tree-check-pending");
+        var path = Path.Combine(_host.GetRuntimeDir("pen-gone-55555555"), "sessions", "ffff0001");
+
+        Assert.Equal($"""
+            pen: error: not starting: pen hasn't finished checking a directory that holds this project or is inside it for repos its session's sandbox made:
+              session ffff0001 in {gone} (inside this project)
+                {gone} isn't there any more, so no pen command checks it again: if the project was moved, inspect its .git and any repos nested in it by hand, then end the session with rm -r {Shell.Quote(path)}
+              hint: end each session as its line above says, then run pen again
+            """, Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text());
+
+        using var running = OpenElsewhere("pen-sub-22222222", "cccc0001", _t.Sub("repo", "sub"));
+        MarkTreeCheck("pen-sub-22222222", "cccc0001", "tree-check-running");
+
+        var text = Assert.Throws<PenException>(() => DockerRunner(_main).Run(new(["true"]))).Text();
+        Assert.Contains("rm -r", text);
+        Assert.Contains("or end the sessions whose directories are gone as their lines above say", text);
+    }
+
+    /// <summary>
     /// Only other projects' open sessions started in a folder holding the project or inside it, whose check of the
     /// working tree hasn't finished, count: not one in a sibling folder, or one whose name only starts with the
     /// project's, or one whose check is over, or the project's own, which its recovery and start check instead.
@@ -371,11 +416,11 @@ public sealed class SessionLockTests : IDisposable
         using var own = OpenSession("aaaa0001", _main);
         MarkTreeCheck(Key, "aaaa0001", "tree-check-pending");
 
-        Assert.Empty(SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir));
+        Assert.Empty(SessionRegistry.FindEndCheckOverlapping(_host, Key, _main.Dir));
 
         MarkTreeCheck("pen-ws-33333333", "dddd0001", "tree-check-running");
 
-        Assert.Equal(["dddd0001"], SessionRegistry.FindTreeCheckOverlapping(_host, Key, _main.Dir).Select(s => s.Id));
+        Assert.Equal(["dddd0001"], SessionRegistry.FindEndCheckOverlapping(_host, Key, _main.Dir).Select(s => s.Id));
     }
 
     /// <summary>

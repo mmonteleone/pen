@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Sessions;
 
@@ -15,8 +16,27 @@ internal static class GitCheckWording
     /// </summary>
     internal const string RetryCommand = "pen true";
 
+    /// <summary>
+    /// Says that checking a docker session's Git again also moves aside the hooks new since its start in the repos
+    /// outside the project it served, which the user may have added since.
+    /// </summary>
+    internal const string RecheckMovesOutsideHooks = "Checking again also moves aside the hooks that are new since " +
+        "the session started in the repos outside the project it served, any you've added since included, naming " +
+        "each.";
+
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
+
+    /// <summary>How many of the repos the proxy's watcher moved aside its warning lists.</summary>
+    internal const int MaxWatcherMovesListed = 20;
+
+    /// <summary>
+    /// Says that a repo made on this machine while a session ran can't be told from one its sandbox made, and so is
+    /// moved aside too.
+    /// </summary>
+    private const string HostReposMovedToo = "pen can't tell a repo made on this machine while the session ran (by " +
+        "git init or git clone in the project, or git worktree add of a repo whose worktrees the session didn't " +
+        "serve) from one the sandbox made, so it moves those aside too.";
 
     /// <summary>
     /// Words the warning about what moved or was removed, why, and how to put it back. Paths are shown relative to the
@@ -103,12 +123,88 @@ internal static class GitCheckWording
             Details =
             [
                 .. warning.Details,
-                "pen can't tell a repo made on this machine while the session ran (by git init or git clone in " +
-                    "the project, or git worktree add of a repo whose worktrees the session didn't serve) from one " +
-                    "the sandbox made, so it moves those aside too." +
-                    (anyMoved ? " If one is yours, inspect it, then put it back as above." : ""),
+                HostReposMovedToo + (anyMoved ? " If one is yours, inspect it, then put it back as above." : ""),
             ],
         };
+    }
+
+    /// <summary>
+    /// Words the warning about the repos the proxy's watcher moved aside while a session ran, and those it couldn't
+    /// move: from where, to where, and how to put each back, the first <see cref="MaxWatcherMovesListed"/> of them.
+    /// </summary>
+    /// <param name="moves">What the watcher moved or couldn't move (<see cref="ProxyEvents.FindMovedAside"/>).</param>
+    /// <param name="logRotated">
+    /// Whether the proxy's event log has rotated, so the earliest moves may be missing from <paramref name="moves"/>.
+    /// </param>
+    /// <remarks>Paths are shown in full, and escaped: the agent chose their names.</remarks>
+    public static MessageParts WatcherWarning(IReadOnlyList<MovedAside> moves, bool logRotated)
+    {
+        var listed = moves.Take(MaxWatcherMovesListed).ToList();
+        // An agent that recreates a .git again and again is moved aside each time: count each path once.
+        var paths = moves.Select(move => (move.Tree, move.Path)).Distinct().Count();
+        var count = paths == 1 ? "1 repo" : $"{paths} repos";
+        List<string> details = [];
+        foreach (var move in listed)
+        {
+            var from = Out.Field(JoinTree(move.Tree, move.Path));
+            var line = move.MovedTo is { } movedTo
+                ? $"{from} → {Out.Field(JoinTree(move.Tree, movedTo))}"
+                : $"{from} couldn't be moved: {Out.Field(move.Reason ?? "")}";
+            if (move.IsGitDirLayout)
+                line += " (its directory was laid out as a git dir: with its HEAD moved, git doesn't take it for one)";
+            details.Add(Nested + line);
+        }
+        if (moves.Count > listed.Count)
+            details.Add($"{Nested}… and {moves.Count - listed.Count} more");
+        if (logRotated)
+        {
+            details.Add("The proxy's event log rotated during the session, so moves from early in it may be missing " +
+                "here: look for ….pen-quarantine names in the project.");
+        }
+        if (listed.Any(move => move.MovedTo is null))
+            details.Add("The check at the session's end moves aside what couldn't be moved, or says why it can't.");
+        var restorable = listed.Where(move => move.MovedTo is not null).ToList();
+        if (restorable.Count > 0)
+        {
+            details.Add("Inspect each one before putting it back (a hook or a core.* setting in its config runs on " +
+                "this machine). To restore one listed above:");
+            details.AddRange(restorable.Select(move => Nested + FormatMoveBackCommand(move)));
+            if (restorable.Any(move => !move.IsGitDirLayout))
+            {
+                details.Add("The proxy also renames the HEAD in a .git directory it moves to HEAD.pen-quarantine: " +
+                    "rename that back too.");
+            }
+        }
+        details.Add(HostReposMovedToo + (restorable.Count > 0 ? " If one is yours, inspect it, then put it back as " +
+            "above." : ""));
+        var headline = moves.All(move => move.MovedTo is not null)
+            ? $"while the session ran, the proxy moved aside {count} the sandbox made in the project, so git on this " +
+                "machine doesn't use them."
+            : $"while the session ran, the proxy found {count} the sandbox made in the project, and moved aside " +
+                "those it could, so git on this machine doesn't use them.";
+        return new(headline, details);
+    }
+
+    /// <summary>Joins a path the watcher reported to the tree it's relative to.</summary>
+    private static string JoinTree(string tree, string path) => tree.TrimEnd('/') + "/" + path;
+
+    /// <summary>Formats the line that puts back what the watcher moved, or says why there's none.</summary>
+    private static string FormatMoveBackCommand(MovedAside move)
+    {
+        var from = JoinTree(move.Tree, move.Path);
+        if (move.IsQuoted)
+        {
+            return $"pen can't write a command for {Out.Field(from)}, since its path is shown quoted, as git " +
+                "quotes one that isn't UTF-8: rename it back by hand";
+        }
+        // Command substitution drops trailing newlines, so no quoting that works in every shell can name this one.
+        if (from.EndsWith('\n'))
+        {
+            return $"pen can't write a command for {Out.Field(from)}, since the name ends in a newline: rename it " +
+                "back by hand";
+        }
+        // -n: something may be at the old path by now, and mv would move the repo into it.
+        return $"mv -n {Shell.Quote(JoinTree(move.Tree, move.MovedTo!))} {Shell.Quote(from)}";
     }
 
     /// <summary>
@@ -195,6 +291,24 @@ internal static class GitCheckWording
     }
 
     /// <summary>
+    /// Words the way out of a session whose protected files couldn't be put back because the project dir, or the git
+    /// dir it started with outside it, isn't the directory the session pinned any more: no pen command can put them
+    /// back, so the session stays open until its files are deleted.
+    /// </summary>
+    /// <remarks>
+    /// The copies are the only record of what the files held at the start, so they stay until the user has dealt with
+    /// them.
+    /// </remarks>
+    public static MessageParts KeptCopiesGoneAdvice(SessionDir session) =>
+        new($"pen couldn't put back the protected files it saved, since the directory they're in isn't the one the " +
+                $"session started with any more, so no pen command can. The session stays open until you end it " +
+                $"with rm -r {Shell.Quote(session.Path)}, once you've dealt with the copies pen kept.",
+        [
+            $"Compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on " +
+                "disk, and put back by hand any you want to keep.",
+        ]);
+
+    /// <summary>
     /// Words the warning for repos outside the project that a docker session served (linked worktrees' common dirs)
     /// whose git dirs have what can make git run a program and wasn't there at the session's start, or that couldn't
     /// be checked: each repo named, with what was found in it, and to keep git out of all its worktrees.
@@ -224,6 +338,25 @@ internal static class GitCheckWording
     /// <summary>Names a repo by its git dir: the directory holding a .git, or the git dir itself.</summary>
     private static string NameRepo(string gitDir) =>
         Path.GetFileName(gitDir) == ".git" ? Paths.GetParent(gitDir) : gitDir;
+
+    /// <summary>
+    /// Words the way out for <paramref name="session"/>, whose end check is pending, when the project dir it started
+    /// in, <paramref name="projectDir"/>, isn't there (or the session's record doesn't name it): no pen command can
+    /// check it again then, so it's ended by deleting its files.
+    /// </summary>
+    /// <returns>The way out, or null if the project dir is there.</returns>
+    /// <remarks>
+    /// A pending check ran after the session's containers were removed, so only its files are left.
+    /// </remarks>
+    public static string? GoneProjectWayOut(SessionDir session, string? projectDir)
+    {
+        if (projectDir is not null && Directory.Exists(projectDir))
+            return null;
+        var where = projectDir is null ? "the session's record doesn't name its project" :
+            $"{Out.Field(projectDir)} isn't there any more";
+        return $"{where}, so no pen command checks it again: if the project was moved, inspect its .git and any " +
+            $"repos nested in it by hand, then end the session with rm -r {Shell.Quote(session.Path)}";
+    }
 
     /// <summary>Words the warning for a check that couldn't vouch for <paramref name="dir"/>.</summary>
     public static MessageParts NotCheckedWarning(string dir, string why) =>

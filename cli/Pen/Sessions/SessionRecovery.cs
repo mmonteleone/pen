@@ -14,10 +14,16 @@ namespace Pen.Sessions;
 internal readonly record struct RecoveryResult(bool EveryCheckFinished)
 {
     /// <summary>
-    /// Gets whether a session's check of the working tree still couldn't finish, so the session stays open for the
-    /// next pen command (<see cref="SessionEndResult.TreeCheckPending"/>); then no session may start in the project.
+    /// Gets whether a session's end check still couldn't finish, so the session stays open for the next pen command
+    /// (<see cref="SessionEndResult.EndCheckPending"/>); then no session may start in the project.
     /// </summary>
-    public bool AnyTreeCheckPending { get; init; }
+    public bool AnyEndCheckPending { get; init; }
+
+    /// <summary>
+    /// Gets whether one of those is a full check (<see cref="SessionDir.NeedsFullCheck"/>), a docker session's check
+    /// of Git, rather than a check of the working tree alone.
+    /// </summary>
+    public bool AnyFullCheckPending { get; init; }
 }
 
 /// <summary>
@@ -47,14 +53,14 @@ internal static class SessionRecovery
     /// doesn't slow recovery down.
     /// </param>
     /// <returns>
-    /// Whether every ended session's check finished: if not, neither the caller nor this runs git; and whether a
-    /// check of the working tree still couldn't finish, which a session start refuses for.
+    /// Whether every ended session's check finished: if not, neither the caller nor this runs git; and whether an end
+    /// check still couldn't finish where it's run again, which a session start refuses for.
     /// </returns>
     /// <remarks>
     /// First, whatever a Pen that died left paused in the repo is unpaused
     /// (<see cref="SessionPause.UnpauseLeftover"/>). An abandoned session still has a compose.yaml, but nobody holds
-    /// its lock; so does a session without Docker-in-Docker whose end couldn't check all of the working tree, which is
-    /// ended again here, checking the tree again. These sessions may share a repo, so their reminders wait until every
+    /// its lock; so does a session whose end check couldn't finish (<see cref="SessionDir.EndCheckPendingMarker"/>),
+    /// which is ended again here, checking again. These sessions may share a repo, so their reminders wait until every
     /// check has finished. One whose writers can't be removed throws, keeping it for a retry, and gives no reminders.
     /// One whose check waited too long for worktree-admin.lock stays open for the next run. One with shells attached
     /// is skipped, with a warning; a docker session skipped so counts as a check that didn't finish, since containers
@@ -68,6 +74,7 @@ internal static class SessionRecovery
         if (!Directory.Exists(sessions))
             return new(EveryCheckFinished: true);
         var ended = new List<SessionEndResult>();
+        var fullCheckPending = false;
         foreach (var path in Directory.EnumerateDirectories(sessions))
         {
             var session = new SessionDir(projectKey, path);
@@ -75,19 +82,32 @@ internal static class SessionRecovery
             {
                 var waitOutProbes = session.Id == abandonedId;
                 if (TryEndAbandoned(session, clock, waitOutProbes) is { } result)
+                {
                     ended.Add(result);
+                    fullCheckPending |= result.EndCheckPending && session.NeedsFullCheck;
+                }
             }
             else if (clock.GetUtcNow().UtcDateTime - ReadLastActivity(path) > KeepEndedSessions)
             {
                 DeleteEnded(path);
             }
         }
-        var treeCheckPending = ended.Any(result => result.TreeCheckPending);
+        var endCheckPending = ended.Any(result => result.EndCheckPending);
         if (ended.Any(result => !result.CheckFinished))
-            return new(EveryCheckFinished: false) { AnyTreeCheckPending = treeCheckPending };
+        {
+            return new(EveryCheckFinished: false)
+            {
+                AnyEndCheckPending = endCheckPending,
+                AnyFullCheckPending = fullCheckPending,
+            };
+        }
         foreach (var result in ended)
             WriteSigningReminder(result);
-        return new(EveryCheckFinished: true) { AnyTreeCheckPending = treeCheckPending };
+        return new(EveryCheckFinished: true)
+        {
+            AnyEndCheckPending = endCheckPending,
+            AnyFullCheckPending = fullCheckPending,
+        };
     }
 
     /// <summary>Writes the signing reminder for <paramref name="result"/>'s dir, if it has one.</summary>
@@ -111,7 +131,7 @@ internal static class SessionRecovery
     /// <returns>
     /// How ending it went; when shells are attached to it, so it was skipped with a warning, a check that didn't
     /// finish for a docker session and a finished one, with no reminder, for any other, still pending if its last end
-    /// left its check of the working tree pending; or null if its Pen is running or it ended while this looked.
+    /// left its check pending; or null if its Pen is running or it ended while this looked.
     /// </returns>
     /// <remarks>
     /// <para>
@@ -150,15 +170,19 @@ internal static class SessionRecovery
                     "there."];
             Out.Warning($"session {session.Id} has {shells}, so it wasn't ended", details,
                 fullCheck ? $"exit {them} before using host Git here" : $"exit {them} soon");
-            // A check of the working tree that couldn't finish before stays pending until it runs again.
+            // A check that couldn't finish before stays pending until it runs again.
             return new SessionEndResult(CheckFinished: !fullCheck, ReminderDir: null)
             {
-                TreeCheckPending = File.Exists(session.TreeCheckPendingMarker),
+                EndCheckPending = File.Exists(session.EndCheckPendingMarker),
             };
         }
-        Out.WriteLine(File.Exists(session.TreeCheckPendingMarker)
-            ? $"checking the working tree again for session {session.Id}, whose end couldn't check all of it"
-            : $"ending session {session.Id}, whose pen exited without ending it");
+        Out.WriteLine((File.Exists(session.EndCheckPendingMarker), session.NeedsFullCheck) switch
+        {
+            (false, _) => $"ending session {session.Id}, whose pen exited without ending it",
+            (true, true) => $"checking Git again for session {session.Id}, whose end couldn't finish checking it",
+            (true, false) =>
+                $"checking the working tree again for session {session.Id}, whose end couldn't check all of it",
+        });
         return SessionTeardown.End(session, clock);
     }
 

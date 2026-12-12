@@ -44,8 +44,11 @@ internal sealed class GitCheck
     /// <summary>The pinned directories that aren't the ones pinned any more, which nothing is changed in.</summary>
     private readonly HashSet<string> _replacedRoots = new(StringComparer.Ordinal);
 
-    /// <summary>Whether something other than the pinned project dir is at its path.</summary>
-    private bool _projectReplaced;
+    /// <summary>
+    /// Whether the project dir, or the git dir it started with outside it, isn't the directory the session pinned any
+    /// more: moved away, removed or replaced.
+    /// </summary>
+    private bool _rootReplaced;
 
     /// <summary>The directories this run holds open for its roots, which it closes once it's done.</summary>
     private readonly List<SafeFileHandle> _rootHandles = [];
@@ -373,7 +376,7 @@ internal sealed class GitCheck
             RestoreIncomplete = !_restoreDone,
             RestoreBlocked = [.. _changes.Blocked.Distinct(StringComparer.Ordinal)],
             OutsideRepos = [.. _outsideRepos],
-            ProjectReplaced = _projectReplaced,
+            RootReplaced = _rootReplaced,
         };
     }
 
@@ -454,6 +457,8 @@ internal sealed class GitCheck
                 RestoreProtectedFiles(session, commonGitDir);
                 if (!Directory.Exists(_dir))
                 {
+                    // A session that pinned no roots: checking again here would meet the same.
+                    _rootReplaced = true;
                     throw new PenException($"{Out.Field(_dir)} isn't there any more or can't be reached, so pen " +
                         "couldn't check it. If it was moved, inspect its .git by hand before running git in it");
                 }
@@ -473,8 +478,8 @@ internal sealed class GitCheck
     /// (<see cref="UseRoot"/>).
     /// </summary>
     /// <exception cref="PenException">
-    /// Something other than the directory the session pinned is at the project dir's path, or that git dir's, so
-    /// nothing is checked. One that's gone is left to the checks that say so, which can change nothing in it.
+    /// The project dir, or that git dir, isn't the directory the session pinned any more (moved away, removed, or
+    /// something else at its path) or can't be entered, so nothing is checked.
     /// </exception>
     /// <remarks>
     /// A root inside the project dir would be opened by its path, which a symlink there could redirect, so what's
@@ -482,10 +487,10 @@ internal sealed class GitCheck
     /// </remarks>
     private void OpenRoots(string? commonGitDir)
     {
-        if (UseRoot(_dir) is null && PathChecks.ExistsOrIsLink(_dir))
+        if (UseRoot(_dir) is null)
             throw RefuseReplaced(_dir);
         if (!_treeOnly && commonGitDir is not null && !PathChecks.IsInside(_dir, commonGitDir)
-            && UseRoot(commonGitDir) is null && PathChecks.ExistsOrIsLink(commonGitDir))
+            && UseRoot(commonGitDir) is null)
         {
             throw RefuseReplaced(commonGitDir);
         }
@@ -575,9 +580,14 @@ internal sealed class GitCheck
     }
 
     /// <summary>
-    /// Refuses to check <paramref name="dir"/>, which isn't the directory the session pinned any more, or which pen
-    /// can't open, noting that in Blocked.
+    /// Refuses to check <paramref name="dir"/>, the project dir or the git dir it started with, which isn't the
+    /// directory the session pinned any more, or which pen can't open, noting that in Blocked.
     /// </summary>
+    /// <remarks>
+    /// One that isn't the pinned directory, whether it's gone or something else is at its path, is
+    /// <see cref="_rootReplaced"/>: the directory the agent could write is elsewhere now, if anywhere, so checking
+    /// again here would never finish.
+    /// </remarks>
     private PenException RefuseReplaced(string dir)
     {
         // The pinned directory, which pen just couldn't open (macOS opens it only with search permission), rather
@@ -590,7 +600,14 @@ internal sealed class GitCheck
             return new($"pen can't enter {Out.Field(dir)}. Once its permissions are fixed, git can run whatever " +
                 "was planted there, until pen has checked it again");
         }
-        _projectReplaced |= dir == _dir;
+        _rootReplaced = true;
+        if (!PathChecks.ExistsOrIsLink(dir))
+        {
+            return new($"{Out.Field(dir)} isn't there any more: it was moved or removed during the session (another " +
+                "session's sandbox can do that to a directory inside its own project), so pen couldn't check it, and " +
+                "Git there, wherever it went, wasn't checked. If it was moved, find where it went, and inspect its " +
+                ".git and any repos nested in it by hand before running git in it");
+        }
         return new($"{Out.Field(dir)} isn't the directory the session started with any more: it was moved or " +
             "replaced during the session (another session's sandbox can do that to a directory inside its own " +
             "project), so pen changed nothing through it. Find where the directory went, and inspect its .git and " +
@@ -598,8 +615,8 @@ internal sealed class GitCheck
     }
 
     /// <summary>Puts the session's protected files back, recording what the restore does even if it stops.</summary>
-    private void RestoreProtectedFiles(SessionDir session, string? commonGitDir) =>
-        _restoreDone = new ProtectedFileRestore(session, _dir, commonGitDir, RootFor, _changes).Run();
+    private void RestoreProtectedFiles(SessionDir session, string? commonGitDir)
+        => _restoreDone = new ProtectedFileRestore(session, _dir, commonGitDir, RootFor, _changes).Run();
 
     /// <summary>Finds the git dir whose prompt hazards are swept if the check stops.</summary>
     /// <returns>The git dir the session started with, or null if it started with none.</returns>

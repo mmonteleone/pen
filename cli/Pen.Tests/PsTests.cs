@@ -293,29 +293,45 @@ public class PsTests
     }
 
     /// <summary>
-    /// A session kept open because its end couldn't check all of its working tree isn't running, so it isn't listed,
-    /// but pen ps warns of it after the table or the note that none are running.
+    /// A session kept open because its end check couldn't finish isn't running, so it isn't listed, but pen ps warns
+    /// of it after the table or the note that none are running: a check of its working tree, or a docker session's
+    /// check of Git. When its project dir isn't there any more, no pen command can check it again, so the hint says how
+    /// to end it.
     /// </summary>
-    [Fact]
-    public void RunWarnsOfASessionWhoseTreeCheckIsPending()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RunWarnsOfASessionWhoseEndCheckIsPending(bool docker, bool gone)
     {
         using var t = new TempDir();
         var host = t.Host();
-        _ = Session(host, "pen-a-11111111", "bbbb0001", "/srv/a", ["claude"], Now.AddMinutes(-5), dead: true);
+        var dir = gone ? Path.Combine(t.Path, "gone") : t.Sub("a");
+        _ = Session(host, "pen-a-11111111", "bbbb0001", dir, ["claude"], Now.AddMinutes(-5), docker, dead: true);
         var pending = new SessionDir("pen-a-11111111", Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions",
             "bbbb0001"));
-        File.WriteAllText(pending.TreeCheckPendingMarker, "");
+        pending.WriteTrustedRoots([]);
+        File.WriteAllText(pending.EndCheckPendingMarker, "");
         var stderr = Console.Error;
         var captured = new StringWriter();
         Console.SetError(captured);
         try { new PsCommand(host, new FixedClock(Now)).Run(showHeader: true); }
         finally { Console.SetError(stderr); }
 
-        Assert.Equal("pen: no sessions running\n" +
-            "pen: warning: session bbbb0001 ended, but pen couldn't check all of /srv/a for repos its sandbox made\n" +
-            "  Git run there could use a repo the sandbox planted where the check couldn't look. The next pen command " +
-            "there checks again, and no session starts there until that check finishes.\n" +
-            "  hint: run pen true there to see what it couldn't check\n", captured.ToString());
+        var hint = gone
+            ? $"  hint: {dir} isn't there any more, so no pen command checks it again: if the project was moved, " +
+                "inspect its .git and any repos nested in it by hand, then end the session with rm -r " +
+                $"{Shell.Quote(pending.Path)}\n"
+            : "  hint: run pen true there to see what it couldn't check\n";
+        Assert.Equal("pen: no sessions running\n" + (docker
+            ? $"pen: warning: session bbbb0001 ended, but pen couldn't finish checking Git in {dir}\n" +
+                "  Git run there could run code the sandbox planted where the check couldn't look. The next pen " +
+                "command there checks again, and no session starts there until that check finishes.\n"
+            : $"pen: warning: session bbbb0001 ended, but pen couldn't check all of {dir} for repos its sandbox made\n" +
+                "  Git run there could use a repo the sandbox planted where the check couldn't look. The next pen " +
+                "command there checks again, and no session starts there until that check finishes.\n") +
+            hint, captured.ToString());
     }
 
     [Theory]

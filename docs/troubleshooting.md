@@ -35,11 +35,11 @@ Messages that name an open or unfinished session usually mean an earlier session
 
 ### Pen hasn't finished checking for repos a sandbox made
 
-A session without `--docker` ends by checking the project's working tree for repos its sandbox made (see [at session end](git-safety.md#at-session-end)). Until that check finishes, Pen doesn't start a session in the project, or in a folder that holds it or lies inside it.
+A session without `--docker` ends by checking the project's working tree for repos its sandbox made, and a `--docker` session by checking its Git (see [at session end](git-safety.md#at-session-end)). Until that check finishes, Pen doesn't start a session in the project, or in a folder that holds it or lies inside it.
 
-- **`pen is still checking the working tree at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
-- **`pen couldn't check all of the project …`:** the warning above it names what stopped the check. Fix that, then try again.
-- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
+- **`pen is still checking the working tree at the end of session …`** or **`pen is still checking Git at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
+- **`pen couldn't check all of the project …`** or **`pen couldn't finish checking the project's Git after an earlier session`:** the warning above it names what stopped the check. Fix that, then try again.
+- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, the refusal says how to end a session whose check is pending, and `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
 
 ### Pen can't get its proxy image
 

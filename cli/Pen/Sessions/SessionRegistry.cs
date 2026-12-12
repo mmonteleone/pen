@@ -90,24 +90,24 @@ internal static class SessionRegistry
         [.. FindOpenEverywhere(host).Where(IsRunning)];
 
     /// <summary>
-    /// Finds every project's open sessions whose end left its check of the working tree pending
-    /// (<see cref="SessionDir.TreeCheckPendingMarker"/>), for pen ps.
+    /// Finds every project's open sessions whose end left its check pending
+    /// (<see cref="SessionDir.EndCheckPendingMarker"/>), for pen ps.
     /// </summary>
-    public static IReadOnlyList<SessionDir> FindTreeCheckPendingEverywhere(HostEnv host) =>
-        [.. FindOpenEverywhere(host).Where(session => File.Exists(session.TreeCheckPendingMarker))];
+    public static IReadOnlyList<SessionDir> FindEndCheckPendingEverywhere(HostEnv host) =>
+        [.. FindOpenEverywhere(host).Where(session => File.Exists(session.EndCheckPendingMarker))];
 
     /// <summary>
-    /// Tells whether an open session's check of the working tree is under way or left pending
-    /// (<see cref="SessionDir.TreeCheckRunningMarker"/>, <see cref="SessionDir.TreeCheckPendingMarker"/>).
+    /// Tells whether an open session's end check is under way or left pending
+    /// (<see cref="SessionDir.EndCheckRunningMarker"/>, <see cref="SessionDir.EndCheckPendingMarker"/>).
     /// </summary>
-    public static bool IsTreeCheckUnsettled(SessionDir session) =>
-        File.Exists(session.TreeCheckPendingMarker) || File.Exists(session.TreeCheckRunningMarker);
+    public static bool IsEndCheckUnsettled(SessionDir session) =>
+        File.Exists(session.EndCheckPendingMarker) || File.Exists(session.EndCheckRunningMarker);
 
     /// <summary>
     /// Finds other projects' open sessions started in a directory that holds <paramref name="dir"/> or is inside it
-    /// (by their PROJECT_DIR), whose check of the working tree is under way or left pending
-    /// (<see cref="IsTreeCheckUnsettled"/>): a repo their sandbox planted where that check couldn't look may be in
-    /// <paramref name="dir"/>'s tree, and a session there would serve it as a clone of the user's.
+    /// (by their PROJECT_DIR), whose end check is under way or left pending (<see cref="IsEndCheckUnsettled"/>): a
+    /// repo their sandbox planted where that check couldn't look may be in <paramref name="dir"/>'s tree, and a
+    /// session there would serve it as a clone of the user's.
     /// </summary>
     /// <param name="host">The host, whose state root holds every project's runtime dir.</param>
     /// <param name="projectKey">The project's key, whose own sessions its recovery and start check instead.</param>
@@ -119,9 +119,9 @@ internal static class SessionRegistry
     /// has looked isn't kept out; its marker, written before its containers go, narrows that to the time before the
     /// end starts. Only those projects' commands end their sessions, which this doesn't do: that takes their locks.
     /// </remarks>
-    public static IReadOnlyList<SessionDir> FindTreeCheckOverlapping(HostEnv host, string projectKey, string dir) =>
+    public static IReadOnlyList<SessionDir> FindEndCheckOverlapping(HostEnv host, string projectKey, string dir) =>
         [.. FindOpenEverywhere(host).Where(session => session.ProjectKey != projectKey
-            && IsTreeCheckUnsettled(session)
+            && IsEndCheckUnsettled(session)
             && session.ReadEnv().TryGetValue("PROJECT_DIR", out var started)
             && (PathChecks.IsInside(started, dir) || PathChecks.IsInside(dir, started)))];
 

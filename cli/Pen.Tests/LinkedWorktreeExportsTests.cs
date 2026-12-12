@@ -528,6 +528,36 @@ public class LinkedWorktreeExportsTests
         Assert.Equal(planted, File.ReadAllText(config));
     }
 
+    /// <summary>
+    /// A docker session's end whose check finds only a setting in a repo outside the project reports it and gives no
+    /// reminder, but doesn't keep the session pending: that's what it found, not where it couldn't look, and checking
+    /// again would only report it again.
+    /// </summary>
+    [Fact]
+    public void ADockerEndThatFindsOnlyASettingOutsideTheProject_ClosesTheSession_WithoutPending()
+    {
+        using var t = new TempDir();
+        var (ws, main, session) = DockerSession(t, "a");
+        File.AppendAllText(Path.Combine(main, "a", ".git", "config"), "[core]\n\tfsmonitor = touch pwned\n");
+        File.WriteAllText(session.ComposeFile, "stack");
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={ws}\n");
+        using var docker = new FakeDocker(t, """case "$1" in rm|compose) exit 0 ;; *) exit 99 ;; esac""" + "\n");
+        var stderr = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        SessionEndResult result;
+        try { result = SessionTeardown.End(session, TimeProvider.System); }
+        finally { Console.SetError(stderr); }
+
+        Assert.False(result.CheckFinished);
+        Assert.False(result.EndCheckPending);
+        Assert.Null(result.ReminderDir);
+        Assert.Contains("config sets core.fsmonitor", captured.ToString());
+        Assert.DoesNotContain("is retained", captured.ToString());
+        Assert.False(session.IsOpen());
+        Assert.False(File.Exists(session.EndCheckPendingMarker));
+    }
+
     [Fact]
     public void TheDockerEndCheckLeavesWhatHostGitChangedInACommonDir_AndWhatWasThereAtTheStart()
     {
