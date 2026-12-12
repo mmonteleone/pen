@@ -399,19 +399,23 @@ public sealed class SessionLockTests : IDisposable
         var clone = Project.Resolve(Git.Repo(repos.Sub("clones", "c1")), _host);
         ProjectRuntime.EnsureRuntimeDir(_host, clone);
 
-        using (SessionRegistry.TakeForSign(_host, clone))
+        // The served repos' locks are taken once the image is built, which needs docker.
+        using (new FakeDocker(_t, "exit 0\n"))
         {
-            Assert.Equal($"""
-                pen: error: not starting: a pen sign is running in {clone.Dir}, which this session would serve, or pen worktree remove is removing it
-                  hint: try again once it's done
-                """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
-        }
-        using (SessionRegistry.TakeForClean(_host, clone))
-        {
-            Assert.Equal($"""
-                pen: error: not starting: a pen clean is running in the repo of {clone.Dir}, which this session would serve
-                  hint: try again once it's done
-                """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+            using (SessionRegistry.TakeForSign(_host, clone))
+            {
+                Assert.Equal($"""
+                    pen: error: not starting: a pen sign is running in {clone.Dir}, which this session would serve, or pen worktree remove is removing it
+                      hint: try again once it's done
+                    """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+            }
+            using (SessionRegistry.TakeForClean(_host, clone))
+            {
+                Assert.Equal($"""
+                    pen: error: not starting: a pen clean is running in the repo of {clone.Dir}, which this session would serve
+                      hint: try again once it's done
+                    """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
+            }
         }
         var sessions = Path.Combine(_host.GetRuntimeDir(folder.Key), "sessions");
         Assert.Empty(Directory.GetDirectories(sessions));
@@ -452,6 +456,8 @@ public sealed class SessionLockTests : IDisposable
         ProjectRuntime.EnsureRuntimeDir(_host, repo);
         var runtime = _host.GetRuntimeDir(repo.Key);
 
+        // The served repos' locks are taken once the image is built, which needs docker.
+        using (new FakeDocker(_t, "exit 0\n"))
         using (SessionRegistry.TakeForWorktreeRemove(_host, runtime, repo.Key, worktree.Dir))
         {
             Assert.Contains($"not starting: a pen sign is running in {worktree.Dir}, which this session would serve, or " +
