@@ -203,7 +203,8 @@ internal static class GitCheckWording
             return $"pen can't write a command for {Out.Field(from)}, since the name ends in a newline: rename it " +
                 "back by hand";
         }
-        // -n: something may be at the old path by now, and mv would move the repo into it.
+        // -n: a file may be at the old path by now, which mv would replace. A directory there takes the repo inside
+        // it, -n or not.
         return $"mv -n {Shell.Quote(JoinTree(move.Tree, move.MovedTo!))} {Shell.Quote(from)}";
     }
 
@@ -258,10 +259,14 @@ internal static class GitCheckWording
             return $"pen can't write a command for {Out.Field(renamed.From)}, " +
                 "since the name ends in a newline: rename it back by hand";
         }
-        var command = $"mv {Shell.Quote(renamed.To)} {Shell.Quote(renamed.From)}";
+        // A protected file's original was written back at the old path, which putting the changed version back is
+        // meant to replace. Anything else left the old path empty: -n, as for what the watcher moved, so a file there
+        // by now isn't replaced. A directory there takes the moved one inside it, -n or not.
+        var flag = renamed.OriginalWrittenBack ? "" : "-n ";
+        var command = $"mv {flag}{Shell.Quote(renamed.To)} {Shell.Quote(renamed.From)}";
         if (renamed.Inner is { } inner)
         {
-            command += $" && mv {Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.To)))} " +
+            command += $" && mv -n {Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.To)))} " +
                 Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.From)));
         }
         return command;

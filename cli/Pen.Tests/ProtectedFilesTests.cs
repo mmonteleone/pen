@@ -417,7 +417,9 @@ public class ProtectedFilesTests
         Assert.Equal(config + GitQuarantine.Suffix, q.To);
         Assert.Equal(Binary, File.ReadAllBytes(q.To));
         Assert.Equal(Rw, File.GetUnixFileMode(q.To));
-        Assert.Contains("mv ", GitCheckWording.Warning(repo, check.Moved, afterSession: true).Format(MessageLevel.Warning));
+        // The original is back at the path, which the command is meant to replace: mv -n would skip it.
+        Assert.Contains($"  mv '{config}{GitQuarantine.Suffix}' '{config}'\n",
+            GitCheckWording.Warning(repo, check.Moved, afterSession: true).Format(MessageLevel.Warning) + "\n");
     }
 
     [Theory]
@@ -1688,6 +1690,28 @@ public class ProtectedFilesTests
         Assert.True(done, string.Join("\n", changes.Moved.Select(q => q.Why)));
         Assert.Equal(original, File.ReadAllBytes(include));
         Assert.Equal(Mode644, File.GetUnixFileMode(include));
+    }
+
+    /// <summary>
+    /// What's kept aside of a file whose original was written back at its path is marked so, both ways it's kept and
+    /// both ways it's reached: its move-back command replaces the original rather than skip it.
+    /// </summary>
+    [Theory]
+    [InlineData(Change.Content, true)]
+    [InlineData(Change.Content, false)]
+    [InlineData(Change.Directory, true)]
+    [InlineData(Change.Directory, false)]
+    public void WhatsKeptBesideAWrittenBackFile_IsMarkedAsReplacingIt(Change change, bool walkDescriptors)
+    {
+        using var t = new TempDir();
+        var (repo, _, include, _, s) = Including(t, change);
+
+        var (done, changes) = Restore(repo, s, afterCheckingParents: null, walkDescriptors);
+
+        Assert.True(done, string.Join("\n", changes.Moved.Select(q => q.Why)));
+        var moved = Assert.IsType<Quarantined.Moved>(Assert.Single(changes.Moved));
+        Assert.Equal(include, moved.From);
+        Assert.True(moved.OriginalWrittenBack);
     }
 
     /// <summary>

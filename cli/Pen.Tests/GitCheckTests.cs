@@ -163,8 +163,8 @@ public class GitCheckTests
         var w = GitCheckWording.Warning(repo, GitCheck.RunWithoutSession(repo, startedWithGit: true, commonGitDir: null, modulesAtStart: null).Moved, afterSession: true).Format(MessageLevel.Warning);
         Assert.StartsWith("pen: warning: this session left git files that would make git on this machine run code from the sandbox.\n  They've been moved out of git's way:\n", w);
         Assert.Contains("  .git/commondir → .git/commondir.pen-quarantine", w);
-        Assert.Contains($"  mv '{repo}/.git/commondir.pen-quarantine' '{repo}/.git/commondir'", w);
-        Assert.Contains($"  mv '{repo}/it'\\''s/.git.pen-quarantine' '{repo}/it'\\''s/.git' && mv '{repo}/it'\\''s/.git/HEAD.pen-quarantine' '{repo}/it'\\''s/.git/HEAD'", w);
+        Assert.Contains($"  mv -n '{repo}/.git/commondir.pen-quarantine' '{repo}/.git/commondir'", w);
+        Assert.Contains($"  mv -n '{repo}/it'\\''s/.git.pen-quarantine' '{repo}/it'\\''s/.git' && mv -n '{repo}/it'\\''s/.git/HEAD.pen-quarantine' '{repo}/it'\\''s/.git/HEAD'", w);
     }
 
     /// <summary>The line above the list says what happened to them: none moved, or only some.</summary>

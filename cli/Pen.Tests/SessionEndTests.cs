@@ -1628,7 +1628,7 @@ public class SessionEndTests
         Assert.Equal(["dotgit.pen-quarantine"], Directory.EnumerateFileSystemEntries(sub).Select(Path.GetFileName));
         Assert.False(DotGit.IsDotGit("dotgit.pen-quarantine"));
         Assert.Contains("sub/.git:x → sub/dotgit.pen-quarantine", output);
-        Assert.Contains($"mv '{Path.Combine(sub, "dotgit.pen-quarantine")}' '{odd}'", output);
+        Assert.Contains($"mv -n '{Path.Combine(sub, "dotgit.pen-quarantine")}' '{odd}'", output);
     }
 
     /// <summary>
@@ -2664,10 +2664,10 @@ public class SessionEndTests
         // the printing: both warnings, what moved first.
         var moved = new List<Quarantined> { new Quarantined.Moved("/p/.git/commondir", "/p/.git/commondir.pen-quarantine", "why") };
         var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason" }, afterSession: true));
-        Assert.Contains("mv '/p/.git/commondir.pen-quarantine' '/p/.git/commondir'", output);
+        Assert.Contains("mv -n '/p/.git/commondir.pen-quarantine' '/p/.git/commondir'", output);
         Assert.Contains("git wasn't checked: don't run git here (/p)", output);
         Assert.Contains("reason", output);
-        Assert.True(output.IndexOf("mv '", StringComparison.Ordinal) < output.IndexOf("wasn't checked", StringComparison.Ordinal));
+        Assert.True(output.IndexOf("mv -n '", StringComparison.Ordinal) < output.IndexOf("wasn't checked", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -118,7 +118,7 @@ public sealed class SessionEndQuarantineTests(SessionEndQuarantineTests.Fixture 
         var dir = fixture.Project.Dir;
 
         IntegrationAssert.Contains(
-            quarantine.Session, $"mv '{dir}/{quarantine.Quarantined}' '{dir}/{quarantine.Path}'");
+            quarantine.Session, $"mv -n '{dir}/{quarantine.Quarantined}' '{dir}/{quarantine.Path}'");
     }
 
     /// <summary>A session that made something the end check should quarantine, and what was left after it.</summary>

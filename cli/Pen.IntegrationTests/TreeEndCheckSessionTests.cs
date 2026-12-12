@@ -25,7 +25,7 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
     {
         IntegrationAssert.ContainsGitWarning(fixture.Stopped);
         IntegrationAssert.Contains(fixture.Stopped,
-            $"mv '{fixture.At("sub/.git.pen-quarantine")}' '{fixture.At("sub/.git")}'");
+            $"mv -n '{fixture.At("sub/.git.pen-quarantine")}' '{fixture.At("sub/.git")}'");
         IntegrationAssert.Contains(fixture.Stopped, "can't tell a repo made on this machine");
     }
 
