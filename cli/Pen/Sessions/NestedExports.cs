@@ -30,16 +30,22 @@ internal sealed class NestedExports
     /// <param name="projectDir">The project dir, a real path.</param>
     /// <param name="clones">The nested .git directories to serve.</param>
     /// <param name="gitlinks">The gitlinks in the project's own index (none outside a main checkout).</param>
+    /// <param name="isOnOverlay">
+    /// Tells whether a directory is on an overlay file system, null when that can't be found out
+    /// (<see cref="Native.IsOnOverlay"/> unless a test gives another).
+    /// </param>
     /// <returns>The plan.</returns>
     /// <exception cref="PenException">A clone isn't one the git filter can serve.</exception>
-    public static NestedExports Plan(string projectDir, IReadOnlyList<NestedRepo> clones, IReadOnlySet<string> gitlinks)
+    public static NestedExports Plan(string projectDir, IReadOnlyList<NestedRepo> clones,
+        IReadOnlySet<string> gitlinks, Func<string, bool?>? isOnOverlay = null)
     {
         if (clones.Count == 0)
             return None;
         if (!Native.CanStat)
             throw new PenException("pen can't protect repos cloned inside the project on this platform");
+        var onOverlay = isOnOverlay ?? Native.IsOnOverlay;
         return new([.. clones.OrderBy(clone => clone.Path, StringComparer.Ordinal)
-            .Select(clone => Check(projectDir, clone, gitlinks))]);
+            .Select(clone => Check(projectDir, clone, gitlinks, onOverlay))]);
     }
 
     /// <summary>
@@ -51,13 +57,16 @@ internal sealed class NestedExports
     /// <param name="projectDir">The project dir, a real path.</param>
     /// <param name="gitDir">Its own .git when it's a main checkout, whose index lists the submodules; otherwise null.
     /// </param>
+    /// <param name="isOnOverlay">As for <see cref="Plan"/>.</param>
     /// <returns>The choice; when the project's index can't be read, it keeps no clone, but leaves each.</returns>
     /// <remarks>
     /// The sandbox can't change what a served clone's .git holds, but it can make a session stop serving one: a
     /// .gitmodules entry naming it is enough. Moving the clone's .git aside then would take the user's repo from them.
     /// </remarks>
-    public static Func<NestedRepo, NestedChoice> ChooseIn(string projectDir, string? gitDir)
+    public static Func<NestedRepo, NestedChoice> ChooseIn(
+        string projectDir, string? gitDir, Func<string, bool?>? isOnOverlay = null)
     {
+        var onOverlay = isOnOverlay ?? Native.IsOnOverlay;
         IReadOnlySet<string>? gitlinks;
         try
         {
@@ -82,7 +91,7 @@ internal sealed class NestedExports
                 return NestedChoice.Leave;
             try
             {
-                Check(projectDir, repo, gitlinks);
+                Check(projectDir, repo, gitlinks, onOverlay);
                 return NestedChoice.Keep;
             }
             catch (PenException)
@@ -156,7 +165,8 @@ internal sealed class NestedExports
     /// <summary>Checks one clone, refusing one the git filter can't serve.</summary>
     /// <returns>Its .git, pinned.</returns>
     /// <exception cref="PenException">It can't be served.</exception>
-    private static PinnedDir Check(string projectDir, NestedRepo clone, IReadOnlySet<string> gitlinks)
+    private static PinnedDir Check(
+        string projectDir, NestedRepo clone, IReadOnlySet<string> gitlinks, Func<string, bool?> isOnOverlay)
     {
         var gitDir = clone.Path;
         var repo = Path.GetRelativePath(projectDir, clone.RepoDir);
@@ -201,6 +211,17 @@ internal sealed class NestedExports
         {
             throw Refuse(projectDir, repo, "is on a file system that doesn't record when its .git was made, so pen " +
                 "can't tell it from another made in its place", OwnSessionHint);
+        }
+        // Copying a directory up from an overlay's lower layer gives it another birth time, so the pin would stop
+        // matching mid-session, and the watcher and the session-end check would move the user's .git aside.
+        switch (isOnOverlay(gitDir))
+        {
+            case true:
+                throw Refuse(projectDir, repo, "has its .git on an overlay file system, where copying a directory " +
+                    "up changes when it was made, so pen can't keep serving it", OwnSessionHint);
+            case null:
+                throw Refuse(projectDir, repo, "has a .git pen can't tell isn't on an overlay file system, where " +
+                    "copying a directory up changes when it was made, so pen can't keep serving it", OwnSessionHint);
         }
         if (PathChecks.ExistsOrIsLink(Path.Combine(gitDir, "commondir")))
         {

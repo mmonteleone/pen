@@ -2,9 +2,48 @@ using System.Diagnostics;
 
 namespace Pen.Tests;
 
-/// <summary>Native.Stat reports a file's link count and type, and whether a failure means nothing is there.</summary>
+/// <summary>
+/// Native.Stat reports a file's link count and type, and whether a failure means nothing is there; Native.IsOnOverlay
+/// tells whether a path is on overlayfs.
+/// </summary>
 public class FileStatusTests
 {
+    /// <summary>
+    /// On Linux, IsOnOverlay agrees with stat -f for the test's temp dir and /, and can't tell for a path that isn't
+    /// there; macOS has no overlayfs, so it's false there without a call.
+    /// </summary>
+    [Fact]
+    public void IsOnOverlay_AgreesWithStat_AndCantTellForAMissingPath()
+    {
+        using var t = new TempDir();
+        var missing = Path.Combine(t.Path, "missing");
+        if (OperatingSystem.IsMacOS())
+        {
+            Assert.False(Native.IsOnOverlay(t.Path));
+            Assert.False(Native.IsOnOverlay(missing));
+            return;
+        }
+        Assert.Equal(FileSystemTypeName(t.Path) == "overlayfs", Native.IsOnOverlay(t.Path));
+        Assert.Equal(FileSystemTypeName("/") == "overlayfs", Native.IsOnOverlay("/"));
+        Assert.Null(Native.IsOnOverlay(missing));
+    }
+
+    /// <summary>Where / is on overlayfs, as in a container, IsOnOverlay finds it is.</summary>
+    [Fact]
+    public void IsOnOverlay_FindsAnOverlayRoot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() && FileSystemTypeName("/") == "overlayfs", "/ isn't on overlayfs");
+        Assert.True(Native.IsOnOverlay("/"));
+    }
+
+    /// <summary>Names the type of the file system holding <paramref name="path"/>, as GNU stat -f does.</summary>
+    private static string FileSystemTypeName(string path)
+    {
+        var r = Process.RunAndCaptureText(new ProcessStartInfo("stat", ["-f", "-c", "%T", path]) { RedirectStandardOutput = true, RedirectStandardError = true });
+        Assert.True(r.ExitStatus.ExitCode == 0, r.StandardError);
+        return r.StandardOutput.Trim();
+    }
+
     [Fact]
     public void APlainFileHasOneLinkAndAHardLinkedOneTwo()
     {

@@ -160,6 +160,68 @@ public class NestedExportsTests
             message);
     }
 
+    /// <summary>
+    /// A clone whose .git is on an overlay file system is refused, as is one where that can't be told: copying a
+    /// directory up from a lower layer gives it another birth time, so its pin would stop matching mid-session and the
+    /// user's .git be moved aside.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "has its .git on an overlay file system")]
+    [InlineData(null, "has a .git pen can't tell isn't on an overlay file system")]
+    public void ACloneOnAnOverlayFileSystem_OrWhereThatCantBeTold_IsRefused(bool? onOverlay, string expected)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var lib = Git.Repo(Path.Combine(repo, "lib"));
+        List<string> probed = [];
+
+        var message = Assert.Throws<PenException>(() => NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo).Clones,
+            NoGitlinks, path => { probed.Add(path); return onOverlay; })).Text();
+
+        Assert.Contains($"refusing to run in {repo}: the nested repo lib {expected}", message);
+        Assert.Contains("hint: run pen in that repo instead", message);
+        Assert.Equal([Path.Combine(lib, ".git")], probed);
+    }
+
+    /// <summary>
+    /// A check with no session leaves a clone a session would refuse for its overlay file system, or for not being able
+    /// to tell, where it is, as it does any other clone it wouldn't serve; one not on an overlay is kept.
+    /// </summary>
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(null, false)]
+    public void ACheckWithNoSessionLeavesAClone_OnAnOverlayFileSystem_OrWhereThatCantBeTold(
+        bool? onOverlay, bool kept)
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        var lib = Git.Repo(Path.Combine(repo, "lib"));
+        List<string> probed = [];
+        var choose = NestedExports.ChooseIn(repo, Path.Combine(repo, ".git"), path =>
+        {
+            probed.Add(path);
+            return onOverlay;
+        });
+
+        var choice = choose(new(Path.Combine(lib, ".git"), NestedKind.GitDir));
+
+        Assert.Equal(kept ? NestedChoice.Keep : NestedChoice.Leave, choice);
+        Assert.Equal([Path.Combine(lib, ".git")], probed);
+    }
+
+    [Fact]
+    public void ACloneNotOnAnOverlayFileSystem_IsServed()
+    {
+        using var t = new TempDir();
+        var repo = Git.Repo(t.Sub("repo"));
+        Git.Repo(Path.Combine(repo, "lib"));
+
+        var plan = NestedExports.Plan(repo, RepoGuard.CheckAtStart(repo).Clones, NoGitlinks, _ => false);
+
+        Assert.Equal(["lib/.git"], plan.GitDirs.Select(dir => dir.RelativePath));
+    }
+
     [Fact]
     public void EachCloneIsPinnedByItsBirthTimeToo()
     {

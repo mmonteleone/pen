@@ -561,6 +561,38 @@ internal static partial class Native
         return status;
     }
 
+    [LibraryImport(Libc, EntryPoint = "statfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int StatfsNative(string path, Span<byte> buffer);
+
+    /// <summary>overlayfs's magic number, as pen-proxy's FileSystemTypes has it, from linux/magic.h.</summary>
+    private const uint OverlayFileSystemType = 0x794C7630;
+
+    /// <summary>The size of the buffer given to statfs: more than 64-bit Linux's struct statfs (120 bytes) needs.
+    /// </summary>
+    private const int StatfsBufferSize = 256;
+
+    /// <summary>Tells whether <paramref name="path"/> is on an overlay file system (overlayfs), with statfs(2).
+    /// </summary>
+    /// <returns>
+    /// Whether it is; false on macOS, which has no overlayfs; null if that can't be found out (the call failed, or
+    /// the platform's layout isn't known).
+    /// </returns>
+    /// <remarks>
+    /// f_type is the first field of 64-bit Linux's struct statfs, a long with glibc and musl, as pen-proxy's own
+    /// statfs reads it (Pen.Proxy's Native.FileSystemType); the magic numbers are 32 bits.
+    /// </remarks>
+    public static bool? IsOnOverlay(string path)
+    {
+        if (OperatingSystem.IsMacOS())
+            return false;
+        if (!OperatingSystem.IsLinux() || nint.Size != 8)
+            return null;
+        Span<byte> buffer = stackalloc byte[StatfsBufferSize];
+        if (StatfsNative(path, buffer) != 0)
+            return null;
+        return (uint)(BitConverter.ToUInt64(buffer) & uint.MaxValue) == OverlayFileSystemType;
+    }
+
     /// <summary>Gets what's at <paramref name="path"/> relative to the directory <paramref name="dirfd"/>.</summary>
     /// <returns>What's there, or null if the call failed or the platform's layout isn't known.</returns>
     private static FileStatus? StatAt(int dirfd, string path, bool follow) =>

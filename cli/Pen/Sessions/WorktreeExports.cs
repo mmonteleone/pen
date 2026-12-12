@@ -69,13 +69,18 @@ internal sealed class WorktreeExports
     /// The linked worktrees inside the project of repos outside it (<see cref="RepoGuard.IsOutsideWorktree"/>).
     /// </param>
     /// <param name="gitlinks">The gitlinks in the project's own index, where no worktree may be.</param>
+    /// <param name="isOnOverlay">
+    /// Tells whether a directory is on an overlay file system, null when that can't be found out
+    /// (<see cref="Native.IsOnOverlay"/> unless a test gives another).
+    /// </param>
     /// <returns>The plan.</returns>
     /// <exception cref="PenException">A worktree or its common dir isn't one the git filter can serve.</exception>
     public static WorktreeExports Plan(
         string projectDir,
         LinkedWorktree? own,
         IReadOnlyList<LinkedWorktree> nested,
-        IReadOnlySet<string> gitlinks)
+        IReadOnlySet<string> gitlinks,
+        Func<string, bool?>? isOnOverlay = null)
     {
         if (own is null && nested.Count == 0)
             return None;
@@ -90,7 +95,7 @@ internal sealed class WorktreeExports
             .OrderBy(group => group.Key, StringComparer.Ordinal)
             .Select(group => CheckCommonDir(projectDir, group.Key, group.First().RelativeGitFile,
                 [.. group.Select(worktree => worktree.EntryName).Distinct(StringComparer.Ordinal)
-                    .Order(StringComparer.Ordinal)]))
+                    .Order(StringComparer.Ordinal)], isOnOverlay ?? Native.IsOnOverlay))
             .ToList();
         var plan = new WorktreeExports(worktrees, commonDirs);
         foreach (var linkDir in plan.LinkDirs)
@@ -204,10 +209,12 @@ internal sealed class WorktreeExports
     /// <param name="common">The common dir, a real path outside the project.</param>
     /// <param name="forWorktree">The .git file of a worktree of it, relative to the project, for messages.</param>
     /// <param name="entries">The names of the session's worktrees' entries in it.</param>
+    /// <param name="isOnOverlay">Tells whether a directory is on an overlay file system, null when that can't be
+    /// found out.</param>
     /// <returns>It, pinned, with the entries.</returns>
     /// <exception cref="PenException">It can't be served.</exception>
-    private static ServedCommonDir CheckCommonDir(
-        string projectDir, string common, string forWorktree, IReadOnlyList<string> entries)
+    private static ServedCommonDir CheckCommonDir(string projectDir, string common, string forWorktree,
+        IReadOnlyList<string> entries, Func<string, bool?> isOnOverlay)
     {
         var at = Path.GetDirectoryName(forWorktree) is { Length: > 0 } dir ? dir : ".";
         if (Native.Stat(common, follow: false) is not { IsDirectory: true, IsSymlink: false } found
@@ -224,7 +231,20 @@ internal sealed class WorktreeExports
         {
             throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} is on a file system that " +
                 "doesn't record when it was made, so pen can't tell it from another made in its place",
-                "run pen in that repo's own checkout instead");
+                OwnCheckoutHint);
+        }
+        // Copying a directory up from an overlay's lower layer gives it another birth time, so the pin would stop
+        // matching mid-session, and the watcher and the session-end check would move the repo's git dir aside.
+        switch (isOnOverlay(common))
+        {
+            case true:
+                throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} is on an overlay file " +
+                    "system, where copying a directory up changes when it was made, so pen can't keep serving it",
+                    OwnCheckoutHint);
+            case null:
+                throw Refuse(projectDir, at, $"has a repo whose git dir {Out.Field(common)} pen can't tell isn't on " +
+                    "an overlay file system, where copying a directory up changes when it was made, so pen can't " +
+                    "keep serving it", OwnCheckoutHint);
         }
         if (PathChecks.ExistsOrIsLink(Path.Combine(common, "commondir")))
         {
@@ -283,6 +303,8 @@ internal sealed class WorktreeExports
     private const int MaxGitFileBytes = 4096;
 
     private const string FixHint = "inspect it and fix it on the host, then try again";
+
+    private const string OwnCheckoutHint = "run pen in that repo's own checkout instead";
 
     /// <summary>Refuses the session over the linked worktree at <paramref name="relativeDir"/>.</summary>
     private static PenException Refuse(string projectDir, string relativeDir, string why, string? hint = null) =>

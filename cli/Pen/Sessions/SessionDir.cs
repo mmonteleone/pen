@@ -103,6 +103,18 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <remarks>Its containers are gone by then, so the next end only checks the tree and closes the session.</remarks>
     public string TreeCheckPendingMarker => GetPath("tree-check-pending");
 
+    /// <summary>
+    /// Gets the path of the marker the end of a session without Docker-in-Docker keeps from before it removes the
+    /// session's containers until its check of the working tree is over, so a session start in a project that check
+    /// covers refuses meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// A check that can't finish writes <see cref="TreeCheckPendingMarker"/> before this is deleted, so there's never a
+    /// moment with neither. One a killed Pen leaves stays until the next end of the session deletes it; only
+    /// <see cref="TreeCheckPendingMarker"/> words that end's output.
+    /// </remarks>
+    public string TreeCheckRunningMarker => GetPath("tree-check-running");
+
     /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
     public string EventsDir => GetPath("events");
 

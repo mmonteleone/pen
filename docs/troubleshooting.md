@@ -13,6 +13,8 @@ Common problems, grouped by when they show up, with the fix and a link to the de
 
 Pen runs from the root of a project or repo. It refuses a subdirectory of a Git repo (`… is inside the git repo at …: run pen from the repo root`), your home directory, and directories that overlap Pen's own config, state or cache. `cd` to the repo root and try again.
 
+It also refuses a project with a repo it can't serve, naming it and why, such as a repo cloned inside the project, or a linked worktree's repo outside it, on an overlay file system. See [repos cloned inside the project](sessions.md#repos-cloned-inside-the-project) and [platforms](sessions.md#platforms).
+
 ### Pen asks to approve project settings, or won't start without a terminal
 
 The project's `.pen/` asks for something that expands access, such as new domains, tools, `docker = true` or a Dockerfile. Run `pen trust --list` to see what, then `pen trust` to review and approve it. Without a terminal, a session starts only when existing approvals cover every request. See [approving project settings](configuration.md#approving-project-settings).
@@ -28,6 +30,14 @@ An explicit `--port` that's taken on the host fails, while a port from config is
 ### Pen refuses because of a session that's still open
 
 Messages that name an open or unfinished session usually mean an earlier session ended badly. Exit the session named, or run `pen true` in the project if its Pen was killed. See [after a session](#after-a-session).
+
+### Pen hasn't finished checking for repos a sandbox made
+
+A session without `--docker` ends by checking the project's working tree for repos its sandbox made (see [at session end](git-safety.md#at-session-end)). Until that check finishes, Pen doesn't start a session in the project, or in a folder that holds it or lies inside it.
+
+- **`pen is still checking the working tree at the end of session …`:** another Pen is ending that session now. Wait for it to finish, then try again. If its check couldn't finish, `pen ps` warns of the session.
+- **`pen couldn't check all of the project …`:** the warning above it names what stopped the check. Fix that, then try again.
+- **`pen hasn't finished checking a directory that holds this project or is inside it …`:** a session of another project, named with the directory it started in, hasn't finished its check. Run `pen true` in that directory, which checks again and says what it can't check, then try again. If that folder was moved or deleted, `pen clean --stale` lists the session under `kept, sessions that haven't ended:` and says how to end it.
 
 ### Pen can't get its proxy image
 
