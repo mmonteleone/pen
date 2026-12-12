@@ -13,7 +13,7 @@ public sealed class ProxyRunEventsTests : IDisposable
 
     private const string Docker = """
         case "$*" in
-          "events --since "*) exec tail -n +1 -f stream ;;
+          "events --since "*) echo $$ > stream-pid; exec tail -n +1 -f stream ;;
         esac
         exit 1
 
@@ -126,6 +126,36 @@ public sealed class ProxyRunEventsTests : IDisposable
             stream.Drain(StartOf(1));
 
             Assert.Equal(1, stream.Held);
+        }
+    }
+
+    /// <summary>The stream's stdin ends when Pen does, killed or not, and docker events ends with it rather than run
+    /// on until Docker's next event.</summary>
+    [Fact]
+    public void ClosingTheStreamsInput_AsPensEndDoes_StopsDockerEvents()
+    {
+        using var stream = OpenLive();
+        var pid = int.Parse(File.ReadAllText(Path.Combine(_t.Path, "stream-pid")).Trim(), CultureInfo.InvariantCulture);
+        Assert.True(IsRunning(pid));
+
+        stream.CloseInput();
+
+        var waited = Stopwatch.StartNew();
+        while (IsRunning(pid) && waited.Elapsed < TimeSpan.FromSeconds(5))
+            Thread.Sleep(20);
+        Assert.False(IsRunning(pid));
+    }
+
+    private static bool IsRunning(int pid)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            return !process.HasExited;
+        }
+        catch (ArgumentException)
+        {
+            return false;
         }
     }
 

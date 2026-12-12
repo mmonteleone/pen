@@ -91,8 +91,6 @@ public sealed class ProxyLivenessSessionTests(
         Assert.True(benign.PausedIn("a"), benign.Summary());
         Assert.True(benign.Session.OutputLines.Contains("a: served"), benign.Summary());
         Assert.True(benign.Session.OutputLines.Contains("a: gitfile refused"), benign.Summary());
-        Assert.True(benign.Session.OutputLines.Any(line => line.StartsWith(Paused, StringComparison.Ordinal)
-            && line.Contains("mount", StringComparison.Ordinal)), benign.Summary());
         Assert.True(benign.RecreateFound, benign.Summary());
     }
 

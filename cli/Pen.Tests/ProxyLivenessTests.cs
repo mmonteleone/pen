@@ -11,7 +11,7 @@ namespace Pen.Tests;
 /// <c>events --until</c>, Docker's replay, prints events, and its live <c>events</c> stream of a container follows
 /// stream-container, noting its PID in stream-pid-container. Each look is one call to
 /// <see cref="ProxyLiveness.Check"/>, on a clock the test moves, and each <c>inspect</c> moves too by the ticks in
-/// inspect-takes, if any.
+/// inspect-takes, if any; the first <c>inspect</c> by a check of the proxy that inspect-sleeps-proxy names takes 3 s.
 /// </summary>
 [Collection(nameof(LockAndProcessTests))] // FakeDocker changes PATH; the console is replaced
 public class ProxyLivenessTests
@@ -46,6 +46,7 @@ public class ProxyLivenessTests
             exit 0 ;;
           "inspect --type container --format "*)
             [ -e containers ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+            [ -e "inspect-sleeps-$7" ] && { rm "inspect-sleeps-$7"; sleep 3; }
             [ -e inspect-takes ] && cat inspect-takes >> took
             cat containers
             [ -e containers-next ] && mv containers-next containers
@@ -143,7 +144,7 @@ public class ProxyLivenessTests
         public Scene(
             bool docker = false, string? runningSince = FirstStart, bool readyOnce = true, bool baseline = true,
             ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null, bool withDind = false,
-            bool restartedBeforeStream = false)
+            bool restartedBeforeStream = false, bool start = true)
         {
             _docker = new FakeDocker(_t, Docker, readyProxyDind: false);
             Clock = new(PathOf("took"));
@@ -187,6 +188,8 @@ public class ProxyLivenessTests
             }
             if (!baseline)
                 File.Move(PathOf("containers"), PathOf("containers.held"));
+            if (!start)
+                return;
             Liveness.ReadBaseline();
             if (readyOnce && !Liveness.Check())
                 throw new InvalidOperationException("the first look failed");
@@ -512,11 +515,37 @@ public class ProxyLivenessTests
             Assert.True(scene.Liveness.Check());
         }
 
-        Assert.Contains("pen: paused the agent until the session's proxy is ready again: the git filter's mount at " +
-            "/work/sub is gone (host Git removed, replaced or moved it), and the proxy is mounting it again",
-            scene.Stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain("mounting it again", scene.Stderr, StringComparison.Ordinal);
         Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
         Assert.Equal("running", scene.StatusOf(Agent));
+    }
+
+    /// <summary>A remount, as each checkout that replaces a served directory causes, pauses the agent without a word
+    /// unless it lasts <see cref="ProxyLivenessTiming.QuietFor"/>.</summary>
+    [Fact]
+    public void ARemountSaysNothing_UnlessItLastsPastQuietFor()
+    {
+        using var scene = new Scene();
+        scene.Behind("git-filter", "unhealthy", "lost /work/sub");
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        scene.Clock.Advance(TimeSpan.FromSeconds(2.9));
+        Assert.True(scene.Liveness.Check());
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Equal("", scene.Stderr);
+
+        scene.Behind("git-filter", "unhealthy", "lost /work/sub");
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(scene.Liveness.Check());
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("pen: paused the agent until the session's proxy is ready again: the git filter's mount at " +
+            "/work/sub is gone (host Git removed, replaced or moved it), and the proxy is mounting it again\n" +
+            "pen: the agent carries on: the session's proxy is ready again\n", scene.Stderr);
     }
 
     [Fact]
@@ -596,11 +625,13 @@ public class ProxyLivenessTests
     }
 
     [Fact]
-    public void AProxyRestartingToMountAnExportAgainSaysSo_AndDoesntCount()
+    public void AProxyRestartingToMountAnExportAgainSaysSoOnceItLastsPastQuietFor_AndDoesntCount()
     {
         using var scene = new Scene();
         scene.Gone(true);
         scene.Containers(agent: "running", proxy: "restarting", proxyExit: ProxyExitCodes.Remount);
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
         Assert.True(scene.Liveness.Check());
         scene.Gone(false);
         scene.RanAgain(ProxyExitCodes.Remount);
@@ -614,12 +645,14 @@ public class ProxyLivenessTests
     }
 
     [Fact]
-    public void AProxyThatRestartedToMountAnExportAgainBeforeTheLookSaysSo()
+    public void AProxyThatRestartedToMountAnExportAgainBeforeTheLookSaysSoOnceItLastsPastQuietFor()
     {
         using var scene = new Scene();
         scene.Gone(true);
         scene.RanAgain(ProxyExitCodes.Remount);
-
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("", scene.Stderr);
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
         Assert.True(scene.Liveness.Check());
 
         Assert.Contains("host Git removed, replaced or moved a directory the git filter serves", scene.Stderr,
@@ -650,6 +683,8 @@ public class ProxyLivenessTests
         using var scene = new Scene();
         scene.Gone(true);
         scene.RanAgain(replayed: [], streamed: [ProxyExitCodes.Remount]);
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
         Assert.True(scene.Liveness.Check());
         scene.Gone(false);
 
@@ -1392,6 +1427,196 @@ public class ProxyLivenessTests
         scene.Status(Ready);
         Assert.True(scene.Liveness.Check());
         Assert.Equal("running", scene.StatusOf(Agent));
+    }
+
+    /// <summary>A look that pauses the agent for the proxy starting or its watcher scanning has the next come soon,
+    /// for up to <see cref="ProxyLivenessTiming.QuietFor"/>, so a start holds the agent only about as long as the
+    /// proxy takes to be ready; then, and once it's ready, looks come at the interval.</summary>
+    [Theory]
+    [InlineData("host")]
+    [InlineData("watcher")]
+    public void WhileTheProxyStartsOrScans_TheNextLookComesSoon_ForUpToQuietFor(string component)
+    {
+        using var scene = new Scene(readyOnce: false);
+        Assert.Equal(Timing.Interval, scene.Liveness.NextLookIn);
+        scene.Behind(component, "starting", "");
+
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        Assert.Equal(Timing.SoonAfterStarting, scene.Liveness.NextLookIn);
+        scene.Clock.Advance(TimeSpan.FromSeconds(2.9));
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal(Timing.SoonAfterStarting, scene.Liveness.NextLookIn);
+        scene.Clock.Advance(TimeSpan.FromSeconds(0.1));
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal(Timing.Interval, scene.Liveness.NextLookIn);
+
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Equal(Timing.Interval, scene.Liveness.NextLookIn);
+    }
+
+    [Theory]
+    [InlineData("behind")]
+    [InlineData("remount")]
+    [InlineData("unanswered")]
+    [InlineData("stalled")]
+    public void AnyOtherStop_HasTheNextLookComeAtTheInterval(string how)
+    {
+        using var scene = new Scene();
+        switch (how)
+        {
+            case "behind":
+                scene.Behind("watcher", "unhealthy", "behind: notifications are waiting");
+                break;
+            case "remount":
+                scene.Behind("git-filter", "unhealthy", "lost /work/sub");
+                break;
+            case "unanswered":
+                scene.Gone(true);
+                break;
+            case "stalled":
+                scene.Status(ReadyWith(stalls: 1));
+                break;
+        }
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        Assert.Equal(Timing.Interval, scene.Liveness.NextLookIn);
+    }
+
+    /// <summary>A look is late only well past the interval since the last, however soon it was due, so the looks
+    /// that come soon while the proxy starts don't excuse a stall the proxy then reports.</summary>
+    [Fact]
+    public void ALookAnIntervalAfterOneDueSoonIsntLate_SoAStallThenCounts()
+    {
+        using var scene = new Scene();
+        scene.Behind("watcher", "starting", "");
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(1.2));
+        scene.Status(ReadyWith(stalls: 1));
+        Assert.True(scene.Liveness.Check());
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Contains("2 more times", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A docker inspect that fails tells nothing of the proxy's first run, so it doesn't end the grace: that
+    /// look takes the proxy to be starting, and so does the next, which finds its first run going on.</summary>
+    [Fact]
+    public void BeforeTheProxyFirstAnswers_AnInspectThatFailsLeavesItStarting()
+    {
+        using var scene = new Scene(readyOnce: false);
+        scene.Gone(true);
+        File.Move(scene.PathOf("containers"), scene.PathOf("containers.held"));
+        Assert.True(scene.Liveness.Check());
+        File.Move(scene.PathOf("containers.held"), scene.PathOf("containers"));
+        scene.Clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.DoesNotContain(scene.Calls, call => call.StartsWith("pause", StringComparison.Ordinal));
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Equal("", scene.Stderr);
+    }
+
+    /// <summary>Inspects that keep failing leave the proxy taken to be starting only within the window: 12 s in, as
+    /// when Docker answers (15 s less a second, 0.6 s and 0.5 s).</summary>
+    [Fact]
+    public void BeforeTheProxyFirstAnswers_InspectsThatKeepFailingLeaveItStartingOnlyUpToTheDeadline()
+    {
+        using var scene = new Scene(readyOnce: false);
+        scene.Gone(true);
+        File.Move(scene.PathOf("containers"), scene.PathOf("containers.held"));
+        Assert.True(scene.Liveness.Check());
+        for (var look = 0; look < 12; look++)
+        {
+            scene.Clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(scene.Liveness.Check());
+        }
+        Assert.DoesNotContain(scene.Calls, call => call.StartsWith("pause", StringComparison.Ordinal));
+
+        scene.Clock.Advance(TimeSpan.FromSeconds(1));
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Contains($"pause {Agent}", scene.Calls);
+        Assert.Contains("the session's proxy isn't answering", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>Each check reads its baseline on a thread of its own, so starting them returns at once, and a slow
+    /// baseline of the session's proxy doesn't hold up its proxy-dind's.</summary>
+    [Fact]
+    public void StartAll_ReadsEachBaselineOnItsChecksOwnThread()
+    {
+        using var scene = new Scene(docker: true, withDind: true, start: false);
+        File.WriteAllText(scene.PathOf($"inspect-sleeps-{Proxy}"), "");
+        var env = new Dictionary<string, string> { ["PEN_UID"] = "501", ["PEN_GID"] = "20" };
+        var took = Stopwatch.StartNew();
+
+        using (ProxyLiveness.StartAll(scene.Session, env, scene.Clock))
+        {
+            Assert.True(took.Elapsed < TimeSpan.FromSeconds(1), $"took {took.Elapsed}");
+            scene.StreamPid(ProxyDind);
+            Assert.False(File.Exists(scene.PathOf($"stream-pid-{Proxy}")));
+            scene.StreamPid(Proxy);
+        }
+    }
+
+    /// <summary>A check disposed while it reads its baseline neither opens the stream nor looks.</summary>
+    [Fact]
+    public void ACheckDisposedWhileItReadsItsBaselineNeverLooks()
+    {
+        using var scene = new Scene(start: false);
+        File.WriteAllText(scene.PathOf($"inspect-sleeps-{Proxy}"), "");
+        ProxyLiveness.Launch(scene.Liveness);
+        var waited = Stopwatch.StartNew();
+        while (File.Exists(scene.PathOf($"inspect-sleeps-{Proxy}")) && waited.Elapsed < TimeSpan.FromSeconds(5))
+            Thread.Sleep(20);
+
+        scene.Liveness.Dispose();
+
+        Assert.Contains(scene.Calls, call => call.StartsWith("inspect ", StringComparison.Ordinal));
+        Assert.DoesNotContain(scene.Calls, call => call.Contains(" exec ", StringComparison.Ordinal)
+            || call.StartsWith("events ", StringComparison.Ordinal));
+    }
+
+    /// <summary>A look that finds the proxy ready opens the stream its baseline couldn't without waiting for it to
+    /// catch up; later ready looks read it, and once it has caught up within the wait, from its opening, it decides;
+    /// otherwise Docker's replay does.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AReadyLookOpensTheStreamWithoutWaiting_AndLaterOnesFollowItUntilItCatchesUp(bool caughtUp)
+    {
+        using var scene = new Scene(baseline: false);
+        File.WriteAllText(scene.PathOf($"stream-{Proxy}"), "");
+        var took = Stopwatch.StartNew();
+        Assert.True(scene.Liveness.Check());
+        Assert.True(took.Elapsed < TimeSpan.FromSeconds(1), $"took {took.Elapsed}");
+        if (!caughtUp)
+        {
+            for (var look = 0; look < 2; look++)
+            {
+                scene.Clock.Advance(TimeSpan.FromSeconds(1));
+                Assert.True(scene.Liveness.Check());
+            }
+        }
+        scene.StreamCurrentStart();
+        Thread.Sleep(500);
+        Assert.True(scene.Liveness.Check());
+
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(replayed: [137], streamed: [ProxyExitCodes.Remount]);
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal(!caughtUp, scene.ReadReplay);
+        Assert.Equal(!caughtUp, scene.Stderr.Contains("2 more times", StringComparison.Ordinal));
     }
 
     [Theory]
