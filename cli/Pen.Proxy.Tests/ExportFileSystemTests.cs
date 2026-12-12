@@ -1095,12 +1095,36 @@ public class ExportFileSystemTests
             Thread.SpinWait(10);
     }
 
-    /// <summary>Reads a file over and over from several tasks while a swapper runs, for a second.</summary>
+    /// <summary>The most races <see cref="RaceReadsAsync"/> runs to see a read return the export's content.</summary>
+    private const int MaxRaces = 15;
+
+    /// <summary>Reads a file over and over from several tasks while a swapper runs, a second at a time, until a
+    /// read has returned the export's content.</summary>
+    /// <remarks>
+    /// A loaded machine can starve the readers or the swapper for a whole second, with no read finding the file in
+    /// place, so the race runs again (at most <see cref="MaxRaces"/> times) until one has. Every read of every race
+    /// counts, and a race that returns the host's file ends it, so it fails however many races it took.
+    /// </remarks>
     /// <param name="fs">The export to read through.</param>
     /// <param name="swap">Swaps the file until cancelled.</param>
     /// <param name="find">Looks the file up, at the start and once its ID is forgotten.</param>
     /// <returns>How many reads returned the export's content, and how many anything else.</returns>
     private static async Task<(int Ours, int Host)> RaceReadsAsync(
+        ExportFileSystem fs, Func<CancellationToken, Task> swap, Func<Task<ulong?>> find)
+    {
+        var ours = 0;
+        var host = 0;
+        for (var race = 0; race < MaxRaces && host == 0 && ours == 0; race++)
+        {
+            var (racedOurs, racedHost) = await RaceReadsOnceAsync(fs, swap, find);
+            ours += racedOurs;
+            host += racedHost;
+        }
+
+        return (ours, host);
+    }
+
+    private static async Task<(int Ours, int Host)> RaceReadsOnceAsync(
         ExportFileSystem fs, Func<CancellationToken, Task> swap, Func<Task<ulong?>> find)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

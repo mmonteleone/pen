@@ -231,6 +231,14 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         return path;
     }
 
+    /// <summary>Plants a repository at a path in the tree with one rename of one made outside, so a scan on the clock
+    /// never meets a .git that git init is still writing.</summary>
+    private void Plant(string relative)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(At(relative))!);
+        Directory.Move(Outside(relative.Split('/')), At(relative));
+    }
+
     private static void SetMode(string path, string octal) =>
         File.SetUnixFileMode(path, (UnixFileMode)Convert.ToInt32(octal, 8));
 
@@ -1079,7 +1087,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         var notifier = new ScriptedTreeNotifier();
         await StartAsync(""" "RewatchInterval": "00:00:00.100", """, notifier);
 
-        Git.Run(_tree, "init", "-q", "src/a");
+        Plant("src/a");
         await Task.Delay(200, Cancellation);
         Assert.Single(PlantedDotGits());
 
@@ -1098,9 +1106,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Build(""" "RewatchInterval": "00:00:00.100", """, notifier);
         await Host.StartAsync(Cancellation);
 
-        // Made outside and moved in, so a scan on the clock never meets a .git git init is still writing.
-        Directory.CreateDirectory(At("src"));
-        Directory.Move(Outside("a"), At("src/a"));
+        Plant("src/a");
 
         await WaitForNoPlantedDotGitAsync();
         Assert.Equal(["src/a/.git"], Moves().Select(move => move.Path));
@@ -1112,7 +1118,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         await WaitUntilAsync(() => notifier.Started == 1, "watched");
         await WaitUntilAsync(() => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready");
         await Task.Delay(300, Cancellation);
-        Git.Run(_tree, "init", "-q", "src/b");
+        Plant("src/b");
         await Task.Delay(300, Cancellation);
         Assert.Single(PlantedDotGits());
         notifier.Notices.Appeared(At("src/b"));
@@ -1130,7 +1136,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Build(""" "RewatchInterval": "00:00:00.100", """, notifier);
         await Host.StartAsync(Cancellation);
 
-        Git.Run(_tree, "init", "-q", "src/a");
+        Plant("src/a");
 
         await WaitForNoPlantedDotGitAsync();
         Assert.True(notifier.Refused >= 2);
@@ -1148,7 +1154,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     {
         var notifier = new ScriptedTreeNotifier();
         await StartAsync(""" "MaxPendingNotices": 1024, """, notifier);
-        Git.Run(_tree, "init", "-q", "src/a");
+        Plant("src/a");
 
         // Far more than the watcher can handle as fast as they come.
         for (var i = 0; i < 50_000; i++)
@@ -1171,7 +1177,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         await WaitUntilAsync(() => WatcherReadiness().Count > 0, "served");
         Assert.Equal($"watcher is Unhealthy: {WatcherHeartbeat.PartlyWatchedDetail}", WatcherReadiness()[0]);
 
-        Git.Run(_tree, "init", "-q", "src/d9/evil");
+        Plant("src/d9/evil");
 
         await WaitForNoPlantedDotGitAsync();
         Assert.Equal(["src/d9/evil/.git"], Moves().Select(move => move.Path));
@@ -1225,7 +1231,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     {
         var notifier = new ScriptedTreeNotifier();
         await StartAsync(notifier: notifier);
-        Git.Run(_tree, "init", "-q", "src/a");
+        Plant("src/a");
 
         notifier.Notices.Failed(new InternalBufferOverflowException());
 
@@ -1267,7 +1273,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         // Each read of the clock moves it a millisecond, so a long scan takes long by it however fast it runs.
         await StartAsync(
             """ "MaxLag": "00:00:00.100", """, notifier, time: new SteppingTimeProvider(TimeSpan.FromMilliseconds(1)));
-        Git.Run(_tree, "init", "-q", "evil");
+        Plant("evil");
 
         notifier.Notices.Appeared(At("big"));
         notifier.Notices.Appeared(At("evil/.git"));
@@ -1288,7 +1294,7 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         // Each read of the clock moves it a millisecond, so a long scan takes long by it however fast it runs.
         await StartAsync(
             """ "MaxLag": "00:00:00.100", """, notifier, time: new SteppingTimeProvider(TimeSpan.FromMilliseconds(1)));
-        Git.Run(_tree, "init", "-q", "big/2999/evil");
+        Plant("big/2999/evil");
 
         // A directory moved in whole: one notice, and a scan of all of it.
         notifier.Notices.Appeared(At("big"));
