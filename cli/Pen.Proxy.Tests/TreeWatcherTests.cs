@@ -640,6 +640,41 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task KeepsEveryKeptGitFilePastTheLimit_NotReadyMeanwhile_AndStillMovesAPlantedRepository()
+    {
+        Git.Run(_tree, "init", "-q", "--bare", ".git/modules/sub");
+        for (var i = 0; i <= TreeScanner.MaxTracked; i++)
+        {
+            Directory.CreateDirectory(At($"subs/s{i}"));
+            File.WriteAllText(At($"subs/s{i}/.git"), "gitdir: ../../.git/modules/sub\n");
+        }
+        // Lag enough that looking again at each of them, under load, doesn't make the watcher behind for that.
+        Build(""" "MaxLag": "00:00:10", """);
+        await Host.StartAsync(Cancellation);
+        // The log names only the first reason in a stretch of not being ready; the snapshot names the latest, which
+        // comes to be this one once the scanner has caught up.
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().Components
+                .Single(component => component.Component == TreeWatcher.ComponentName)
+                .Detail == WatcherHeartbeat.TooManyGitFilesDetail,
+            "not ready for too many .git files",
+            TimeSpan.FromSeconds(60));
+
+        Plant("src/evil");
+
+        await WaitUntilAsync(() => Moves().Count > 0, "moved the planted repository");
+        Assert.Equal(["src/evil/.git"], Moves().Select(move => move.Path).Distinct());
+        Assert.Equal(TreeScanner.MaxTracked + 1, PlantedDotGits().Count);
+        Assert.DoesNotContain("watcher is Ready", WatcherReadiness());
+
+        // No longer past the limit once one is gone, which the next look again on the clock finds.
+        File.Delete(At("subs/s0/.git"));
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready", TimeSpan.FromSeconds(60));
+        Assert.Equal(["src/evil/.git"], Moves().Select(move => move.Path).Distinct());
+    }
+
+    [Fact]
     public async Task LeavesAnEmptyGitFileWithinItsPatience_AndMovesItOnceWritten()
     {
         await StartAsync(""" "GitFilePatience": "00:00:10", """);
@@ -1237,9 +1272,11 @@ public sealed class TreeWatcherTests : IAsyncDisposable
 
         await WaitForNoPlantedDotGitAsync();
         await WaitUntilAsync(() => WatcherReadiness().Count >= 3, "ready again");
-        Assert.Equal(
-            ["watcher is Ready", "watcher is Unhealthy: behind: scanning the whole tree", "watcher is Ready"],
-            WatcherReadiness()[..3]);
+        var reported = WatcherReadiness()[..3];
+        Assert.Equal(["watcher is Ready", "watcher is Ready"], [reported[0], reported[2]]);
+        // Behind from the failure, or from the scan if the loop turns to it before the heartbeat's timer sees that.
+        string[] behind = [WatcherHeartbeat.FailedDetail, WatcherHeartbeat.ScanningAllDetail];
+        Assert.Contains(reported[1], behind.Select(detail => $"watcher is Unhealthy: {detail}"));
     }
 
     [Fact]

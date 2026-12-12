@@ -414,10 +414,7 @@ internal sealed class ProxyLiveness : IDisposable
         if (_clock.GetElapsedTime(stop.Started) > limit)
         {
             End($"{_label} hasn't been ready for {Describe(limit)}, so the session is " +
-                $"ending: {stop.Problem.Text}", stop.Problem.Kind == ProblemKind.Unwatched
-                    ? "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then " +
-                        "start the session again"
-                    : "start the session again");
+                $"ending: {stop.Problem.Text}", stop.Problem.Hint ?? "start the session again");
             return false;
         }
         if (problem.Kind == ProblemKind.NoAnswer && containers is not null)
@@ -590,7 +587,19 @@ internal sealed class ProxyLiveness : IDisposable
             "git-filter" when detail.StartsWith("to mount ", StringComparison.Ordinal) => new(ProblemKind.Remount,
                 $"{Out.Field(detail["to mount ".Length..])} is back, and the proxy is mounting the git filter there"),
             "watcher" when detail.Contains("isn't watched", StringComparison.Ordinal) => new(ProblemKind.Unwatched,
-                "the proxy can't watch the whole project: the inotify instances or watches it needs have run out"),
+                "the proxy can't watch the whole project: the inotify instances or watches it needs have run out",
+                "raise fs.inotify.max_user_instances and fs.inotify.max_user_watches on the Docker host, then start " +
+                    "the session again"),
+            // It clears at the watcher's next scan, which tries the directory again.
+            "watcher" when detail == WatcherDetails.Refused => new(ProblemKind.Behind,
+                "the proxy's watcher was refused a directory in the project whose permissions changed, and is " +
+                    "looking at it again"),
+            // The watcher checks its kept and waiting .git files again however many there are, rather than move the
+            // user's aside, and isn't ready while there are more than it's meant to.
+            "watcher" when detail.StartsWith(WatcherDetails.TooManyGitFiles, StringComparison.Ordinal) =>
+                new(ProblemKind.Other, "the project holds more .git files (submodules' and linked worktrees') than " +
+                    $"the proxy's watcher checks again ({WatcherDetails.MaxTracked})",
+                    "start the session in a folder with fewer submodules and linked worktrees"),
             "watcher" when component.State == "starting" =>
                 new(ProblemKind.Scanning, "the proxy's watcher is scanning the project"),
             "watcher" => new(ProblemKind.Behind, "the proxy's watcher is catching up with changes in the project"),
@@ -709,7 +718,8 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>Says why the agent is paused, once a stop, unless it's the proxy starting, its watcher scanning or
     /// catching up, or its git filter mounting an export again (host Git took the mount away, as a checkout can) and
     /// that hasn't lasted <see cref="ProxyLivenessTiming.QuietFor"/>; and again when the stop turns out to need the
-    /// user (the watcher can't watch, or a part other than the watcher isn't ready).</summary>
+    /// user (the watcher can't watch or keeps too many <c>.git</c> files, or a part other than the watcher isn't
+    /// ready).</summary>
     private void Announce(Stop stop)
     {
         var kind = stop.Problem.Kind;
@@ -991,7 +1001,8 @@ internal sealed class ProxyLiveness : IDisposable
         /// <summary>The watcher can't watch the whole project.</summary>
         Unwatched,
 
-        /// <summary>A component other than the watcher isn't ready.</summary>
+        /// <summary>A component other than the watcher isn't ready, or the watcher keeps more <c>.git</c> files than
+        /// it checks again.</summary>
         Other,
 
         /// <summary>The watcher is catching up.</summary>
@@ -1007,7 +1018,8 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>Why the proxy isn't ready.</summary>
     /// <param name="Kind">What's wrong.</param>
     /// <param name="Text">What to tell the user, escaped.</param>
-    internal sealed record Problem(ProblemKind Kind, string Text);
+    /// <param name="Hint">What to tell the user to do when it ends the session, if not to start it again.</param>
+    internal sealed record Problem(ProblemKind Kind, string Text, string? Hint = null);
 
     /// <summary>A time the proxy wasn't ready.</summary>
     /// <param name="started">When it began.</param>

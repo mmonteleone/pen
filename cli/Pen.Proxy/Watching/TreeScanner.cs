@@ -1,4 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
 using Microsoft.Win32.SafeHandles;
@@ -59,9 +61,12 @@ internal sealed partial class TreeScanner : IDisposable
     /// chance.</summary>
     private const int MaxQuarantineAttempts = 8;
 
-    /// <summary>How many paths each list of things to look at again holds; past it, the whole tree is scanned
-    /// instead (or, for a <c>.git</c> file waiting for its directory, it's moved at once).</summary>
-    private const int MaxTracked = 4096;
+    /// <summary>How many paths each list of things to look at again is meant to hold. Past it, the whole tree is
+    /// scanned instead of retrying each path; but a <c>.git</c> file kept or waiting is still kept and checked again,
+    /// since moving the user's own aside for want of room is the harm, and one not checked again could be rewritten
+    /// unseen. The watcher reports itself not ready meanwhile (<see cref="WatcherHeartbeat"/>), so Pen pauses the
+    /// agent, whose <c>.git</c> files could grow those lists without bound.</summary>
+    public const int MaxTracked = WatcherDetails.MaxTracked;
 
     private const UnixFileMode OwnerReadSearch = UnixFileMode.UserRead | UnixFileMode.UserExecute;
     private const UnixFileMode OwnerWriteSearch = UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -75,6 +80,7 @@ internal sealed partial class TreeScanner : IDisposable
 
     private readonly QuarantineNames _names;
     private readonly Func<TimeSpan, bool> _checkpoint;
+    private readonly Action<bool>? _tooManyGitFiles;
     private readonly SafeFileHandle _root;
     private readonly FileId? _gitDir;
     private readonly TimeSpan _patience;
@@ -107,6 +113,9 @@ internal sealed partial class TreeScanner : IDisposable
     private long _filesCheckedAt;
     private bool _scanAllDue;
 
+    // Whether more .git files are kept or waiting than MaxTracked, as last told.
+    private bool _tooMany;
+
     // The round of looking again under way, or null.
     private Round? _round;
 
@@ -134,6 +143,8 @@ internal sealed partial class TreeScanner : IDisposable
     /// <param name="commonDirs">What pins each of the rules' common dirs outside the tree, by its path: a linked
     /// worktree's <c>.git</c> file host Git adds is kept only while the common dir it leads to is that directory.
     /// </param>
+    /// <param name="tooManyGitFiles">Told each time more <c>.git</c> files come to be kept or waiting than
+    /// <see cref="MaxTracked"/>, and each time no longer.</param>
     /// <exception cref="IOException">The tree's root isn't a directory or can't be opened.</exception>
     /// <exception cref="UnauthorizedAccessException">The tree's root can't be read.</exception>
     public TreeScanner(
@@ -145,7 +156,8 @@ internal sealed partial class TreeScanner : IDisposable
         ILogger logger,
         Func<TimeSpan, bool> checkpoint,
         IReadOnlyDictionary<string, RootPin>? kept = null,
-        IReadOnlyDictionary<string, RootPin>? commonDirs = null)
+        IReadOnlyDictionary<string, RootPin>? commonDirs = null,
+        Action<bool>? tooManyGitFiles = null)
     {
         _rules = rules;
         foreach (var (path, pin) in commonDirs ?? new Dictionary<string, RootPin>())
@@ -161,6 +173,7 @@ internal sealed partial class TreeScanner : IDisposable
         _time = time;
         _logger = logger;
         _checkpoint = checkpoint;
+        _tooManyGitFiles = tooManyGitFiles;
         _root = Native.OpenDirectoryNoFollow(rules.Tree)
             ?? throw new IOException($"{rules.Tree} isn't a directory");
         // On a file system that ignores case, a notification can name the git dir by another spelling. A .git file
@@ -245,10 +258,40 @@ internal sealed partial class TreeScanner : IDisposable
         _root.Dispose();
     }
 
-    /// <summary>What a <c>.git</c> file held when it was read.</summary>
+    /// <summary>What a <c>.git</c> file held when it was read: its length and hash rather than its content, so each
+    /// one tracked holds the same few bytes however many there are (see <see cref="MaxTracked"/>).</summary>
     /// <param name="Stat">Its stat before it was read.</param>
-    /// <param name="Content">Its content.</param>
-    private readonly record struct GitFileRead(FileStat Stat, byte[] Content);
+    /// <param name="Length">How many bytes it held, up to one more than a <c>.git</c> file kept may hold.</param>
+    /// <param name="Hash">The SHA-256 of those bytes.</param>
+    internal readonly record struct GitFileRead(FileStat Stat, int Length, ContentHash Hash)
+    {
+        /// <summary>Reads what <paramref name="content"/>, a file read with stat <paramref name="stat"/>,
+        /// held.</summary>
+        public static GitFileRead Of(FileStat stat, ReadOnlySpan<byte> content)
+        {
+            var hash = default(ContentHash);
+            SHA256.HashData(content, hash);
+            return new(stat, content.Length, hash);
+        }
+
+        /// <summary>Tells whether <paramref name="content"/> is what was read.</summary>
+        public bool Holds(ReadOnlySpan<byte> content)
+        {
+            if (content.Length != Length)
+                return false;
+            Span<byte> hash = stackalloc byte[SHA256.HashSizeInBytes];
+            SHA256.HashData(content, hash);
+            var expected = Hash;
+            return hash.SequenceEqual(expected);
+        }
+    }
+
+    /// <summary>A SHA-256, held inline.</summary>
+    [InlineArray(SHA256.HashSizeInBytes)]
+    internal struct ContentHash
+    {
+        private byte _first;
+    }
 
     /// <summary>One thing a round does.</summary>
     /// <param name="Work">What it does.</param>
@@ -507,6 +550,7 @@ internal sealed partial class TreeScanner : IDisposable
         {
             _waiting.Remove(relative);
             _keptFiles.Remove(relative);
+            TellTracked();
             if (denied)
                 NotMovedAside(relative, "its directory couldn't be opened");
             else
@@ -735,6 +779,7 @@ internal sealed partial class TreeScanner : IDisposable
         {
             _keptFiles.Remove(relative);
             _waiting.Remove(relative);
+            TellTracked();
             if (denied)
                 RetryLater(relative, Retry.Check);
             return;
@@ -768,7 +813,7 @@ internal sealed partial class TreeScanner : IDisposable
             return file is not null
                 && Native.LinkCount(file) == 1
                 && Native.StatOf(file).IsUnchangedFrom(read.Stat)
-                && _content.AsSpan(0, ReadContent(file)).SequenceEqual(read.Content);
+                && read.Holds(_content.AsSpan(0, ReadContent(file)));
         }
         catch (FileNotFoundException)
         {
@@ -809,23 +854,24 @@ internal sealed partial class TreeScanner : IDisposable
         {
             case GitFile.Gone:
                 _retries.Remove(relative);
+                TellTracked();
                 return;
-            case GitFile.Kept when _keptFiles.ContainsKey(relative) || _keptFiles.Count < MaxTracked:
+            case GitFile.Kept:
+                // However many are kept (see MaxTracked).
                 _retries.Remove(relative);
                 StartFileChecks();
                 _keptFiles[relative] = read;
+                TellTracked();
                 return;
             case GitFile.Waiting:
                 if (!_waiting.TryGetValue(relative, out var waiting))
                 {
-                    if (_waiting.Count < MaxTracked)
-                    {
-                        StartFileChecks();
-                        _waiting[relative] = (_time.GetTimestamp(), read);
-                        return;
-                    }
+                    StartFileChecks();
+                    _waiting[relative] = (_time.GetTimestamp(), read);
+                    TellTracked();
+                    return;
                 }
-                else if (_time.GetElapsedTime(waiting.Since) < _patience)
+                if (_time.GetElapsedTime(waiting.Since) < _patience)
                 {
                     _waiting[relative] = waiting with { Read = read };
                     return;
@@ -833,6 +879,7 @@ internal sealed partial class TreeScanner : IDisposable
                 break;
         }
         _waiting.Remove(relative);
+        TellTracked();
         MoveAside(parent, directory, name);
     }
 
@@ -842,6 +889,19 @@ internal sealed partial class TreeScanner : IDisposable
         entry.Type is FileHandleType.Directory
         && _keptByDirectory.TryGetValue(directory, out var kept)
         && kept.Matches(entry.Stat);
+
+    /// <summary>Tells the watcher when more <c>.git</c> files have come to be kept or waiting than
+    /// <see cref="MaxTracked"/>, or no longer.</summary>
+    private void TellTracked()
+    {
+        var tooMany = _keptFiles.Count > MaxTracked || _waiting.Count > MaxTracked;
+        if (tooMany == _tooMany)
+            return;
+        _tooMany = tooMany;
+        if (tooMany)
+            LogTooManyGitFiles(_logger, MaxTracked);
+        _tooManyGitFiles?.Invoke(tooMany);
+    }
 
     /// <summary>Starts the clock for checking <c>.git</c> files again when none is kept or waiting yet.</summary>
     private void StartFileChecks()
@@ -869,14 +929,15 @@ internal sealed partial class TreeScanner : IDisposable
                 return GitFile.Other;
             var stat = Native.StatOf(file);
             var length = ReadContent(file);
-            read = new GitFileRead(stat, _content[..length]);
+            read = GitFileRead.Of(stat, _content.AsSpan(0, length));
             if (length == 0)
                 return GitFile.Waiting;
             if (length > TreeRules.MaxGitFileBytes)
                 return GitFile.Other;
-            if (_rules.KeptGitFileTarget(read.Content, directory) is { } target)
+            var content = _content.AsSpan(0, length);
+            if (_rules.KeptGitFileTarget(content, directory) is { } target)
                 return Follow(parent, target);
-            return _rules.HostWorktreeTarget(read.Content, directory, name) is { } host
+            return _rules.HostWorktreeTarget(content, directory, name) is { } host
                 ? FollowHostWorktree(host)
                 : GitFile.Other;
         }
@@ -911,7 +972,7 @@ internal sealed partial class TreeScanner : IDisposable
                 return GitFile.Other;
             var stat = Native.StatOf(file);
             var length = ReadContent(file);
-            read = new GitFileRead(stat, _content[..length]);
+            read = GitFileRead.Of(stat, _content.AsSpan(0, length));
             return _content.AsSpan(0, length).SequenceEqual(pinned) ? GitFile.Kept : GitFile.Other;
         }
         catch (FileNotFoundException)
@@ -1397,6 +1458,11 @@ internal sealed partial class TreeScanner : IDisposable
 
         public int Next { get; set; }
     }
+
+    [LoggerMessage(EventId = 98, Level = LogLevel.Warning,
+        Message = "more than {Limit} .git files are kept or waiting: checking each again on the clock, and not ready "
+            + "until there are fewer")]
+    private static partial void LogTooManyGitFiles(ILogger logger, int limit);
 
     [LoggerMessage(EventId = 70, Level = LogLevel.Information, Message = "moved {Path} aside to {MovedTo}")]
     private static partial void LogMovedAside(ILogger logger, string path, string movedTo);

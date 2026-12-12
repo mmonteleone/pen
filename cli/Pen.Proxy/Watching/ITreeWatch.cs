@@ -13,6 +13,11 @@ internal interface ITreeWatch : IDisposable
     /// a full scan has finished since the watch started.</summary>
     public bool Complete => true;
 
+    /// <summary>Gets whether the directories that aren't watched (see <see cref="Complete"/>) are only ones whose
+    /// watch was refused for want of permission, as when a directory's mode changed after the scanner opened it.
+    /// </summary>
+    public bool Refused => false;
+
     /// <summary>Sends canary <paramref name="sequence"/> through the same delivery as the tree's notifications; it
     /// comes back to <see cref="TreeNotices.Echoed"/> once through.</summary>
     /// <param name="sequence">The canary's number, more than any sent to this watch before.</param>

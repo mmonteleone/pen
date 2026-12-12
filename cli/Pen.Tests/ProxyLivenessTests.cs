@@ -1218,6 +1218,8 @@ public class ProxyLivenessTests
     [InlineData("watcher", "unhealthy", "behind: the tree isn't watched", "raise fs.inotify.max_user_instances")]
     [InlineData("egress", "unhealthy", "failed", "start the session again")]
     [InlineData("git-filter", "starting", "", "start the session again")]
+    [InlineData("watcher", "unhealthy", "too many .git files to check again: more than 4096 kept or waiting",
+        "start the session in a folder with fewer submodules and linked worktrees")]
     public void AProxyThatStaysUnreadyEndsTheSessionAtTheLimit(
         string component, string state, string detail, string hint)
     {
@@ -1238,6 +1240,7 @@ public class ProxyLivenessTests
     [Theory]
     [InlineData("unhealthy", "behind: scanning the whole tree")]
     [InlineData("unhealthy", "behind: busy without a checkpoint")]
+    [InlineData("unhealthy", WatcherDetails.Refused)]
     [InlineData("starting", "")]
     public void AWatcherScanningOrCatchingUpKeepsTheAgentPausedPastTheLimit_UpToItsOwn(string state, string detail)
     {
@@ -1655,6 +1658,29 @@ public class ProxyLivenessTests
         Assert.Equal(ProxyLiveness.ProblemKind.Starting, ProxyLiveness.Diagnose([new("host", "starting")]).Kind);
         Assert.Equal(ProxyLiveness.ProblemKind.Scanning,
             ProxyLiveness.Diagnose([new("host", "starting"), new("watcher", "starting")]).Kind);
+    }
+
+    [Fact]
+    public void AWatchRefusedForWantOfPermissionIsTheWatcherCatchingUp_NotInotifyRunningOut()
+    {
+        var problem = ProxyLiveness.Diagnose([new("watcher", "unhealthy", WatcherDetails.Refused)]);
+
+        Assert.Equal(ProxyLiveness.ProblemKind.Behind, problem.Kind);
+        Assert.Contains("permissions changed", problem.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("inotify", problem.Text, StringComparison.Ordinal);
+        Assert.Null(problem.Hint);
+    }
+
+    [Fact]
+    public void TooManyGitFilesIsTheProjectsToSee_WithTheLimitAndAHintOfItsOwn()
+    {
+        var problem = ProxyLiveness.Diagnose(
+            [new("watcher", "unhealthy", $"{WatcherDetails.TooManyGitFiles}: more than 4096 kept or waiting")]);
+
+        Assert.Equal(ProxyLiveness.ProblemKind.Other, problem.Kind);
+        Assert.Equal("the project holds more .git files (submodules' and linked worktrees') than the proxy's " +
+            $"watcher checks again ({WatcherDetails.MaxTracked})", problem.Text);
+        Assert.Equal("start the session in a folder with fewer submodules and linked worktrees", problem.Hint);
     }
 
     /// <summary>A clock that moves only when the test says, or by the ticks fake commands append to

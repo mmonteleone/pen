@@ -2,6 +2,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Pen.Proxy.Health;
 using Pen.Proxy.Platform;
 using Pen.Proxy.Watching;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Tests;
 
@@ -204,6 +205,58 @@ public sealed class WatcherHeartbeatTests : IDisposable
     }
 
     [Fact]
+    public void ReportsItselfBehindOnceNotificationsFail_UntilTheLoopTakesTheFailure()
+    {
+        _heartbeat.Watching(new Canaries(echo: true, _notices));
+        _heartbeat.Serve();
+        // At work, with no checkpoint due yet: the loop won't turn to see the failure for a while.
+        _heartbeat.Busy();
+
+        _notices.Failed(new IOException("the tree's root is no longer watched"));
+        _time.Advance(Beat);
+
+        Assert.Equal(Behind(WatcherHeartbeat.FailedDetail), State());
+        Assert.NotNull(_notices.TakeFailure());
+        _heartbeat.Checkpoint(TimeSpan.Zero);
+        Assert.Equal(HealthState.Ready, State().State);
+    }
+
+    [Fact]
+    public void SaysAWatchRefusedForWantOfPermission_ApartFromOneThatRanOut()
+    {
+        var canaries = new Canaries(echo: true, _notices) { Complete = false, Refused = true };
+        _heartbeat.Watching(canaries);
+        _heartbeat.Serve();
+
+        Assert.Equal(Behind(WatcherHeartbeat.RefusedDetail), State());
+        Assert.DoesNotContain("isn't watched", WatcherHeartbeat.RefusedDetail, StringComparison.Ordinal);
+        canaries.Refused = false;
+        _time.Advance(Beat);
+        Assert.Equal(Behind(WatcherHeartbeat.PartlyWatchedDetail), State());
+        canaries.Complete = true;
+        _time.Advance(Beat);
+        Assert.Equal(HealthState.Ready, State().State);
+    }
+
+    [Fact]
+    public void ReportsItselfNotReadyWhileTooManyGitFilesAreKept()
+    {
+        _heartbeat.Watching(new Canaries(echo: true, _notices));
+        _heartbeat.Serve();
+        _heartbeat.Idle(Timeout.InfiniteTimeSpan);
+
+        _heartbeat.TooManyGitFiles(true);
+
+        Assert.Equal(Behind(WatcherHeartbeat.TooManyGitFilesDetail), State());
+        Assert.Contains($"more than {TreeScanner.MaxTracked}", WatcherHeartbeat.TooManyGitFilesDetail);
+        Assert.StartsWith(WatcherDetails.TooManyGitFiles, WatcherHeartbeat.TooManyGitFilesDetail);
+        _time.Advance(MaxLag * 2);
+        Assert.Equal(Behind(WatcherHeartbeat.TooManyGitFilesDetail), State());
+        _heartbeat.TooManyGitFiles(false);
+        Assert.Equal(HealthState.Ready, State().State);
+    }
+
+    [Fact]
     public void ForgetsTheCanariesOfAnEarlierWatch_AndHasNoneWithoutOne()
     {
         _heartbeat.Watching(new Canaries(echo: false, _notices));
@@ -254,6 +307,8 @@ public sealed class WatcherHeartbeatTests : IDisposable
         public long Last { get; private set; }
 
         public bool Complete { get; set; } = true;
+
+        public bool Refused { get; set; }
 
         public void Ping(long sequence)
         {

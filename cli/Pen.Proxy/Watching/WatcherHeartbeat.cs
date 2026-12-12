@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Pen.Proxy.Health;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Watching;
 
@@ -7,14 +8,17 @@ namespace Pen.Proxy.Watching;
 /// checkpoints and changes of state, and on a timer of its own, so a long piece of work, or notifications held up,
 /// show while they last, not once the loop gets round to saying so.</summary>
 /// <remarks>
-/// <para>Once serving, the watcher is behind while: it scans the whole tree; a change was lost and it hasn't started
-/// scanning for what that left unseen; a change, waiting or being handled, was queued more than <c>maxLag</c> ago
-/// (<see cref="TreeNotices"/>); a look again on the clock is more than that past its time, or the loop, waiting, is
-/// more than that past when it was to wake; the loop is busy and hasn't reached a checkpoint for more than that; no
-/// watch runs, or the one running doesn't watch every directory (<see cref="ITreeWatch.Complete"/>), which the agent
-/// can cause by using up the user's inotify instances or watches, so Pen pauses it; or a canary sent through the
-/// running watch (<see cref="ITreeWatch.Ping"/>) every eighth of that hasn't come back after more than that, which
-/// measures the whole way from the notifier to the loop.</para>
+/// <para>Once serving, the watcher is behind while: it scans the whole tree; a change was lost, or notifications
+/// failed, and it hasn't started scanning for what that left unseen; a change, waiting or being handled, was queued
+/// more than <c>maxLag</c> ago (<see cref="TreeNotices"/>); a look again on the clock is more than that past its time,
+/// or the loop, waiting, is more than that past when it was to wake; the loop is busy and hasn't reached a checkpoint
+/// for more than that; no watch runs, or the one running doesn't watch every directory
+/// (<see cref="ITreeWatch.Complete"/>), which the agent can cause by using up the user's inotify instances or watches,
+/// so Pen pauses it; or a canary sent through the running watch (<see cref="ITreeWatch.Ping"/>) every eighth of that
+/// hasn't come back after more than that, which measures the whole way from the notifier to the loop. It isn't ready,
+/// either, while the scanner keeps or waits on more <c>.git</c> files than <see cref="TreeScanner.MaxTracked"/>, which
+/// it checks again on the clock all the same, so Pen pauses the agent rather than let it grow that list without bound.
+/// </para>
 /// <para>The loop calls in on its thread and the timer on the thread pool; one lock orders them, and the timer does
 /// nothing once disposed.</para>
 /// </remarks>
@@ -38,11 +42,24 @@ internal sealed partial class WatcherHeartbeat : IDisposable
     /// <summary>What it reports while a change was lost and the scan for it hasn't started.</summary>
     public const string LostDetail = "behind: notifications were lost";
 
+    /// <summary>What it reports while notifications failed and the scan for what that left unseen hasn't started.
+    /// </summary>
+    public const string FailedDetail = "behind: watching the tree failed";
+
+    /// <summary>What it reports while the scanner keeps or waits on more <c>.git</c> files than it's meant to check
+    /// again on the clock.</summary>
+    public static readonly string TooManyGitFilesDetail =
+        $"{WatcherDetails.TooManyGitFiles}: more than {TreeScanner.MaxTracked} kept or waiting";
+
     /// <summary>What it reports while no watch runs.</summary>
     public const string UnwatchedDetail = "behind: the tree isn't watched";
 
     /// <summary>What it reports while the running watch doesn't watch every directory.</summary>
     public const string PartlyWatchedDetail = "behind: part of the tree isn't watched";
+
+    /// <summary>What it reports while the directories the running watch doesn't watch are only ones whose watch was
+    /// refused for want of permission, until the scanner watches them on its next try.</summary>
+    public const string RefusedDetail = WatcherDetails.Refused;
 
     private readonly Lock _gate = new();
     private readonly TreeNotices _notices;
@@ -60,6 +77,7 @@ internal sealed partial class WatcherHeartbeat : IDisposable
     private bool _serving;
     private bool _stopped;
     private bool _scanningAll;
+    private bool _tooManyGitFiles;
 
     // Whether the loop is at work rather than waiting; when it last reached a checkpoint, and how overdue the scanner
     // was then; when it started waiting, and for how long it meant to (null: until a notice comes).
@@ -155,6 +173,17 @@ internal sealed partial class WatcherHeartbeat : IDisposable
         }
     }
 
+    /// <summary>Notes that the scanner keeps or waits on more <c>.git</c> files than
+    /// <see cref="TreeScanner.MaxTracked"/>, or no longer.</summary>
+    public void TooManyGitFiles(bool tooMany)
+    {
+        lock (_gate)
+        {
+            _tooManyGitFiles = tooMany;
+            Evaluate();
+        }
+    }
+
     /// <summary>Notes that the loop is handling <paramref name="notice"/>, until <see cref="Handled"/>.</summary>
     public void Handling(TreeNotice notice)
     {
@@ -246,6 +275,9 @@ internal sealed partial class WatcherHeartbeat : IDisposable
             return ScanningAllDetail;
         if (_notices.Lost)
             return LostDetail;
+        // The loop takes the failure only once it turns, and scans the whole tree then.
+        if (_notices.HasFailed)
+            return FailedDetail;
         if ((_handling && _time.GetElapsedTime(_handlingQueued) > _maxLag)
             || (_notices.OldestQueued() is { } oldest && _time.GetElapsedTime(oldest) > _maxLag))
         {
@@ -258,7 +290,9 @@ internal sealed partial class WatcherHeartbeat : IDisposable
         if (_watch is null)
             return UnwatchedDetail;
         if (!_watch.Complete)
-            return PartlyWatchedDetail;
+            return _watch.Refused ? RefusedDetail : PartlyWatchedDetail;
+        if (_tooManyGitFiles)
+            return TooManyGitFilesDetail;
         if (CanaryLag() > _maxLag)
             return HeldUpDetail;
         return null;

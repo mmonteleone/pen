@@ -10,6 +10,8 @@ namespace Pen.Proxy.Tests;
 /// are when last entered.</summary>
 public sealed class InotifyTreeWatchTests : IDisposable
 {
+    private const UnixFileMode OwnerAll = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+
     private static readonly TimeSpan Patience = TimeSpan.FromSeconds(10);
 
     private readonly TempDir _dir = new("pen-inotify.");
@@ -153,6 +155,39 @@ public sealed class InotifyTreeWatchTests : IDisposable
         var changes = WaitForQuiet();
         Assert.Contains((a, ""), changes.Select(change => (change.Watch, change.Name)));
         Assert.Contains(changes, change => change.Watch == a && (change.Mask & InotifyMask.Ignored) != 0);
+        Assert.True(Watch.Complete);
+    }
+
+    [Fact]
+    public void IsntCompleteFromAWatchRefusedForWantOfPermission_UntilThatDirectoryIsWatched()
+    {
+        Start();
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "root watches a directory its owner can't read");
+        Watch.FullScanStarting();
+        var root = WatchRoot();
+        Directory.CreateDirectory(At("a"));
+        Directory.CreateDirectory(At("b"));
+        using var a = Open("a");
+        using var b = Open("b");
+        File.SetUnixFileMode(At("b"), UnixFileMode.None);
+        Assert.Equal(DirectoryWatch.Watched, Watch.WatchDirectory(a, root, "a"u8, out _));
+        // Its mode changed after the scanner opened it.
+        Assert.Equal(DirectoryWatch.Denied, Watch.WatchDirectory(b, root, "b"u8, out _));
+        Watch.FullScanFinished();
+        Assert.False(Watch.Complete);
+        Assert.True(Watch.Refused);
+
+        File.SetUnixFileMode(At("b"), OwnerAll);
+        Assert.Equal(DirectoryWatch.Watched, Watch.WatchDirectory(b, root, "b"u8, out _));
+        Assert.True(Watch.Complete);
+        Assert.False(Watch.Refused);
+
+        // Refused again outside a full scan, as when the scanner enters it once more: not complete from then on.
+        File.SetUnixFileMode(At("a"), UnixFileMode.None);
+        Assert.Equal(DirectoryWatch.Denied, Watch.WatchDirectory(a, root, "a"u8, out _));
+        Assert.False(Watch.Complete);
+        File.SetUnixFileMode(At("a"), OwnerAll);
+        Assert.Equal(DirectoryWatch.Watched, Watch.WatchDirectory(a, root, "a"u8, out _));
         Assert.True(Watch.Complete);
     }
 
