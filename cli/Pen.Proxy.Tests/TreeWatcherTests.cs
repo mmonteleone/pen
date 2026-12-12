@@ -675,6 +675,43 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task ChecksEveryWaitingGitFilePastTheLimit_NotReadyMeanwhile_AndStillMovesAPlantedRepository()
+    {
+        // An empty .git file waits for its content, within its patience, rather than being kept.
+        for (var i = 0; i <= TreeScanner.MaxTracked; i++)
+        {
+            Directory.CreateDirectory(At($"subs/s{i}"));
+            File.WriteAllBytes(At($"subs/s{i}/.git"), []);
+        }
+        // A clock whose timestamps stand still until the test moves them, so that no file's patience runs out however
+        // slow the machine, and none is moved aside meanwhile.
+        var time = new SteppingTimeProvider(TimeSpan.Zero);
+        Build(""" "MaxLag": "00:00:10", "GitFilePatience": "00:00:10", """, time: time);
+        await Host.StartAsync(Cancellation);
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().Components
+                .Single(component => component.Component == TreeWatcher.ComponentName)
+                .Detail == WatcherHeartbeat.TooManyGitFilesDetail,
+            "not ready for too many .git files",
+            TimeSpan.FromSeconds(60));
+
+        Plant("src/evil");
+
+        await WaitUntilAsync(() => Moves().Count > 0, "moved the planted repository");
+        Assert.Equal(["src/evil/.git"], Moves().Select(move => move.Path).Distinct());
+        Assert.Equal(TreeScanner.MaxTracked + 1, PlantedDotGits().Count);
+        Assert.DoesNotContain("watcher is Ready", WatcherReadiness());
+
+        // No longer past the limit once one is gone, which the next look again on the clock finds: move the clock far
+        // enough for that, but well within every file's patience.
+        File.Delete(At("subs/s0/.git"));
+        time.Advance(TimeSpan.FromSeconds(1));
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready", TimeSpan.FromSeconds(60));
+        Assert.Equal(["src/evil/.git"], Moves().Select(move => move.Path).Distinct());
+    }
+
+    [Fact]
     public async Task LeavesAnEmptyGitFileWithinItsPatience_AndMovesItOnceWritten()
     {
         await StartAsync(""" "GitFilePatience": "00:00:10", """);

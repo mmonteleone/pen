@@ -32,12 +32,9 @@ internal static class AgentScripts
         os.close(w)' "$1" "$2"; }
         signal_proxy() {
           local err status line pid
-          { err=$(kill -s "$1" "${@:2}" 2>&1 1>&3); } 3>&1 && return 0
+          { err=$(kill -s "$1" "${@:2}" 2>&1 1>&3); } 3>&1
           status=$?
-          case "$err" in
-            *"Permission denied"*) ;;
-            *) [ -z "$err" ] || printf '%s\n' "$err" >&2; return $status ;;
-          esac
+          [ -n "$err" ] || return $status
           status=0
           while IFS= read -r line; do
             pid=${line##*kill: (}; pid=${pid%%) - Permission denied}

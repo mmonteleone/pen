@@ -22,8 +22,10 @@ public class DockerTests
     [Fact]
     public void TheOverrideMakesTheRootFilesystemReadOnlyOnlyWhenAsked()
     {
-        Assert.Contains("\"read_only\": true,\n      \"volumes\"", SessionCompose.GenerateOverride([], readOnlyRoot: true, dind: null, ports: null, files: ProxyTestFiles.NoFilter));
-        Assert.DoesNotContain("\"read_only\": true,\n      \"volumes\"", SessionCompose.GenerateOverride([], readOnlyRoot: false, dind: null, ports: null, files: ProxyTestFiles.NoFilter));
+        Assert.Contains("\"read_only\": true,\n      \"volumes\"", SessionCompose.GenerateOverride(
+            [], readOnlyRoot: true, dind: null, ports: null, files: ProxyTestFiles.NoFilter));
+        Assert.DoesNotContain("\"read_only\": true,\n      \"volumes\"", SessionCompose.GenerateOverride(
+            [], readOnlyRoot: false, dind: null, ports: null, files: ProxyTestFiles.NoFilter));
     }
 
     private static System.Text.Json.JsonElement Services(string json) =>
@@ -32,7 +34,9 @@ public class DockerTests
     [Fact]
     public void APlainSessionsOverrideLeavesDindAlone()
     {
-        var s = Services(SessionCompose.GenerateOverride([new("/p/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null, files: ProxyTestFiles.NoFilter));
+        var s = Services(SessionCompose.GenerateOverride(
+            [new("/p/.git", false), new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: null,
+            files: ProxyTestFiles.NoFilter));
         Assert.False(s.TryGetProperty("dind", out _));
         var agent = s.GetProperty("agent");
         Assert.False(agent.TryGetProperty("environment", out _));
@@ -43,7 +47,9 @@ public class DockerTests
     public void ADockerSessionsOverrideGivesDindTheAgentsMountsAndWaitsForIt()
     {
         Mount[] mounts = [new("/p/.git", false), new("/p/.git/config", true), new("/p/.pen", true)];
-        var s = Services(SessionCompose.GenerateOverride(mounts, readOnlyRoot: true, dind: new("pen-p-1234abcd-0011aabb-dind", "dind-89abcdef"), ports: null, files: ProxyTestFiles.NoFilter));
+        var s = Services(SessionCompose.GenerateOverride(
+            mounts, readOnlyRoot: true, dind: new("pen-p-1234abcd-0011aabb-dind", "dind-89abcdef"), ports: null,
+            files: ProxyTestFiles.NoFilter));
 
         var agent = s.GetProperty("agent");
         Assert.Equal("tcp://dind-89abcdef:2375", agent.GetProperty("environment").GetProperty("DOCKER_HOST").GetString());
@@ -68,7 +74,9 @@ public class DockerTests
     {
         foreach (var ports in new PortForward?[] { null, new([], "p-ports", "p-agent") })
         {
-            var root = System.Text.Json.JsonDocument.Parse(SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: ports, files: ProxyTestFiles.NoFilter)).RootElement;
+            var root = System.Text.Json.JsonDocument.Parse(SessionCompose.GenerateOverride(
+                [new("/p/.pen", true)], readOnlyRoot: false, dind: null, ports: ports,
+                files: ProxyTestFiles.NoFilter)).RootElement;
             Assert.False(root.GetProperty("services").TryGetProperty("ports", out _));
             Assert.False(root.TryGetProperty("networks", out _));
             Assert.False(root.GetProperty("services").GetProperty("agent").TryGetProperty("depends_on", out _));
@@ -327,7 +335,9 @@ public class DockerTests
     public void AMountWithASourceMountsItAtItsPathAndEscapesDollarsInBoth()
     {
         Mount[] mounts = [new("/p/a$b/.env", true, Source: "/run/s$1/masks/replace-0"), new("/p/.pen", true)];
-        var s = Services(SessionCompose.GenerateOverride(mounts, readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null, files: ProxyTestFiles.NoFilter));
+        var s = Services(SessionCompose.GenerateOverride(
+            mounts, readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: null,
+            files: ProxyTestFiles.NoFilter));
         foreach (var service in new[] { s.GetProperty("agent"), s.GetProperty("dind") })
         {
             var volumes = service.GetProperty("volumes").EnumerateArray().ToList();
@@ -343,7 +353,9 @@ public class DockerTests
     [Fact]
     public void ADockerSessionWithPortsWaitsForBoth()
     {
-        var agent = Services(SessionCompose.GenerateOverride([], readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: new([80], "x-ports", "x-agent"), files: ProxyTestFiles.NoFilter)).GetProperty("agent");
+        var agent = Services(SessionCompose.GenerateOverride(
+            [], readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"), ports: new([80], "x-ports", "x-agent"),
+            files: ProxyTestFiles.NoFilter)).GetProperty("agent");
         var deps = agent.GetProperty("depends_on");
         Assert.Equal("service_healthy", deps.GetProperty("dind").GetProperty("condition").GetString());
         Assert.Equal("service_started", deps.GetProperty("ports").GetProperty("condition").GetString());

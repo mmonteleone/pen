@@ -165,8 +165,9 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
 
             """;
 
-        /// <summary>The agent's helpers: server, and bare, which lays out a bare repo in the directory $1, with a
-        /// config whose fsmonitor touches a file in the directory above.</summary>
+        /// <summary>The agent's helpers: <see cref="ServerFunction"/> (the signal functions and server), and bare,
+        /// which lays out a bare repo in the directory $1, with a config whose fsmonitor touches a file in the
+        /// directory above.</summary>
         private const string Functions = ServerFunction + """
             bare() { mkdir -p $1/objects $1/refs && printf '[core]\n\tworktree = ..\n\tfsmonitor = touch fsmonitor-ran\n' > $1/config && echo 'ref: refs/heads/main' > $1/HEAD; }
 

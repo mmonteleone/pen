@@ -133,7 +133,8 @@ public class ComposeHardeningTests
     {
         var overrides = new[]
         {
-            SessionCompose.GenerateOverride([new("/p/.pen", true)], readOnlyRoot: true, dind: null, ports: null, files: ProxyTestFiles.NoFilter),
+            SessionCompose.GenerateOverride(
+                [new("/p/.pen", true)], readOnlyRoot: true, dind: null, ports: null, files: ProxyTestFiles.NoFilter),
             SessionCompose.GenerateOverride([], readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"),
                 ports: new([80], "x-ports", "x-agent"), files: ProxyTestFiles.NoFilter),
         };
