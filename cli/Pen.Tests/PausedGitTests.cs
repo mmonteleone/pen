@@ -1121,7 +1121,8 @@ public class PausedGitTests
         var paused = new List<PausedOp> { new("/p/.git/rebase-merge", "a paused rebase", []) };
         var output = CapturingStderr(() => GitCheckReport.Print("/p", new CheckResult { Moved = moved, Failure = "reason", Paused = paused }, afterSession: true));
         var at = output.IndexOf("a paused rebase", StringComparison.Ordinal);
-        Assert.True(output.IndexOf("mv '", StringComparison.Ordinal) < at);
+        Assert.Contains("mv -n '", output);
+        Assert.True(output.IndexOf("mv -n '", StringComparison.Ordinal) < at);
         Assert.True(at < output.IndexOf("wasn't checked", StringComparison.Ordinal));
     }
 

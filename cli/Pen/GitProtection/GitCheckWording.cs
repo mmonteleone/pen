@@ -203,7 +203,8 @@ internal static class GitCheckWording
             return $"pen can't write a command for {Out.Field(from)}, since the name ends in a newline: rename it " +
                 "back by hand";
         }
-        // -n: something may be at the old path by now, and mv would move the repo into it.
+        // -n: a file may be at the old path by now, which mv would replace. A directory there takes the repo inside
+        // it, -n or not.
         return $"mv -n {Shell.Quote(JoinTree(move.Tree, move.MovedTo!))} {Shell.Quote(from)}";
     }
 
@@ -258,10 +259,14 @@ internal static class GitCheckWording
             return $"pen can't write a command for {Out.Field(renamed.From)}, " +
                 "since the name ends in a newline: rename it back by hand";
         }
-        var command = $"mv {Shell.Quote(renamed.To)} {Shell.Quote(renamed.From)}";
+        // A protected file's original was written back at the old path, which putting the changed version back is
+        // meant to replace. Anything else left the old path empty: -n, as for what the watcher moved, so a file there
+        // by now isn't replaced. A directory there takes the moved one inside it, -n or not.
+        var flag = renamed.OriginalWrittenBack ? "" : "-n ";
+        var command = $"mv {flag}{Shell.Quote(renamed.To)} {Shell.Quote(renamed.From)}";
         if (renamed.Inner is { } inner)
         {
-            command += $" && mv {Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.To)))} " +
+            command += $" && mv -n {Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.To)))} " +
                 Shell.Quote(Path.Combine(renamed.From, Path.GetFileName(inner.From)));
         }
         return command;
@@ -325,6 +330,32 @@ internal static class GitCheckWording
             $"Compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on " +
                 "disk, and put back by hand any you want to keep.",
         ]);
+    }
+
+    /// <summary>
+    /// Words, on one line, the way out of <paramref name="session"/>, kept open for the copies of protected files its
+    /// end couldn't put back (<see cref="KeptCopiesGoneAdvice"/>).
+    /// </summary>
+    public static string KeptCopiesWayOut(SessionDir session) =>
+        $"compare the copies in {Shell.Quote(session.ProtectedDir)} (manifest.json lists them) with what's on disk, " +
+        $"put back by hand any you want to keep, then end the session with rm -r {Shell.Quote(session.Path)}";
+
+    /// <summary>
+    /// Words the way out of <paramref name="session"/>, whose Pen has exited with no shells attached and which no pen
+    /// command has ended yet: its containers may still be running, so a pen command in its project ends it, or, where
+    /// that's gone, pen clean --stale, which removes them before its files.
+    /// </summary>
+    /// <remarks>
+    /// Recovery ends a project's sessions from any of its dirs, so it names the main checkout, as recovery's own
+    /// advice does. Deleting the session's files alone would leave its containers running with nothing to end them.
+    /// </remarks>
+    public static string ExitedWayOut(HostEnv host, SessionDir session)
+    {
+        var dir = session.ReadRepoDir() ?? session.ReadEnv().GetValueOrDefault("PROJECT_DIR");
+        var shown = dir is null ? "?" : Out.Field(host.Display(dir));
+        return dir is not null && Directory.Exists(dir)
+            ? $"run {RetryCommand} in {shown} to end it"
+            : $"{shown} isn't there any more, so no pen command there ends it: pen clean --stale lists how to";
     }
 
     /// <summary>

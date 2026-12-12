@@ -88,16 +88,9 @@ internal static class SessionRegistry
     public static IReadOnlyList<SessionDir> FindOpenFullyChecked(string projectKey, string runtimeDir) =>
         [.. FindOpen(projectKey, runtimeDir).Where(session => session.NeedsFullCheck)];
 
-    /// <summary>Finds every project's running sessions, for pen ps and pen allow --global.</summary>
+    /// <summary>Finds every project's running sessions, for pen attach and pen allow --global.</summary>
     public static IReadOnlyList<SessionDir> FindRunningEverywhere(HostEnv host) =>
         [.. FindOpenEverywhere(host).Where(IsRunning)];
-
-    /// <summary>
-    /// Finds every project's open sessions whose end left its check pending
-    /// (<see cref="SessionDir.EndCheckPendingMarker"/>), for pen ps.
-    /// </summary>
-    public static IReadOnlyList<SessionDir> FindEndCheckPendingEverywhere(HostEnv host) =>
-        [.. FindOpenEverywhere(host).Where(session => File.Exists(session.EndCheckPendingMarker))];
 
     /// <summary>
     /// Tells whether an open session's end check is under way or left pending
@@ -134,8 +127,11 @@ internal static class SessionRegistry
                 && PathChecks.IsInside(dir, started))))];
     }
 
-    /// <summary>Finds every project's open sessions (<see cref="FindOpen"/>), by project key, then by ID.</summary>
-    private static IEnumerable<SessionDir> FindOpenEverywhere(HostEnv host)
+    /// <summary>
+    /// Finds every project's open sessions (<see cref="FindOpen"/>), by project key, then by ID, for pen ps and the
+    /// looks that sessions whose Pen died hold no lock against.
+    /// </summary>
+    public static IEnumerable<SessionDir> FindOpenEverywhere(HostEnv host)
     {
         if (!Directory.Exists(host.StateRoot))
             yield break;
@@ -217,8 +213,8 @@ internal static class SessionRegistry
     /// So pen sign in a served repo, pen worktree remove of a served linked worktree and pen clean in a served repo's
     /// project are refused while the session runs, as they would be by a session started there, and the session
     /// doesn't start while one of them runs. Every take is a try, so a session waits on none of them. A session whose
-    /// Pen died holds none, which <see cref="RefuseSignWhileRunning"/> and <see cref="RefuseWorktreeAdminWhileServed"/>
-    /// still catch by looking once.
+    /// Pen died holds none, which <see cref="RefuseSignWhileRunning"/>, <see cref="RefuseWorktreeAdminWhileServed"/>
+    /// and <see cref="TakeForClean"/> still catch by looking once.
     /// </remarks>
     public static Locks TakeForServing(HostEnv host, IReadOnlyList<Project> served)
     {
@@ -432,24 +428,72 @@ internal static class SessionRegistry
 
     /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
     /// <remarks>
+    /// <para>
     /// It refuses while any session (or pen sign, or pen worktree add or remove) runs in any of the project's dirs, or
     /// a session of another project serves one (<see cref="TakeForServing"/>), and none starts until it's released.
+    /// </para>
+    /// <para>
+    /// A session of another project whose Pen died holds none of this project's locks, though its containers may still
+    /// serve the repo, so once project.lock is held this looks once for other projects' open sessions that hold or
+    /// serve the project's dirs (<see cref="FindOtherProjectsServing"/>), as pen sign does
+    /// (<see cref="RefuseSignWhileRunning"/>), and refuses while there are any. One that starts after the look is kept
+    /// out by project.lock. This project's own sessions whose Pen died are the caller's to end, under the lock.
+    /// </para>
     /// </remarks>
     public static FileLock TakeForClean(HostEnv host, Project project)
     {
         var runtimeDir = host.GetRuntimeDir(project.Key);
         var projectLock = FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: true);
-        if (projectLock is not null)
-            return projectLock;
+        if (projectLock is null)
+        {
+            var running = FindRunning(project.Key, runtimeDir);
+            if (running.Count > 0)
+                throw CreateRefusal("clean", running, "this project");
+            var holders = FindOtherProjectsServing(host, project);
+            throw holders.Count == 0
+                ? new PenException("refusing to clean: a pen sign, pen worktree add or remove, or another pen clean " +
+                    "is running in this project, or a session of another project serves it",
+                    hint: "try again once it's done")
+                : CreateHoldingRefusal(host, "refusing to clean", holders, CleanHoldingWhere);
+        }
 
-        var running = FindRunning(project.Key, runtimeDir);
-        if (running.Count > 0)
-            throw CreateRefusal("clean", running, "this project");
-        var serving = FindOtherProjectsHolding(host, project.Key, [project.Dir, project.RepoDir]);
-        throw serving.Count == 0
-            ? new PenException("refusing to clean: a pen sign, pen worktree add or remove, or another pen clean is " +
-                "running in this project, or a session of another project serves it", hint: "try again once it's done")
-            : CreateHoldingRefusal(host, "refusing to clean", serving, "in a directory holding this one");
+        IReadOnlyList<SessionDir> serving;
+        try
+        {
+            serving = FindOtherProjectsServing(host, project);
+        }
+        catch
+        {
+            projectLock.Dispose();
+            throw;
+        }
+
+        if (serving.Count == 0)
+            return projectLock;
+        projectLock.Dispose();
+        throw CreateHoldingRefusal(host, "refusing to clean", serving, CleanHoldingWhere);
+    }
+
+    /// <summary>Where pen clean's refusal says other projects' open sessions started, after "ended".</summary>
+    private const string CleanHoldingWhere = "in another project that holds or serves this one";
+
+    /// <summary>
+    /// Finds other projects' open sessions that hold or serve <paramref name="project"/>'s dirs: those started in its
+    /// dir or its main checkout or a directory holding either, and those serving its common git dir for linked
+    /// worktrees in their own project, which they pinned (<see cref="SessionDir.ReadTrustedRoots"/>).
+    /// </summary>
+    /// <remarks>
+    /// That's every session whose start takes the project's project.lock (<see cref="TakeForServing"/>): a nested
+    /// clone or a linked worktree it serves is inside its project, and a linked worktree's common dir is its main
+    /// checkout's. A session an older Pen started, which pinned nothing, is matched by path alone.
+    /// </remarks>
+    private static IReadOnlyList<SessionDir> FindOtherProjectsServing(HostEnv host, Project project)
+    {
+        var lineages = new[] { project.Dir, project.RepoDir }.Distinct(StringComparer.Ordinal)
+            .Select(dir => new DirLineage(dir)).ToList();
+        return [.. FindOpenEverywhere(host).Where(session => session.ProjectKey != project.Key
+            && (lineages.Any(lineage => Holds(session, lineage))
+                || (project.CommonGitDir is { } common && session.ReadTrustedRoots()?.ContainsKey(common) == true)))];
     }
 
     /// <summary>
@@ -501,37 +545,61 @@ internal static class SessionRegistry
         HostEnv host, string refusal, IReadOnlyList<SessionDir> sessions, string where)
     {
         var details = new List<string>();
+        var anyRunning = false;
         var anyOwnerless = false;
-        var anyEnded = false;
-        var anyGone = false;
+        var anyEnding = false;
         foreach (var session in sessions)
         {
             var started = session.ReadEnv().GetValueOrDefault("PROJECT_DIR") ?? "";
             var line = $"{session.Container} in {Out.Field(host.Display(started))}";
             if (IsOwned(session))
             {
+                anyRunning = true;
                 details.Add(line);
             }
             else if (HasAttached(session))
             {
+                anyRunning = true;
                 anyOwnerless = true;
                 details.Add($"{line} (its pen has exited, and shells are attached to it)");
             }
             else
             {
-                anyEnded = true;
-                // pen true can't reach a session whose project dir is gone, so it gets the way out without it.
-                var wayOut = GitCheckWording.GoneProjectWayOut(session, started.Length == 0 ? null : started);
-                anyGone |= wayOut is not null;
-                details.Add($"{line} (its pen has exited)" + (wayOut is null ? "" : $": {wayOut}"));
+                anyEnding = true;
+                var (state, wayOut) = DescribeEnding(host, session, started);
+                details.Add($"{line} ({state}): {wayOut}");
             }
         }
         var subject = sessions.Count == 1 ? "a session hasn't" : $"{sessions.Count} sessions haven't";
-        return new($"{refusal} while {subject} ended {where}:", details: details,
-            hint: anyEnded
-                ? "end them first: exit those still running, and run pen true in the directory of each whose pen " +
-                    "has exited" + (anyGone ? ", or as its line says where its directory is gone" : "")
-                : DescribeExit(anyOwnerless));
+        var hint = !anyEnding ? DescribeExit(anyOwnerless)
+            : anyRunning ? "end them first: exit those still running, and end each of the others as its line says"
+            : "end them first, as each line says";
+        return new($"{refusal} while {subject} ended {where}:", details: details, hint: hint);
+    }
+
+    /// <summary>
+    /// Says what's left of <paramref name="session"/>, open with no pen owning it or attached to it, and how to end it:
+    /// a check its end couldn't finish, copies of protected files its end kept, or, with no end yet, its containers,
+    /// which may still be running.
+    /// </summary>
+    /// <param name="host">The host, for showing paths.</param>
+    /// <param name="session">The session.</param>
+    /// <param name="started">The project dir it started in, or empty if its record doesn't name one.</param>
+    /// <remarks>
+    /// Only a session whose end has removed its containers is ended by deleting its files: deleting those of one
+    /// whose Pen has exited would leave its containers running, with no end check to come.
+    /// </remarks>
+    private static (string State, string WayOut) DescribeEnding(HostEnv host, SessionDir session, string started)
+    {
+        if (File.Exists(session.EndCheckPendingMarker))
+        {
+            return ("its end check couldn't finish",
+                GitCheckWording.GoneProjectWayOut(session, started.Length == 0 ? null : started)
+                    ?? $"run {GitCheckWording.RetryCommand} in {Out.Field(host.Display(started))} to check it again");
+        }
+        return session.ReadKeptForCopies() is { Count: > 0 }
+            ? ("kept open for the copies of its protected files", GitCheckWording.KeptCopiesWayOut(session))
+            : ("its pen has exited", GitCheckWording.ExitedWayOut(host, session));
     }
 
     /// <summary>Says how to end running sessions, some of whose Pens may have exited.</summary>

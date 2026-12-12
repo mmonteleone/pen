@@ -157,9 +157,13 @@ A session's own Pen pauses its agent while the session's proxy isn't ready, and 
 
 Otherwise a `pen worktree add` or `remove` was interrupted while it had the repo's `--docker` sessions paused. The next session, `pen sign`, `pen clean`, `pen allow` or `pen deny` in the repo unpauses them. See [pausing and recovery](worktrees.md#pausing-and-recovery).
 
+### Sessions show `(pen exited)` in `pen ps`
+
+The session's Pen exited without ending it: it was killed, or the session's end couldn't finish, as when removing its containers failed. Nothing checks its proxy then, and its containers may still be running until a Pen command in its project ends the session. With shells attached, the last `pen attach` to exit ends it. Otherwise run `pen true` in the directory the warning names. If that directory is gone, `pen clean --stale` lists how to end the session.
+
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. A session in another project that serves the repo, in a folder of clones that holds it or of linked worktrees that holds one of its worktrees, also blocks them: `pen clean` refuses while one serves any of the repo's dirs, and `pen sign` while one serves the checkout it runs in (`pen worktree remove` of a served worktree refuses too). Exit them, or run `pen true` if a Pen was killed.
+Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. A session in another project that serves the repo, in a folder of clones that holds it or of linked worktrees that holds one of its worktrees, also blocks them: `pen clean` refuses while one serves any of the repo's dirs, and `pen sign` while one serves the checkout it runs in (`pen worktree remove` of a served worktree refuses too). They refuse for such a session whose Pen was killed too, until a Pen command in its project ends it. A `--docker` session kept open for its protected copies, because its project folder is gone or was replaced, makes `pen clean` refuse in a project it holds or serves as well, until you end it with `rm -r` of its directory, as its advice says. Exit those still running, and end each of the others as its line in the refusal says: for one whose Pen was killed, which `pen ps` marks `(pen exited)`, that's `pen true` in its project, or `pen clean --stale` where its directory is gone.
 
 ### A session won't start because of a repo it would serve
 

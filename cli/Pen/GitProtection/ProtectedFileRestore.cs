@@ -259,7 +259,7 @@ internal sealed class ProtectedFileRestore(
         var quarantined = parent is null
             ? GitQuarantine.Move(RootFor(file.Path), file.Path, Why, breakLayout: false)
             : GitQuarantine.MoveIn(parent, file.Path, Why);
-        _changes.Add(quarantined);
+        _changes.Add(quarantined is Quarantined.Moved moved ? moved with { OriginalWrittenBack = true } : quarantined);
         if (quarantined is not Quarantined.Failed)
             WriteNew(parent, file.Path, original, file.Mode);
     }
@@ -277,7 +277,7 @@ internal sealed class ProtectedFileRestore(
             WriteNew(parent, to, changed, ProtectedFiles.File600);
             _changes.Add(new Quarantined.Moved(file.Path, to, "it changed during the session, so the original " +
                 "was written back and the changed version kept here (git config on this machine during a session " +
-                "does this too)"));
+                "does this too)", OriginalWrittenBack: true));
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {

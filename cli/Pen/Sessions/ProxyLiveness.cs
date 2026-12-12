@@ -49,11 +49,11 @@ namespace Pen.Sessions;
 /// held up; when pen-proxy exited during it with any status but <see cref="ProxyExitCodes.Remount"/> (its die events
 /// since the run that was ready last, from a stream of Docker's events kept open from its first start,
 /// <see cref="ProxyRunEvents"/>, or from Docker's replay of its last events where the stream ended or wrote what it
-/// couldn't read, couldn't be opened, didn't catch up with the current run within <see cref="RunEventsCatchUp"/>, or
-/// isn't trusted from the run that was ready last, as the proxy had run again before the stream was live), or ran
-/// again with no exit found; or, where pen-proxy didn't run again or that can't be told, when it didn't answer. The
-/// agent can cause each of those. Neither a stall nor a look that goes unanswered counts within
-/// <see cref="ProxyLivenessTiming.LateGrace"/> of a look of pen's own that came more than
+/// couldn't read, couldn't be opened, once didn't catch up with the current run within
+/// <see cref="RunEventsCatchUp"/>, or isn't trusted from the run that was ready last, as the proxy had run again
+/// before the stream was live), or ran again with no exit found; or, where pen-proxy didn't run again or that can't
+/// be told, when it didn't answer. The agent can cause each of those. Neither a stall nor a look that goes
+/// unanswered counts within <see cref="ProxyLivenessTiming.LateGrace"/> of a look of pen's own that came more than
 /// <see cref="ProxyLivenessTiming.Late"/> late (the host slept, or was too busy to run pen on time): the proxy
 /// was likely held up with it, which the agent can't cause. A watcher that falls behind or can't watch, and a remount
 /// after host Git took a mount away, pause the agent without counting, but a stop that lasts
@@ -320,6 +320,10 @@ internal sealed class ProxyLiveness : IDisposable
 
     private bool Look()
     {
+        // Every read of the stream's exits goes from a stop's baseline: the run that was ready last when the stop
+        // began, which is _startedAt then, and _startedAt moves on only to later runs once a stop ends. So no later
+        // read goes from before the baseline of the stop under way, or, with none, _startedAt.
+        _runEvents?.Drain(_stop is { Baseline: { } baseline } ? baseline : _startedAt);
         var late = IsLate();
         var stalled = false;
         bool? firstStart = null;

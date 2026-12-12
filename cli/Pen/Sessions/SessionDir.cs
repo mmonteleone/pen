@@ -117,6 +117,34 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </remarks>
     public string EndCheckRunningMarker => GetPath("tree-check-running");
 
+    /// <summary>
+    /// Gets the path of the marker a docker session's end writes when it keeps the session open, its check not
+    /// pending, for the copies of protected files it couldn't put back because the project dir or the git dir it
+    /// started with outside it isn't the directory the session pinned any more: it lists those dirs, for pen ps.
+    /// </summary>
+    /// <remarks>
+    /// Each later end of the session writes it again or deletes it, and it goes with the session's files.
+    /// </remarks>
+    public string KeptForCopiesMarker => GetPath("copies-kept");
+
+    /// <summary>Writes <see cref="KeptForCopiesMarker"/>, listing <paramref name="replaced"/>.</summary>
+    public void WriteKeptForCopies(IEnumerable<string> replaced) =>
+        File.WriteAllText(KeptForCopiesMarker, string.Concat(replaced.Select(dir => dir + "\0")));
+
+    /// <summary>Reads the dirs <see cref="KeptForCopiesMarker"/> lists.</summary>
+    /// <returns>The dirs, or null when the session isn't kept for its copies or the marker can't be read.</returns>
+    public IReadOnlyList<string>? ReadKeptForCopies()
+    {
+        try
+        {
+            return File.ReadAllText(KeptForCopiesMarker).Split('\0')[..^1];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
     public string EventsDir => GetPath("events");
 

@@ -31,7 +31,7 @@ Without the hint, herdr times out while the session keeps running.
 
 ## Exit the agent before closing its pane
 
-**Exit the agent before closing its pane or stopping herdr.** herdr sends a hangup, then kills `pen` about a second later. Pen may not finish ending the session in that second: session files and the proxy can remain, along with a repo the agent made in the project that the session's end would have moved aside. The warnings disappear with the pane, and `pen ps` shows nothing.
+**Exit the agent before closing its pane or stopping herdr.** herdr sends a hangup, then kills `pen` about a second later. Pen may not finish ending the session in that second: session files and the proxy can remain, along with a repo the agent made in the project that the session's end would have moved aside. The warnings disappear with the pane, but `pen ps` lists the session marked `(pen exited)`, with how to end it.
 
 If this happens, run `pen true` in the project before any host Git to finish cleanup. Look for `….pen-quarantine` files in the project, and after a `--docker` session in the Git directory too, because Pen doesn't repeat quarantine notices.
 

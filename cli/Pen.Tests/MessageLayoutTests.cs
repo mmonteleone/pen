@@ -32,7 +32,7 @@ public class MessageLayoutTests
             "      it changed. COULD NOT MOVE IT (busy)\n" +
             "  Inspect each one before putting it back (a hook or a core.* setting in its config runs on this " +
             "machine). To restore one:\n" +
-            "    mv '/p/.git/hooks.pen-quarantine' '/p/.git/hooks'\n" +
+            "    mv -n '/p/.git/hooks.pen-quarantine' '/p/.git/hooks'\n" +
             "    ln -s '.git/foo' '/p/docs'";
         var warning = GitCheckWording.Warning("/p", Moved, afterSession: true);
 
@@ -60,9 +60,33 @@ public class MessageLayoutTests
         var details = GitCheckWording.Warning("/p", [moved], afterSession: true).Details;
 
         Assert.Equal(
-            "  mv '/p/sub/.git.pen-quarantine' '/p/sub/.git' && " +
-                "mv '/p/sub/.git/HEAD.pen-quarantine' '/p/sub/.git/HEAD'",
+            "  mv -n '/p/sub/.git.pen-quarantine' '/p/sub/.git' && " +
+                "mv -n '/p/sub/.git/HEAD.pen-quarantine' '/p/sub/.git/HEAD'",
             details[^1]);
+    }
+
+    /// <summary>
+    /// A moved-aside repo left its path empty, so its command won't replace what's there by now; a protected file's
+    /// changed version is meant to replace the original written back there.
+    /// </summary>
+    [Fact]
+    public void OnlyAWrittenBackFilesCommand_ReplacesWhatsAtThePath()
+    {
+        Quarantined[] moved =
+        [
+            new Quarantined.Moved("/p/sub/.git", "/p/sub/.git.pen-quarantine", "a nested repo"),
+            new Quarantined.Moved("/p/.git/config", "/p/.git/config.pen-quarantine", "it changed",
+                OriginalWrittenBack: true),
+        ];
+
+        var details = GitCheckWording.Warning("/p", moved, afterSession: true).Details;
+
+        Assert.Equal(
+            [
+                "  mv -n '/p/sub/.git.pen-quarantine' '/p/sub/.git'",
+                "  mv '/p/.git/config.pen-quarantine' '/p/.git/config'",
+            ],
+            details.TakeLast(2));
     }
 
     [Fact]

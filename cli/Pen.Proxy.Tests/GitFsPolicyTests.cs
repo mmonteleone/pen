@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Pen.Proxy.GitFilter;
 using Pen.TestSupport;
 
@@ -1310,7 +1311,7 @@ public class GitFsPolicyTests
             // They come before the start sentinel's, so what's recorded until it's seen is dropped.
             var startSentinel = Path.Combine(gitDir, _startSentinel);
             File.WriteAllText(startSentinel, "");
-            _startSeen.Wait(TimeSpan.FromSeconds(10));
+            AwaitSeen(startSentinel, _startSeen);
             lock (_lock)
             {
                 _paths.Clear();
@@ -1335,8 +1336,9 @@ public class GitFsPolicyTests
         /// <summary>Waits for the watcher to catch up, then stops it.</summary>
         public void Stop()
         {
-            File.WriteAllText(Path.Combine(gitDir, _sentinel), "");
-            _sentinelSeen.Wait(TimeSpan.FromSeconds(10));
+            var sentinel = Path.Combine(gitDir, _sentinel);
+            File.WriteAllText(sentinel, "");
+            AwaitSeen(sentinel, _sentinelSeen);
             _watcher?.Dispose();
             _watcher = null;
             File.Delete(Path.Combine(gitDir, _sentinel));
@@ -1344,6 +1346,19 @@ public class GitFsPolicyTests
             {
                 _paths.Remove(_sentinel);
                 _renames.RemoveAll(rename => rename.From == _sentinel || rename.To == _sentinel);
+            }
+        }
+
+        /// <summary>Waits for the watcher to report a sentinel, writing it again each second: a loaded machine can
+        /// delay or coalesce events, and moving on without the sentinel would take what's missing for what Git
+        /// didn't touch.</summary>
+        private static void AwaitSeen(string sentinel, ManualResetEventSlim seen)
+        {
+            var waited = Stopwatch.StartNew();
+            while (!seen.Wait(TimeSpan.FromSeconds(1)))
+            {
+                Assert.True(waited.Elapsed < TimeSpan.FromMinutes(1), $"never saw {Path.GetFileName(sentinel)}");
+                File.WriteAllText(sentinel, waited.ElapsedTicks.ToString());
             }
         }
 

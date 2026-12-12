@@ -13,7 +13,7 @@ Commands, options and output conventions, plus upgrading and cleaning up. Run `p
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](sessions.md#attaching-to-a-running-session) |
-| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects, marking paused sessions and those with attached shells, and warn of a session whose end couldn't check all of its project |
+| `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools and egress mode across projects, marking paused sessions, those whose Pen has exited (`(pen exited)`) and those with attached shells, and warn of a session whose end couldn't check all of its project |
 | `pen home` | Print the path of this repo's [sandbox home](configuration.md#sandbox-home) on the host and warn about Git repos in it |
 | `pen worktree list`, `pen worktree ls` | List this repo's main checkout and [worktrees](sessions.md#worktrees), with each one's branch and whether a session runs there |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](sessions.md#worktrees), pausing the repo's `--docker` sessions for the Git calls |
@@ -83,7 +83,7 @@ Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker im
 | `pen clean --stale` | Sandbox homes, volumes, approvals, logs and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
-`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo.
+`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo, or while a session of another project that holds or serves the repo hasn't ended, even once that session's Pen was killed.
 
 Before running `pen clean --stale`, mount any external drives that hold projects, since a missing mount looks like a deleted project. Pen lists state it can't identify so you can review it manually.
 

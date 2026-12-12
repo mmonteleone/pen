@@ -91,7 +91,7 @@ public class EventLogReadingTests
         Assert.Contains("  mv -n '/p/bare/HEAD.pen-quarantine' '/p/bare/HEAD'", warning.Details);
         Assert.Contains("  pen can't write a command for /p/\"bad\\303/.git\", since its path is shown quoted, as " +
             "git quotes one that isn't UTF-8: rename it back by hand", warning.Details);
-        Assert.DoesNotContain("mv '/p/stuck", text);
+        Assert.DoesNotContain("mv -n '/p/stuck", text);
         Assert.DoesNotContain('\u001b', text);
         Assert.DoesNotContain("rotated", text);
         Assert.Contains("HEAD.pen-quarantine: rename that back too.", text);

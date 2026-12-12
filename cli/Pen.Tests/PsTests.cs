@@ -205,8 +205,8 @@ public class PsTests
     }
 
     /// <summary>
-    /// A paused session with attached shells carries both marks in one, and a session whose Pen exited is listed
-    /// while shells are attached to it; the columns stay tab-separated when piped.
+    /// A paused session with attached shells carries both marks in one, and a session whose Pen exited is listed and
+    /// marked so while shells are attached to it; the columns stay tab-separated when piped.
     /// </summary>
     [Fact]
     public void APausedSessionWithAttachedShellsIsMarkedWithBoth()
@@ -229,8 +229,8 @@ public class PsTests
         {
             var sessions = SessionRegistry.FindRunningEverywhere(host);
             var rows = Render(host, sessions, Now.AddSeconds(5)).Split('\n');
-            Assert.Equal("/srv/a   cdcd0001 (paused, 2 attached)                                5s   a", rows[1]);
-            Assert.Equal("/srv/a   cdcd0002 (1 attached)                                        4s   b", rows[2]);
+            Assert.Equal("/srv/a   cdcd0001 (paused, 2 attached)                                    5s   a", rows[1]);
+            Assert.Equal("/srv/a   cdcd0002 (pen exited, 1 attached)                                4s   b", rows[2]);
             var piped = PsCommand.ListRows(host, sessions, Now.AddSeconds(5));
             Assert.Equal(["/srv/a", "cdcd0001 (paused, 2 attached)", "", "", "", "", "5s", "a"], piped[0]);
         }
@@ -293,9 +293,8 @@ public class PsTests
     }
 
     /// <summary>
-    /// A session kept open because its end check couldn't finish isn't running, so it isn't listed, but pen ps warns
-    /// of it after the table or the note that none are running: a check of its working tree, or a docker session's
-    /// check of Git. When its project dir isn't there any more, no pen command can check it again, so the hint says how
+    /// A session kept open because its end check couldn't finish has ended, so it isn't listed, and no note says none
+    /// are running, but pen ps warns of it: a check of its working tree, or a docker session's check of Git. When its project dir isn't there any more, no pen command can check it again, so the hint says how
     /// to end it.
     /// </summary>
     [Theory]
@@ -324,7 +323,7 @@ public class PsTests
                 "inspect its .git and any repos nested in it by hand, then end the session with rm -r " +
                 $"{Shell.Quote(pending.Path)}\n"
             : "  hint: run pen true there to see what it couldn't check\n";
-        Assert.Equal("pen: no sessions running\n" + (docker
+        Assert.Equal((docker
             ? $"pen: warning: session bbbb0001 ended, but pen couldn't finish checking Git in {dir}\n" +
                 "  Git run there could run code the sandbox planted where the check couldn't look. The next pen " +
                 "command there checks again, and no session starts there until that check finishes.\n"
@@ -332,6 +331,103 @@ public class PsTests
                 "  Git run there could use a repo the sandbox planted where the check couldn't look. The next pen " +
                 "command there checks again, and no session starts there until that check finishes.\n") +
             hint, captured.ToString());
+    }
+
+    /// <summary>Runs pen ps, capturing what it writes to stdout and to stderr.</summary>
+    private static (string Stdout, string Stderr) RunPs(HostEnv host)
+    {
+        var stdout = Console.Out;
+        var stderr = Console.Error;
+        var capturedOut = new StringWriter();
+        var capturedErr = new StringWriter();
+        Console.SetOut(capturedOut);
+        Console.SetError(capturedErr);
+        try { new PsCommand(host, new FixedClock(Now)).Run(showHeader: false); }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+        return (capturedOut.ToString(), capturedErr.ToString());
+    }
+
+    [Fact]
+    public void RunSaysNoSessionsRunning_OnlyWhenNoneIsOpen()
+    {
+        using var t = new TempDir();
+        Assert.Equal(("", "pen: no sessions running\n"), RunPs(t.Host()));
+    }
+
+    /// <summary>
+    /// A session whose Pen has exited with no shells attached is listed, marked, beside the running ones, and pen ps
+    /// warns that its containers may still run and says how to end it: pen true in its project's main checkout, which
+    /// ends the sessions of all its dirs, or, where that's gone, pen clean --stale.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunListsASessionWhosePenHasExited_AndSaysHowToEndIt(bool gone)
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var main = gone ? Path.Combine(t.Path, "gone") : t.Sub("main");
+        var worktree = gone ? Path.Combine(t.Path, "gone-wt") : t.Sub("wt");
+        using var running = Session(host, "pen-a-11111111", "bbbb0001", main, ["a"], Now.AddMinutes(-5));
+        _ = Session(host, "pen-a-11111111", "bbbb0002", worktree, ["b"], Now.AddMinutes(-1), dead: true);
+        File.WriteAllText(Path.Combine(host.GetRuntimeDir("pen-a-11111111"), ProjectRuntime.ProjectDirFile),
+            main + "\n");
+
+        var (stdout, stderr) = RunPs(host);
+
+        var rows = stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(2, rows.Length);
+        Assert.StartsWith($"{main}\tbbbb0001\t", rows[0]);
+        Assert.StartsWith($"{worktree}\tbbbb0002 (pen exited)\t", rows[1]);
+        var hint = gone
+            ? $"{main} isn't there any more, so no pen command there ends it: pen clean --stale lists how to"
+            : $"run pen true in {main} to end it";
+        Assert.Equal("pen: warning: session bbbb0002's pen has exited: its containers may still be running, with " +
+            "nothing checking its proxy, until a pen command in its project ends it\n" +
+            $"  hint: {hint}\n", stderr);
+    }
+
+    /// <summary>
+    /// A docker session whose end kept it open for the copies of protected files it couldn't put back, as its project
+    /// dir isn't the one it pinned any more, has ended, so it isn't listed, but pen ps warns of it with the advice its
+    /// end gave; once its end leaves it pending instead, only the pending check is warned of.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RunWarnsOfASessionKeptForItsCopies_WithoutListingIt(bool pending)
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var dir = t.Sub("a");
+        _ = Session(host, "pen-a-11111111", "bbbb0001", dir, ["claude"], Now, docker: true, dead: true);
+        var kept = new SessionDir("pen-a-11111111", Path.Combine(host.GetRuntimeDir("pen-a-11111111"), "sessions",
+            "bbbb0001"));
+        kept.WriteTrustedRoots([]);
+        kept.WriteKeptForCopies([dir]);
+        if (pending)
+            File.WriteAllText(kept.EndCheckPendingMarker, "");
+
+        var (stdout, stderr) = RunPs(host);
+
+        Assert.Equal("", stdout);
+        Assert.DoesNotContain("no sessions running", stderr);
+        Assert.DoesNotContain("pen has exited", stderr);
+        if (pending)
+        {
+            Assert.StartsWith($"pen: warning: session bbbb0001 ended, but pen couldn't finish checking Git in {dir}\n",
+                stderr);
+            Assert.DoesNotContain("copies", stderr);
+            return;
+        }
+        var advice = GitCheckWording.KeptCopiesGoneAdvice(kept, [dir]);
+        Assert.Equal($"pen: warning: session bbbb0001 in {dir} ended, but stays open for the copies of its protected " +
+            "files\n" + string.Concat(new[] { advice.Headline }.Concat(advice.Details).Select(line => $"  {line}\n")),
+            stderr);
     }
 
     [Theory]

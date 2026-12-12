@@ -151,8 +151,9 @@ internal static class SessionTeardown
     /// directory the agent could write is elsewhere now, and a check here would never finish. So does a git dir outside
     /// the project that isn't the one it started with any more, though the project's tree is still checked, and
     /// anything else that check couldn't finish is pending. If the session saved protected files that nothing could
-    /// put back through such a directory, it keeps its files and stays open, not pending, and says to end it with
-    /// rm -r once the user has dealt with the copies. Repos outside the
+    /// put back through such a directory, it keeps its files and stays open, not pending, marked so for pen ps
+    /// (<see cref="SessionDir.KeptForCopiesMarker"/>), and says to end it with rm -r once the user has dealt with the
+    /// copies. Repos outside the
     /// project that it reports are what it found, not where it couldn't look: they leave the check unfinished, so no
     /// reminder runs git, but a check again would only report them again, so they don't keep the session.
     /// </para>
@@ -190,6 +191,7 @@ internal static class SessionTeardown
                 Out.Note(GitCheckWording.KeptCopiesGoneAdvice(session, check.RootsReplaced));
             else if (check.RestoreIncomplete)
                 Out.Note(GitCheckWording.KeptCopiesAdvice(session, check.RestoreBlocked));
+            MarkKeptForCopies(session, !pending && check.RestoreLostWithReplacedRoots ? check.RootsReplaced : null);
             return SettleFullCheck(session, new(finished, isClean ? projectDir : null), pending,
                 keepFiles: pending || check.RestoreIncomplete);
         }
@@ -372,6 +374,27 @@ internal static class SessionTeardown
         {
             return false;
         }
+    }
+
+    /// <summary>
+    /// Writes <see cref="SessionDir.KeptForCopiesMarker"/> listing <paramref name="replaced"/>, the dirs that kept the
+    /// session's protected files from going back, or deletes one an earlier end left when null.
+    /// </summary>
+    /// <remarks>
+    /// It only words pen ps's listing: one that can't be written shows the session as one whose Pen has exited, whose
+    /// next end prints the advice again.
+    /// </remarks>
+    private static void MarkKeptForCopies(SessionDir session, IReadOnlyList<string>? replaced)
+    {
+        try
+        {
+            if (replaced is null)
+                File.Delete(session.KeptForCopiesMarker);
+            else
+                session.WriteKeptForCopies(replaced);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>

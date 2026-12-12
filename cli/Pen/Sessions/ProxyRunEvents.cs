@@ -24,14 +24,22 @@ namespace Pen.Sessions;
 /// proxy-dind's events too: each line names its container, and those of others are passed over.
 /// </para>
 /// <para>
-/// A stream that ends, or writes a line that can't be read, has failed for good and says nothing more, and callers go
-/// back to Docker's replay.
+/// A stream that ends, writes a line that can't be read, or doesn't catch up within a wait has failed for good and
+/// says nothing more, and callers go back to Docker's replay: one that fell behind on a busy host may stay behind, and
+/// a wait for it would hold up every stop after.
+/// </para>
+/// <para>
+/// Each look drains what the stream has read ahead (<see cref="Drain"/>), dropping the events no later read can ask
+/// for, so a long session holds only those since the run that was ready last.
 /// </para>
 /// </remarks>
 internal sealed class ProxyRunEvents : IDisposable
 {
     /// <summary>The longest line read; an event's is under 40 bytes.</summary>
     private const int MaxLineBytes = 1024;
+
+    /// <summary>The most lines a drain reads, so a stream Docker floods never holds up a look.</summary>
+    private const int MaxDrainLines = 1024;
 
     private const string Format =
         "{{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} {{index .Actor.Attributes \"exitCode\"}}";
@@ -50,8 +58,12 @@ internal sealed class ProxyRunEvents : IDisposable
     /// null until <see cref="TrustFrom"/> has found one.</summary>
     private long? _trustedFrom;
 
-    /// <summary>Whether the stream ended or wrote a line that couldn't be read, so what it recorded can't be trusted
-    /// to be all there was.</summary>
+    /// <summary>When the earliest event still held may be, in nanoseconds since the Unix epoch: those before were
+    /// dropped by <see cref="Drain"/>.</summary>
+    private long _droppedBefore = long.MinValue;
+
+    /// <summary>Whether the stream ended, wrote a line that couldn't be read, or didn't catch up in time, so what it
+    /// recorded can't be trusted to be all there was.</summary>
     private bool _failed;
 
     private ProxyRunEvents(ProcLink link, string container, TimeProvider clock, long since)
@@ -121,13 +133,21 @@ internal sealed class ProxyRunEvents : IDisposable
     /// <param name="until">When a later run started, by Docker's clock.</param>
     /// <param name="catchUp">How long to wait for the stream.</param>
     /// <returns>The statuses, none when it exited none; or null when the stream can't say: it has failed, isn't
-    /// trusted from <paramref name="since"/>, or didn't read that start in time.</returns>
+    /// trusted from <paramref name="since"/>, dropped events from before <paramref name="since"/>, or didn't read that
+    /// start in time, which fails it.</returns>
     /// <remarks>Called from one thread at a time.</remarks>
     public IReadOnlyList<int>? ReadExitsBetween(string since, string until, TimeSpan catchUp)
     {
         if (_failed || _trustedFrom is not { } trustedFrom || !TryParseTime(since, out var from)
-            || !TryParseTime(until, out var to) || from < trustedFrom || !ReadUntilStartFrom(to, catchUp))
+            || !TryParseTime(until, out var to) || from < trustedFrom || from < _droppedBefore)
         {
+            return null;
+        }
+        if (!ReadUntilStartFrom(to, catchUp))
+        {
+            // A stream that hasn't read that start in time may not have read the exits before it either, and may stay
+            // that far behind: from here on, callers read Docker's replay without waiting on it.
+            Fail();
             return null;
         }
         var exits = new List<int>();
@@ -139,6 +159,34 @@ internal sealed class ProxyRunEvents : IDisposable
         return exits;
     }
 
+    /// <summary>Reads what the stream has read ahead, without waiting, and drops the events no later
+    /// <see cref="ReadExitsBetween"/> can ask for: those before <paramref name="keepFrom"/> or the run it's trusted
+    /// from, whichever is later.</summary>
+    /// <param name="keepFrom">The earliest <c>since</c> a later read can give, by Docker's clock; null to drop none.
+    /// A read that gives an earlier one returns null, so a wrong bound costs only a read of Docker's replay.</param>
+    /// <remarks>Called from one thread at a time.</remarks>
+    public void Drain(string? keepFrom)
+    {
+        for (var lines = 0; lines < MaxDrainLines && !_failed && TryReadEvent(TimeSpan.Zero); lines++)
+        {
+        }
+        if (_failed || _trustedFrom is not { } trustedFrom || keepFrom is null
+            || !TryParseTime(keepFrom, out var from))
+        {
+            return;
+        }
+        var dropBefore = Math.Max(from, trustedFrom);
+        if (dropBefore <= _droppedBefore)
+            return;
+        // Exits are read only after since, and starts only at or after until, which is later: an event at since is
+        // kept all the same.
+        _events.RemoveAll(read => read.At < dropBefore);
+        _droppedBefore = dropBefore;
+    }
+
+    /// <summary>Gets how many events the stream holds.</summary>
+    internal int Held => _events.Count;
+
     /// <summary>Reads the stream until it has read a start at or after <paramref name="time"/>, for up to
     /// <paramref name="catchUp"/>.</summary>
     /// <returns>Whether it has; false too when the stream has failed, which this notes.</returns>
@@ -147,24 +195,32 @@ internal sealed class ProxyRunEvents : IDisposable
         var started = _clock.GetTimestamp();
         while (!HasStartFrom(time))
         {
-            if (_failed)
-                return false;
             var left = catchUp - _clock.GetElapsedTime(started);
-            switch (_link.Read(left > TimeSpan.Zero ? left : TimeSpan.Zero))
-            {
-                case LinkRead.Line line when TryParseEvent(line.Bytes, out var name, out var read):
-                    if (name == _container)
-                        _events.Add(read);
-                    break;
-                case LinkRead.TimedOut:
-                    return false;
-                default:
-                    // It ended, or wrote what it never writes: from here on, callers read Docker's replay.
-                    Fail();
-                    return false;
-            }
+            if (_failed || !TryReadEvent(left > TimeSpan.Zero ? left : TimeSpan.Zero))
+                return false;
         }
         return true;
+    }
+
+    /// <summary>Reads a line of the stream within <paramref name="timeout"/>, keeping the container's start or exit.
+    /// </summary>
+    /// <returns>Whether it read one; false when it timed out, or when the stream ended or wrote what it never writes,
+    /// which fails it.</returns>
+    private bool TryReadEvent(TimeSpan timeout)
+    {
+        switch (_link.Read(timeout))
+        {
+            case LinkRead.Line line when TryParseEvent(line.Bytes, out var name, out var read):
+                if (name == _container)
+                    _events.Add(read);
+                return true;
+            case LinkRead.TimedOut:
+                return false;
+            default:
+                // It ended, or wrote what it never writes: from here on, callers read Docker's replay.
+                Fail();
+                return false;
+        }
     }
 
     /// <summary>Notes that the stream can't say, for good, and stops it.</summary>

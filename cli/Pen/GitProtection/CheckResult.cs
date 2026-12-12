@@ -95,10 +95,12 @@ internal abstract record Quarantined
 
     /// <summary>A rename the check made, which renaming <see cref="To"/> back to From undoes.</summary>
     /// <remarks>
-    /// For a protected file written back in place, From is that file and To is where its changed version was kept.
+    /// For a protected file written back in place, From is that file, To is where its changed version was kept, and
+    /// OriginalWrittenBack is set: renaming To back replaces the original. Otherwise nothing was left at From.
     /// Inner is a second rename inside the moved item (a .git directory's HEAD), if any.
     /// </remarks>
-    internal sealed record Moved(string From, string To, string Why, InnerRename? Inner = null)
+    internal sealed record Moved(
+        string From, string To, string Why, InnerRename? Inner = null, bool OriginalWrittenBack = false)
         : Quarantined(From, Why);
 
     /// <summary>
