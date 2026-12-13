@@ -378,13 +378,6 @@ internal sealed class SessionDir(string projectKey, string path)
     public string MasksDir => GetPath("masks");
 
     /// <summary>
-    /// Gets the path of the empty directory the agent's container mounts read-only over each directory the proxy's
-    /// git filter serves, which the filter is mounted over in turn (<see cref="ProxyFilePlan.FilterRoots"/>). Until
-    /// the filter is there, or when it's gone, Git there finds no repo.
-    /// </summary>
-    public string FailClosedDir => GetPath("git-closed");
-
-    /// <summary>
     /// Gets the path of the home seed staged for the session (<see cref="Configuration.SeedStaging"/>), which it
     /// mounts read-only at /etc/pen/seed.
     /// </summary>

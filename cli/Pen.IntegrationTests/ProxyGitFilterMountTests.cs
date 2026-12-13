@@ -10,7 +10,7 @@ namespace Pen.IntegrationTests;
 /// <remarks>
 /// Each test makes its own target, as a session's agent would be: a container running a readable busybox (so, like
 /// the agent, it's dumpable) as the session's user with no capabilities, its project bound at the same path as on the
-/// host, and an empty read-only directory over the project's <c>.git</c>, the fail-closed mount the filter goes over.
+/// host, and an empty read-only tmpfs over the project's <c>.git</c>, the fail-closed mount the filter goes over.
 /// The project is a scratch repository. The image is the one the pen under test runs
 /// (<see cref="ProxyContainers.Image"/>).
 /// </remarks>
@@ -485,7 +485,6 @@ public sealed class ProxyGitFilterMountTests
         // filter's. With its connection ended while the target lives, pen-proxy fails, and Docker brings it back to
         // mount again.
         var restarts = scene.RestartCount();
-        scene.SkipIfTheHostCantRemove(sub, restarts);
         scene.Remake(sub, restarts);
         scene.WaitUntilRemounted(restarts, sub);
 
@@ -512,7 +511,6 @@ public sealed class ProxyGitFilterMountTests
         scene.WaitUntilReady();
 
         var restarts = scene.RestartCount();
-        scene.SkipIfTheHostCantRemove(sub, restarts);
         Directory.Delete(sub, recursive: true);
         var left = Polling.WaitUntil(
             () =>
@@ -551,7 +549,6 @@ public sealed class ProxyGitFilterMountTests
         // The host clones it again: the kernel takes the fail-closed mount and the filter away with the old
         // directory, pen-proxy fails, and pen-mount --pinned won't mount over the new one.
         var restarts = scene.RestartCount();
-        scene.SkipIfTheHostCantRemove(clone, restarts);
         scene.Remake(clone, restarts);
         var left = Polling.WaitUntil(
             () =>
@@ -754,7 +751,6 @@ public sealed class ProxyGitFilterMountTests
             Project = Git.Repo(Path.Combine(Root, "project"));
             GitDir = Path.Combine(Project, ".git");
             Directory.CreateDirectory(Path.Combine(GitDir, "hooks"));
-            Empty = Directory.CreateDirectory(Path.Combine(Root, "empty")).FullName;
             Bin = Directory.CreateDirectory(Path.Combine(Root, "bin")).FullName;
             CopyBusybox();
         }
@@ -764,8 +760,6 @@ public sealed class ProxyGitFilterMountTests
         public string Project { get; }
 
         public string GitDir { get; }
-
-        public string Empty { get; }
 
         public string Bin { get; }
 
@@ -782,10 +776,11 @@ public sealed class ProxyGitFilterMountTests
             return checkout;
         }
 
-        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and the empty read-only
-        /// directory over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a
-        /// directory. The target runs as <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c>
-        /// is false, gets the fail-closed mounts in <c>closed</c>, if given, in place of those, and has a read-only
+        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and an empty read-only tmpfs,
+        /// as a session's agent has, over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when
+        /// that's a directory; and an empty read-write tmpfs over each of <c>writable</c>. The target runs as
+        /// <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c> is false, gets the fail-closed
+        /// mounts in <c>closed</c>, if given, in place of those, and has a read-only
         /// root file system with <c>readOnlyRoot</c>. With <c>holdsCapability</c> it starts as root with CHOWN, which
         /// the proxy's container lacks, as a session's agent does, and drops to its user and every capability once
         /// <c>/tmp/drop</c> exists.</summary>
@@ -814,12 +809,16 @@ public sealed class ProxyGitFilterMountTests
                 "-e", "PATH=/agent",
                 "--mount", $"type=bind,source={Bin},target=/agent,readonly",
                 "--mount", $"type=bind,source={tree},target={Project}",
-                .. closed.SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path},readonly" }),
-                .. (writable ?? []).SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path}" }),
+                .. closed.SelectMany(path => new[] { "--mount", EmptyTmpfs(path) + ",readonly" }),
+                .. (writable ?? []).SelectMany(path => new[] { "--mount", EmptyTmpfs(path) }),
                 "--entrypoint", "/agent/busybox", ProxyContainers.Image,
                 .. holdsCapability ? new[] { "sh", "-c", DropScript(user ?? User) } : ["sleep", "3600"],
             ]);
         }
+
+        /// <summary>Makes the --mount of an empty tmpfs at <paramref name="path"/>, as a session's fail-closed mount
+        /// is but for being read-only.</summary>
+        private static string EmptyTmpfs(string path) => $"type=tmpfs,target={path},tmpfs-size=4096,tmpfs-mode=0555";
 
         /// <summary>Makes the script of a target that holds its capabilities until <c>/tmp/drop</c> exists, then
         /// execs a sleep as <paramref name="user"/> (uid:gid) with none, keeping its PID.</summary>
@@ -905,29 +904,6 @@ public sealed class ProxyGitFilterMountTests
             }
         }
 
-        /// <summary>On Docker Desktop, checks that the host can neither rename nor remove <paramref name="directory"/>,
-        /// an export the target has mounts over, and that the target still has the filter there, served by the
-        /// pen-proxy that ran at <paramref name="restarts"/>; then skips the calling test, whose removal can't happen
-        /// there. Elsewhere it does nothing.</summary>
-        /// <remarks>Removing it empties it first, as rm -rf does, through the host's file system.</remarks>
-        public void SkipIfTheHostCantRemove(string directory, int restarts)
-        {
-            if (!IntegrationEnvironment.IsDockerDesktop)
-                return;
-            var identity = Files.FindIdentity(directory);
-            Assert.True(Files.IsRefused(() => Directory.Move(directory, directory + "-moved")),
-                $"the host renamed {directory}");
-            Assert.True(Files.IsRefused(() => Directory.Delete(directory, recursive: true)),
-                $"the host removed {directory}");
-            Assert.True(identity is not null && Files.FindIdentity(directory) == identity,
-                $"{directory} isn't the directory it was");
-            Assert.Equal(FuseType, InAgent($"stat -f -c %t {directory}").RequireSuccess().Stdout.Trim());
-            Assert.Contains(FilterMounts(), line => line.Contains($" {directory} ", StringComparison.Ordinal));
-            WaitUntilReady();
-            Assert.Equal(restarts, RestartCount());
-            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
-        }
-
         /// <summary>Kills pen-proxy, if it's running, as <see cref="KillProxy(string)"/> does.</summary>
         public void KillProxy() =>
             _ = InProxy("for d in /proc/[0-9]*; do if [ \"$(/bin/busybox cat $d/comm 2>/dev/null)\" = pen-proxy ]; " +
@@ -1007,9 +983,6 @@ public sealed class ProxyGitFilterMountTests
         public void Dispose()
         {
             Docker.RemoveContainers([Proxy, Agent]);
-            // Docker Desktop leaves its deny-delete ACL on a bound directory the host renamed a directory above.
-            if (IntegrationEnvironment.IsDockerDesktop)
-                new HostCommand("chmod", ["-R", "-N", Root]).Run();
             try
             {
                 Directory.Delete(Root, recursive: true);

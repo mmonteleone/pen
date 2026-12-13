@@ -135,8 +135,8 @@ public class MessageLayoutTests
         var warning = GitCheckWording.NotCheckedWarning("/p", "busy", failedMoves: true);
 
         Assert.EndsWith("nested in it by hand first. For what pen couldn't move, clear what stops the rename, such " +
-            "as a file flag (chflags on macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS; Docker " +
-            "Desktop can leave one) or a mount.", warning.Hint);
+            "as a file flag (chflags on macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS) or a " +
+            "mount.", warning.Hint);
     }
 
     [Fact]

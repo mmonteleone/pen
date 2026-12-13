@@ -33,7 +33,10 @@ internal static class GitCheckReport
             Out.Warning(GitCheckWording.OutsideReposWarning(check.OutsideRepos));
     }
 
-    /// <summary>Prints the directories a check made listable, and kept that way.</summary>
+    /// <summary>
+    /// Prints the directories a check made listable, and kept that way, and those it removed Docker Desktop's deny
+    /// delete ACL entry from.
+    /// </summary>
     public static void PrintModeChanges(string dir, CheckResult check)
     {
         foreach (var change in check.ModeChanges)
@@ -42,5 +45,7 @@ internal static class GitCheckReport
                 $"changed {PathChecks.FormatPath(dir, change.Path)} from mode {FileModes.Octal(change.Was)} " +
                 $"to {FileModes.Octal(change.Now)} so it could be checked, and left it that way");
         }
+        foreach (var removal in check.AclRemovals)
+            Out.WriteLine(GitCheckWording.AclRemoved(dir, removal.Path));
     }
 }

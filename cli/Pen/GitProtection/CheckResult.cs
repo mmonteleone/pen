@@ -19,6 +19,12 @@ internal sealed record CheckResult
     /// <summary>Gets the directories the check made listable (or writable) and left so.</summary>
     public IReadOnlyList<ModeChange> ModeChanges { get; init; } = [];
 
+    /// <summary>
+    /// Gets the directories the check removed the deny delete ACL entry Docker Desktop leaves from, so it could move
+    /// them aside.
+    /// </summary>
+    public IReadOnlyList<AclRemoval> AclRemovals { get; init; } = [];
+
     /// <summary>Gets the protected files that changed with nothing to set aside.</summary>
     public IReadOnlyList<RestoredFile> Restored { get; init; } = [];
 
@@ -133,3 +139,9 @@ internal sealed record RestoredFile(string Path, string What);
 
 /// <summary>A directory the check made listable (or writable) and left that way.</summary>
 internal sealed record ModeChange(string Path, UnixFileMode Was, UnixFileMode Now);
+
+/// <summary>
+/// A directory the check removed the <c>user:&lt;you&gt; deny delete</c> ACL entry from, which Docker Desktop for Mac
+/// leaves on a directory it had a mount over, so it could move it aside; its path before it was moved.
+/// </summary>
+internal sealed record AclRemoval(string Path);

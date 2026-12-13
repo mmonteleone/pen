@@ -88,14 +88,6 @@ public sealed class ProxyLivenessSessionTests(
         "host Git that recreates a checkout the agent holds a cwd in pauses the agent until it's remounted")]
     public void ARecreatedCheckoutIsRemounted()
     {
-        if (IntegrationEnvironment.IsDockerDesktop)
-        {
-            // Host Git empties sub but can't remove it, so the agent keeps the filter there.
-            Assert.True(benign.RecreateRefused, benign.Summary());
-            Assert.True(benign.Session.OutputLines.Contains("a: served"), benign.Summary());
-            Assert.True(benign.Session.OutputLines.Contains("a: gitfile refused"), benign.Summary());
-            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
-        }
         Assert.True(benign.PausedIn("a"), benign.Summary());
         Assert.True(benign.Session.OutputLines.Contains("a: served"), benign.Summary());
         Assert.True(benign.Session.OutputLines.Contains("a: gitfile refused"), benign.Summary());
@@ -105,12 +97,6 @@ public sealed class ProxyLivenessSessionTests(
     [Fact(DisplayName = "a host rename of a checkout that carries the agent's mounts along is found")]
     public void ARenamedCheckoutIsFound()
     {
-        if (IntegrationEnvironment.IsDockerDesktop)
-        {
-            Assert.True(benign.RenameRefused, benign.Summary());
-            Assert.True(benign.Session.OutputLines.Contains("b: served"), benign.Summary());
-            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
-        }
         Assert.SkipWhen(!benign.RenameCarriedMounts, "this Docker's file sharing doesn't move mounts with a rename");
         Assert.True(benign.RenameFound, benign.Summary());
         Assert.True(benign.Session.OutputLines.Contains("b: served"), benign.Summary());
@@ -373,8 +359,6 @@ public sealed class ProxyLivenessSessionTests(
     /// <summary>The host recreates a submodule checkout the agent holds a cwd in, renames one and back, the agent
     /// makes a burst of directories, inotify instances run out while the host recreates a checkout, and the agent
     /// kills pen-proxy once.</summary>
-    /// <remarks>On Docker Desktop, whose deny-delete ACL keeps the host from removing or renaming the checkout, the
-    /// host's tries are noted as refused, the inotify phase is left out, and the session goes on.</remarks>
     public sealed class Benign : LivenessFixture
     {
         private readonly List<string> _proxyProcesses = [];
@@ -386,15 +370,7 @@ public sealed class ProxyLivenessSessionTests(
         /// the old one, which keeps the connection.</summary>
         internal bool RecreateFound { get; private set; }
 
-        /// <summary>Gets whether host Git's recreating the checkout left the same directory there, as Docker
-        /// Desktop's ACL makes it.</summary>
-        internal bool RecreateRefused { get; private set; }
-
         internal bool RenameCarriedMounts { get; private set; }
-
-        /// <summary>Gets whether the host's rename of the checkout was refused, as Docker Desktop's ACL makes it.
-        /// </summary>
-        internal bool RenameRefused { get; private set; }
 
         internal bool RenameFound { get; private set; }
 
@@ -486,27 +462,13 @@ public sealed class ProxyLivenessSessionTests(
 
         private protected override void RunHost(RunningCommand agent)
         {
-            if (!WaitFor("a-holding", agent))
-                return;
-            if (IntegrationEnvironment.IsDockerDesktop)
-                RecreateRefused = RecreateSubRefused();
-            else if (!WatchPause("a", () => RecreateFound = RecreateSub()))
+            if (!WaitFor("a-holding", agent) || !WatchPause("a", () => RecreateFound = RecreateSub()))
                 return;
             Signal("a-done");
 
             if (!WaitFor("b-ready", agent))
                 return;
-            if (IntegrationEnvironment.IsDockerDesktop)
-            {
-                RenameRefused = Files.IsRefused(() => Directory.Move(_sub, _sub + "-moved"))
-                    && Directory.Exists(_sub);
-                Note($"b: rename refused {RenameRefused}");
-                Signal("b-renamed");
-            }
-            else
-            {
-                RenameSubAndBack(agent);
-            }
+            RenameSubAndBack(agent);
             Signal("b-done");
 
             if (!WaitFor("c-done", agent))
@@ -539,19 +501,6 @@ public sealed class ProxyLivenessSessionTests(
             Directory.Move(_sub + "-moved", _sub);
         }
 
-        /// <summary>Has host Git deinit and update sub where Docker Desktop's ACL keeps its directory: deinit empties
-        /// it but can't remove it, and update checks it out there again.</summary>
-        /// <returns>Whether sub is still the directory it was.</returns>
-        private bool RecreateSubRefused()
-        {
-            var before = Files.FindIdentity(_sub);
-            IntegrationGit.RunHostGit(Project.Dir, "submodule", "deinit", "-q", "-f", "sub");
-            IntegrationGit.RunHostGit(Project.Dir, "submodule", "update", "-q", "--init", "sub");
-            var kept = before is not null && Files.FindIdentity(_sub) == before;
-            Note($"a: sub kept its directory {kept}");
-            return kept;
-        }
-
         /// <summary>Has host Git deinit and update sub, again while pen-proxy hasn't found it (OrbStack's file
         /// sharing can keep the agent's mounts over a directory until a lookup there after the host changed it
         /// again).</summary>
@@ -582,13 +531,6 @@ public sealed class ProxyLivenessSessionTests(
         /// frees as it exits goes to the helper before the restarted pen-proxy can take it.</summary>
         private void ExhaustInotify()
         {
-            if (IntegrationEnvironment.IsDockerDesktop)
-            {
-                // pen-proxy restarts here only for host Git recreating sub.
-                InotifySkipped = IntegrationEnvironment.NoHostRemovalOnDockerDesktop;
-                Note($"d: {InotifySkipped}");
-                return;
-            }
             var image = FindAgent() is { } agent
                 ? Docker.Run("inspect", "--format", "{{.Config.Image}}", agent).Stdout.Trim()
                 : "";

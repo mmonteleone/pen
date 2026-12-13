@@ -26,10 +26,18 @@ internal static class GitCheckWording
 
     /// <summary>Says how to clear what stops a rename the check couldn't make.</summary>
     private const string ClearWhatStopsTheRename = "clear what stops the rename, such as a file flag (chflags on " +
-        "macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS; Docker Desktop can leave one) or a mount";
+        "macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS) or a mount";
 
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
+
+    /// <summary>
+    /// Says the check removed the deny delete ACL entry Docker Desktop for Mac leaves from <paramref name="path"/>, so
+    /// it could move it aside. The path is shown relative to <paramref name="dir"/>, the directory checked.
+    /// </summary>
+    public static string AclRemoved(string dir, string path) =>
+        $"removed a deny delete ACL (Docker Desktop leaves one) from {PathChecks.FormatPath(dir, path)} so it " +
+        "could be moved aside";
 
     /// <summary>How many of the repos the proxy's watcher moved aside its warning lists.</summary>
     internal const int MaxWatcherMovesListed = 20;

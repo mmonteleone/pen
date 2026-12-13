@@ -43,6 +43,11 @@ internal static class GitQuarantine
     /// <param name="path">What to rename.</param>
     /// <param name="why">Why, for the warning.</param>
     /// <param name="breakLayout">Whether to rename the HEAD inside it too.</param>
+    /// <param name="clearDenial">
+    /// Where the rename of <paramref name="path"/> is denied (EACCES or EPERM), what may clear what denies it, given
+    /// the directory holding it, open, and its name there; it tells whether it changed anything, and if it did the
+    /// rename is tried once more. Null leaves a denied rename failed.
+    /// </param>
     /// <returns>
     /// The rename made, or a <see cref="Quarantined.Failed"/> whose Why says it couldn't be moved.
     /// </returns>
@@ -55,12 +60,17 @@ internal static class GitQuarantine
     /// </para>
     /// <para>This is never fatal: the rest still gets checked, and the warning names what couldn't be moved.</para>
     /// </remarks>
-    internal static Quarantined Move(TrustedRoot root, string path, string why, bool breakLayout)
+    internal static Quarantined Move(
+        TrustedRoot root,
+        string path,
+        string why,
+        bool breakLayout,
+        Func<SafeHandle, string, bool>? clearDenial = null)
     {
         try
         {
             using var parent = root.OpenParentBelow(path);
-            return MoveFrom(parent, path, why, breakLayout);
+            return MoveFrom(parent, path, why, breakLayout, clearDenial);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -92,9 +102,25 @@ internal static class GitQuarantine
     }
 
     /// <summary>Renames <paramref name="path"/> in <paramref name="parent"/>, as <see cref="Move"/> does.</summary>
-    private static Quarantined.Moved MoveFrom(SafeHandle parent, string path, string why, bool breakLayout)
+    private static Quarantined.Moved MoveFrom(
+        SafeHandle parent,
+        string path,
+        string why,
+        bool breakLayout,
+        Func<SafeHandle, string, bool>? clearDenial = null)
     {
-        var toName = RenameToFreeName(parent, Path.GetFileName(path));
+        var name = Path.GetFileName(path);
+        string toName;
+        try
+        {
+            toName = RenameToFreeName(parent, name);
+        }
+        catch (IOException exception) when (clearDenial is not null && Native.IsPermissionDenied(exception))
+        {
+            if (!clearDenial(parent, name))
+                throw;
+            toName = RenameToFreeName(parent, name);
+        }
         var to = Path.Combine(Paths.GetParent(path), toName);
         var inner = breakLayout ? MoveHeadAside(parent, toName, to) : null;
         return new(path, to, why, inner);

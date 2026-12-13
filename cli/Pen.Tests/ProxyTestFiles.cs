@@ -8,7 +8,7 @@ namespace Pen.Tests;
 internal static class ProxyTestFiles
 {
     /// <summary>The wiring of a session whose project has no git dir the filter serves.</summary>
-    public static ProxyFileWiring NoFilter { get; } = new(new("/p", null, null, []), "/run/s1/git-closed");
+    public static ProxyFileWiring NoFilter { get; } = new(new("/p", null, null, []));
 
     /// <summary>Writes <paramref name="session"/>'s proxy.json as a session's start does.</summary>
     /// <param name="session">The session.</param>

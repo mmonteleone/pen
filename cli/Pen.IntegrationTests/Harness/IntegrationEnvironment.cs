@@ -14,12 +14,6 @@ internal static class IntegrationEnvironment
     public const string NoNestedPorts =
         "inside a Pen session, forwarded ports publish on the outer session's dind, not here";
 
-    /// <summary>The reason a check that has the host remove or rename a directory a session's container binds skips
-    /// on Docker Desktop for Mac.</summary>
-    public const string NoHostRemovalOnDockerDesktop =
-        "Docker Desktop for Mac puts a deny-delete ACL on each directory a running container binds, so the host " +
-        "can't remove or rename it while the session runs";
-
     private static readonly Lazy<string> LazyPenPath = new(FindPen);
     private static readonly Lazy<string> LazyDockerPath = new(() => FindOnPath("docker")
         ?? throw new InvalidOperationException("docker not found on PATH"));
@@ -76,9 +70,8 @@ internal static class IntegrationEnvironment
     /// <summary>Gets whether Docker runs rootless, which makes the agent container root (UID 0).</summary>
     public static bool IsRootless => LazyIsRootless.Value;
 
-    /// <summary>Gets whether Docker is Docker Desktop for Mac, whose file sharing puts a deny-delete ACL on each host
-    /// directory a running container has a bind over (so the host can't remove or rename a served .git or submodule
-    /// checkout while a session runs) and keeps the owner's read and write on chmod 000.</summary>
+    /// <summary>Gets whether Docker is Docker Desktop for Mac, whose file sharing keeps the owner's read and write on
+    /// chmod 000.</summary>
     public static bool IsDockerDesktop => LazyIsDockerDesktop.Value;
 
     /// <summary>Gets whether Docker confines a container run as the agent's is (no capabilities, no new privileges)

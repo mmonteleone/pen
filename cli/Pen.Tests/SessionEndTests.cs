@@ -1689,7 +1689,7 @@ public class SessionEndTests
             Assert.Contains("couldn't check all of", output);
             Assert.Contains(blocker.Why, output);
             Assert.Contains("no session starts here until that check finishes", output);
-            Assert.Contains("a deny delete ACL (chmod -N on macOS; Docker Desktop can leave one)", output);
+            Assert.Contains("a deny delete ACL (chmod -N on macOS) or a mount", output);
             Assert.Contains("session 12345678 is retained, and the next pen command here checks its working tree again", output);
             Assert.True(session.IsOpen());
             Assert.True(File.Exists(session.EndCheckPendingMarker));

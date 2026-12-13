@@ -703,8 +703,7 @@ static void check_parents(void) {
   }
 }
 
-// Mounts a fresh fail-closed mount on the open directory (step 7): an empty read-only tmpfs, as session start's is an
-// empty read-only directory.
+// Mounts a fresh fail-closed mount on the open directory (step 7): an empty read-only tmpfs, as session start's is.
 static void mount_closed(int point) {
   char target[64];
   descriptor_path(target, sizeof target, point);

@@ -18,6 +18,12 @@ internal static class SessionCompose
     private static readonly (string Volume, string Target, string Size)[] TempDirs =
         [("tmp", "/tmp", "4g"), ("var-tmp", "/var/tmp", "1g")];
 
+    /// <summary>The size of an empty tmpfs (<see cref="Mount.Tmpfs"/>), in bytes: it holds nothing.</summary>
+    private const int EmptyTmpfsSize = 4096;
+
+    /// <summary>The mode of an empty tmpfs's root, 0555, as pen-mount's fresh fail-closed mount has.</summary>
+    private const int EmptyTmpfsMode = 0b101_101_101;
+
     /// <summary>
     /// Generates the session's compose override (session.yaml): the mounts over the project mount, the agent's temp
     /// dirs, and the dind and ports services when the session has them.
@@ -29,15 +35,15 @@ internal static class SessionCompose
     /// </param>
     /// <param name="dind">In a docker session, the dind service's container name and alias.</param>
     /// <param name="ports">The ports to forward; none adds no ports service.</param>
-    /// <param name="files">What the proxy watches and serves, and the agent's fail-closed mount over it.</param>
+    /// <param name="files">What the proxy watches and serves, and the agent's fail-closed mounts there.</param>
     /// <returns>The override, as indented JSON and a final newline.</returns>
     /// <remarks>
     /// <para>It's JSON, which YAML reads as is, so any path is quoted correctly; $ is doubled, since compose
     /// interpolates it, everywhere but in PEN_DOCKER_SHARED, which leaves ${PROJECT_DIR} for compose to fill in.</para>
     /// <para>Dind gets the agent's mounts, so containers the agent starts with -v $PWD:… can't write what the agent
-    /// can't. Where the proxy's git filter serves a directory, both instead get an empty read-only directory over it,
-    /// which the filter is mounted over once the proxy (and in dind, proxy-dind) starts, and none of the mounts inside
-    /// it; proxy-dind gets the proxy's binds outside the project, read-only.</para>
+    /// can't. Where the proxy's git filter serves a directory, both instead get an empty read-only tmpfs over it, which
+    /// the filter is mounted over once the proxy (and in dind, proxy-dind) starts, and none of the mounts inside it;
+    /// proxy-dind gets the proxy's binds outside the project, read-only.</para>
     /// <para>The agent's /tmp and /var/tmp are tmpfs mounts of its own, or in a docker session tmpfs-backed volumes
     /// that dind mounts at the same paths, so the agent's temp files can be bind-mounted into its containers.</para>
     /// <para>Forwarded ports need a service of their own because the agent's network is internal and Docker
@@ -261,17 +267,22 @@ internal static class SessionCompose
     }
 
     /// <summary>
-    /// Writes <paramref name="mounts"/> as the service's bind mounts, followed by the shared temp volumes when
-    /// <paramref name="sharedTemp"/> is set.
+    /// Writes <paramref name="mounts"/> as the service's bind mounts and empty tmpfs mounts, followed by the shared
+    /// temp volumes when <paramref name="sharedTemp"/> is set.
     /// </summary>
     private static void WriteMounts(Utf8JsonWriter writer, IReadOnlyList<Mount> mounts, bool sharedTemp)
     {
         writer.WriteStartArray("volumes");
         foreach (var mount in mounts)
         {
-            var source = (mount.Source ?? mount.Path).Replace("$", "$$", StringComparison.Ordinal);
             var target = mount.Path.Replace("$", "$$", StringComparison.Ordinal);
             writer.WriteStartObject();
+            if (mount.Tmpfs)
+            {
+                WriteEmptyTmpfs(writer, target, mount.ReadOnly);
+                continue;
+            }
+            var source = (mount.Source ?? mount.Path).Replace("$", "$$", StringComparison.Ordinal);
             writer.WriteString("type", "bind");
             writer.WriteString("source", source);
             writer.WriteString("target", target);
@@ -298,5 +309,24 @@ internal static class SessionCompose
             }
         }
         writer.WriteEndArray();
+    }
+
+    /// <summary>
+    /// Writes the body of an empty tmpfs mount at <paramref name="target"/>, escaped for compose, and ends its object.
+    /// </summary>
+    /// <remarks>
+    /// Docker Desktop for Mac puts a deny delete ACL on the host directory under a bind or a volume mount, which stays
+    /// there once the container is gone; a tmpfs is the container's own, so the directory below it gets none.
+    /// </remarks>
+    private static void WriteEmptyTmpfs(Utf8JsonWriter writer, string target, bool readOnly)
+    {
+        writer.WriteString("type", "tmpfs");
+        writer.WriteString("target", target);
+        writer.WriteBoolean("read_only", readOnly);
+        writer.WriteStartObject("tmpfs");
+        writer.WriteNumber("size", EmptyTmpfsSize);
+        writer.WriteNumber("mode", EmptyTmpfsMode);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 }

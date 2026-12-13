@@ -59,7 +59,10 @@ internal sealed class GitCheck
     /// <summary>The directories this run holds open for its roots, which it closes once it's done.</summary>
     private readonly List<SafeFileHandle> _rootHandles = [];
 
-    /// <summary>Whether this run may add u+rx (or u+rwx) to a directory and keep that.</summary>
+    /// <summary>
+    /// Whether this run may add u+rx (or u+rwx) to a directory and keep that, and remove the deny delete ACL entry
+    /// Docker Desktop leaves from a directory it must move aside.
+    /// </summary>
     private readonly bool _mayChangeModes;
 
     /// <summary>Adds u+rx to a directory so it can be listed, or null when this run may not change modes.</summary>
@@ -132,7 +135,9 @@ internal sealed class GitCheck
     /// <summary>Prepares a run over the project dir <paramref name="dir"/>.</summary>
     /// <remarks>
     /// <paramref name="mayChangeModes"/> lets it add u+rx (or u+rwx) to a directory it can enter but not list (or
-    /// rename in), and keep that: only at a session's end, when no session of the repo can still be running.
+    /// rename in), and keep that, and remove the deny delete ACL entry Docker Desktop leaves from a directory it can't
+    /// move aside otherwise (<see cref="MoveAside"/>): only at a session's end, when no session of the repo can still
+    /// be running.
     /// </remarks>
     private GitCheck(string dir, bool mayChangeModes)
     {
@@ -378,6 +383,7 @@ internal sealed class GitCheck
         return Summarize(stopped) with
         {
             ModeChanges = [.. _changes.ModeChanges],
+            AclRemovals = [.. _changes.AclRemovals],
             Restored = [.. _changes.Restored],
             RestoreIncomplete = !_restoreDone,
             RestoreBlocked = [.. _changes.Blocked.Distinct(StringComparer.Ordinal)],
@@ -1007,14 +1013,31 @@ internal sealed class GitCheck
     /// <returns>The rename made, or why it couldn't be.</returns>
     private Quarantined MoveFound(string path, string why, bool breakLayout)
     {
-        var attempt = GitQuarantine.Move(RootFor(path), path, why, breakLayout);
+        var attempt = MoveAside(path, why, breakLayout);
         if (attempt is Quarantined.Failed && _mayChangeModes
             && MakeListableRecording(Paths.GetParent(path), write: true))
         {
-            attempt = GitQuarantine.Move(RootFor(path), path, why, breakLayout);
+            attempt = MoveAside(path, why, breakLayout);
         }
         return attempt;
     }
+
+    /// <summary>
+    /// Renames <paramref name="path"/> aside (<see cref="GitQuarantine.Move"/>); at a session's end, where the rename
+    /// is denied, removing the deny delete ACL entry Docker Desktop for Mac leaves from it first and trying again, and
+    /// recording that (AclRemovals).
+    /// </summary>
+    /// <returns>The rename made, or why it couldn't be.</returns>
+    /// <remarks>
+    /// Docker Desktop puts the entry on the host directory under a bind or volume mount and keeps it after the
+    /// container is gone; Pen's sessions mount none over a served git dir, but an older Pen's did. The check runs at a
+    /// session's end only once its containers are gone, so the agent can't race the removal. Only that exact entry
+    /// goes (<see cref="Native.RemoveOwnDenyDeleteIn"/>), and only from a directory reached without following a
+    /// symlink, through the directory that holds it.
+    /// </remarks>
+    private Quarantined MoveAside(string path, string why, bool breakLayout) =>
+        GitQuarantine.Move(RootFor(path), path, why, breakLayout,
+            _mayChangeModes ? (parent, name) => _changes.TryRemoveDenyDeleteRecording(parent, name, path) : null);
 
     /// <summary>
     /// Removes the symlink <paramref name="link"/> and records it, adding u+w to the directory holding it first if
@@ -1195,17 +1218,17 @@ internal sealed class GitCheck
     /// <returns>Whether it moved. The caller decides what to do if the rename still fails.</returns>
     private bool TryRenameMakingWritable(string path, string why, bool breakLayout)
     {
-        var attempt = GitQuarantine.Move(RootFor(path), path, why, breakLayout);
+        var attempt = MoveAside(path, why, breakLayout);
         if (attempt is Quarantined.Failed && _mayChangeModes)
         {
             if (MakeListableRecording(Paths.GetParent(path), write: true))
-                attempt = GitQuarantine.Move(RootFor(path), path, why, breakLayout);
+                attempt = MoveAside(path, why, breakLayout);
 
             // Some macOS filesystems require write permission on the directory even for a rename within its parent.
             if (attempt is Quarantined.Failed && Native.Stat(path, follow: false) is { IsDirectory: true }
                 && FileModes.TryMakeListable(RootFor(path), path, write: true, out var change))
             {
-                attempt = GitQuarantine.Move(RootFor(path), path, why, breakLayout);
+                attempt = MoveAside(path, why, breakLayout);
                 _changes.Add(attempt is Quarantined.Moved moved ? change with { Path = moved.To } : change);
             }
         }
@@ -1217,7 +1240,7 @@ internal sealed class GitCheck
 
     /// <summary>Renames <paramref name="path"/> aside and records it, or records that it couldn't.</summary>
     private void Quarantine(string path, string why, bool breakLayout) =>
-        _changes.Add(GitQuarantine.Move(RootFor(path), path, why, breakLayout));
+        _changes.Add(MoveAside(path, why, breakLayout));
 
     private bool TryMakeListable(string path) => MakeListableRecording(path, write: false);
 

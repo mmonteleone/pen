@@ -90,6 +90,15 @@ public class SessionFilesTests
     private static void AssertAgentNeverRan(Started started) =>
         Assert.DoesNotContain(" run --rm ", started.Calls, StringComparison.Ordinal);
 
+    /// <summary>
+    /// Summarizes a compose volume: its type, its source (none for a tmpfs), its target and if it's read-only.
+    /// </summary>
+    private static (string? Type, string? Source, string? Target, bool ReadOnly) VolumeSummary(JsonElement volume) => (
+        volume.GetProperty("type").GetString(),
+        volume.TryGetProperty("source", out var source) ? source.GetString() : null,
+        volume.GetProperty("target").GetString(),
+        volume.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean());
+
     /// <summary>The records a session has written when it writes its start time: a docker session's include the
     /// protected files' copies and the baselines its end check goes by.</summary>
     private static string[] Records(bool docker) =>
@@ -139,7 +148,7 @@ public class SessionFilesTests
         [
             "attach", "attach.lock", "attachable", "command", "compose.yaml",
             .. docker ? ["docker"] : Array.Empty<string>(),
-            "events", "git-closed", .. hide ? ["masks"] : Array.Empty<string>(),
+            "events", .. hide ? ["masks"] : Array.Empty<string>(),
             .. docker ? ["modules"] : Array.Empty<string>(), "ports", .. docker ? ["protected"] : Array.Empty<string>(),
             "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(), "seed",
             .. docker ? ["served-hooks"] : Array.Empty<string>(), "served-repos", "served-worktrees", "session.env",
@@ -173,25 +182,21 @@ public class SessionFilesTests
         Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
         var gitDir = Path.Combine(t.Path, "repo", ".git");
         Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", "PEN_DIND_ANCHOR=501:20"], env[12..]);
-        // The agent's .git is the empty dir, read-only, until the git filter is mounted over it, and nothing of
+        // The agent's .git is an empty tmpfs, read-only, until the git filter is mounted over it, and nothing of
         // the .git mounts is inside it; so is dind's, where proxy-dind mounts the filter.
         Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());
-        var agentMounts = agent.GetProperty("volumes").EnumerateArray()
-            .Select(volume => (volume.GetProperty("source").GetString(), volume.GetProperty("target").GetString(),
-                volume.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean()))
-            .ToList();
-        Assert.Contains((started.Session.FailClosedDir, gitDir, true), agentMounts);
-        Assert.DoesNotContain(agentMounts, mount => mount.Item2!.StartsWith(gitDir + "/", StringComparison.Ordinal));
-        Assert.Single(agentMounts, mount => mount.Item2 == gitDir);
+        var agentMounts = agent.GetProperty("volumes").EnumerateArray().Select(VolumeSummary).ToList();
+        Assert.Contains(("tmpfs", null, gitDir, true), agentMounts);
+        Assert.DoesNotContain(agentMounts, mount => mount.Target!.StartsWith(gitDir + "/", StringComparison.Ordinal));
+        Assert.Single(agentMounts, mount => mount.Target == gitDir);
         if (docker)
         {
             var dind = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
                 .GetProperty("services").GetProperty("dind").GetProperty("volumes").EnumerateArray()
-                .Select(volume => (volume.GetProperty("source").GetString(), volume.GetProperty("target").GetString(),
-                    volume.TryGetProperty("read_only", out var readOnly) && readOnly.GetBoolean()))
+                .Select(VolumeSummary)
                 .ToList();
             Assert.Equal(agentMounts, dind);
-            Assert.DoesNotContain(dind, mount => mount.Item2 == Path.Combine(gitDir, "config"));
+            Assert.DoesNotContain(dind, mount => mount.Target == Path.Combine(gitDir, "config"));
         }
         // proxy.json: the features a session runs, its policy as revision 1, where the proxy's container has the
         // events dir, and the tree it watches and the git dir it serves. Both dirs are the host user's alone.
@@ -274,7 +279,6 @@ public class SessionFilesTests
         var gitFile = Path.Combine(t.Path, "wt", ".git");
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Contains("PEN_PROXY_FEATURES=control,egress,watcher,git-filter", env);
-        Assert.Contains("git-closed", File.ReadAllLines(Path.Combine(seen, "entries")));
         // The watcher keeps the .git file by its content (below), and so does the session's end.
         Assert.Equal($"{gitFile}\0{File.ReadAllText(gitFile)}\0", File.ReadAllText(Path.Combine(seen, "served")));
         var proxy = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(seen, "proxy.json")),
@@ -296,8 +300,7 @@ public class SessionFilesTests
             .GetString());
         var atCommon = Assert.Single(agent.GetProperty("volumes").EnumerateArray(),
             volume => volume.GetProperty("target").GetString() == common);
-        Assert.True(atCommon.GetProperty("read_only").GetBoolean());
-        Assert.EndsWith("/git-closed", atCommon.GetProperty("source").GetString(), StringComparison.Ordinal);
+        Assert.Equal(("tmpfs", null, common, true), VolumeSummary(atCommon));
         Assert.DoesNotContain(agent.GetProperty("volumes").EnumerateArray(), volume =>
             volume.GetProperty("target").GetString()!.StartsWith(common + "/", StringComparison.Ordinal));
         Assert.Contains(agent.GetProperty("volumes").EnumerateArray(), volume =>

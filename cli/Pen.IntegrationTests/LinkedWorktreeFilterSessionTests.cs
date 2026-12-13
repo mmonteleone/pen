@@ -147,16 +147,6 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
     [Fact(DisplayName = "...the host removes that worktree mid-session, and git still works in the rest")]
     public void HostRemovesAServedWorktree()
     {
-        if (IntegrationEnvironment.IsDockerDesktop)
-        {
-            // The host's removal empties what it can but leaves the worktree, and the agent still has the filter on
-            // its submodule's checkout.
-            Assert.True(fixture.HostRemovalRefused, fixture.MainCheckout.Describe());
-            IntegrationAssert.HasLine(fixture.MainCheckout, "ok: subafter");
-            IntegrationAssert.HasLine(fixture.MainCheckout, "ok: afterremove");
-            IntegrationAssert.Succeeded(fixture.MainCheckout.Session);
-            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
-        }
         Assert.True(fixture.HostRemovedSub, fixture.MainCheckout.Describe());
         IntegrationAssert.HasLine(fixture.MainCheckout, "ok: afterremove");
         IntegrationAssert.Succeeded(fixture.MainCheckout.Session);
@@ -220,10 +210,6 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
         internal ProbeResult MainCheckout { get; private set; } = null!;
 
         internal bool HostRemovedSub { get; private set; }
-
-        /// <summary>Gets whether the worktree the host removed was still the directory it was afterwards, as Docker
-        /// Desktop's ACL makes it.</summary>
-        internal bool HostRemovalRefused { get; private set; }
 
         internal ConcurrentResult Concurrent { get; private set; } = null!;
 
@@ -505,19 +491,14 @@ public sealed class LinkedWorktreeFilterSessionTests(LinkedWorktreeFilterSession
                 .Add("afterremove", "(for i in $(seq 60); do git status --short > /dev/null 2>&1 " +
                     "&& git -C .claude/worktrees/in status --short > /dev/null 2>&1 && exit 0; sleep 0.5; done; " +
                     "exit 1)");
-            // Where the host can't remove the worktree, the submodule's checkout in it is still the filter's.
-            if (IntegrationEnvironment.IsDockerDesktop)
-                probes.Add("subafter", "served \"$PWD/.claude/worktrees/sub/libs/x\"");
             var agent = Track(Cli.Start("run", "bash", "-c", probes.BuildScript()));
             if (Polling.WaitUntil(() => File.Exists(Path.Combine(handshake, "ready")) || agent.HasExited,
                 TimeSpan.FromMinutes(3)) && !agent.HasExited)
             {
-                var identity = Files.FindIdentity(withSub);
                 Files.DeleteTree(withSub);
                 IntegrationGit.RunHostGit(Project.Dir, "worktree", "prune");
                 HostRemovedSub = !Directory.Exists(withSub)
                     && !Directory.Exists(Path.Combine(Common, "worktrees", "sub"));
-                HostRemovalRefused = identity is not null && Files.FindIdentity(withSub) == identity;
             }
             File.WriteAllText(Path.Combine(handshake, "host-done"), "");
             MainCheckout = new ProbeResult(agent.WaitForExit());

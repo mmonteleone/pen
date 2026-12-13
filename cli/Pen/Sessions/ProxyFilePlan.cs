@@ -12,7 +12,7 @@ namespace Pen.Sessions;
 /// <param name="Tree">The project dir, which the proxy's container binds at the same path.</param>
 /// <param name="GitDir">The repo's common git dir, or null outside a repo.</param>
 /// <param name="FilterRoot">
-/// The git dir the git filter serves and mounts over in the agent's container, where an empty read-only directory is
+/// The git dir the git filter serves and mounts over in the agent's container, where an empty read-only tmpfs is
 /// mounted over it first: a main checkout's .git. Null for a linked worktree, whose common dir is served as one of
 /// <see cref="Worktrees"/>' common dirs; and outside a repo.
 /// </param>
