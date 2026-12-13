@@ -360,6 +360,8 @@ internal static class ProxyOptionsLoader
         CheckTimeSpan(
             path, "GitFilter:RacyListingWindow", gitFilter.RacyListingWindow, GitFilterOptions.MinRacyListingWindow);
         CheckTimeSpan(
+            path, "GitFilter:UntrustedListingLifetime", gitFilter.UntrustedListingLifetime, TimeSpan.Zero);
+        CheckTimeSpan(
             path,
             "GitFilter:ExportCheckInterval",
             gitFilter.ExportCheckInterval,

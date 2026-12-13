@@ -184,7 +184,7 @@ internal sealed class FileSnapshots
         _maxIndexSize = options.MaxIndexSize;
         _maxSuperseded = options.MaxSupersededVersions;
         _budget = budget;
-        _trustsStats = files.KindOf(root) is FileSystemKind.Local or FileSystemKind.Overlay;
+        _trustsStats = FileSystemTypes.TrustsStats(files.KindOf(root));
         _place = budget.Join(this);
     }
 

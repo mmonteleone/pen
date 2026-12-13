@@ -8,8 +8,10 @@ public class DirectoryNamesTests
     private static readonly DateTime Listed = new(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
     private static readonly TimeSpan Window = TimeSpan.FromSeconds(2);
 
-    private static DirectoryNames NewNames(TimeProvider? time = null, int capacity = 4096) =>
-        new(time ?? new ManualTimeProvider(Listed), capacity, Window);
+    private static readonly TimeSpan Lifetime = TimeSpan.FromSeconds(1);
+
+    private static DirectoryNames NewNames(TimeProvider? time = null, int capacity = 4096, bool trustsTimes = true) =>
+        new(time ?? new ManualTimeProvider(Listed), capacity, Window, trustsTimes, Lifetime);
 
     [Fact]
     public void ADirectoryIsListedOncePerModificationTime()
@@ -48,6 +50,55 @@ public class DirectoryNamesTests
         Assert.Empty(empty.Sorted);
         Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var again));
         Assert.Equal(["new"], again.Sorted);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AListingThatAnInvalidationOverlaps_IsServedButNotKept(bool listsAfresh)
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        File.WriteAllText(Path.Combine(directory, "n"), "");
+        var names = NewNames();
+        var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        // A change through the server lands after the names were read and invalidates the directory, its time set
+        // back as it was.
+        names.Listed = (path, read) =>
+        {
+            names.Listed = null;
+            File.Move(Path.Combine(path, "n"), Path.Combine(path, "N"));
+            names.Invalidate(7);
+            return read;
+        };
+
+        var status = listsAfresh
+            ? names.List(7, directory, time, out var overlapped)
+            : names.Get(7, directory, time, out overlapped);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var after));
+
+        Assert.Equal(FsStatus.Ok, status);
+        Assert.Equal(["n"], overlapped.Sorted);
+        Assert.Equal(["N"], after.Sorted);
+    }
+
+    [Fact]
+    public void AListingIsKept_WhenAnotherDirectoryIsInvalidatedWhileItsRead()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var names = NewNames();
+        var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        names.Listed = (_, read) =>
+        {
+            names.Invalidate(8);
+            return read;
+        };
+
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var first));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var kept));
+
+        Assert.Same(first, kept);
     }
 
     [Fact]
@@ -108,6 +159,101 @@ public class DirectoryNamesTests
         Assert.Equal(["a"], racy.Sorted);
         Assert.NotSame(first, relisted);
         Assert.Equal(["a"], relisted.Sorted);
+    }
+
+    [Fact]
+    public void ListingAgainShowsWhatAKeptListingLacks_AndIsKeptInItsPlace()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var names = NewNames();
+        var old = Listed - TimeSpan.FromHours(1);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var first));
+
+        // The host adds a name and the directory keeps its time.
+        File.WriteAllText(Path.Combine(directory, "new"), "");
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var kept));
+        Assert.Equal(FsStatus.Ok, names.List(7, directory, old, out var listed));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var keptAgain));
+
+        Assert.Empty(first.Sorted);
+        Assert.Same(first, kept);
+        Assert.Equal(["new"], listed.Sorted);
+        Assert.Same(listed, keptAgain);
+    }
+
+    [Fact]
+    public void WhereTimesArentTrusted_AListingIsKeptForItsLifetimeWhateverTheTime()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var clock = new ManualTimeProvider(Listed);
+        var names = NewNames(clock, trustsTimes: false);
+        // Recent enough to be racy where the times are trusted.
+        var recent = Listed - TimeSpan.FromSeconds(1);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, recent, out var first));
+
+        // The host adds a name and the directory keeps its time, as Docker Desktop's file sharing shows it.
+        File.WriteAllText(Path.Combine(directory, "new"), "");
+        clock.Advance(Lifetime - TimeSpan.FromTicks(1));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, recent, out var kept));
+        clock.Advance(TimeSpan.FromTicks(1));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, recent, out var expired));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, recent, out var keptAgain));
+
+        Assert.Empty(first.Sorted);
+        Assert.Same(first, kept);
+        Assert.Equal(["new"], expired.Sorted);
+        Assert.Same(expired, keptAgain);
+    }
+
+    [Fact]
+    public void WhereTimesArentTrusted_ANewTimeListsAgainWithinTheLifetime()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var names = NewNames(trustsTimes: false);
+        var old = Listed - TimeSpan.FromHours(1);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var first));
+
+        File.WriteAllText(Path.Combine(directory, "new"), "");
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old.AddTicks(1), out var newer));
+
+        Assert.Empty(first.Sorted);
+        Assert.Equal(["new"], newer.Sorted);
+    }
+
+    [Fact]
+    public void WhereTimesArentTrusted_NoLifetimeKeepsNoListing()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var names = new DirectoryNames(new ManualTimeProvider(Listed), 4096, Window, false, TimeSpan.Zero);
+        var old = Listed - TimeSpan.FromHours(1);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var first));
+
+        File.WriteAllText(Path.Combine(directory, "new"), "");
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var again));
+
+        Assert.Empty(first.Sorted);
+        Assert.Equal(["new"], again.Sorted);
+    }
+
+    [Fact]
+    public void WhereTimesAreTrusted_AKeptListingOutlivesTheUntrustedLifetime()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var clock = new ManualTimeProvider(Listed);
+        var names = NewNames(clock);
+        var old = Listed - TimeSpan.FromHours(1);
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var first));
+
+        File.WriteAllText(Path.Combine(directory, "new"), "");
+        clock.Advance(TimeSpan.FromMinutes(5));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, old, out var kept));
+
+        Assert.Same(first, kept);
     }
 
     [Fact]
