@@ -163,9 +163,11 @@ public sealed partial class GitFilterSessionTests(GitFilterSessionTests.Fixture 
 
     /// <summary>Tells whether a look at the git dir found the filter gone: its server dead, or a request cut off.
     /// </summary>
+    /// <remarks>A request in flight as the proxy is killed fails with ECONNABORTED, "Software caused connection
+    /// abort".</remarks>
     private static bool IsOutage(string seen) =>
         seen.Contains("not connected", StringComparison.OrdinalIgnoreCase)
-        || seen.Contains("aborted", StringComparison.OrdinalIgnoreCase);
+        || seen.Contains("abort", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>A line of uniq -c over what the agent saw at its git dir: a count and what it saw.</summary>
     [GeneratedRegex(@"^ *seen +(\d+) (.*)$", RegexOptions.Multiline)]
