@@ -1102,8 +1102,10 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         else
             Directory.Delete(At("src/a/.git"), recursive: true);
 
+        // The scanner settles the .git, which makes the watcher ready, before it publishes the move.
         await WaitUntilAsync(
-            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready once it's settled");
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady && (!moved || Moves().Count > 0),
+            "ready once it's settled");
         Assert.Equal(moved ? ["src/a/.git"] : [], Moves().Select(move => move.Path));
         Assert.Empty(PlantedDotGits());
     }
