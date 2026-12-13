@@ -285,7 +285,7 @@ A session needs its images in Docker before it starts: Pen's base image, the too
 
 ### Platforms
 
-Pen is tested on macOS with OrbStack, and on Linux with rootful and with rootless Docker. Docker Desktop and other runtimes haven't been tested. Each needs, on the machine or VM that runs Docker:
+Pen is tested on macOS with OrbStack, and on Linux with rootful and with rootless Docker. Its integration suite has also been run on Docker Desktop for Mac, which differs [in what the host can remove](limitations.md#git-during-and-after-a-session) while a session runs. Other runtimes haven't been tested. Each needs, on the machine or VM that runs Docker:
 
 - Linux 5.6 or later, with FUSE (`/dev/fuse`), which the git filter's mount needs.
 - `fs.suid_dumpable` at 0 or 2, as [above](#the-proxys-privileges).

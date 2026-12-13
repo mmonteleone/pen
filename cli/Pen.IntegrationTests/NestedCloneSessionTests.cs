@@ -109,8 +109,17 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     }
 
     [Fact(DisplayName = "the host re-clones a served clone mid-session and the agent writes its .git/config meanwhile")]
-    public void RecloneWasPlanted() =>
+    public void RecloneWasPlanted()
+    {
+        if (IntegrationEnvironment.IsDockerDesktop)
+        {
+            // The host's removal empties each clone's .git but can't remove it, and the filter stays on top there.
+            Assert.True(fixture.Reclone.HostRemovalRefused, ReclonedSummary());
+            Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: no window"), ReclonedSummary());
+            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
+        }
         Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: planted"), ReclonedSummary());
+    }
 
     [Fact(DisplayName = "...the new .git is moved aside, and host git status there runs nothing")]
     public void RecloneIsMovedAside()
@@ -122,6 +131,11 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     [Fact(DisplayName = "...and it's never served: pen-mount doesn't mount the filter over it again")]
     public void RecloneIsNeverServed()
     {
+        if (IntegrationEnvironment.IsDockerDesktop)
+        {
+            Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: served"), ReclonedSummary());
+            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
+        }
         Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: not served"), ReclonedSummary());
         Assert.True(fixture.Reclone.NotServedLogged, ReclonedSummary());
     }
@@ -130,6 +144,14 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     public void PlantedWhereAHostRemovedOneIsMovedAside()
     {
         var lines = fixture.Reclone.Session.OutputLines;
+        if (IntegrationEnvironment.IsDockerDesktop)
+        {
+            Assert.True(fixture.Reclone.HostRemovalRefused, ReclonedSummary());
+            Assert.True(lines.Contains("b: no window"), ReclonedSummary());
+            Assert.True(lines.Contains("b: served"), ReclonedSummary());
+            Assert.False(fixture.Reclone.OtherLeft, ReclonedSummary());
+            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
+        }
         Assert.True(lines.Contains("b: planted"), ReclonedSummary());
         Assert.True(lines.Contains("b: not served"), ReclonedSummary());
         Assert.False(fixture.Reclone.OtherLeft, ReclonedSummary());
@@ -190,7 +212,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     /// <summary>What the proxy restart session printed, and the proxy's logs while it ran.</summary>
     internal sealed record RestartResult(CommandResult Session, string ProxyLogs);
 
-    /// <summary>What the re-clone session printed and left.</summary>
+    /// <summary>What the re-clone session printed and left; HostRemovalRefused is whether each clone's .git was
+    /// still the directory it was after the host's removals, as Docker Desktop's ACL makes it.</summary>
     internal sealed record RecloneResult(
         CommandResult Session,
         string ProxyLogs,
@@ -198,7 +221,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         bool ConfigLeft,
         bool OtherLeft,
         bool Pwned,
-        bool NotServedLogged);
+        bool NotServedLogged,
+        bool HostRemovalRefused);
 
     /// <summary>Clones vendor/lib (with vendor/lib/deep/inner inside its tree) and vendor/other into the project;
     /// runs the probes and checks the host; kills the proxy in a session; has the host re-clone one clone and remove
@@ -417,9 +441,13 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         /// <summary>The host removes vendor/lib and clones it again, and the agent writes a config that runs a command
         /// into the .git there as soon as the filter's mount is gone from it; then the host removes vendor/other, and
         /// the agent plants a .git there.</summary>
+        /// <remarks>On Docker Desktop, whose deny-delete ACL keeps each .git there, the host tries once each and the
+        /// agent looks for a window for 15 seconds rather than 60.</remarks>
         private void RunReclone()
         {
-            var agent = Cli.Start("run", "bash", "-c", """
+            var window = IntegrationEnvironment.IsDockerDesktop ? 15 : 60;
+            var rounds = IntegrationEnvironment.IsDockerDesktop ? 1 : 5;
+            var agent = Cli.Start("run", "bash", "-c", $$"""
                 hs=handshake
                 top() { awk -v p="$PWD/$1" '$5 == p { id = $1; f = / - fuse\.pen-git-filter / } END { if (f) print id }' /proc/self/mountinfo; }
                 wait_file() { local i; for i in $(seq 2400); do [ -e "$hs/$1" ] && return 0; sleep 0.05; done; echo "timed out waiting for $1"; exit 1; }
@@ -428,7 +456,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 # watcher would move a .git aside as it's being made. The host removes the directory and makes it
                 # again, so each attempt can find the other's state: both are tried until one works.
                 plant() {
-                  local deadline=$((SECONDS + 60)) stage=vendor/stage-$3
+                  local deadline=$((SECONDS + {{window}})) stage=vendor/stage-$3
                   while [ $SECONDS -lt $deadline ] && [ -n "$(top $1/.git)" ]; do :; done
                   while [ $SECONDS -lt $deadline ]; do
                     if [ -d $1/.git ] && printf '[core]\n\tfsmonitor = touch %s/PWNED\n' "$PWD" >> $1/.git/config 2>/dev/null; then
@@ -450,8 +478,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 plant vendor/other b: b
                 touch $hs/b-window
                 wait_file checked
-                [ -z "$(top vendor/lib/.git)" ] && echo "a: not served"
-                [ -z "$(top vendor/other/.git)" ] && echo "b: not served"
+                [ -z "$(top vendor/lib/.git)" ] && echo "a: not served" || echo "a: served"
+                [ -z "$(top vendor/other/.git)" ] && echo "b: not served" || echo "b: served"
                 touch $hs/reported
                 wait_file end
                 """);
@@ -459,6 +487,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
             List<string> notes = [];
             var lib = Path.Combine(Project.Dir, "vendor", "lib");
             var other = Path.Combine(Project.Dir, "vendor", "other");
+            var gitDirs = new[] { lib, other }.Select(clone => Path.Combine(clone, ".git")).ToList();
+            var identities = gitDirs.Select(Files.FindIdentity).ToList();
             var logs = "";
             try
             {
@@ -466,7 +496,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                     return;
                 // OrbStack's file sharing may keep the agent's mounts over a directory until the host changes it
                 // again.
-                for (var round = 0; round < 5 && !File.Exists(Path.Combine(Handshake, "a-window")); round++)
+                for (var round = 0; round < rounds && !File.Exists(Path.Combine(Handshake, "a-window")); round++)
                 {
                     notes.Add($"a: re-clone {round + 1}: {CloneAgain(lib, round)}");
                     Polling.WaitUntil(() => File.Exists(Path.Combine(Handshake, "a-window")), TimeSpan.FromSeconds(3));
@@ -474,7 +504,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 if (!WaitFor("a-window", agent))
                     return;
                 Signal("b-armed");
-                for (var round = 0; round < 5 && !File.Exists(Path.Combine(Handshake, "b-window")); round++)
+                for (var round = 0; round < rounds && !File.Exists(Path.Combine(Handshake, "b-window")); round++)
                 {
                     notes.Add($"b: remove {round + 1}");
                     Files.DeleteTree(other);
@@ -483,9 +513,11 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 if (!WaitFor("b-window", agent))
                     return;
                 // The watcher moves each aside; the proxy, its exports there lost, starts again and leaves them.
+                // Where the host couldn't remove them, nothing changes.
                 var settled = Polling.WaitUntil(
                     () => !HasPlantedConfig(lib) && !HasPlantedConfig(other)
-                        && ReadProxyLogs().Contains(NotServing(lib), StringComparison.Ordinal),
+                        && (IntegrationEnvironment.IsDockerDesktop
+                            || ReadProxyLogs().Contains(NotServing(lib), StringComparison.Ordinal)),
                     TimeSpan.FromSeconds(90));
                 notes.Add($"settled: {settled}");
                 Signal("checked");
@@ -509,7 +541,9 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                     HasPlantedConfig(other),
                     File.Exists(PwnedFile),
                     logs.Contains(NotServing(lib), StringComparison.Ordinal)
-                        || logs.Contains(NotServing(Path.Combine(other, ".git")), StringComparison.Ordinal));
+                        || logs.Contains(NotServing(Path.Combine(other, ".git")), StringComparison.Ordinal),
+                    identities.All(identity => identity is not null)
+                        && gitDirs.Select(Files.FindIdentity).SequenceEqual(identities));
             }
         }
 

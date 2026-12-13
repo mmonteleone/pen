@@ -50,6 +50,31 @@ internal static class Files
     /// <returns>True if it is.</returns>
     public static bool IsNonEmpty(string path) => Test("-s", path);
 
+    /// <summary>Gets a path's device and inode, not following a symlink, to tell whether it's still the same
+    /// directory or file.</summary>
+    /// <param name="path">The path.</param>
+    /// <returns>Its device and inode, or null if it can't be read, e.g. because it's missing.</returns>
+    public static (ulong Device, ulong Inode)? FindIdentity(string path) =>
+        Native.Stat(path, follow: false) is { } status ? (status.Device, status.Inode) : null;
+
+    /// <summary>Makes a change to the host's files that's expected to be refused, as Docker Desktop refuses removing
+    /// or renaming a directory a running container binds.</summary>
+    /// <param name="change">The change, e.g. a Directory.Move.</param>
+    /// <returns>True if it was refused (an IOException or UnauthorizedAccessException); false if it went through.
+    /// </returns>
+    public static bool IsRefused(Action change)
+    {
+        try
+        {
+            change();
+            return false;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
+    }
+
     /// <summary>Hashes a file's bytes with SHA-256, as cksum &lt; file compares contents.</summary>
     /// <param name="path">The file.</param>
     /// <returns>The hash in hex.</returns>

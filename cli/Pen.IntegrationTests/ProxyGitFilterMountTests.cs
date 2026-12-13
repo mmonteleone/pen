@@ -95,7 +95,10 @@ public sealed class ProxyGitFilterMountTests
     private static void AssertDescriptorLinksRefused(Scene scene, string pid)
     {
         var listed = scene.InAgent($"ls /proc/{pid}/fd/");
-        Assert.True(listed.ExitCode == 0 && listed.StdoutLines.Count > 0, listed.Describe());
+        // An empty stdout splits into one empty line, which has no digits.
+        Assert.True(
+            listed.ExitCode == 0 && listed.StdoutLines.All(fd => fd.Length > 0 && fd.All(char.IsAsciiDigit)),
+            $"expected descriptor numbers; {listed.Describe()}");
         foreach (var fd in listed.StdoutLines)
         {
             // busybox's ls -l reads each link, saying why it can't; the redirection opens the file the link names.
@@ -103,7 +106,8 @@ public sealed class ProxyGitFilterMountTests
             {
                 var tried = scene.InAgent($"cd /proc/{pid} && {command}");
                 Assert.True(
-                    tried.Output.Contains("Permission denied", StringComparison.Ordinal)
+                    tried.OutputComplete
+                        && tried.Output.Contains("Permission denied", StringComparison.Ordinal)
                         && !tried.Output.Contains("->", StringComparison.Ordinal),
                     $"the target got past \"{command}\" in /proc/{pid}; {tried.Describe()}");
             }
@@ -449,10 +453,12 @@ public sealed class ProxyGitFilterMountTests
 
         // The host can: a fresh fail-closed mount and the filter go over what's at the export's path now, served
         // as pen-proxy finds it, and nested is bound over itself again. pen-proxy is killed, as a liveness check
-        // would restart it, where the kernel doesn't take the old mounts away (Linux moves them with nested).
+        // would restart it, where the kernel doesn't take the old mounts away (Linux moves them with nested). The
+        // count is read first: where the rename takes them away (Docker Desktop), pen-proxy may fail and be
+        // restarted before the kill, which then finds no pen-proxy to kill.
+        var restarts = scene.RestartCount();
         Directory.Move(nested, Path.Combine(scene.Project, "moved"));
         Directory.CreateDirectory(export);
-        var restarts = scene.RestartCount();
         scene.KillProxy();
         scene.WaitUntilRemounted(restarts, export);
 
@@ -479,6 +485,7 @@ public sealed class ProxyGitFilterMountTests
         // filter's. With its connection ended while the target lives, pen-proxy fails, and Docker brings it back to
         // mount again.
         var restarts = scene.RestartCount();
+        scene.SkipIfTheHostCantRemove(sub, restarts);
         scene.Remake(sub, restarts);
         scene.WaitUntilRemounted(restarts, sub);
 
@@ -505,6 +512,7 @@ public sealed class ProxyGitFilterMountTests
         scene.WaitUntilReady();
 
         var restarts = scene.RestartCount();
+        scene.SkipIfTheHostCantRemove(sub, restarts);
         Directory.Delete(sub, recursive: true);
         var left = Polling.WaitUntil(
             () =>
@@ -543,6 +551,7 @@ public sealed class ProxyGitFilterMountTests
         // The host clones it again: the kernel takes the fail-closed mount and the filter away with the old
         // directory, pen-proxy fails, and pen-mount --pinned won't mount over the new one.
         var restarts = scene.RestartCount();
+        scene.SkipIfTheHostCantRemove(clone, restarts);
         scene.Remake(clone, restarts);
         var left = Polling.WaitUntil(
             () =>
@@ -896,6 +905,29 @@ public sealed class ProxyGitFilterMountTests
             }
         }
 
+        /// <summary>On Docker Desktop, checks that the host can neither rename nor remove <paramref name="directory"/>,
+        /// an export the target has mounts over, and that the target still has the filter there, served by the
+        /// pen-proxy that ran at <paramref name="restarts"/>; then skips the calling test, whose removal can't happen
+        /// there. Elsewhere it does nothing.</summary>
+        /// <remarks>Removing it empties it first, as rm -rf does, through the host's file system.</remarks>
+        public void SkipIfTheHostCantRemove(string directory, int restarts)
+        {
+            if (!IntegrationEnvironment.IsDockerDesktop)
+                return;
+            var identity = Files.FindIdentity(directory);
+            Assert.True(Files.IsRefused(() => Directory.Move(directory, directory + "-moved")),
+                $"the host renamed {directory}");
+            Assert.True(Files.IsRefused(() => Directory.Delete(directory, recursive: true)),
+                $"the host removed {directory}");
+            Assert.True(identity is not null && Files.FindIdentity(directory) == identity,
+                $"{directory} isn't the directory it was");
+            Assert.Equal(FuseType, InAgent($"stat -f -c %t {directory}").RequireSuccess().Stdout.Trim());
+            Assert.Contains(FilterMounts(), line => line.Contains($" {directory} ", StringComparison.Ordinal));
+            WaitUntilReady();
+            Assert.Equal(restarts, RestartCount());
+            Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
+        }
+
         /// <summary>Kills pen-proxy, if it's running, as <see cref="KillProxy(string)"/> does.</summary>
         public void KillProxy() =>
             _ = InProxy("for d in /proc/[0-9]*; do if [ \"$(/bin/busybox cat $d/comm 2>/dev/null)\" = pen-proxy ]; " +
@@ -975,6 +1007,9 @@ public sealed class ProxyGitFilterMountTests
         public void Dispose()
         {
             Docker.RemoveContainers([Proxy, Agent]);
+            // Docker Desktop leaves its deny-delete ACL on a bound directory the host renamed a directory above.
+            if (IntegrationEnvironment.IsDockerDesktop)
+                new HostCommand("chmod", ["-R", "-N", Root]).Run();
             try
             {
                 Directory.Delete(Root, recursive: true);

@@ -14,10 +14,17 @@ internal static class IntegrationEnvironment
     public const string NoNestedPorts =
         "inside a Pen session, forwarded ports publish on the outer session's dind, not here";
 
+    /// <summary>The reason a check that has the host remove or rename a directory a session's container binds skips
+    /// on Docker Desktop for Mac.</summary>
+    public const string NoHostRemovalOnDockerDesktop =
+        "Docker Desktop for Mac puts a deny-delete ACL on each directory a running container binds, so the host " +
+        "can't remove or rename it while the session runs";
+
     private static readonly Lazy<string> LazyPenPath = new(FindPen);
     private static readonly Lazy<string> LazyDockerPath = new(() => FindOnPath("docker")
         ?? throw new InvalidOperationException("docker not found on PATH"));
     private static readonly Lazy<bool> LazyIsRootless = new(ReadIsRootless);
+    private static readonly Lazy<bool> LazyIsDockerDesktop = new(ReadIsDockerDesktop);
     private static readonly Lazy<(bool Confined, string Detail)> LazyAppArmor = new(ProbeAppArmor);
     private static readonly Lazy<string> LazyRealHome = new(FindRealHome);
 
@@ -68,6 +75,11 @@ internal static class IntegrationEnvironment
 
     /// <summary>Gets whether Docker runs rootless, which makes the agent container root (UID 0).</summary>
     public static bool IsRootless => LazyIsRootless.Value;
+
+    /// <summary>Gets whether Docker is Docker Desktop for Mac, whose file sharing puts a deny-delete ACL on each host
+    /// directory a running container has a bind over (so the host can't remove or rename a served .git or submodule
+    /// checkout while a session runs) and keeps the owner's read and write on chmod 000.</summary>
+    public static bool IsDockerDesktop => LazyIsDockerDesktop.Value;
 
     /// <summary>Gets whether Docker confines a container run as the agent's is (no capabilities, no new privileges)
     /// with an AppArmor profile in enforce mode, as rootful Docker's docker-default is where the host has AppArmor.
@@ -163,6 +175,14 @@ internal static class IntegrationEnvironment
         if (info.ExitCode != 0)
             throw new InvalidOperationException($"docker info failed: {info.Output}");
         return info.Stdout.Contains("name=rootless", StringComparison.Ordinal);
+    }
+
+    private static bool ReadIsDockerDesktop()
+    {
+        var info = Docker.Run("info", "--format", "{{.OperatingSystem}}");
+        if (info.ExitCode != 0)
+            throw new InvalidOperationException($"docker info failed: {info.Output}");
+        return OperatingSystem.IsMacOS() && info.Stdout.Trim() == "Docker Desktop";
     }
 
     /// <summary>Reads the AppArmor label of a container run as the agent's is, where docker info lists AppArmor, so

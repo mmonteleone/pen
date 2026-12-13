@@ -239,9 +239,10 @@ internal static class GitCheckWording
             rerun
                 ? "Don't run git in or below those directories yet. Fix what's named above (chmod u+rwx a directory " +
                     "pen can't enter, list or rename in; rename a name that isn't UTF-8; for a repo pen couldn't " +
-                    "move, clear what stops the rename, such as a file flag (chflags on macOS, chattr on Linux) or a " +
-                    "mount, or delete the repo): the next pen command here checks again, and no session starts here " +
-                    "until that check finishes."
+                    "move, clear what stops the rename, such as a file flag (chflags on macOS, chattr on Linux), a " +
+                    "deny delete ACL (chmod -N on macOS; Docker Desktop can leave one) or a mount, or delete the " +
+                    "repo): the next pen command here checks again, and no session starts here until that check " +
+                    "finishes."
                 : "Inspect those directories by hand before running git in them.");
 
     /// <summary>Formats the line that makes <paramref name="removed"/> again, or says why there's none.</summary>
