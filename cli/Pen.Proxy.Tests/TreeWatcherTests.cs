@@ -1077,6 +1077,65 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Assert.Equal("src/a/.git.pen-quarantine-0000000000000007", Moves().Single().MovedTo);
     }
 
+    /// <summary>While a <c>.git</c> it couldn't move is there, the watcher isn't ready, naming it and why, so Pen
+    /// pauses the agent; once it's moved aside, or gone, it's ready again.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IsNotReadyWhileAGitItCouldntMoveIsThere_UntilItsMovedAsideOrGone(bool moved)
+    {
+        File.WriteAllText(At(".git.pen-quarantine-0000000000000007"), "taken");
+        Directory.CreateDirectory(At("src/a"));
+        File.WriteAllText(At("src/a/.git.pen-quarantine-0000000000000007"), "taken");
+        await StartAsync(names: new QuarantineNames(() => 7));
+        var notMoved = WatcherHeartbeat.NotMovedAsideDetail("src/a/.git", "every name tried for it was taken");
+
+        TryGit("init", "-q", "src/a");
+
+        await WaitUntilAsync(() => WatcherDetail() == notMoved, "not ready, naming it");
+        await Task.Delay(TreeScanner.RetryInterval * 3, Cancellation);
+        Assert.Equal(notMoved, WatcherDetail());
+        Assert.False(Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady);
+
+        if (moved)
+            File.Delete(At("src/a/.git.pen-quarantine-0000000000000007"));
+        else
+            Directory.Delete(At("src/a/.git"), recursive: true);
+
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready once it's settled");
+        Assert.Equal(moved ? ["src/a/.git"] : [], Moves().Select(move => move.Path));
+        Assert.Empty(PlantedDotGits());
+    }
+
+    /// <summary>An empty <c>.git</c> file it couldn't move once its patience ran out gets no patience again: the
+    /// watcher stays not ready, naming it, until it's moved aside.</summary>
+    [Fact]
+    public async Task StaysNotReadyWhileAWaitingGitFileItCouldntMoveIsThere()
+    {
+        Directory.CreateDirectory(At("sub"));
+        File.WriteAllText(At("sub/.git.pen-quarantine-0000000000000007"), "taken");
+        await StartAsync(""" "GitFilePatience": "00:00:00.300", """, names: new QuarantineNames(() => 7));
+        var notMoved = WatcherHeartbeat.NotMovedAsideDetail("sub/.git", "every name tried for it was taken");
+
+        await using (File.Create(At("sub/.git")))
+        {
+        }
+
+        await WaitUntilAsync(() => WatcherDetail() == notMoved, "not ready, naming it");
+        var changes = WatcherReadiness().Count;
+        await Task.Delay(TreeScanner.RetryInterval * 6, Cancellation);
+        Assert.Equal(notMoved, WatcherDetail());
+        Assert.Equal(changes, WatcherReadiness().Count);
+
+        File.Delete(At("sub/.git.pen-quarantine-0000000000000007"));
+
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready once it's moved aside");
+        Assert.Equal(["sub/.git"], Moves().Select(move => move.Path));
+        Assert.Empty(PlantedDotGits());
+    }
+
     [Fact]
     public async Task NeverChangesTheModeOfWhatASymlinkSwappedInForADirectoryPointsAt()
     {
@@ -1430,6 +1489,11 @@ public sealed class TreeWatcherTests : IAsyncDisposable
     /// <summary>Gets each change of the watcher's readiness logged so far, in order.</summary>
     private List<string> WatcherReadiness() =>
         [.. _readinessLog.Messages.Where(message => message.StartsWith("watcher is ", StringComparison.Ordinal))];
+
+    /// <summary>Gets what the watcher last said of its readiness, if anything.</summary>
+    private string? WatcherDetail() =>
+        Host.Services.GetRequiredService<Readiness>().Snapshot().Components
+            .Single(component => component.Component == TreeWatcher.ComponentName).Detail;
 
     // Readiness, stopping and events
 

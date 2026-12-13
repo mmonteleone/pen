@@ -92,19 +92,21 @@ public sealed class ProxyGitFilterMountTests
 
     /// <summary>Checks that the target, which can list pen-proxy's <c>fd/</c>, can neither read a link there nor
     /// open a file through one.</summary>
+    /// <remarks>pen-proxy opens and closes descriptors as it runs, so one listed may be gone by the time it's tried:
+    /// that one is passed over once a fresh listing lacks it too.</remarks>
     private static void AssertDescriptorLinksRefused(Scene scene, string pid)
     {
-        var listed = scene.InAgent($"ls /proc/{pid}/fd/");
-        // An empty stdout splits into one empty line, which has no digits.
-        Assert.True(
-            listed.ExitCode == 0 && listed.StdoutLines.All(fd => fd.Length > 0 && fd.All(char.IsAsciiDigit)),
-            $"expected descriptor numbers; {listed.Describe()}");
-        foreach (var fd in listed.StdoutLines)
+        foreach (var fd in ListDescriptors(scene, pid))
         {
             // busybox's ls -l reads each link, saying why it can't; the redirection opens the file the link names.
             foreach (var command in new[] { $"ls -l fd/{fd}", $": < fd/{fd}" })
             {
                 var tried = scene.InAgent($"cd /proc/{pid} && {command}");
+                if (tried.Output.Contains("No such file or directory", StringComparison.Ordinal)
+                    && !ListDescriptors(scene, pid).Contains(fd, StringComparer.Ordinal))
+                {
+                    break;
+                }
                 Assert.True(
                     tried.OutputComplete
                         && tried.Output.Contains("Permission denied", StringComparison.Ordinal)
@@ -112,6 +114,17 @@ public sealed class ProxyGitFilterMountTests
                     $"the target got past \"{command}\" in /proc/{pid}; {tried.Describe()}");
             }
         }
+    }
+
+    /// <summary>Lists pen-proxy's descriptors as the target sees them.</summary>
+    private static IReadOnlyList<string> ListDescriptors(Scene scene, string pid)
+    {
+        var listed = scene.InAgent($"ls /proc/{pid}/fd/");
+        // An empty stdout splits into one empty line, which has no digits.
+        Assert.True(
+            listed.ExitCode == 0 && listed.StdoutLines.All(fd => fd.Length > 0 && fd.All(char.IsAsciiDigit)),
+            $"expected descriptor numbers; {listed.Describe()}");
+        return listed.StdoutLines;
     }
 
     [Fact(DisplayName = "start.sh holds the mount while the target has a capability the proxy lacks, and mounts " +

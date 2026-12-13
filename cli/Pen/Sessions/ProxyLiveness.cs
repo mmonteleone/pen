@@ -63,8 +63,18 @@ namespace Pen.Sessions;
 /// was likely held up with it, which the agent can't cause. A watcher that falls behind or can't watch, and a remount
 /// after host Git took a mount away, pause the agent without counting, but a stop that lasts
 /// <see cref="ProxyLivenessTiming.PauseLimit"/> ends the session too, or, while the watcher is scanning or catching up,
-/// which it does while the agent is paused, <see cref="ProxyLivenessTiming.CatchUpLimit"/>. Ending removes the agent's
-/// container and leaves dind paused for the teardown.
+/// which it does while the agent is paused, <see cref="ProxyLivenessTiming.CatchUpLimit"/>, or, while its watcher can't
+/// move a <c>.git</c> aside, <see cref="ProxyLivenessTiming.MoveAsideLimit"/>. Ending removes the agent's container and
+/// leaves dind paused for the teardown.
+/// </para>
+/// <para>
+/// At each look, the check of the session's proxy also makes sure the project dir is still the directory the session
+/// pinned at its path (<see cref="SessionDir.ReadTrustedRoots"/>, matched as the end check matches it,
+/// <see cref="PinnedDir.IsSameRoot(FileStatus)"/>). Where it was moved or replaced, the agent may have reached the real
+/// git dirs below it, as Docker Desktop's and OrbStack's file sharing can take the mounts below a renamed directory
+/// away, and the watcher, its root gone, moves nothing, so it pauses the agent and ends the session at once: Pen can't
+/// check a project it can't find. It's one stat, with no lock; a session an older Pen started pinned nothing, and
+/// isn't checked.
 /// </para>
 /// <para>
 /// A docker session whose proxy runs the git filter has a second check, of its proxy-dind, which serves dind the same
@@ -164,6 +174,10 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>When a look of its own last came late; null when none has.</summary>
     private long? _lateAt;
 
+    /// <summary>Gets the project dir as the session pinned it, which each look checks is still there; null for the
+    /// check of proxy-dind, and where the session pinned none.</summary>
+    internal PinnedDir? Project { get; }
+
     /// <param name="session">The session.</param>
     /// <param name="control">The control channel, which this disposes.</param>
     /// <param name="timing">How often to look, and the bounds.</param>
@@ -172,10 +186,13 @@ internal sealed class ProxyLiveness : IDisposable
     /// null.</param>
     /// <param name="dind">Whether this looks at the session's proxy-dind, which was ready before the agent started,
     /// so it gets no grace for its first start; otherwise at the session's proxy.</param>
+    /// <param name="project">The project dir as the session pinned it, which each look checks is still the directory
+    /// at its path; null to check nothing.</param>
     internal ProxyLiveness(
         SessionDir session, ProxyControl control, ProxyLivenessTiming timing, TimeProvider clock,
-        PauseHolds? holds = null, bool dind = false)
+        PauseHolds? holds = null, bool dind = false, PinnedDir? project = null)
     {
+        Project = project;
         _session = session;
         _control = control;
         _timing = timing;
@@ -198,19 +215,42 @@ internal sealed class ProxyLiveness : IDisposable
     /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
     /// <remarks>They go on while the session is being stopped, as attached processes may keep the container
     /// running after the agent has stopped.</remarks>
-    [SuppressMessage("Reliability", "CA2000", Justification = "The checks own the control channels and dispose them")]
     public static IDisposable StartAll(SessionDir session, IReadOnlyDictionary<string, string> env, TimeProvider clock)
     {
-        var holds = new PauseHolds(session.ProxyPausedMarker);
-        var proxy = Launch(new ProxyLiveness(session, ProxyControl.ForSession(session, env, clock,
-            ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds));
-        if (!session.HasProxyDind)
+        var (proxy, dind) = Create(session, env, clock);
+        Launch(proxy);
+        if (dind is null)
             return proxy;
         try
         {
-            var dind = Launch(new ProxyLiveness(session, ProxyControl.ForDind(session, env, clock,
-                ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds, dind: true));
+            Launch(dind);
             return new Both(proxy, dind);
+        }
+        catch
+        {
+            proxy.Dispose();
+            dind.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Makes the checks <see cref="StartAll"/> starts: of the session's proxy, which checks the project dir
+    /// the session pinned, and in a docker session of its proxy-dind, sharing what they hold paused.</summary>
+    /// <returns>The checks, not yet started; the caller disposes them.</returns>
+    /// <exception cref="PenException">The env has no valid PEN_UID or PEN_GID.</exception>
+    [SuppressMessage("Reliability", "CA2000", Justification = "The checks own the control channels and dispose them")]
+    internal static (ProxyLiveness Proxy, ProxyLiveness? Dind) Create(
+        SessionDir session, IReadOnlyDictionary<string, string> env, TimeProvider clock)
+    {
+        var holds = new PauseHolds(session.ProxyPausedMarker);
+        var proxy = new ProxyLiveness(session, ProxyControl.ForSession(session, env, clock,
+            ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds, project: FindPin(session, env));
+        if (!session.HasProxyDind)
+            return (proxy, null);
+        try
+        {
+            return (proxy, new ProxyLiveness(session, ProxyControl.ForDind(session, env, clock,
+                ProxyControlTiming.Liveness), ProxyLivenessTiming.Default, clock, holds, dind: true));
         }
         catch
         {
@@ -218,6 +258,14 @@ internal sealed class ProxyLiveness : IDisposable
             throw;
         }
     }
+
+    /// <summary>Finds the project dir as <paramref name="session"/> pinned it at its start.</summary>
+    /// <returns>The pin, or null where the session pinned none: one an older Pen started.</returns>
+    internal static PinnedDir? FindPin(SessionDir session, IReadOnlyDictionary<string, string> env) =>
+        env.TryGetValue("PROJECT_DIR", out var dir) && session.ReadTrustedRoots() is { } pinned
+            && pinned.TryGetValue(dir, out var pin)
+                ? pin
+                : null;
 
     /// <summary>Starts reading the baseline and then looking, on a thread of its own.</summary>
     internal static ProxyLiveness Launch(ProxyLiveness liveness)
@@ -359,6 +407,13 @@ internal sealed class ProxyLiveness : IDisposable
 
     private bool Look()
     {
+        if (Project is { } project && IsMoved(project))
+        {
+            // Paused first: the end that follows takes a docker call of its own.
+            PauseAtOnce();
+            End($"{Out.Field(project.Path)} was moved or replaced during the session, so the session is ending");
+            return false;
+        }
         // Every read of the stream's exits goes from a stop's baseline: the run that was ready last when the stop
         // began, which is _startedAt then, and _startedAt moves on only to later runs once a stop ends. So no later
         // read goes from before the baseline of the stop under way, or, with none, _startedAt.
@@ -415,7 +470,18 @@ internal sealed class ProxyLiveness : IDisposable
             : problem;
         stop.Remounted |= stop.Problem.Kind == ProblemKind.Remount;
         stop.OutOfMemory |= stop.Problem.OutOfMemory;
+        if (stop.Problem.Kind == ProblemKind.NotMovedAside)
+            stop.NotMovedAsideSince ??= _clock.GetTimestamp();
         Announce(stop);
+        // A .git the watcher can't move aside stays where host Git would use it: the session ends soon, for the end
+        // check to try, measured from when this stop first found it.
+        if (stop.Problem.Kind == ProblemKind.NotMovedAside && stop.NotMovedAsideSince is { } since
+            && _clock.GetElapsedTime(since) >= _timing.MoveAsideLimit)
+        {
+            End($"{stop.Problem.Text} for {Describe(_timing.MoveAsideLimit)}, so the session is ending",
+                stop.Problem.Hint);
+            return false;
+        }
         // A watcher scanning or catching up, after a large change or at the start, makes progress while the agent is
         // paused, so it has longer.
         var limit = stop.Problem.Kind is ProblemKind.Behind or ProblemKind.Scanning
@@ -472,6 +538,14 @@ internal sealed class ProxyLiveness : IDisposable
         if (live == true)
             runEvents.TrustFrom(ReadContainers()?.Find(_proxy) is { Status: "running" } proxy ? proxy.StartedAt : null);
     }
+
+    /// <summary>Tells whether the project dir isn't the directory <paramref name="project"/> pinned at its path any
+    /// more: nothing is there, or something else is.</summary>
+    /// <remarks>A stat that fails for another reason tells nothing, and the next look tries again.</remarks>
+    private static bool IsMoved(PinnedDir project) =>
+        Native.Stat(project.Path, follow: true, out var missing) is { } now
+            ? !now.IsDirectory || !project.IsSameRoot(now)
+            : missing;
 
     /// <summary>Notes a look of its own that comes more than <see cref="ProxyLivenessTiming.Late"/> after it was due,
     /// or after the host slept since the last began: the wall clock goes on while the host sleeps, and the monotonic
@@ -596,6 +670,11 @@ internal sealed class ProxyLiveness : IDisposable
                 "replaced or moved it), and the proxy is mounting it again"),
             "git-filter" when detail.StartsWith("to mount ", StringComparison.Ordinal) => new(ProblemKind.Remount,
                 $"{Out.Field(detail["to mount ".Length..])} is back, and the proxy is mounting the git filter there"),
+            "watcher" when detail.StartsWith(WatcherDetails.NotMovedAside + WatcherDetails.Separator,
+                    StringComparison.Ordinal) => new(ProblemKind.NotMovedAside,
+                "the proxy's watcher couldn't move aside " +
+                    Out.Field(detail[(WatcherDetails.NotMovedAside + WatcherDetails.Separator).Length..]),
+                "the session's end check tries again to move it aside, and says what to do if it can't"),
             "watcher" when detail is WatcherDetails.Unwatched or WatcherDetails.PartlyWatched => new(
                 ProblemKind.Unwatched,
                 "the proxy can't watch the whole project: the inotify instances or watches it needs have run out",
@@ -742,14 +821,14 @@ internal sealed class ProxyLiveness : IDisposable
     /// <summary>Says why the agent is paused, once a stop, unless it's the proxy starting, its watcher scanning or
     /// catching up, or its git filter mounting an export again (host Git took the mount away, as a checkout can) and
     /// that hasn't lasted <see cref="ProxyLivenessTiming.QuietFor"/>; and again when the stop turns out to need the
-    /// user (the watcher can't watch or keeps too many <c>.git</c> files, or a part other than the watcher isn't
-    /// ready).</summary>
+    /// user (the watcher can't watch, keeps too many <c>.git</c> files or can't move a <c>.git</c> aside, or a part
+    /// other than the watcher isn't ready).</summary>
     private void Announce(Stop stop)
     {
         var kind = stop.Problem.Kind;
         if (stop.Said.Contains(kind))
             return;
-        if (stop.Said.Count > 0 ? kind is not (ProblemKind.Unwatched or ProblemKind.Other)
+        if (stop.Said.Count > 0 ? kind is not (ProblemKind.Unwatched or ProblemKind.Other or ProblemKind.NotMovedAside)
             : kind is ProblemKind.Starting or ProblemKind.Scanning or ProblemKind.Behind or ProblemKind.Remount
                 && _clock.GetElapsedTime(stop.Started) < _timing.QuietFor)
         {
@@ -1038,6 +1117,9 @@ internal sealed class ProxyLiveness : IDisposable
         /// <summary>It answered, but was held up since the last look.</summary>
         Stalled,
 
+        /// <summary>The watcher couldn't move a <c>.git</c> aside, and it's still there.</summary>
+        NotMovedAside,
+
         /// <summary>The git filter is mounting an export again.</summary>
         Remount,
 
@@ -1093,6 +1175,10 @@ internal sealed class ProxyLiveness : IDisposable
 
         /// <summary>Gets or sets whether the proxy was mounting an export again in this stop.</summary>
         public bool Remounted { get; set; }
+
+        /// <summary>Gets or sets when a look in this stop first found the watcher unable to move a <c>.git</c> aside.
+        /// </summary>
+        public long? NotMovedAsideSince { get; set; }
 
         /// <summary>Gets or sets whether the kernel killed pen-proxy for reaching the proxy's memory limit in this
         /// stop: Docker's inspect says so until it runs again, and its events after.</summary>
@@ -1192,6 +1278,15 @@ internal sealed record ProxyLivenessTiming(
     /// for up to <see cref="QuietFor"/>, so a start holds the agent little longer than the proxy takes to be ready.
     /// </summary>
     public TimeSpan SoonAfterStarting { get; init; } = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>Gets how long the agent may stay paused while the proxy's watcher can't move a <c>.git</c> aside
+    /// before the session ends, for its end check to try.</summary>
+    /// <remarks>Such a <c>.git</c> stays where host Git run in it would use its config and hooks, and a move refused
+    /// for want of permission (a deny delete ACL Docker Desktop for Mac leaves, a file flag) doesn't fix itself, so the
+    /// session doesn't wait out <see cref="PauseLimit"/>. The agent can bring this about on purpose (a <c>.git</c>
+    /// beside which every name the watcher tries for it is taken, or one in a directory the watcher can't open), and
+    /// so stop its own session, as it can by killing the proxy.</remarks>
+    public TimeSpan MoveAsideLimit { get; init; } = TimeSpan.FromSeconds(10);
 
     /// <summary>Gets the timing sessions use.</summary>
     /// <remarks>Late matches the proxy's own threshold for a stall: a look held up that long means the host was.

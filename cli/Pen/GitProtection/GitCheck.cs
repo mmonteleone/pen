@@ -660,17 +660,19 @@ internal sealed class GitCheck
                 "was planted there, until pen has checked it again");
         }
         _rootsReplaced.Add(dir);
+        // The project's own git dirs, which the agent may have reached once it was moved, go unchecked with it.
+        var advice = dir == _dir
+            ? GitCheckWording.MovedProjectAdvice
+            : "inspect its .git and any repos nested in it by hand before running git in it";
         if (!PathChecks.ExistsOrIsLink(dir))
         {
             return new($"{Out.Field(dir)} isn't there any more: it was moved or removed during the session (another " +
                 "session's sandbox can do that to a directory inside its own project), so pen couldn't check it, and " +
-                "Git there, wherever it went, wasn't checked. If it was moved, find where it went, and inspect its " +
-                ".git and any repos nested in it by hand before running git in it");
+                $"Git there, wherever it went, wasn't checked. If it was moved, find where it went, and {advice}");
         }
         return new($"{Out.Field(dir)} isn't the directory the session started with any more: it was moved or " +
             "replaced during the session (another session's sandbox can do that to a directory inside its own " +
-            "project), so pen changed nothing through it. Find where the directory went, and inspect its .git and " +
-            "any repos nested in it by hand before running git in it");
+            $"project), so pen changed nothing through it. Find where the directory went, and {advice}");
     }
 
     /// <summary>Puts the session's protected files back, recording what the restore does even if it stops.</summary>

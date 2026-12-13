@@ -46,6 +46,10 @@ internal static class GitCheckReport
                 $"to {FileModes.Octal(change.Now)} so it could be checked, and left it that way");
         }
         foreach (var removal in check.AclRemovals)
-            Out.WriteLine(GitCheckWording.AclRemoved(dir, removal.Path));
+        {
+            var movedAside = check.Moved.Any(moved => moved is Quarantined.Moved { From: var from }
+                && from == removal.Path);
+            Out.WriteLine(GitCheckWording.AclRemoved(dir, removal.Path, movedAside));
+        }
     }
 }

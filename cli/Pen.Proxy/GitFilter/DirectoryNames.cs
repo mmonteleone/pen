@@ -71,6 +71,11 @@ internal sealed class DirectoryNames(
     /// sorted and kept; a seam for tests, which change the directory meanwhile or leave names out.</summary>
     internal Func<string, string[], string[]>? Listed { get; set; }
 
+    /// <summary>Gets or sets what's called with a directory's ID once its listing has been found to have no
+    /// invalidation overlap it, just before it's kept; a seam for tests, which invalidate the directory there.
+    /// </summary>
+    internal Action<ulong>? Keeping { get; set; }
+
     /// <summary>Gets a directory's names as of a modification time, listing it unless a kept listing has that time
     /// (and, where the times can't be trusted, is still within its lifetime).</summary>
     /// <param name="directoryId">The directory's ID.</param>
@@ -131,6 +136,7 @@ internal sealed class DirectoryNames(
         // An invalidation since the listing began may stand for a change it missed: serve it once, keep nothing.
         if (Volatile.Read(ref generation) != startGeneration)
             return FsStatus.Ok;
+        Keeping?.Invoke(directoryId);
         if (_snapshots.Count >= capacity)
             _snapshots.Clear();
         _snapshots[directoryId] = snapshot;

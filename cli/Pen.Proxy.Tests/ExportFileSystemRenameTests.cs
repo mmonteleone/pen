@@ -743,9 +743,10 @@ public class ExportFileSystemRenameTests
     {
         using var t = new TempDir();
         var root = MakeGitDir(t);
-        using var fs = OpenGitDir(root);
-        Assert.SkipUnless(fs.FoldsNames, "the temp dir's file system tells names apart by case and normalization");
         var upper = "objects/01/" + Path.GetFileName(ExistingObject).ToUpperInvariant();
+        var folding = new NameFolding();
+        folding.Alias(Path.Combine(root, ExistingObject), Path.GetFileName(upper));
+        using var fs = GitFilterTesting.OpenFolding(root, GitFilterTesting.ForGitDir(root), folding);
 
         var change = await PutAsync(fs, "objects/01/tmp_obj_1", upper, "forged");
 

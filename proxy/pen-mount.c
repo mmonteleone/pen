@@ -37,7 +37,7 @@
 //      MOUNT is a mount's root but "/" (a linked worktree's common dir outside the project, whose fail-closed mount
 //      Docker made on the target's root file system), checks "/" and each directory on the way are root's with no
 //      group or other write, on a read-only root file system where the target is root (the root-fs rule below);
-//   7. where MOUNT isn't a mount's root, mounts a fresh read-only empty directory there, the fail-closed mount;
+//   7. where MOUNT isn't a mount's root, mounts a fresh empty read-only tmpfs there, the fail-closed mount;
 //   8. checks MOUNT is a mount's root, and that what's mounted there is the fail-closed mount (read-only) with at
 //      most filter mounts over it;
 //   9. clears the dead filter mounts a previous run left on top of MOUNT, each checked dead first (a filter mount
@@ -65,7 +65,7 @@
 // A dead filter mount is replaced in place where the kernel can (MOVE_MOUNT_BENEATH, Linux 6.5): the new mount goes
 // in under the dead one, which is then detached, so the agent sees ENOTCONN and then the filter, never what's below.
 // Elsewhere the dead mount is detached and the new one mounted right after: for that moment the agent sees the
-// fail-closed mount below, an empty read-only directory, which Git takes for no repository.
+// fail-closed mount below, an empty read-only tmpfs, which Git takes for no repository.
 //
 // The root-fs rule. A linked worktree's common dir outside the project is served at its own path, where Docker made
 // the target's fail-closed mount and, on the target's root file system, the directories on the way to it. Those

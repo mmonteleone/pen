@@ -82,6 +82,52 @@ public class DirectoryNamesTests
         Assert.Equal(["N"], after.Sorted);
     }
 
+    /// <summary>An invalidation while the names are read is seen before the listing is kept: it's never kept, even
+    /// for a moment.</summary>
+    [Fact]
+    public void AListingThatAnInvalidationOverlaps_IsNeverKept()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        var names = NewNames();
+        var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        names.Listed = (_, read) =>
+        {
+            names.Invalidate(7);
+            return read;
+        };
+        var kept = false;
+        names.Keeping = _ => kept = true;
+
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out _));
+
+        Assert.False(kept);
+    }
+
+    /// <summary>An invalidation that lands between the check for one and the store, whose own removal finds nothing
+    /// kept yet, is seen once the listing is kept, and drops it.</summary>
+    [Fact]
+    public void AListingInvalidatedJustBeforeItsKept_IsDropped()
+    {
+        using var t = new TempDir();
+        var directory = t.Sub("dir");
+        File.WriteAllText(Path.Combine(directory, "n"), "");
+        var names = NewNames();
+        var time = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        names.Keeping = id =>
+        {
+            names.Keeping = null;
+            File.Move(Path.Combine(directory, "n"), Path.Combine(directory, "N"));
+            names.Invalidate(id);
+        };
+
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var dropped));
+        Assert.Equal(FsStatus.Ok, names.Get(7, directory, time, out var after));
+
+        Assert.Equal(["n"], dropped.Sorted);
+        Assert.Equal(["N"], after.Sorted);
+    }
+
     [Fact]
     public void AListingIsKept_WhenAnotherDirectoryIsInvalidatedWhileItsRead()
     {

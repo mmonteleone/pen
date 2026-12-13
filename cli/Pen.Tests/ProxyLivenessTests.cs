@@ -149,7 +149,7 @@ public class ProxyLivenessTests
         public Scene(
             bool docker = false, string? runningSince = FirstStart, bool readyOnce = true, bool baseline = true,
             ProxyLivenessTiming? timing = null, ProxyControlTiming? control = null, bool withDind = false,
-            bool restartedBeforeStream = false, bool start = true)
+            bool restartedBeforeStream = false, bool start = true, PinnedDir? project = null)
         {
             _docker = new FakeDocker(_t, Docker, readyProxyDind: false);
             Clock = new(PathOf("took"));
@@ -182,7 +182,7 @@ public class ProxyLivenessTests
                 Directory.CreateDirectory(Session.ProxyDindConfigDir);
                 File.WriteAllText(Session.ProxyDindConfigPath, "{}");
             }
-            Liveness = new ProxyLiveness(Session, channel, timing ?? Timing, Clock, holds);
+            Liveness = new ProxyLiveness(Session, channel, timing ?? Timing, Clock, holds, project: project);
             if (withDind)
             {
                 var dindChannel = new ProxyControl(
@@ -219,6 +219,14 @@ public class ProxyLivenessTests
         public bool Called(string call) => Calls.Contains(call, StringComparer.Ordinal);
 
         public string PathOf(string name) => Path.Combine(_t.Path, name);
+
+        /// <summary>Makes a directory beside the scene, pinned as a session's start pins its project dir.</summary>
+        public static PinnedDir Pin(TempDir t, params string[] names)
+        {
+            var dir = t.Sub(names);
+            var found = Native.Stat(dir, follow: false) ?? throw new InvalidOperationException("no stat");
+            return new(dir, ".", found.Device, found.Inode, found.BirthTime);
+        }
 
         public void Containers(
             string? agent, string? proxy, string? started = FirstStart, string? dind = null, int proxyExit = 0,
@@ -1325,6 +1333,204 @@ public class ProxyLivenessTests
         Assert.Contains("pen: error: the session's proxy hasn't been ready for 90 seconds, so the session is ending",
             scene.Stderr, StringComparison.Ordinal);
         Assert.Contains($"hint: {hint}", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A <c>.git</c> the watcher can't move aside pauses the agent at once, saying which, and ends the session once a
+    /// look finds it still there <see cref="ProxyLivenessTiming.MoveAsideLimit"/> after the first did, not before, in a
+    /// docker session too, whose check of proxy-dind finds that proxy ready meanwhile.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AGitTheWatcherCantMoveAside_PausesTheAgent_AndEndsTheSessionAtItsLimit(bool docker)
+    {
+        using var scene = new Scene(docker: docker, withDind: docker);
+        // Not ready for something else first: the limit runs from when the .git was first found.
+        scene.Behind("watcher", "unhealthy", "behind: notifications are waiting");
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(20));
+        scene.Behind("watcher", "unhealthy", "couldn't move a .git aside: vendor/lib2/.git (permission was denied)");
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        Assert.Contains("pen: paused the agent until the session's proxy is ready again: the proxy's watcher " +
+            "couldn't move aside vendor/lib2/.git (permission was denied)", scene.Stderr, StringComparison.Ordinal);
+        Assert.Equal(TimeSpan.FromSeconds(10), ProxyLivenessTiming.Default.MoveAsideLimit);
+        Assert.Equal(TimeSpan.FromSeconds(10), Timing.MoveAsideLimit);
+        for (var i = 0; i < 9; i++)
+        {
+            scene.Clock.Advance(TimeSpan.FromSeconds(1));
+            Assert.True(scene.Liveness.Check());
+            if (scene.DindLiveness is { } dind)
+                Assert.True(dind.Check());
+        }
+        Assert.False(scene.Called($"rm -f {Agent}"));
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        scene.Clock.Advance(TimeSpan.FromSeconds(1));
+
+        Assert.False(scene.Liveness.Check());
+
+        Assert.True(scene.Called($"rm -f {Agent}"));
+        Assert.Contains("pen: error: the proxy's watcher couldn't move aside vendor/lib2/.git (permission was " +
+            "denied) for 10 seconds, so the session is ending", scene.Stderr, StringComparison.Ordinal);
+        Assert.Contains("hint: the session's end check tries again to move it aside, and says what to do if it " +
+            "can't", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A project dir moved away, or with another directory at its path, isn't the one the session pinned: the next
+    /// look pauses the agent and ends the session, naming it, whatever the proxy says.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProjectDirMovedOrReplaced_PausesTheAgentAndEndsTheSessionAtOnce(bool replaced)
+    {
+        using var t = new TempDir();
+        var project = Scene.Pin(t, "project");
+        using var scene = new Scene(project: project);
+        Directory.Move(project.Path, project.Path + ".moved");
+        if (replaced)
+            Directory.CreateDirectory(project.Path);
+
+        Assert.False(scene.Liveness.Check());
+
+        Assert.True(scene.Called($"pause {Agent}"));
+        Assert.True(scene.Called($"rm -f {Agent}"));
+        Assert.Contains($"pen: error: {project.Path} was moved or replaced during the session, so the session is " +
+            "ending", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AProjectDirStillThePinnedOne_LeavesTheAgentAlone()
+    {
+        using var t = new TempDir();
+        var project = Scene.Pin(t, "project");
+        using var scene = new Scene(project: project);
+        File.WriteAllText(Path.Combine(project.Path, "file"), "");
+        Directory.CreateDirectory(Path.Combine(project.Path, "sub"));
+
+        Assert.True(scene.Liveness.Check());
+        Assert.True(scene.Liveness.Check());
+
+        Assert.DoesNotContain(scene.Calls, call => call.StartsWith("pause", StringComparison.Ordinal));
+        Assert.Equal("", scene.Stderr);
+    }
+
+    /// <summary>The project dir a session pinned in its trusted-roots is the one checked; a session an older Pen
+    /// started recorded none, and nothing is.</summary>
+    [Fact]
+    public void TheProjectDirCheckedIsTheOneTheSessionPinned_AndNoneForAnOlderSession()
+    {
+        using var t = new TempDir();
+        var session = new SessionDir(Key, t.Sub("runtime", "sessions", "s1"));
+        var project = Scene.Pin(t, "project");
+        var env = new Dictionary<string, string> { ["PROJECT_DIR"] = project.Path };
+
+        Assert.Null(ProxyLiveness.FindPin(session, env));
+
+        var common = Scene.Pin(t, "common");
+        session.WriteTrustedRoots([project, common]);
+
+        var found = ProxyLiveness.FindPin(session, env);
+        Assert.Equal((project.Path, project.Device, project.Inode, project.BirthTime),
+            (found?.Path, found?.Device, found?.Inode, found?.BirthTime));
+        Assert.Null(ProxyLiveness.FindPin(session, new Dictionary<string, string>()));
+    }
+
+    /// <summary>
+    /// The project dir is the pinned one only while its device, its inode and, but on macOS, where the agent can set
+    /// it, its birth time are the ones pinned: a look that finds any of them differ ends the session.
+    /// </summary>
+    [Theory]
+    [InlineData("device")]
+    [InlineData("inode")]
+    [InlineData("birth time")]
+    public void AProjectDirDifferingFromItsPinInAnyOfThem_EndsTheSession(string differs)
+    {
+        using var t = new TempDir();
+        var pin = Scene.Pin(t, "project");
+        var project = differs switch
+        {
+            "device" => pin with { Device = pin.Device + 1 },
+            "inode" => pin with { Inode = pin.Inode + 1 },
+            _ => pin with { BirthTime = (pin.BirthTime ?? 0) + 1 },
+        };
+        var ends = differs != "birth time" || !OperatingSystem.IsMacOS();
+        using var scene = new Scene(project: project, readyOnce: false);
+
+        Assert.Equal(!ends, scene.Liveness.Check());
+
+        Assert.Equal(ends, scene.Called($"rm -f {Agent}"));
+        Assert.Equal(ends, scene.Stderr.Contains($"{pin.Path} was moved or replaced", StringComparison.Ordinal));
+    }
+
+    /// <summary>A stat of the project dir that fails for a reason other than nothing being there (a directory on the
+    /// way that can't be searched) tells nothing: the session goes on, and a later look checks again.</summary>
+    [Fact]
+    public void AProjectDirThatCantBeLookedAt_LeavesTheAgentAlone_UntilALookCan()
+    {
+        Assert.SkipWhen(Environment.IsPrivilegedProcess, "root searches any directory");
+        using var t = new TempDir();
+        var project = Scene.Pin(t, "parent", "project");
+        var parent = Path.Combine(t.Path, "parent");
+        using var scene = new Scene(project: project);
+        File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        try
+        {
+            Assert.Null(Native.Stat(project.Path, follow: true, out var missing));
+            Assert.False(missing);
+
+            Assert.True(scene.Liveness.Check());
+            Assert.True(scene.Liveness.Check());
+        }
+        finally
+        {
+            File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+        Assert.False(scene.Called($"rm -f {Agent}"));
+        Assert.Equal("", scene.Stderr);
+        Directory.Move(project.Path, project.Path + ".moved");
+
+        Assert.False(scene.Liveness.Check());
+
+        Assert.True(scene.Called($"rm -f {Agent}"));
+    }
+
+    /// <summary>The checks a session starts with: its proxy's checks the project dir the session pinned in its
+    /// trusted-roots, and a docker session's proxy-dind's checks none.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TheSessionsProxyCheckIsGivenThePinnedProjectDir_AndProxyDindsNone(bool docker)
+    {
+        using var t = new TempDir();
+        var session = new SessionDir(Key, t.Sub("runtime", "sessions", "s1"));
+        var project = Scene.Pin(t, "project");
+        session.WriteTrustedRoots([Scene.Pin(t, "common"), project]);
+        if (docker)
+        {
+            File.WriteAllText(session.DockerMarker, "");
+            Directory.CreateDirectory(session.ProxyDindConfigDir);
+            File.WriteAllText(session.ProxyDindConfigPath, "{}");
+        }
+        var env = new Dictionary<string, string>
+        {
+            ["PROJECT_DIR"] = project.Path,
+            ["PEN_UID"] = "501",
+            ["PEN_GID"] = "20",
+        };
+
+        var (proxy, dind) = ProxyLiveness.Create(session, env, TimeProvider.System);
+        using var proxyCheck = proxy;
+        using var dindCheck = dind;
+
+        Assert.Equal((project.Path, project.Device, project.Inode, project.BirthTime),
+            (proxy.Project?.Path, proxy.Project?.Device, proxy.Project?.Inode, proxy.Project?.BirthTime));
+        Assert.Equal(docker, dind is not null);
+        Assert.Null(dind?.Project);
     }
 
     [Theory]

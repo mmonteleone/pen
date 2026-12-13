@@ -8,6 +8,7 @@ namespace Pen.Tests;
 /// the check removes exactly that entry from a directory it can't move otherwise, reports it, and moves it; every
 /// other entry stays. These use real ACLs on macOS, which <c>chmod -N</c> clears once each test is done.
 /// </summary>
+[Collection(nameof(LockAndProcessTests))] // the console is replaced
 public sealed class DockerDesktopAclTests : IDisposable
 {
     private readonly TempDir _t = new();
@@ -15,7 +16,7 @@ public sealed class DockerDesktopAclTests : IDisposable
     public void Dispose()
     {
         if (OperatingSystem.IsMacOS())
-            Sh(_t.Path, "chmod -R -N .");
+            Sh(_t.Path, "chflags -R nouappnd . && chmod -R -N .");
         _t.Dispose();
     }
 
@@ -181,8 +182,81 @@ public sealed class DockerDesktopAclTests : IDisposable
         Assert.Equal([new AclRemoval(gitDir)], check.AclRemovals);
         Assert.False(Directory.Exists(gitDir));
         Assert.Empty(Entries(moved.To));
-        Assert.Equal("removed a deny delete ACL (Docker Desktop leaves one) from vendor/lib2/.git so it could be " +
-            "moved aside", GitCheckWording.AclRemoved(repo, gitDir));
+        Assert.Equal("pen: removed a deny delete ACL (Docker Desktop leaves one) from vendor/lib2/.git so it could " +
+            "be moved aside\n", PrintedModeChanges(repo, check));
+    }
+
+    /// <summary>
+    /// Where something else stops the rename too (the directory holding it is append-only), the check still removes
+    /// Docker Desktop's entry, which stood in the way first, and says so, but doesn't claim the repo could then be
+    /// moved.
+    /// </summary>
+    [Fact]
+    public void TheEndCheck_SaysARepoItRemovedTheEntryFrom_StillCouldntBeMoved()
+    {
+        SkipUnlessMacOS();
+        var repo = Git.Repo(_t.Sub("repo"));
+        var session = TreeSession(repo);
+        var clone = Git.Repo(Path.Combine(repo, "vendor", "lib2"));
+        var gitDir = Path.Combine(clone, ".git");
+        AddEntry(gitDir, ExactEntry);
+        Sh(clone, "chflags uappnd .");
+
+        var check = GitCheck.RunOnTreeAtSessionEnd(repo, session);
+
+        Assert.Contains(check.Moved, quarantined => quarantined is Quarantined.Failed { From: var from }
+            && from == gitDir);
+        Assert.Equal([new AclRemoval(gitDir)], check.AclRemovals);
+        Assert.Equal("pen: removed a deny delete ACL (Docker Desktop leaves one) from vendor/lib2/.git to move it " +
+            "aside, but it still couldn't be moved\n", PrintedModeChanges(repo, check));
+    }
+
+    /// <summary>
+    /// Only a rename refused with EACCES or EPERM has Docker Desktop's entry removed: one that fails for another reason
+    /// (a name too long for its quarantine name to fit) leaves it, and records nothing.
+    /// </summary>
+    [Fact]
+    public void AMoveThatFailsForAnotherReason_LeavesTheEntry_AndRecordsNothing()
+    {
+        var dir = _t.Sub(new string('a', 250));
+        if (OperatingSystem.IsMacOS())
+            AddEntry(dir, ExactEntry);
+        List<string> before = OperatingSystem.IsMacOS() ? Entries(dir) : [];
+        var changes = new CheckChanges();
+        var asked = false;
+
+        var moved = GitQuarantine.Move(TrustedRoot.AsNamed(_t.Path), dir, "planted", breakLayout: false,
+            (parent, name) =>
+            {
+                asked = true;
+                return changes.TryRemoveDenyDeleteRecording(parent, name, dir);
+            });
+
+        Assert.IsType<Quarantined.Failed>(moved);
+        Assert.Contains("too long", moved.Why, StringComparison.OrdinalIgnoreCase);
+        Assert.False(asked);
+        Assert.Empty(changes.AclRemovals);
+        Assert.True(Directory.Exists(dir));
+        if (OperatingSystem.IsMacOS())
+            Assert.Equal(before, Entries(dir));
+    }
+
+    /// <summary>Prints what <paramref name="check"/> of <paramref name="repo"/> says it changed, as a session's end
+    /// does, and returns it.</summary>
+    private static string PrintedModeChanges(string repo, CheckResult check)
+    {
+        var stderr = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        try
+        {
+            GitCheckReport.PrintModeChanges(repo, check);
+        }
+        finally
+        {
+            Console.SetError(stderr);
+        }
+        return captured.ToString();
     }
 
     /// <summary>Another deny delete entry stops the rename too, and the check leaves it, failing to move the repo.

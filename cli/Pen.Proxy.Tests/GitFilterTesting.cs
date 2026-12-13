@@ -28,6 +28,20 @@ internal static class GitFilterTesting
         return new(root, policy, options, time ?? TimeProvider.System, Files, NewEvents(), NewBudget(options));
     }
 
+    /// <summary>Opens an export as <see cref="Open"/> does, as if its file system folded names, whatever the host's
+    /// does, with the other spellings <paramref name="folding"/> makes.</summary>
+    public static ExportFileSystem OpenFolding(string root, Policy policy, NameFolding folding)
+    {
+        var options = new GitFilterOptions();
+        var fs = new ExportFileSystem(
+            root, policy, options, TimeProvider.System, Files, NewEvents(), NewBudget(options))
+        {
+            FoldsNames = true,
+        };
+        fs.Names.Listed = folding.Unlisted;
+        return fs;
+    }
+
     /// <summary>Makes a snapshot budget of its own for one export, of <paramref name="options"/>' bytes or the
     /// default's.</summary>
     public static SnapshotBudget NewBudget(GitFilterOptions? options = null) =>

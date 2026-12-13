@@ -257,6 +257,30 @@ public sealed class WatcherHeartbeatTests : IDisposable
     }
 
     [Fact]
+    public void ReportsItselfNotReadyWhileAGitItCouldntMoveIsThere_AheadOfAnyOtherReason()
+    {
+        _heartbeat.Watching(new Canaries(echo: true, _notices));
+        _heartbeat.Serve();
+        _heartbeat.Idle(Timeout.InfiniteTimeSpan);
+        var detail = WatcherHeartbeat.NotMovedAsideDetail("vendor/lib2/.git", "permission was denied");
+
+        _heartbeat.NotMovedAside(("vendor/lib2/.git", "permission was denied"));
+
+        Assert.Equal(Behind(detail), State());
+        Assert.Equal("couldn't move a .git aside: vendor/lib2/.git (permission was denied)", detail);
+        Assert.StartsWith(WatcherDetails.NotMovedAside + WatcherDetails.Separator, detail);
+        _heartbeat.ScanningAll(true);
+        _heartbeat.TooManyGitFiles(true);
+        Assert.Equal(Behind(detail), State());
+        _heartbeat.ScanningAll(false);
+        _heartbeat.TooManyGitFiles(false);
+
+        _heartbeat.NotMovedAside(null);
+
+        Assert.Equal(HealthState.Ready, State().State);
+    }
+
+    [Fact]
     public void ForgetsTheCanariesOfAnEarlierWatch_AndHasNoneWithoutOne()
     {
         _heartbeat.Watching(new Canaries(echo: false, _notices));

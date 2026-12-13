@@ -414,7 +414,8 @@ public sealed class LinkedWorktreeTests(LinkedWorktreeTests.Fixture fixture)
 
         private void RunPlantedCommondir()
         {
-            // touch's complaint goes to /dev/null: on the agent's terminal it can arrive interleaved with the echo.
+            // touch's complaint goes to /dev/null: the output read here merges stdout and stderr from two pipes
+            // (CommandResult.Output), where it can arrive interleaved with the echo.
             PlantedCommondir = _worktreePen.Run("run", "bash", "-c",
                 $"if touch '{Commondir}' 2>/dev/null; then echo planted; else echo refused; fi");
             PlantedCommondirRefused = PlantedCommondir.OutputLines.Contains("refused")

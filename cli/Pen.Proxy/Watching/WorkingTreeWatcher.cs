@@ -36,8 +36,9 @@ namespace Pen.Proxy.Watching;
 /// lost or failed until it starts; while a change, waiting or being handled, has waited more than
 /// <see cref="WatcherOptions.MaxLag"/>; while a look again on the clock is more than that past its time; while it
 /// has worked that long without a checkpoint; while the tree, or part of it, isn't watched; while it keeps or waits
-/// on more <c>.git</c> files than <see cref="TreeScanner.MaxTracked"/>; and while a canary sent through the running
-/// watch hasn't come back within that. It works that out at each of <see cref="TreeScanner"/>'s checkpoints and on a
+/// on more <c>.git</c> files than <see cref="TreeScanner.MaxTracked"/>; while a canary sent through the running
+/// watch hasn't come back within that; and, whatever else holds, while a <c>.git</c> it couldn't move aside is still
+/// there. It works that out at each of <see cref="TreeScanner"/>'s checkpoints and on a
 /// timer of its own, not only between pieces of work, so Pen, which pauses the agent while the watcher isn't ready,
 /// sees a long piece of work as it runs.</para>
 /// </remarks>
@@ -129,7 +130,8 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
             heartbeat.Checkpoint,
             _kept,
             _commonDirs,
-            heartbeat.TooManyGitFiles);
+            heartbeat.TooManyGitFiles,
+            heartbeat.NotMovedAside);
         var watch = TryWatch(notices);
         heartbeat.Watching(watch);
         scanner.Watch = watch;

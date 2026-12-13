@@ -35,9 +35,11 @@ namespace Pen.Proxy.Watching;
 /// <para>What one look can't settle it looks at again on the clock: a <c>.git</c> it couldn't move, and a directory it
 /// couldn't open or watch, each <see cref="RetryInterval"/>; and a <c>.git</c> file it keeps or that waits, as often,
 /// in case it was written without a notification naming it (through another name, or a mapping). A <c>.git</c> file
-/// with another name is moved at once. What's due is looked at in one round, in path order through
-/// one walk, a step at a time (<see cref="RecheckDue"/>): a step ends once a notification waits or after
-/// <see cref="StepBudget"/>, and the next goes on where it ended, so the watcher handles notifications first.</para>
+/// with another name is moved at once. While a <c>.git</c> it couldn't move is still there, it tells the watcher, which
+/// isn't ready meanwhile, so Pen pauses the agent (<see cref="WatcherHeartbeat.NotMovedAside"/>). What's due is looked
+/// at in one round, in path order through one walk, a step at a time (<see cref="RecheckDue"/>): a step ends once a
+/// notification waits or after <see cref="StepBudget"/>, and the next goes on where it ended, so the watcher handles
+/// notifications first.</para>
 /// <para>It remembers when each scan of a new entry or of the whole tree that finished in full started, each from a
 /// walk of its own, so the watcher can skip a new entry's notice one of them has answered (<see cref="FinishedScans"/>,
 /// <see cref="AlreadyScanned"/>). A round's scans, whose walk may hold directories opened before they started, don't
@@ -85,6 +87,7 @@ internal sealed partial class TreeScanner : IDisposable
     private readonly QuarantineNames _names;
     private readonly Func<TimeSpan, bool> _checkpoint;
     private readonly Action<bool>? _tooManyGitFiles;
+    private readonly Action<(string Path, string Reason)?>? _notMovedAside;
     private readonly SafeFileHandle _root;
     private readonly FileId? _gitDir;
     private readonly TimeSpan _patience;
@@ -109,6 +112,18 @@ internal sealed partial class TreeScanner : IDisposable
 
     // The .git entries that couldn't be moved and the directories that couldn't be opened, to try again.
     private readonly Dictionary<byte[], Retry> _retries = new(TreePaths.Comparer);
+
+    // The .git entries that couldn't be moved aside and haven't been since, with why: each one is also in _retries,
+    // which bounds them (see MaxTracked) and looks at each again, and nothing else.
+    private readonly Dictionary<byte[], string> _notMoved = new(TreePaths.Comparer);
+
+    // One that couldn't be moved when _retries had no room for it, with why, until a scan of the whole tree finds
+    // none it has no room for: that scan looks at it again.
+    private (byte[] Path, string Reason)? _notMovedUntracked;
+
+    // The one last named to the watcher, while it's outstanding.
+    private byte[]? _notMovedNamed;
+    private string? _notMovedNamedReason;
 
     // The directories whose git dir layout couldn't be broken, scanned again until it is, so that's published once.
     private readonly HashSet<byte[]> _unbroken = new(TreePaths.Comparer);
@@ -156,6 +171,8 @@ internal sealed partial class TreeScanner : IDisposable
     /// </param>
     /// <param name="tooManyGitFiles">Told each time more <c>.git</c> files come to be kept or waiting than
     /// <see cref="MaxTracked"/>, and each time no longer.</param>
+    /// <param name="notMovedAside">Told, each time that changes, of a <c>.git</c> that couldn't be moved aside and
+    /// hasn't been since (its path relative to the tree, and why), or that none is outstanding any more.</param>
     /// <exception cref="IOException">The tree's root isn't a directory or can't be opened.</exception>
     /// <exception cref="UnauthorizedAccessException">The tree's root can't be read.</exception>
     public TreeScanner(
@@ -168,7 +185,8 @@ internal sealed partial class TreeScanner : IDisposable
         Func<TimeSpan, bool> checkpoint,
         IReadOnlyDictionary<string, RootPin>? kept = null,
         IReadOnlyDictionary<string, RootPin>? commonDirs = null,
-        Action<bool>? tooManyGitFiles = null)
+        Action<bool>? tooManyGitFiles = null,
+        Action<(string Path, string Reason)?>? notMovedAside = null)
     {
         _rules = rules;
         foreach (var (path, pin) in commonDirs ?? new Dictionary<string, RootPin>())
@@ -185,6 +203,7 @@ internal sealed partial class TreeScanner : IDisposable
         _logger = logger;
         _checkpoint = checkpoint;
         _tooManyGitFiles = tooManyGitFiles;
+        _notMovedAside = notMovedAside;
         _root = Native.OpenDirectoryNoFollow(rules.Tree)
             ?? throw new IOException($"{rules.Tree} isn't a directory");
         // On a file system that ignores case, a notification can name the git dir by another spelling. A .git file
@@ -585,7 +604,7 @@ internal sealed partial class TreeScanner : IDisposable
             if (denied)
                 NotMovedAside(relative, "its directory couldn't be opened");
             else
-                _retries.Remove(relative);
+                Settle(relative);
             return;
         }
         Grant(walk.Current, directory, UnixFileMode.UserExecute);
@@ -614,11 +633,11 @@ internal sealed partial class TreeScanner : IDisposable
                 }
                 else
                 {
-                    _retries.Remove(scan.Start);
+                    ForgetScanRetry(scan.Start);
                 }
                 return true;
             }
-            _retries.Remove(scan.Start);
+            ForgetScanRetry(scan.Start);
             scan.Depth = walk.Depth;
             Enter(scan, walk);
         }
@@ -652,6 +671,8 @@ internal sealed partial class TreeScanner : IDisposable
                     RetryLater(TreePaths.Join(walk.Path, name), Retry.Scan);
             }
         }
+        if (scan.Start.Length == 0)
+            FinishedWholeTree();
         return true;
     }
 
@@ -901,17 +922,21 @@ internal sealed partial class TreeScanner : IDisposable
         switch (gitFile)
         {
             case GitFile.Gone:
-                _retries.Remove(relative);
+                Settle(relative);
                 TellTracked();
                 return;
             case GitFile.Kept:
                 // However many are kept (see MaxTracked).
-                _retries.Remove(relative);
+                Settle(relative);
                 StartFileChecks();
                 _keptFiles[relative] = read;
                 TellTracked();
                 return;
             case GitFile.Waiting:
+                // One that couldn't be moved aside gets no patience again: it's tried again at once, so it stays
+                // outstanding, and the watcher not ready, until it's moved aside or gone.
+                if (IsNotMovedAside(relative))
+                    break;
                 if (!_waiting.TryGetValue(relative, out var waiting))
                 {
                     StartFileChecks();
@@ -1275,12 +1300,12 @@ internal sealed partial class TreeScanner : IDisposable
             switch (outcome)
             {
                 case RenameOutcome.Done:
-                    _retries.Remove(relative);
+                    Settle(relative);
                     BreakLayout(parent, aside);
                     PublishMovedAside(parent, directory, name, aside);
                     return;
                 case RenameOutcome.NotFound:
-                    _retries.Remove(relative);
+                    Settle(relative);
                     return;
                 case RenameOutcome.Exists:
                     continue;
@@ -1375,6 +1400,11 @@ internal sealed partial class TreeScanner : IDisposable
     {
         var first = !_retries.ContainsKey(relative);
         RetryLater(relative, Retry.Check);
+        if (_retries.ContainsKey(relative))
+            _notMoved[relative] = reason;
+        else
+            _notMovedUntracked = (relative, reason);
+        TellNotMovedAside();
         var path = Display(relative);
         if (!first)
         {
@@ -1387,6 +1417,8 @@ internal sealed partial class TreeScanner : IDisposable
 
     /// <summary>Notes <paramref name="relative"/> to look at again after <see cref="RetryInterval"/>; past
     /// <see cref="MaxTracked"/> paths, the whole tree is scanned then instead.</summary>
+    /// <remarks>A <c>.git</c> that couldn't be moved aside is checked again, never scanned: a scan wouldn't look at
+    /// it.</remarks>
     private void RetryLater(byte[] relative, Retry retry)
     {
         _leftUnseen++;
@@ -1394,10 +1426,72 @@ internal sealed partial class TreeScanner : IDisposable
         {
             if (_retries.Count == 0 && !_scanAllDue)
                 _retriedAt = _time.GetTimestamp();
-            _retries[relative] = retry;
+            _retries[relative] = _notMoved.ContainsKey(relative) ? Retry.Check : retry;
             return;
         }
         _scanAllDue = true;
+    }
+
+    /// <summary>Forgets the retry of <paramref name="relative"/>, now settled: the <c>.git</c> there was moved aside,
+    /// is gone or is kept, or the directory there is gone.</summary>
+    private void Settle(byte[] relative)
+    {
+        _retries.Remove(relative);
+        if (_notMoved.Remove(relative))
+            TellNotMovedAside();
+    }
+
+    /// <summary>Forgets the retry of a scan of <paramref name="relative"/>, which has started, unless it's a
+    /// <c>.git</c> that couldn't be moved aside, which stays to be checked again.</summary>
+    private void ForgetScanRetry(byte[] relative)
+    {
+        if (!_notMoved.ContainsKey(relative))
+            _retries.Remove(relative);
+    }
+
+    /// <summary>Tells whether <paramref name="relative"/> is a <c>.git</c> that couldn't be moved aside and hasn't
+    /// been since.</summary>
+    private bool IsNotMovedAside(byte[] relative) =>
+        _notMoved.ContainsKey(relative)
+        || (_notMovedUntracked is { } untracked && TreePaths.Comparer.Equals(untracked.Path, relative));
+
+    /// <summary>Notes that the scan of the whole tree under way has finished: a <c>.git</c> that couldn't be moved
+    /// while there was no room to look at it again was looked at again in it, unless there's still no room.</summary>
+    private void FinishedWholeTree()
+    {
+        if (_scanAllDue || _notMovedUntracked is null)
+            return;
+        _notMovedUntracked = null;
+        TellNotMovedAside();
+    }
+
+    /// <summary>Tells the watcher of a <c>.git</c> that couldn't be moved aside and hasn't been since, keeping the one
+    /// it named while that's outstanding, or that none is any more, when that changed.</summary>
+    private void TellNotMovedAside()
+    {
+        byte[]? path = null;
+        string? reason = null;
+        if (_notMovedNamed is { } named && _notMoved.TryGetValue(named, out var namedReason))
+        {
+            (path, reason) = (named, namedReason);
+        }
+        else if (_notMovedUntracked is { } untracked)
+        {
+            (path, reason) = untracked;
+        }
+        else
+        {
+            foreach (var (first, firstReason) in _notMoved)
+            {
+                (path, reason) = (first, firstReason);
+                break;
+            }
+        }
+        if (ReferenceEquals(path, _notMovedNamed) && reason == _notMovedNamedReason)
+            return;
+        _notMovedNamed = path;
+        _notMovedNamedReason = reason;
+        _notMovedAside?.Invoke(path is null || reason is null ? null : (Display(path), reason));
     }
 
     /// <summary>Renames without replacing, by renameat with a check first where the file system doesn't take the

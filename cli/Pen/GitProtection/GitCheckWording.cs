@@ -28,16 +28,26 @@ internal static class GitCheckWording
     private const string ClearWhatStopsTheRename = "clear what stops the rename, such as a file flag (chflags on " +
         "macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS) or a mount";
 
+    /// <summary>
+    /// Says what the check of a project dir that was moved or replaced during a session leaves for the user to do,
+    /// after "find where it went, and": the agent may have reached the real git dirs below it once it was moved, and
+    /// none of them was checked.
+    /// </summary>
+    internal const string MovedProjectAdvice = "check the config and hooks of its git dirs (its own .git, and those " +
+        "of the repos nested in it and of its submodules) before running git in them: none of them was checked, and " +
+        "the sandbox may have reached them once the project was moved";
+
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
 
     /// <summary>
-    /// Says the check removed the deny delete ACL entry Docker Desktop for Mac leaves from <paramref name="path"/>, so
-    /// it could move it aside. The path is shown relative to <paramref name="dir"/>, the directory checked.
+    /// Says the check removed the deny delete ACL entry Docker Desktop for Mac leaves from <paramref name="path"/>, and
+    /// whether it then moved it aside (<paramref name="movedAside"/>): something else, a file flag say, can still stop
+    /// the rename. The path is shown relative to <paramref name="dir"/>, the directory checked.
     /// </summary>
-    public static string AclRemoved(string dir, string path) =>
-        $"removed a deny delete ACL (Docker Desktop leaves one) from {PathChecks.FormatPath(dir, path)} so it " +
-        "could be moved aside";
+    public static string AclRemoved(string dir, string path, bool movedAside) =>
+        $"removed a deny delete ACL (Docker Desktop leaves one) from {PathChecks.FormatPath(dir, path)} " +
+        (movedAside ? "so it could be moved aside" : "to move it aside, but it still couldn't be moved");
 
     /// <summary>How many of the repos the proxy's watcher moved aside its warning lists.</summary>
     internal const int MaxWatcherMovesListed = 20;
