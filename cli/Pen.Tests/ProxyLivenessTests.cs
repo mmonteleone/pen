@@ -115,7 +115,12 @@ public class ProxyLivenessTests
 
     /// <summary>Docker's replay of exits of <paramref name="container"/> with <paramref name="statuses"/>.</summary>
     private static string ReplayedExits(int[] statuses, string container = Proxy) =>
-        string.Concat(statuses.Select(status => $"{container} {status}\n"));
+        string.Concat(statuses.Select(status => $"die {container} {status}\n"));
+
+    /// <summary>A stream's line for an out-of-memory kill in <paramref name="container"/> just before the
+    /// <paramref name="run"/>th run, which Docker records before the exit it brings about.</summary>
+    private static string OomEvent(int run, string container = Proxy) =>
+        FormattableString.Invariant($"{NanosOf(run, TimeSpan.FromMilliseconds(-150))} oom {container} \n");
 
     private static string ReadyWith(long stalls) =>
         $$"""{"type":"status","ready":true,"components":[{"name":"watcher","state":"ready"}],"policyRevision":0,"counters":{},"stalls":{{stalls}}}""";
@@ -217,15 +222,18 @@ public class ProxyLivenessTests
 
         public void Containers(
             string? agent, string? proxy, string? started = FirstStart, string? dind = null, int proxyExit = 0,
-            int restarts = 0)
+            int restarts = 0, bool outOfMemory = false)
         {
             var lines = new List<string>();
             if (agent is not null)
-                lines.Add($"/{Agent} {agent} T0 0 0");
+                lines.Add($"/{Agent} {agent} T0 0 0 false");
             if (proxy is not null)
-                lines.Add($"/{Proxy} {proxy} {started} {proxyExit} {restarts}");
+                lines.Add($"/{Proxy} {proxy} {started} {proxyExit} {restarts} {(outOfMemory ? "true" : "false")}");
             if (dind is not null)
-                lines.AddRange([$"/{Dind} {dind} T0 0 0", $"/{ProxyDind} running {StartOf(_dindRun)} 0 0"]);
+            {
+                lines.AddRange(
+                    [$"/{Dind} {dind} T0 0 0 false", $"/{ProxyDind} running {StartOf(_dindRun)} 0 0 false"]);
+            }
             File.WriteAllText(PathOf("containers"), string.Join("\n", lines) + "\n");
         }
 
@@ -284,14 +292,15 @@ public class ProxyLivenessTests
         /// <param name="streamed">The exits the live stream shows.</param>
         /// <param name="streamedStart">Whether the live stream shows the start, as it does but on a host too busy to
         /// deliver it in time.</param>
-        public void RanAgain(int[] replayed, int[] streamed, bool streamedStart = true)
+        /// <param name="outOfMemory">Whether both show an out-of-memory kill before the exits.</param>
+        public void RanAgain(int[] replayed, int[] streamed, bool streamedStart = true, bool outOfMemory = false)
         {
             _run++;
             Containers(agent: StatusOf(Agent), proxy: "running", started: StartOf(_run),
                 dind: File.Exists(Session.DockerMarker) ? StatusOf(Dind) : null);
-            File.WriteAllText(PathOf("events"), ReplayedExits(replayed));
-            File.AppendAllText(PathOf($"stream-{Proxy}"),
-                DieEvents(_run, streamed) + (streamedStart ? StartEvent(_run) : ""));
+            File.WriteAllText(PathOf("events"), (outOfMemory ? $"oom {Proxy} \n" : "") + ReplayedExits(replayed));
+            File.AppendAllText(PathOf($"stream-{Proxy}"), (outOfMemory ? OomEvent(_run) : "")
+                + DieEvents(_run, streamed) + (streamedStart ? StartEvent(_run) : ""));
         }
 
         /// <summary>Has the live stream of the proxy's events show the start of its current run, as a stream that
@@ -416,11 +425,92 @@ public class ProxyLivenessTests
 
         Assert.Equal("running", scene.StatusOf(Agent));
         Assert.True(scene.Called($"events --since {FirstStart} --filter container={Proxy} --filter event=die " +
-            "--filter event=start --format {{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} " +
+            "--filter event=start --filter event=oom --format {{.TimeNano}} {{.Action}} {{.Actor.Attributes.name}} " +
             "{{index .Actor.Attributes \"exitCode\"}}"));
         Assert.False(scene.ReadReplay);
         Assert.Contains("pen: the agent carries on: the session's proxy is ready again after it stopped, and pen " +
             "ends the session if that happens 2 more times", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>Docker's inspect says a proxy was killed for its memory limit only until it runs again, moments
+    /// later, and its oom event says so after.</summary>
+    [Fact]
+    public void AProxyKilledForItsMemoryLimit_IsSaidToHaveRunOutOfMemory_AndTheStopCounts()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        scene.Containers(agent: "running", proxy: "restarting", proxyExit: 137, outOfMemory: true);
+
+        Assert.True(scene.Liveness.Check());
+        Assert.Contains("pen: paused the agent until the session's proxy is ready again: the session's proxy ran out " +
+            "of memory (its limit is 1 GiB), and is restarting", scene.Stderr, StringComparison.Ordinal);
+
+        scene.Gone(false);
+        scene.RanAgain(replayed: [137], streamed: [137], outOfMemory: true);
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.False(scene.ReadReplay);
+        Assert.Contains("pen: the agent carries on: the session's proxy is ready again after it ran out of memory " +
+            "(its limit is 1 GiB), and pen ends the session if that happens 2 more times", scene.Stderr,
+            StringComparison.Ordinal);
+        Assert.Contains("hint: if it keeps happening, start the session in a folder with fewer repos",
+            scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A proxy found running again already: the kill is told from its events, Docker's replay where the
+    /// stream can't say, and the session that ends at it says so.</summary>
+    [Fact]
+    public void AnOutOfMemoryKillFoundInDockersReplay_IsNamedWhenItEndsTheSession()
+    {
+        using var scene = new Scene();
+        for (var stop = 1; stop <= 3; stop++)
+        {
+            scene.Gone(true);
+            Assert.True(scene.Liveness.Check());
+            scene.Gone(false);
+            scene.RanAgain(replayed: [137], streamed: [137], streamedStart: false, outOfMemory: stop == 3);
+            Assert.Equal(stop < 3, scene.Liveness.Check());
+        }
+
+        Assert.True(scene.ReadReplay);
+        Assert.Contains("pen: error: the session's proxy stopped 3 times (the last time, the session's proxy ran out " +
+            "of memory: its limit is 1 GiB), so the session is ending", scene.Stderr, StringComparison.Ordinal);
+        Assert.Contains("hint: start the session in a folder with fewer repos; if it happens with few, report it as " +
+            "a bug in Pen", scene.Stderr, StringComparison.Ordinal);
+    }
+
+    /// <summary>A stall counts whatever the exits say, but they're still read for an out-of-memory kill.</summary>
+    [Fact]
+    public void AStalledProxyKilledForItsMemoryLimitBeforeTheNextLook_IsSaidToHaveRunOutOfMemory_CountingOnce()
+    {
+        using var scene = new Scene();
+        scene.Status(ReadyWith(stalls: 1));
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        scene.Status(ReadyWith(stalls: 0));
+        scene.RanAgain(replayed: [137], streamed: [137], outOfMemory: true);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Equal("running", scene.StatusOf(Agent));
+        Assert.Contains("pen: the agent carries on: the session's proxy is ready again after it ran out of memory " +
+            "(its limit is 1 GiB), and pen ends the session if that happens 2 more times", scene.Stderr,
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnExitThatIsntAnOutOfMemoryKill_IsntSaidToBeOne()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(137);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.DoesNotContain("memory", scene.Stderr, StringComparison.Ordinal);
     }
 
     /// <summary>A status that's overdue pauses the agent at once; one that comes by the exchange's deadline

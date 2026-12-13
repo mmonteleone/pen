@@ -22,8 +22,16 @@ internal static class GitFilterTesting
 
     /// <summary>Opens an export with the host's files and a publisher no one reads.</summary>
     public static ExportFileSystem Open(
-        string root, Policy policy, GitFilterOptions? options = null, TimeProvider? time = null) =>
-        new(root, policy, options ?? new GitFilterOptions(), time ?? TimeProvider.System, Files, NewEvents());
+        string root, Policy policy, GitFilterOptions? options = null, TimeProvider? time = null)
+    {
+        options ??= new GitFilterOptions();
+        return new(root, policy, options, time ?? TimeProvider.System, Files, NewEvents(), NewBudget(options));
+    }
+
+    /// <summary>Makes a snapshot budget of its own for one export, of <paramref name="options"/>' bytes or the
+    /// default's.</summary>
+    public static SnapshotBudget NewBudget(GitFilterOptions? options = null) =>
+        new((options ?? new GitFilterOptions()).MaxSnapshotBytes);
 
     /// <summary>Makes the policy for a git dir on the host.</summary>
     public static Policy ForGitDir(string gitDir) => Policy.ForGitDir(Files, gitDir);

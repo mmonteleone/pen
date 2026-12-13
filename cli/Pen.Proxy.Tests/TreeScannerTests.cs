@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Text;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Win32.SafeHandles;
 using Pen.Proxy.Events;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
@@ -19,6 +22,7 @@ public sealed class TreeScannerTests : IDisposable
     private readonly EventSubscription _published;
     private readonly List<string> _moved = [];
     private int _checkpoints;
+    private Action? _onCheckpoint;
     private bool _noticeWaiting;
 
     public TreeScannerTests()
@@ -285,6 +289,256 @@ public sealed class TreeScannerTests : IDisposable
         Assert.InRange(lookingAgain, 1, depth * 8 / 32);
     }
 
+    [Fact]
+    public void AScanThatLeftADirectoryToLookAtAgain_AnswersNoNoticeQueuedBeforeIt()
+    {
+        Directory.CreateDirectory(At("d/e"));
+        using var scanner = NewScanner();
+        var refused = true;
+        scanner.Watch = new HookedWatch(
+            name => refused && name == "e" ? DirectoryWatch.Denied : DirectoryWatch.Watched);
+        var before = QueueEntry("d/e/x");
+
+        _time.Advance(OneTick);
+        scanner.Handle(QueueEntry("d"), Cancellation);
+        Assert.False(scanner.AlreadyScanned(before));
+
+        refused = false;
+        _time.Advance(OneTick);
+        scanner.Handle(QueueEntry("d"), Cancellation);
+        Assert.True(scanner.AlreadyScanned(before));
+    }
+
+    [Fact]
+    public void ARoundsScanAnswersNoNotice()
+    {
+        Directory.CreateDirectory(At("d/e"));
+        using var scanner = NewScanner();
+        var refused = true;
+        scanner.Watch = new HookedWatch(
+            name => refused && name == "e" ? DirectoryWatch.Denied : DirectoryWatch.Watched);
+        scanner.ScanAll(Cancellation);
+        refused = false;
+        _time.Advance(TreeScanner.RetryInterval);
+        var before = QueueEntry("d/e/x");
+
+        _time.Advance(OneTick);
+        scanner.RecheckDue(Cancellation);
+
+        Assert.Null(scanner.UntilRecheck());
+        Assert.False(scanner.AlreadyScanned(before));
+    }
+
+    [Fact]
+    public void AScanAnswersANoticeQueuedBeforeItStarted_ButNotOneQueuedAsItOpenedItsWay()
+    {
+        Directory.CreateDirectory(At("d"));
+        using var scanner = NewScanner();
+        TreeNotice? during = null;
+        scanner.Watch = new HookedWatch(_ =>
+        {
+            if (during is null)
+            {
+                _time.Advance(OneTick);
+                during = QueueEntry("d/x");
+                _time.Advance(OneTick);
+            }
+            return DirectoryWatch.Watched;
+        });
+        var before = QueueEntry("d/y");
+
+        _time.Advance(OneTick);
+        scanner.Handle(QueueEntry("d"), Cancellation);
+
+        Assert.True(scanner.AlreadyScanned(before));
+        Assert.False(scanner.AlreadyScanned(during!.Value));
+    }
+
+    [Fact]
+    public void AScanAnswersNoNoticeQueuedWhileItOpenedItsWayDownALongPath()
+    {
+        // The walk's checkpoint comes every 32 opens, so on its way to a directory 33 names down, before it enters
+        // that directory (so before its watch's Enter), and so before the scan's start stamp could be taken if it were
+        // taken once the walk had opened its way.
+        var chain = string.Join('/', Enumerable.Repeat("n", 34));
+        Directory.CreateDirectory(At(chain));
+        using var scanner = NewScanner();
+        var enters = 0;
+        scanner.Watch = new HookedWatch(_ =>
+        {
+            enters++;
+            return DirectoryWatch.Watched;
+        });
+        TreeNotice? during = null;
+        _onCheckpoint = () =>
+        {
+            Assert.Equal(0, enters);
+            _onCheckpoint = null;
+            _time.Advance(OneTick);
+            during = QueueEntry($"{chain}/x");
+            _time.Advance(OneTick);
+        };
+        var before = QueueEntry($"{chain}/y");
+
+        _time.Advance(OneTick);
+        scanner.Handle(QueueEntry(chain), Cancellation);
+
+        Assert.NotNull(during);
+        Assert.True(scanner.AlreadyScanned(before));
+        Assert.False(scanner.AlreadyScanned(during.Value));
+    }
+
+    [Fact]
+    public void AScanThatDroppedWhatItCouldNoLongerReach_AnswersNoNotice()
+    {
+        // Deeper than the walk holds descriptors, so it climbs back by "..", which the move of the directory it's in
+        // takes elsewhere; and the way to it by path is gone too.
+        var chain = string.Join('/', Enumerable.Repeat("n", 34));
+        for (var i = 0; i < 5; i++)
+            Directory.CreateDirectory(At($"{chain}/c{i}"));
+        using var scanner = NewScanner();
+        var moved = false;
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (!moved && name.StartsWith('c'))
+            {
+                moved = true;
+                Directory.Move(At($"{chain}/{name}"), At("moved"));
+                Directory.Move(At("n"), At("m"));
+            }
+            return DirectoryWatch.Watched;
+        });
+        var before = QueueEntry("x");
+
+        _time.Advance(OneTick);
+        scanner.ScanAll(Cancellation);
+
+        Assert.True(moved);
+        Assert.False(scanner.AlreadyScanned(before));
+    }
+
+    [Fact]
+    public void AScanThatCouldntReopenItsWayBack_ScansWhatItDroppedAgainLater()
+    {
+        // An access control entry denies the owner whatever its mode, which only macOS lets the owner set.
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "only macOS denies a directory's owner by an access control list");
+        var chain = string.Join('/', Enumerable.Repeat("n", 34));
+        for (var i = 0; i < 5; i++)
+            Git.Run(Directory.CreateDirectory(At($"{chain}/c{i}")).FullName, "init", "-q", "inner");
+        using var scanner = NewScanner();
+        var moved = false;
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (!moved && name.StartsWith('c'))
+            {
+                moved = true;
+                Directory.Move(At($"{chain}/{name}"), At("moved"));
+                SetAccess(At("n/n"), "+a", "everyone deny list");
+            }
+            return DirectoryWatch.Watched;
+        });
+        try
+        {
+            scanner.ScanAll(Cancellation);
+        }
+        finally
+        {
+            SetAccess(At("n/n"), "-N");
+        }
+
+        Assert.True(moved);
+        Assert.NotNull(scanner.UntilRecheck());
+        Assert.Equal(4, Directory.GetDirectories(At(chain), ".git", SearchOption.AllDirectories).Length);
+
+        _time.Advance(TreeScanner.RetryInterval);
+        scanner.RecheckDue(Cancellation);
+
+        Assert.Empty(Directory.GetDirectories(At(chain), ".git", SearchOption.AllDirectories));
+        Assert.Null(scanner.UntilRecheck());
+    }
+
+    [Fact]
+    public void ARepoWhoseDirectoryIsRenamedInTheTreeDuringTheScan_IsNamedWhereItIsNow()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux names a held directory through /proc/self/fd");
+        Git.Run(_tree, "init", "-q", "big2/sub/inner");
+        using var scanner = NewScanner();
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (name == "inner")
+                Directory.Move(At("big2"), At("big"));
+            return DirectoryWatch.Watched;
+        });
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big/sub/inner/.git", moved.Path);
+        Assert.False(moved.DirectoryMoved);
+        Assert.True(Directory.Exists(At(moved.MovedTo)));
+        Assert.False(Directory.Exists(At("big/sub/inner/.git")));
+    }
+
+    [Fact]
+    public void ARepoWhoseDirectoryStaysPutDuringTheScan_IsNamedWhereItWasFound_Unmarked()
+    {
+        Git.Run(_tree, "init", "-q", "big/sub/inner");
+        using var scanner = NewScanner();
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big/sub/inner/.git", moved.Path);
+        Assert.False(moved.DirectoryMoved);
+    }
+
+    [Fact]
+    public void ARepoWhoseDirectoryLeavesTheTreeDuringTheScan_IsMovedAsideThere_AndMarkedAsWhereItWasFound()
+    {
+        Git.Run(_tree, "init", "-q", "big2/sub/inner");
+        var outside = Path.Combine(_dir.Path, "outside");
+        using var scanner = NewScanner();
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (name == "inner")
+                Directory.Move(At("big2"), outside);
+            return DirectoryWatch.Watched;
+        });
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big2/sub/inner/.git", moved.Path);
+        Assert.True(moved.DirectoryMoved);
+        Assert.False(Directory.Exists(Path.Combine(outside, "sub/inner/.git")));
+        Assert.True(Directory.Exists(Path.Combine(outside, moved.MovedTo["big2/".Length..])));
+    }
+
+    private static TimeSpan OneTick => TimeSpan.FromTicks(1);
+
+    private List<GitMovedAside> MovedEvents()
+    {
+        List<GitMovedAside> events = [];
+        while (_published.Reader.TryRead(out var published))
+        {
+            if (published is GitMovedAside moved)
+                events.Add(moved);
+        }
+        return events;
+    }
+
+    /// <summary>Changes <paramref name="path"/>'s access control list with macOS's chmod.</summary>
+    private static void SetAccess(string path, params string[] arguments)
+    {
+        using var chmod = Process.Start("chmod", arguments.Append(path));
+        chmod.WaitForExit();
+        Assert.Equal(0, chmod.ExitCode);
+    }
+
+    /// <summary>A new entry's notice for <paramref name="path"/>, queued now.</summary>
+    private TreeNotice QueueEntry(string path) =>
+        new(TreeNoticeKind.Entry, Encoding.UTF8.GetBytes(path), _time.GetTimestamp());
+
     private string At(string relative) => Path.Combine(_tree, relative);
 
     private TreeScanner NewScanner(
@@ -302,6 +556,7 @@ public sealed class TreeScannerTests : IDisposable
     private bool Checkpoint(TimeSpan overdue)
     {
         _checkpoints++;
+        _onCheckpoint?.Invoke();
         return _noticeWaiting;
     }
 
@@ -320,5 +575,25 @@ public sealed class TreeScannerTests : IDisposable
                 _moved.Add(moved.Path);
         }
         return _moved;
+    }
+
+    /// <summary>A watch that answers each directory the scanner enters by its name, which the test can act on.
+    /// </summary>
+    private sealed class HookedWatch(Func<string, DirectoryWatch> entered) : ITreeWatch
+    {
+        public void Ping(long sequence)
+        {
+        }
+
+        public DirectoryWatch WatchDirectory(
+            SafeFileHandle directory, int parent, ReadOnlySpan<byte> name, out int watch)
+        {
+            watch = 0;
+            return entered(Encoding.UTF8.GetString(name));
+        }
+
+        public void Dispose()
+        {
+        }
     }
 }

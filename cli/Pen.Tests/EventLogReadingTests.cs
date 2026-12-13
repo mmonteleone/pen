@@ -108,6 +108,37 @@ public class EventLogReadingTests
         Assert.DoesNotContain(capped.Details, line => line.Contains("r20/", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A move whose directory couldn't be found at its path as the watcher made it is listed where it was found, saying so, with
+    /// no command, which would name a path that may lead nowhere; the mark is written only when set, so an event
+    /// without it reads as before, and older Pens, which refuse members they don't know, read every other event.
+    /// </summary>
+    [Fact]
+    public void AMoveWhoseDirectoryWasMovedElsewhere_IsListedWhereItWasFound_WithNoCommand()
+    {
+        var plain = ProxyTestFiles.Moved("/p", "a/.git", "a/.git.pen-quarantine");
+        var marked = ProxyTestFiles.Moved("/p", "big2/.git", "big2/.git.pen-quarantine", directoryMoved: true);
+        Assert.DoesNotContain("directoryMoved", plain, StringComparison.Ordinal);
+        Assert.Contains("\"directoryMoved\":true", marked, StringComparison.Ordinal);
+
+        var moves = ProxyEvents.FindMovedAside([plain, marked]);
+        Assert.Equal(
+            [
+                new MovedAside("/p", "a/.git", "a/.git.pen-quarantine", null),
+                new MovedAside("/p", "big2/.git", "big2/.git.pen-quarantine", null, DirectoryMoved: true),
+            ],
+            moves);
+
+        var warning = GitCheckWording.WatcherWarning(moves, logRotated: false);
+        Assert.Contains("  /p/big2/.git → /p/big2/.git.pen-quarantine (where it was found: its directory couldn't " +
+            "be found at that path as the proxy moved it, since it was moved, removed or shut)", warning.Details);
+        Assert.Contains("  pen can't write a command for /p/big2/.git, since its directory couldn't be found at that " +
+            "path as the proxy moved it (moved, removed or shut): find it by its ….pen-quarantine name and rename it " +
+            "back by hand", warning.Details);
+        Assert.Contains("  mv -n '/p/a/.git.pen-quarantine' '/p/a/.git'", warning.Details);
+        Assert.DoesNotContain(warning.Details, line => line.StartsWith("  mv -n '/p/big2", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void ASessionWithoutAnEventLogHasNoLines()
     {

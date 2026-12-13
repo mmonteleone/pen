@@ -38,14 +38,16 @@ namespace Pen.Proxy.GitFilter;
 /// versions are held per path: past it, the path's oldest go, those no handle has open first.
 /// </para>
 /// <para>
-/// All versions' room, and the bytes of the reads under way, stay within
-/// <see cref="GitFilterOptions.MaxSnapshotBytes"/>. A version's room is its bytes, its path, and
-/// <see cref="VersionOverhead"/> for its bookkeeping, so many small versions are bounded too. A read is limited by its
-/// kind (an index or packed-refs to <see cref="GitFilterOptions.MaxIndexSize"/>, anything else to
+/// All versions' room, and the bytes of the reads under way, every export's together, stay within
+/// <see cref="GitFilterOptions.MaxSnapshotBytes"/> (<see cref="SnapshotBudget"/>). A version's room is its bytes, its
+/// path, and <see cref="VersionOverhead"/> for its bookkeeping, so many small versions are bounded too. A read is
+/// limited by its kind (an index or packed-refs to <see cref="GitFilterOptions.MaxIndexSize"/>, anything else to
 /// <see cref="GitDirFiles.MaxLength"/>) and takes room for the file's size before its bytes are allocated.
-/// Room is made by letting versions no handle has open go: superseded ones, oldest first, then current ones, which are
-/// only a cache, those no lookup returned first. If nothing that may go makes room, nothing goes, the file isn't read,
-/// and it's served from its path. A file over its limit is served from its path too. A path whose current version
+/// Room is made by letting versions no handle has open go: this export's superseded ones, oldest first, then the other
+/// exports' (<see cref="SnapshotBudget.MakeRoom"/>), then this export's current ones, which are only a cache, those no
+/// lookup returned first. If nothing that may go here makes room, nothing here goes, the file isn't read, and it's
+/// served from its path, as one is that another export's reads take the room from meanwhile. A file over its limit is
+/// served from its path too. A path whose current version
 /// went for room is remembered (up to <see cref="MaxEvictedPaths"/> of them), so a lookup that then finds it missing
 /// still reads it again within the patience, as it would with the version held.
 /// </para>
@@ -66,8 +68,17 @@ namespace Pen.Proxy.GitFilter;
 /// <para>
 /// Callers hold the export's gate and the path's stripe for <see cref="Look"/>, <see cref="Retire"/> and
 /// <see cref="Placed"/>, so those never overlap for one path, and a path's current version changes only through them.
-/// This takes neither, never keeps a caller waiting on more than its own lock, and holds that lock across no I/O. It's
-/// taken before <see cref="NodeIds"/>' lock, never after.
+/// This takes neither, and holds its own lock across no I/O. It keeps a caller waiting on no lock but its own, and,
+/// while it makes room, other exports' snapshots' locks, one at a time with its own let go. Its lock is taken before
+/// <see cref="NodeIds"/>' lock and the budget's, never after.
+/// </para>
+/// <para>
+/// An <see cref="OutOfMemoryException"/> at the heap's limit can cut a mutation under the lock short and leave the
+/// room counted here and in the budget off from what's held. Room counted that nothing holds only makes later reads
+/// find no room, so their paths are served from the host; bytes held that aren't counted are bounded by the heap's
+/// limit. A cut can also leave a path's current version without an entry by ID, which then answers for nothing. It
+/// never makes anything unchecked servable: a version is made only from bytes that passed their checks, and answers
+/// only for the IDs it was given.
 /// </para>
 /// </remarks>
 internal sealed class FileSnapshots
@@ -98,7 +109,10 @@ internal sealed class FileSnapshots
     private readonly TimeSpan _racyWindow;
     private readonly int _maxIndexSize;
     private readonly int _maxSuperseded;
-    private readonly long _maxBytes;
+    private readonly SnapshotBudget _budget;
+
+    /// <summary>Its place in the budget's order of use.</summary>
+    private readonly LinkedListNode<FileSnapshots> _place;
     private readonly bool _trustsStats;
 
     private readonly Lock _lock = new();
@@ -135,10 +149,10 @@ internal sealed class FileSnapshots
     /// <summary>Each of <see cref="_evictedOrder"/>, by path.</summary>
     private readonly Dictionary<string, LinkedListNode<string>> _evicted = new(StringComparer.Ordinal);
 
-    /// <summary>The room the versions held take (<see cref="RoomFor"/>).</summary>
+    /// <summary>The room the versions held take (<see cref="RoomFor"/>), all of it taken in the budget too.</summary>
     private long _heldBytes;
 
-    /// <summary>The bytes the reads under way took room for.</summary>
+    /// <summary>The bytes the reads under way took room for, all of it taken in the budget too.</summary>
     private long _reservedBytes;
     private ulong _lastHandle;
 
@@ -150,13 +164,15 @@ internal sealed class FileSnapshots
     /// </param>
     /// <param name="time">The clock for the patience, the delays between reads and the stat window.</param>
     /// <param name="events">Where <see cref="SnapshotIncomplete"/> goes.</param>
+    /// <param name="budget">The room every export's snapshots share, which these join for the process's life.</param>
     public FileSnapshots(
         string root,
         NodeIds ids,
         IGitDirFiles files,
         GitFilterOptions options,
         TimeProvider time,
-        EventPublisher events)
+        EventPublisher events,
+        SnapshotBudget budget)
     {
         _root = root;
         _ids = ids;
@@ -167,8 +183,9 @@ internal sealed class FileSnapshots
         _racyWindow = options.RacyListingWindow;
         _maxIndexSize = options.MaxIndexSize;
         _maxSuperseded = options.MaxSupersededVersions;
-        _maxBytes = options.MaxSnapshotBytes;
+        _budget = budget;
         _trustsStats = files.KindOf(root) is FileSystemKind.Local or FileSystemKind.Overlay;
+        _place = budget.Join(this);
     }
 
     /// <summary>Gets how many versions are held, current and superseded.</summary>
@@ -213,6 +230,7 @@ internal sealed class FileSnapshots
     /// </returns>
     public SnapshotLook Look(string path, SnapshotPath snapshot, FsCaller caller, long started)
     {
+        _budget.Touch(_place);
         Version? current;
         lock (_lock)
             current = _current.GetValueOrDefault(path);
@@ -287,7 +305,7 @@ internal sealed class FileSnapshots
             if (reserved > 0)
             {
                 lock (_lock)
-                    _reservedBytes -= reserved;
+                    UnreserveLocked(reserved);
             }
         }
     }
@@ -484,6 +502,7 @@ internal sealed class FileSnapshots
     /// </remarks>
     public void Placed(string path, ulong id, ulong? replacedId, byte[] bytes, FsAttributes moved)
     {
+        var room = RoomFor(path, bytes.Length);
         lock (_lock)
         {
             if (_current.TryGetValue(path, out var current))
@@ -495,17 +514,23 @@ internal sealed class FileSnapshots
             }
             if (replacedId is { } replaced && !_byId.ContainsKey(replaced) && !_lookups.ContainsKey(replaced))
                 _ids.ForgetVersion(replaced);
-            if (!TryMakeRoomLocked(RoomFor(path, bytes.Length)))
+            if (TryAddPlacedLocked(letCurrentGo: false))
                 return;
+        }
 
-            var version = new Version(path, id, new ReadVersion(bytes, null, _time.GetUtcNow()))
+        // The path's stripe, which the caller holds, keeps the path without a current version while the lock is let
+        // go.
+        _budget.MakeRoom(this, room);
+        lock (_lock)
+            TryAddPlacedLocked(letCurrentGo: true);
+
+        bool TryAddPlacedLocked(bool letCurrentGo) =>
+            TryAddCurrentLocked(new Version(path, id, new ReadVersion(bytes, null, _time.GetUtcNow()))
             {
                 Mode = moved.Mode,
                 MTime = moved.MTime,
                 ATime = moved.ATime,
-            };
-            AddCurrentLocked(version);
-        }
+            }, letCurrentGo);
     }
 
     /// <summary>Tells whether a read of a snapshot file looks like a whole version of it.</summary>
@@ -651,7 +676,9 @@ internal sealed class FileSnapshots
 
         lock (_lock)
         {
-            _reservedBytes -= reserved;
+            // Another export's read may take the room given back here before it's taken again below; then the read is
+            // served from the host.
+            UnreserveLocked(reserved);
             reserved = 0;
             if (_current.TryGetValue(path, out var current) && current.Id != pathId)
             {
@@ -668,28 +695,70 @@ internal sealed class FileSnapshots
                 SupersedeLocked(current);
             else if (!_byId.ContainsKey(pathId) && !_lookups.ContainsKey(pathId))
                 _ids.ForgetVersion(pathId);
-            if (!TryMakeRoomLocked(RoomFor(path, read.Bytes.Length)))
-                return SnapshotLook.FromHost;
-
             var version = new Version(path, id, read);
-            AddCurrentLocked(version);
+            if (!TryAddCurrentLocked(version, letCurrentGo: true))
+                return SnapshotLook.FromHost;
             CountLookupLocked(id);
             return SnapshotLook.Served(version.AttributesFor(caller));
         }
     }
 
-    /// <summary>Takes room for a read of a size, letting versions go as <see cref="TryMakeRoomLocked"/> does.</summary>
-    /// <returns>False if there's no room for it, having let nothing go.</returns>
+    /// <summary>Takes room for a read of a size: what's free, then what this export's superseded versions free, then
+    /// what the other exports let go of, then what this export's current versions free.</summary>
+    /// <returns>False if there's no room for it.</returns>
     private bool TryReserve(long size)
     {
         lock (_lock)
         {
-            if (!TryMakeRoomLocked(size))
-                return false;
-            _reservedBytes += size;
-            return true;
+            if (TryReserveLocked(size, letCurrentGo: false))
+                return true;
+        }
+
+        _budget.MakeRoom(this, size);
+        lock (_lock)
+            return TryReserveLocked(size, letCurrentGo: true);
+    }
+
+    /// <summary>Lets go of the versions no handle has open, superseded ones first, until room of a size is free in
+    /// the budget, for another export that needs it.</summary>
+    /// <param name="size">The room the other export needs.</param>
+    /// <returns>Whether it's free now.</returns>
+    /// <remarks>Called holding no export's lock (<see cref="SnapshotBudget.MakeRoom"/>).</remarks>
+    public bool LetGoFor(long size)
+    {
+        lock (_lock)
+        {
+            FreeRetiredLocked(size);
+            FreeCurrentLocked(size, isLookedUp: false);
+            FreeCurrentLocked(size, isLookedUp: true);
+            return FitsLocked(size);
         }
     }
+
+    /// <summary>Makes room for the bytes of a read under way and takes it (<see cref="TryTakeRoomLocked"/>).</summary>
+    /// <returns>False, taking nothing, if there's no room for them.</returns>
+    private bool TryReserveLocked(long bytes, bool letCurrentGo)
+    {
+        if (!TryTakeRoomLocked(bytes, letCurrentGo))
+            return false;
+        _reservedBytes += bytes;
+        return true;
+    }
+
+    /// <summary>Gives back room <see cref="TryReserveLocked"/> took.</summary>
+    private void UnreserveLocked(long bytes)
+    {
+        _reservedBytes -= bytes;
+        _budget.Release(bytes);
+    }
+
+    /// <summary>
+    /// Makes room for bytes of a size (<see cref="TryMakeRoomLocked"/>) and takes it in the budget under the same
+    /// check, so an export that took room since this one made it can't push the total past the bound: that's no room,
+    /// and the caller serves the path from the host.
+    /// </summary>
+    private bool TryTakeRoomLocked(long size, bool letCurrentGo) =>
+        TryMakeRoomLocked(size, letCurrentGo) && _budget.TryTake(size);
 
     /// <summary>
     /// Before a lookup serves a path from the host for want of room or for its size, gives the path a new ID that no
@@ -719,14 +788,20 @@ internal sealed class FileSnapshots
 
     private void CountLookupLocked(ulong id) => _lookups[id] = _lookups.GetValueOrDefault(id) + 1;
 
-    private void AddCurrentLocked(Version version)
+    /// <summary>Makes room for a version and takes it (<see cref="TryTakeRoomLocked"/>), then makes it its path's
+    /// current version.</summary>
+    /// <returns>False, adding nothing, if there's no room for it.</returns>
+    private bool TryAddCurrentLocked(Version version, bool letCurrentGo)
     {
+        if (!TryTakeRoomLocked(version.Room, letCurrentGo))
+            return false;
+        _heldBytes += version.Room;
         version.IsCurrent = true;
         version.IsHeld = true;
         _current[version.Path] = version;
         _byId[version.Id] = version;
-        _heldBytes += version.Room;
         ForgetEvictedLocked(version.Path);
+        return true;
     }
 
     private bool WasEvicted(string path)
@@ -814,24 +889,41 @@ internal sealed class FileSnapshots
     }
 
     /// <summary>
-    /// Lets versions no handle has open go until bytes of a size fit with those held and those of the reads under way:
-    /// superseded ones, oldest first, then current ones, those no lookup returned first.
+    /// Lets this export's versions no handle has open go until bytes of a size fit in the budget with every export's
+    /// versions and reads under way: superseded ones, oldest first, then, if <paramref name="letCurrentGo"/>, current
+    /// ones, those no lookup returned first.
     /// </summary>
-    /// <returns>False if they can't fit even so, having let nothing go.</returns>
-    private bool TryMakeRoomLocked(long size)
+    /// <returns>False if they can't fit even so, having let nothing go unless another export took room meanwhile.
+    /// </returns>
+    private bool TryMakeRoomLocked(long size, bool letCurrentGo)
     {
         if (FitsLocked(size))
             return true;
-        if (size > _maxBytes)
+        if (size > _budget.MaxBytes)
             return false;
         long freeable = 0;
         foreach (var version in _retired)
             freeable += version.Opens == 0 ? version.Room : 0;
-        foreach (var version in _current.Values)
-            freeable += version.Opens == 0 ? version.Room : 0;
-        if (_heldBytes - freeable + _reservedBytes + size > _maxBytes)
+        if (letCurrentGo)
+        {
+            foreach (var version in _current.Values)
+                freeable += version.Opens == 0 ? version.Room : 0;
+        }
+        if (!FitsLocked(size - freeable))
             return false;
 
+        FreeRetiredLocked(size);
+        if (letCurrentGo)
+        {
+            FreeCurrentLocked(size, isLookedUp: false);
+            FreeCurrentLocked(size, isLookedUp: true);
+        }
+        return FitsLocked(size);
+    }
+
+    /// <summary>Lets superseded versions no handle has open go, oldest first, until bytes of a size fit.</summary>
+    private void FreeRetiredLocked(long size)
+    {
         for (var node = _retired.First; node is not null && !FitsLocked(size);)
         {
             var next = node.Next;
@@ -839,9 +931,6 @@ internal sealed class FileSnapshots
                 FreeLocked(node.Value);
             node = next;
         }
-        FreeCurrentLocked(size, isLookedUp: false);
-        FreeCurrentLocked(size, isLookedUp: true);
-        return FitsLocked(size);
     }
 
     /// <summary>Lets current versions no handle has open go, of those a lookup returned or not, until bytes of a size
@@ -865,7 +954,9 @@ internal sealed class FileSnapshots
         }
     }
 
-    private bool FitsLocked(long size) => _heldBytes + _reservedBytes + size <= _maxBytes;
+    /// <summary>Tells whether bytes of a size fit in the budget, with every export's versions and reads under way.
+    /// </summary>
+    private bool FitsLocked(long size) => _budget.Fits(size);
 
     /// <summary>Lets a version go: its bytes, its handles' reads, and its ID if superseded and no lookup holds it.
     /// </summary>
@@ -878,6 +969,7 @@ internal sealed class FileSnapshots
         version.IsHeld = false;
         version.IsCurrent = false;
         _heldBytes -= version.Room;
+        _budget.Release(version.Room);
         if (_current.GetValueOrDefault(version.Path) == version)
             _current.Remove(version.Path);
         if (version.Retired is { } node)

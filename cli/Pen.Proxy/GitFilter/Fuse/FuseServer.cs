@@ -15,18 +15,21 @@ namespace Pen.Proxy.GitFilter.Fuse;
 /// </summary>
 /// <remarks>
 /// <para>
-/// A fixed number of workers (<see cref="GitFilterOptions.MaxConcurrentRequests"/>) each read a request into a
-/// buffer of their own and answer it before reading the next, so requests are served concurrently, in no particular
-/// order, with memory bounded by the workers' buffers. Each request's failure is its own: a request the export can't
-/// serve gets an errno, and an unexpected exception gets EIO and a log line. Only the channel failing ends the
+/// A fixed number of workers (<see cref="GitFilterOptions.MaxConcurrentRequests"/>) each read a request and answer it
+/// before reading the next, so requests are served concurrently, in no particular order. The channel reads each
+/// request into a pair of buffers from the pool every export shares (<see cref="FuseBufferPool"/>), and the worker
+/// gives them back once it has answered, so buffer memory is bounded by the pool, not the exports or their workers,
+/// and a request read while every pair is out waits for one. Each request's failure is its own: a request the export
+/// can't serve gets an errno, and an unexpected exception gets EIO and a log line. Only the channel failing ends the
 /// server; the file system being unmounted, or the stop being asked for, ends it normally once each worker has
 /// answered the request it holds, and the files still open are closed.
 /// </para>
 /// <para>
-/// A worker is held for as long as its request takes, a lookup waiting out the snapshots' patience
+/// A worker, and its pair, is held for as long as its request takes, a lookup waiting out the snapshots' patience
 /// (<see cref="GitFilterOptions.SnapshotPatience"/>) on a file that doesn't look whole included. Each mount has its
-/// own server, so an agent that keeps such files half-written stalls only its own mount, and each lookup for no
-/// longer than the patience.
+/// own server, which holds a pair for each worker at most, so an agent that keeps such files half-written stalls its
+/// own mount, and another only while that one's requests hold every pair, each lookup for no longer than the
+/// patience.
 /// </para>
 /// <para>
 /// The connection is negotiated with INIT before anything else, at protocol 7.31 at most, with a 64-byte reply and
@@ -53,7 +56,7 @@ internal sealed partial class FuseServer
     /// <summary>The most bytes a write request carries, which the INIT reply tells the kernel.</summary>
     public const int MaxWrite = ExportFileSystem.MaxWriteCount;
 
-    /// <summary>The size of each worker's request buffer: the largest write and room for its headers.</summary>
+    /// <summary>The size of each request buffer: the largest write and room for its headers.</summary>
     public const int RequestBufferSize = MaxWrite + 4096;
 
     /// <summary>The block size reported for files and the file system.</summary>
@@ -86,8 +89,8 @@ internal sealed partial class FuseServer
     /// </remarks>
     public static int MaxRead { get; } = Math.Max(MaxWrite, DefaultMaxPages * Environment.SystemPageSize);
 
-    /// <summary>Gets the size of each worker's reply buffer: the largest read or listing, and its header.</summary>
-    private static int ReplyBufferSize => OutHeaderSize + MaxRead;
+    /// <summary>Gets the size of each reply buffer: the largest read or listing, and its header.</summary>
+    internal static int ReplyBufferSize => OutHeaderSize + MaxRead;
 
     private readonly IFuseChannel _channel;
     private readonly ExportFileSystem _export;
@@ -150,32 +153,38 @@ internal sealed partial class FuseServer
         }
     }
 
-    /// <summary>Reads and answers requests, one at a time, with buffers of its own.</summary>
+    /// <summary>Reads and answers requests, one at a time, each in the buffers the channel read it into.</summary>
     /// <remarks>
-    /// The buffers are allocated at their exact sizes and kept for the worker's life: a shared pool would round each
-    /// up to twice its size and keep them after.
+    /// The buffers go back to the pool once the request is answered (its reply written, or its failure thrown), when
+    /// nothing from the answer holds them any more, and the worker holds none while it waits for the next request.
     /// </remarks>
     private async Task WorkAsync(CancellationTokenSource stop)
     {
-        var request = GC.AllocateUninitializedArray<byte>(RequestBufferSize);
-        var reply = GC.AllocateUninitializedArray<byte>(ReplyBufferSize);
         try
         {
             while (true)
             {
-                int length;
+                FuseBuffers? buffers;
                 try
                 {
-                    length = await _channel.ReadAsync(request, stop.Token);
+                    buffers = await _channel.ReadAsync(stop.Token);
                 }
                 catch (OperationCanceledException) when (stop.IsCancellationRequested)
                 {
                     return;
                 }
 
-                if (length == 0)
+                if (buffers is null)
                     return;
-                await HandleAsync(request.AsMemory(0, length), reply);
+                var generation = buffers.Generation;
+                try
+                {
+                    await HandleAsync(buffers.Received, buffers.Reply);
+                }
+                finally
+                {
+                    buffers.Return(generation);
+                }
             }
         }
         catch (ChannelFailedException failed)
@@ -191,9 +200,9 @@ internal sealed partial class FuseServer
     }
 
     /// <summary>Answers one request.</summary>
-    /// <param name="request">The request, as read.</param>
-    /// <param name="reply">The worker's reply buffer, <see cref="ReplyBufferSize"/> bytes, for reads and listings.
-    /// </param>
+    /// <param name="request">The request, as read: exactly its bytes.</param>
+    /// <param name="reply">The request's reply buffer, <see cref="ReplyBufferSize"/> bytes, for reads and listings,
+    /// holding whatever an earlier reply left: a reply sends only the bytes written for it.</param>
     /// <exception cref="ChannelFailedException">The channel failed.</exception>
     /// <exception cref="IOException">The request isn't one the kernel would send: the connection is broken.</exception>
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]

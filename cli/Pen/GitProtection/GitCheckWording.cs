@@ -152,6 +152,11 @@ internal static class GitCheckWording
                 : $"{from} couldn't be moved: {Out.Field(move.Reason ?? "")}";
             if (move.IsGitDirLayout)
                 line += " (its directory was laid out as a git dir: with its HEAD moved, git doesn't take it for one)";
+            if (move.DirectoryMoved)
+            {
+                line += " (where it was found: its directory couldn't be found at that path as the proxy moved it, " +
+                    "since it was moved, removed or shut)";
+            }
             details.Add(Nested + line);
         }
         if (moves.Count > listed.Count)
@@ -192,6 +197,12 @@ internal static class GitCheckWording
     private static string FormatMoveBackCommand(MovedAside move)
     {
         var from = JoinTree(move.Tree, move.Path);
+        if (move.DirectoryMoved)
+        {
+            return $"pen can't write a command for {Out.Field(from)}, since its directory couldn't be found at that " +
+                "path as the proxy moved it (moved, removed or shut): find it by its ….pen-quarantine name and " +
+                "rename it back by hand";
+        }
         if (move.IsQuoted)
         {
             return $"pen can't write a command for {Out.Field(from)}, since its path is shown quoted, as git " +

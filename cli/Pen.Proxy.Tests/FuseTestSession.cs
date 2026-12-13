@@ -27,15 +27,17 @@ internal sealed class FuseTestSession : IAsyncDisposable
     private readonly EventSubscription _events;
     private long _unique;
 
-    private FuseTestSession(ExportFileSystem export, EventPublisher events, GitFilterOptions options)
+    private FuseTestSession(
+        ExportFileSystem export, EventPublisher events, GitFilterOptions options, FuseBufferPool? pool)
     {
         Export = export;
         _events = events.Subscribe();
+        Channel = new InMemoryFuseChannel(pool);
         Server = new FuseServer(Channel, export, options, events, TimeProvider.System, NullLogger<FuseServer>.Instance);
         Running = Server.RunAsync(_stop.Token);
     }
 
-    public InMemoryFuseChannel Channel { get; } = new();
+    public InMemoryFuseChannel Channel { get; }
 
     public ExportFileSystem Export { get; }
 
@@ -48,25 +50,29 @@ internal sealed class FuseTestSession : IAsyncDisposable
     /// <param name="gitDir">The git dir.</param>
     /// <param name="options">The git filter's options, or null for the defaults.</param>
     /// <param name="files">What reads the git dir's files and tells its file system, or null for the host's.</param>
+    /// <param name="pool">The buffers its channel reads requests into, shared with other sessions, or null for a
+    /// pool of its own.</param>
     public static FuseTestSession StartUninitialized(
-        string gitDir, GitFilterOptions? options = null, IGitDirFiles? files = null)
+        string gitDir, GitFilterOptions? options = null, IGitDirFiles? files = null, FuseBufferPool? pool = null)
     {
         var events = GitFilterTesting.NewEvents();
+        options ??= new GitFilterOptions();
         var export = new ExportFileSystem(
             gitDir,
             GitFilterTesting.ForGitDir(gitDir),
-            options ?? new GitFilterOptions(),
+            options,
             TimeProvider.System,
             files ?? GitFilterTesting.Files,
-            events);
-        return new FuseTestSession(export, events, options ?? new GitFilterOptions());
+            events,
+            new SnapshotBudget(options.MaxSnapshotBytes));
+        return new FuseTestSession(export, events, options, pool);
     }
 
     /// <summary>Starts a server for a git dir on the host, and negotiates protocol 7.31.</summary>
     public static async Task<FuseTestSession> StartAsync(
-        string gitDir, GitFilterOptions? options = null, IGitDirFiles? files = null)
+        string gitDir, GitFilterOptions? options = null, IGitDirFiles? files = null, FuseBufferPool? pool = null)
     {
-        var session = StartUninitialized(gitDir, options, files);
+        var session = StartUninitialized(gitDir, options, files, pool);
         var init = await session.InitAsync(7, 31, AllFlags);
         Assert.Equal(0, init.Error);
         return session;

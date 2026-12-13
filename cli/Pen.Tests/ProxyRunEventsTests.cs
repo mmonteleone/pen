@@ -92,7 +92,29 @@ public sealed class ProxyRunEventsTests : IDisposable
         // Stopped, so the read has only what the drain kept.
         stream.Kill();
 
-        Assert.Equal([137], stream.ReadExitsBetween(StartOf(1), StartOf(2), TimeSpan.Zero));
+        Assert.Equal([137], stream.ReadExitsBetween(StartOf(1), StartOf(2), TimeSpan.Zero)?.Statuses);
+    }
+
+    /// <summary>Docker's oom event, which comes just before the exit it brings about, is told apart from the run's
+    /// start, and said of the runs it came between.</summary>
+    [Fact]
+    public void AnOutOfMemoryKillIsSaidOfTheRunsItCameBetween_AndIsntTakenForAStart()
+    {
+        File.AppendAllText(StreamPath, $"{NanosOf(2, -200)} oom {Proxy} \n" + DieEvent(2, 137) + StartEvent(2)
+            + DieEvent(3, 1) + StartEvent(3));
+        using var stream = OpenLive();
+        DrainUntilHeld(stream, 6);
+        stream.Kill();
+
+        var killed = stream.ReadExitsBetween(StartOf(1), StartOf(2), TimeSpan.Zero);
+        var crashed = stream.ReadExitsBetween(StartOf(2), StartOf(3), TimeSpan.Zero);
+
+        Assert.NotNull(killed);
+        Assert.NotNull(crashed);
+        Assert.Equal([137], killed.Statuses);
+        Assert.True(killed.OutOfMemory);
+        Assert.Equal([1], crashed.Statuses);
+        Assert.False(crashed.OutOfMemory);
     }
 
     [Fact]
@@ -106,7 +128,7 @@ public sealed class ProxyRunEventsTests : IDisposable
         stream.Kill();
 
         Assert.Equal(3, stream.Held);
-        Assert.Equal([137], stream.ReadExitsBetween(StartOf(2), StartOf(3), TimeSpan.Zero));
+        Assert.Equal([137], stream.ReadExitsBetween(StartOf(2), StartOf(3), TimeSpan.Zero)?.Statuses);
         // A read from before what was dropped can't be told all there was, so it's left to Docker's replay.
         Assert.Null(stream.ReadExitsBetween(StartOf(1), StartOf(3), TimeSpan.Zero));
     }

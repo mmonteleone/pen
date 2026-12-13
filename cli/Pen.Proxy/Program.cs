@@ -136,12 +136,15 @@ internal static partial class Program
     /// <param name="fds">The descriptors <see cref="GitFilterHandoff.ReadDescriptors"/> read.</param>
     /// <returns>The connections, each over its export, and the exports start.sh didn't mount; or none without the
     /// git filter.</returns>
+    /// <remarks>The connections share one pool of buffers, the process's, so their memory doesn't grow with the
+    /// exports.</remarks>
     /// <exception cref="ProxyConfigurationException">One isn't /dev/fuse.</exception>
     [SuppressMessage("Reliability", "CA2000", Justification = "The mounts own the channels, and the caller them")]
     private static FuseMounts OpenMounts(ProxyOptions options, IReadOnlyList<int?> fds)
     {
         List<FuseMount> mounts = [];
         List<string> unmounted = [];
+        var buffers = new FuseBufferPool(options.GitFilter);
         try
         {
             for (var i = 0; i < fds.Count; i++)
@@ -154,7 +157,7 @@ internal static partial class Program
                 }
                 try
                 {
-                    mounts.Add(new FuseMount(root, FuseDeviceChannel.Open(fd)));
+                    mounts.Add(new FuseMount(root, FuseDeviceChannel.Open(fd, buffers)));
                 }
                 catch (IOException ex)
                 {

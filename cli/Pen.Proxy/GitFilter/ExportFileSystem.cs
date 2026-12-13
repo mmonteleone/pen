@@ -98,6 +98,7 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// snapshots' patience.</param>
     /// <param name="files">What reads the git dir files decided on by content: snapshots, configs, indexes.</param>
     /// <param name="events">Where the snapshots publish their events.</param>
+    /// <param name="snapshotBudget">The room every export's snapshots share.</param>
     /// <param name="pinnedRoot">For a pinned export, what its root must be: while it's another directory, nothing in
     /// it is served (<see cref="FsStatus.Stale"/>).</param>
     /// <exception cref="ArgumentException">The root isn't an absolute path in normal form.</exception>
@@ -110,6 +111,7 @@ internal sealed partial class ExportFileSystem : IDisposable
         TimeProvider time,
         IGitDirFiles files,
         EventPublisher events,
+        SnapshotBudget snapshotBudget,
         RootPin? pinnedRoot = null)
     {
         if (!Path.IsPathFullyQualified(root) || Path.GetFullPath(root) != root || Path.GetFileName(root).Length == 0)
@@ -126,7 +128,7 @@ internal sealed partial class ExportFileSystem : IDisposable
         Names = new DirectoryNames(time, options.MaxCachedDirectories, options.RacyListingWindow);
         Descriptors = new WriteDescriptors(time, options.MaxKeptDescriptors, options.KeptDescriptorIdleTimeout);
         Indexes = new IndexCheck(root, policy.GitDirs, files, options.MaxIndexSize);
-        Snapshots = new FileSnapshots(root, Ids, files, options, time, events);
+        Snapshots = new FileSnapshots(root, Ids, files, options, time, events, snapshotBudget);
         _files = files;
         _maxIndexSize = options.MaxIndexSize;
     }

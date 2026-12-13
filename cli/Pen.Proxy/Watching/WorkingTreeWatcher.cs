@@ -28,17 +28,18 @@ namespace Pen.Proxy.Watching;
 /// <para>When the process runs out of descriptors, the watcher waits <see cref="DescriptorBackoff"/> and scans the
 /// whole tree, until a scan finishes.</para>
 /// <para>It reads the changes queued in <see cref="TreeNotices"/> in order, deciding what each asks (most ask
-/// nothing), and handles what they ask before it looks again at anything on the clock, which it does a step at a time
-/// (<see cref="TreeScanner.RecheckDue"/>). Once ready, it reports itself not ready while it's behind, and ready again
-/// once it has caught up (<see cref="WatcherHeartbeat"/>): while it scans the whole tree for what lost or failed
-/// notifications, or running out of descriptors, may have left unseen, and from when they were lost or failed until
-/// it starts; while a change, waiting or being handled, has waited more than <see cref="WatcherOptions.MaxLag"/>;
-/// while a look again on the clock is more than that past its time; while it has worked that long without a
-/// checkpoint; while the tree, or part of it, isn't watched; while it keeps or waits on more <c>.git</c> files than
-/// <see cref="TreeScanner.MaxTracked"/>; and while a canary sent through the running watch hasn't come back within
-/// that. It works that out at each of <see cref="TreeScanner"/>'s checkpoints and on a timer of its own, not only
-/// between pieces of work, so Pen, which pauses the agent while the watcher isn't ready, sees a long piece of work as
-/// it runs.</para>
+/// nothing, and a new entry's asks nothing more once a scan that started after it was queued has looked at its path,
+/// <see cref="FinishedScans"/>), and handles what they ask before it looks again at anything on the clock, which it
+/// does a step at a time (<see cref="TreeScanner.RecheckDue"/>). Once ready, it reports itself not ready while it's
+/// behind, and ready again once it has caught up (<see cref="WatcherHeartbeat"/>): while it scans the whole tree for
+/// what lost or failed notifications, or running out of descriptors, may have left unseen, and from when they were
+/// lost or failed until it starts; while a change, waiting or being handled, has waited more than
+/// <see cref="WatcherOptions.MaxLag"/>; while a look again on the clock is more than that past its time; while it
+/// has worked that long without a checkpoint; while the tree, or part of it, isn't watched; while it keeps or waits
+/// on more <c>.git</c> files than <see cref="TreeScanner.MaxTracked"/>; and while a canary sent through the running
+/// watch hasn't come back within that. It works that out at each of <see cref="TreeScanner"/>'s checkpoints and on a
+/// timer of its own, not only between pieces of work, so Pen, which pauses the agent while the watcher isn't ready,
+/// sees a long piece of work as it runs.</para>
 /// </remarks>
 internal sealed partial class WorkingTreeWatcher : ProxyService
 {
@@ -57,6 +58,10 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
     private readonly EventPublisher _events;
     private readonly TimeProvider _time;
     private readonly ILogger<WorkingTreeWatcher> _logger;
+
+    // The new entries scanned for since the queue was last empty, and those skipped as already scanned.
+    private int _entriesScanned;
+    private int _entriesSkipped;
 
     public WorkingTreeWatcher(
         IOptions<ProxyOptions> options,
@@ -257,14 +262,41 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
         for (var read = 0; read < ReadsPerTurn; read++)
         {
             if (!notices.TryRead(out var change))
-                return read == 0 ? Reading.Empty : Reading.Read;
+            {
+                if (read > 0)
+                    return Reading.Read;
+                CaughtUp(scanner);
+                return Reading.Empty;
+            }
             var notice = change.Source == TreeNotices.ByPath
                 ? _rules.NoticeFor(change.Name, (change.Mask & InotifyMask.Modify) != 0, change.Queued)
                 : watch?.Resolve(change);
-            if (notice is { } asked)
-                return Handle(scanner, heartbeat, asked, stoppingToken) ? Reading.Read : Reading.OutOfDescriptors;
+            if (notice is not { } asked)
+                continue;
+            // A scan since it was queued has done what it asks: as with a burst of moves of one directory, or the
+            // nested directories mkdir -p makes, each of whose notices would scan all that's under it again.
+            if (scanner.AlreadyScanned(asked))
+            {
+                _entriesSkipped++;
+                continue;
+            }
+            if (asked.Kind is TreeNoticeKind.Entry)
+                _entriesScanned++;
+            return Handle(scanner, heartbeat, asked, stoppingToken) ? Reading.Read : Reading.OutOfDescriptors;
         }
         return Reading.Read;
+    }
+
+    /// <summary>Notes that the queue is empty: forgets the scans that could have answered what waited in it, and logs
+    /// how many new entries were scanned for since it was last empty, and how many skipped.</summary>
+    private void CaughtUp(TreeScanner scanner)
+    {
+        scanner.ForgetFinishedScans();
+        if (_entriesScanned == 0 && _entriesSkipped == 0)
+            return;
+        LogCaughtUp(_logger, _entriesScanned, _entriesSkipped);
+        _entriesScanned = 0;
+        _entriesSkipped = 0;
     }
 
     /// <summary>Does what <paramref name="notice"/> asks, the heartbeat timing it from when it was queued.</summary>
@@ -350,6 +382,10 @@ internal sealed partial class WorkingTreeWatcher : ProxyService
 
     [LoggerMessage(EventId = 82, Level = LogLevel.Information, Message = "watching all of the tree again")]
     private static partial void LogWatchingAll(ILogger logger);
+
+    [LoggerMessage(EventId = 83, Level = LogLevel.Debug,
+        Message = "caught up: scanned for {Scanned} new entries, skipped {Skipped} already scanned")]
+    private static partial void LogCaughtUp(ILogger logger, int scanned, int skipped);
 
     [LoggerMessage(EventId = 79, Level = LogLevel.Warning,
         Message = "out of descriptors ({Reason}): scanning the whole tree in {Backoff}")]

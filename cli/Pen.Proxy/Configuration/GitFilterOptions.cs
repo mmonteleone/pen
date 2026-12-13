@@ -85,20 +85,31 @@ internal sealed class GitFilterOptions
     [Range(1, 64)]
     public int MaxSupersededVersions { get; set; } = 4;
 
-    /// <summary>Gets or sets the most bytes of snapshots an export holds, current and superseded versions (each with
-    /// a small fixed amount for its bookkeeping) and the reads under way together; a version that doesn't fit is
+    /// <summary>Gets or sets the most bytes of snapshots every export together holds, current and superseded versions
+    /// (each with a small fixed amount for its bookkeeping) and the reads under way; a version that doesn't fit is
     /// served from its path.</summary>
-    /// <remarks>The default is twice the default <see cref="MaxIndexSize"/>, so the largest index can be held while
-    /// its next version is read.</remarks>
+    /// <remarks>The default, 64 MiB, keeps the heap's most within .NET's cap of 75% of the proxy container's 1 GiB
+    /// memory limit (768 MiB) with room to spare: the buffers (<see cref="MaxBufferPairs"/>: 64 MiB, or 96 MiB on a
+    /// kernel with 64 KiB pages), the snapshots, a rename's check of two indexes of <see cref="MaxIndexSize"/>
+    /// (512 MiB) and what serving takes besides (about 40 MiB) come to about 680 to 710 MiB. An index larger than it,
+    /// of over about half a million files, is served from its path.</remarks>
     [Range(1 << 20, int.MaxValue)]
-    public int MaxSnapshotBytes { get; set; } = 1 << 29;
+    public int MaxSnapshotBytes { get; set; } = 1 << 26;
 
     /// <summary>Gets or sets how many FUSE requests an export serves at once; the kernel queues the rest.</summary>
-    /// <remarks>Each has two buffers of its own for as long as the export is served: one for a request, a mebibyte
-    /// (the largest write) and a page, and one for a reply, as large as the largest read the kernel can ask for (a
-    /// mebibyte, or two on a kernel with 64 KiB pages that can't be told the largest).</remarks>
+    /// <remarks>Each request is served in a pair of buffers from the pool every export shares
+    /// (<see cref="MaxBufferPairs"/>), held only while it's answered.</remarks>
     [Range(1, 256)]
     public int MaxConcurrentRequests { get; set; } = 16;
+
+    /// <summary>Gets or sets how many FUSE requests every export together holds buffers for at once; a request
+    /// read while all are out waits for a pair, in the kernel's queue.</summary>
+    /// <remarks>A pair is allocated when first needed and kept: one buffer for a request, a mebibyte (the largest
+    /// write) and a page, and one for a reply, as large as the largest read the kernel can ask for (a mebibyte, or two
+    /// on a kernel with 64 KiB pages that can't be told the largest). So the default holds up to about 64 MiB, or 96
+    /// MiB with 64 KiB pages.</remarks>
+    [Range(1, 1024)]
+    public int MaxBufferPairs { get; set; } = 32;
 
     /// <summary>Gets or sets how often the git filter looks at its exports: at the mount on top at each mounted
     /// export's root in its target's mount namespace, and at the root of each export start.sh didn't mount (no

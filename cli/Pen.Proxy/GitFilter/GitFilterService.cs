@@ -77,12 +77,14 @@ internal sealed partial class GitFilterService(
                 LogNotMounted(logger, root);
         }
         List<ExportFileSystem> exports = [];
+        // One for the process, as the service is: the bytes held as snapshots don't grow with the exports.
+        var snapshotBudget = new SnapshotBudget(gitFilter.MaxSnapshotBytes);
         try
         {
             List<FuseServer> servers = [];
             foreach (var mount in mounts.Mounts)
             {
-                var export = Open(mount.Root, gitFilter);
+                var export = Open(mount.Root, gitFilter, snapshotBudget);
                 exports.Add(export);
                 servers.Add(new FuseServer(mount.Channel, export, gitFilter, events, time, serverLogger));
                 LogServing(logger, mount.Root);
@@ -183,16 +185,16 @@ internal sealed partial class GitFilterService(
     private async Task<string?> WatchMountsAsync(CancellationToken stoppingToken)
     {
         var readyDetail = mounts.Unmounted.Count == 0 ? null : $"not mounted: {string.Join(", ", mounts.Unmounted)}";
-        Dictionary<string, string> devices = new(StringComparer.Ordinal);
+        var check = new MountCheck([.. mounts.Mounts.Select(mount => mount.Root)]);
         var unreadable = false;
         try
         {
             while (true)
             {
-                string text;
+                string? moved;
                 try
                 {
-                    text = target.ReadMounts();
+                    moved = check.FindMoved(target.ReadMounts());
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
@@ -208,7 +210,7 @@ internal sealed partial class GitFilterService(
                 }
 
                 unreadable = false;
-                if (FindMoved(MountTable.Parse(text), devices) is not { } moved)
+                if (moved is null)
                     Readiness.Report(Component, HealthState.Ready, readyDetail);
                 else if (!target.IsGone())
                     return moved;
@@ -219,31 +221,6 @@ internal sealed partial class GitFilterService(
         {
             return null;
         }
-    }
-
-    /// <summary>Finds a mounted export whose root doesn't have the filter's own mount on top in
-    /// <paramref name="table"/>.</summary>
-    /// <param name="table">The target's mounts.</param>
-    /// <param name="devices">Each root's filter mount's device, as first found; roots found for the first time are
-    /// added.</param>
-    /// <returns>The root, or null when each has its own.</returns>
-    private string? FindMoved(MountTable table, Dictionary<string, string> devices)
-    {
-        foreach (var mount in mounts.Mounts)
-        {
-            if (table.TopAt(mount.Root) is not { FileSystemType: MountTable.FilterType } top)
-                return mount.Root;
-            if (devices.TryGetValue(mount.Root, out var device))
-            {
-                if (!string.Equals(device, top.Device, StringComparison.Ordinal))
-                    return mount.Root;
-            }
-            else
-            {
-                devices[mount.Root] = top.Device;
-            }
-        }
-        return null;
     }
 
     /// <summary>Looks at the root of each export start.sh didn't mount but a pinned one, every
@@ -275,7 +252,7 @@ internal sealed partial class GitFilterService(
     /// <summary>Opens the export at <paramref name="root"/> with the rules proxy.json gives it, served only while
     /// it's the directory pen-mount mounted over when it's pinned.</summary>
     /// <exception cref="IOException">The export is pinned, and start.sh handed over no pin for it.</exception>
-    private ExportFileSystem Open(string root, GitFilterOptions gitFilter)
+    private ExportFileSystem Open(string root, GitFilterOptions gitFilter, SnapshotBudget snapshotBudget)
     {
         var export = gitFilter.Exports.Single(export => export.Root == root);
         var policy = export.Kind is GitFilterExportKind.WorkingTree
@@ -284,7 +261,7 @@ internal sealed partial class GitFilterService(
         var pin = export.Pinned
             ? pins.Find(root) ?? throw new IOException($"the pinned export {root} has no pin")
             : (RootPin?)null;
-        return new ExportFileSystem(root, policy, gitFilter, time, files, events, pin);
+        return new ExportFileSystem(root, policy, gitFilter, time, files, events, snapshotBudget, pin);
     }
 
     /// <summary>Tells whether the export at <paramref name="root"/> is pinned.</summary>

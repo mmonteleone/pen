@@ -21,7 +21,8 @@ public class ExportFileSystemTests
             new GitFilterOptions(),
             TimeProvider.System,
             new ScriptedGitDirFiles(kind, GitFilterTesting.Files),
-            GitFilterTesting.NewEvents());
+            GitFilterTesting.NewEvents(),
+            GitFilterTesting.NewBudget());
 
     /// <summary>Opens a working tree on the host as a pinned export.</summary>
     private static ExportFileSystem Open(string root, RootPin pin) =>
@@ -32,6 +33,7 @@ public class ExportFileSystemTests
             TimeProvider.System,
             GitFilterTesting.Files,
             GitFilterTesting.NewEvents(),
+            GitFilterTesting.NewBudget(),
             pin);
 
     private static async Task<FsAttributes> LookAsync(ExportFileSystem fs, ulong directoryId, string name)

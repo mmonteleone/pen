@@ -11,7 +11,11 @@ namespace Pen.Egress;
 /// </param>
 /// <param name="MovedTo">Where it is now, in the same form and directory; null when it couldn't be moved.</param>
 /// <param name="Reason">Why it couldn't be moved; null when it was.</param>
-internal sealed record MovedAside(string Tree, string Path, string? MovedTo, string? Reason)
+/// <param name="DirectoryMoved">Whether the directory it was in couldn't be found at its path as the watcher moved it
+/// (moved, removed or shut), so <paramref name="Path"/> and <paramref name="MovedTo"/> are where it was found and may
+/// lead nowhere now.</param>
+internal sealed record MovedAside(
+    string Tree, string Path, string? MovedTo, string? Reason, bool DirectoryMoved = false)
 {
     /// <summary>Gets whether <see cref="Path"/> or <see cref="MovedTo"/> is Git-quoted, so no command can name it.
     /// </summary>

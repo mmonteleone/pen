@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using Pen.Proxy.GitFilter;
 using Pen.Proxy.Platform;
 using Pen.TestSupport;
@@ -35,10 +36,28 @@ public class ProcessMountTargetTests
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "pen-proxy reads its target from Linux's /proc");
 
-        var table = MountTable.Parse(new ProcessMountTarget(Environment.ProcessId).ReadMounts());
+        var table = MountTable.Parse(
+            Encoding.UTF8.GetString(new ProcessMountTarget(Environment.ProcessId).ReadMounts()));
 
         Assert.NotNull(table.TopAt("/"));
         Assert.Equal("proc", table.TopAt("/proc")?.FileSystemType);
+    }
+
+    /// <summary>A table larger than the buffer is read whole, the buffer growing to hold it, and each read gives the
+    /// table as it is then.</summary>
+    [Fact]
+    public void ReadsATableLargerThanItsBufferWhole_AgainAndAgain()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "pen-proxy reads its target from Linux's /proc");
+        var target = new ProcessMountTarget(Environment.ProcessId, initialBufferSize: 16);
+
+        var first = target.ReadMounts().ToArray();
+        var second = target.ReadMounts().ToArray();
+
+        var expected = File.ReadAllBytes($"/proc/{Environment.ProcessId}/mountinfo");
+        Assert.True(expected.Length > 16);
+        Assert.Equal(expected, first);
+        Assert.Equal(expected, second);
     }
 
     [Fact]

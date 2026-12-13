@@ -4,8 +4,9 @@ using Pen.Platform;
 
 namespace Pen.Sessions;
 
-/// <summary>Records when a proxy's container started and the statuses it exited with, by Docker's clock, from a
-/// <c>docker events</c> stream that stays open while <see cref="ProxyLiveness"/> looks at the proxy.</summary>
+/// <summary>Records when a proxy's container started, the statuses it exited with, and when the kernel killed a process
+/// in it for reaching its memory limit, by Docker's clock, from a <c>docker events</c> stream that stays open while
+/// <see cref="ProxyLiveness"/> looks at the proxy.</summary>
 /// <remarks>
 /// <para>
 /// Docker replays only its last 256 events to <c>docker events --since</c>, so on a busy host a replay asked for once
@@ -17,7 +18,8 @@ namespace Pen.Sessions;
 /// </para>
 /// <para>
 /// It records starts as well as exits: Docker records a start after the run's StartedAt and each exit before the next
-/// run's, so once a start at or after a run's StartedAt has been read, so has every exit before that run.
+/// run's, so once a start at or after a run's StartedAt has been read, so has every exit before that run. Docker
+/// records an out-of-memory kill (its <c>oom</c> event) before the exit it brings about, so the same holds for those.
 /// </para>
 /// <para>
 /// Docker's <c>container=</c> filter matches names by prefix, so the stream of a session's proxy carries its
@@ -114,7 +116,8 @@ internal sealed class ProxyRunEvents : IDisposable
         {
             return new(Proc.StartLink(Proc.CreateStartInfo("/bin/sh",
                 ["-c", Wrapper, "sh", Watcher, "events", "--since", since, "--filter", $"container={container}",
-                    "--filter", "event=die", "--filter", "event=start", "--format", Format]), MaxLineBytes),
+                    "--filter", "event=die", "--filter", "event=start", "--filter", "event=oom", "--format", Format]),
+                    MaxLineBytes),
                 container, clock, from);
         }
         catch (PenException)
@@ -172,16 +175,16 @@ internal sealed class ProxyRunEvents : IDisposable
     }
 
     /// <summary>Gets the statuses the container exited with after <paramref name="since"/> and before
-    /// <paramref name="until"/>, waiting up to <paramref name="catchUp"/> for the stream to read the start of the run
-    /// that began at <paramref name="until"/>.</summary>
+    /// <paramref name="until"/>, and whether it ran out of memory meanwhile, waiting up to <paramref name="catchUp"/>
+    /// for the stream to read the start of the run that began at <paramref name="until"/>.</summary>
     /// <param name="since">When an earlier run started, by Docker's clock.</param>
     /// <param name="until">When a later run started, by Docker's clock.</param>
     /// <param name="catchUp">How long to wait for the stream.</param>
-    /// <returns>The statuses, none when it exited none; or null when the stream can't say: it has failed, isn't
-    /// trusted from <paramref name="since"/>, dropped events from before <paramref name="since"/>, or didn't read that
-    /// start in time, which fails it.</returns>
+    /// <returns>The exits, none when it exited none; or null when the stream can't say: it has failed, isn't trusted
+    /// from <paramref name="since"/>, dropped events from before <paramref name="since"/>, or didn't read that start in
+    /// time, which fails it.</returns>
     /// <remarks>Called from one thread at a time.</remarks>
-    public IReadOnlyList<int>? ReadExitsBetween(string since, string until, TimeSpan catchUp)
+    public ProxyExits? ReadExitsBetween(string since, string until, TimeSpan catchUp)
     {
         if (_failed || _trustedFrom is not { } trustedFrom || !TryParseTime(since, out var from)
             || !TryParseTime(until, out var to) || from < trustedFrom || from < _droppedBefore)
@@ -195,13 +198,17 @@ internal sealed class ProxyRunEvents : IDisposable
             Fail();
             return null;
         }
-        var exits = new List<int>();
+        var statuses = new List<int>();
+        var outOfMemory = false;
         foreach (var read in _events)
         {
-            if (read.ExitCode is { } exitCode && read.At > from && read.At < to)
-                exits.Add(exitCode);
+            if (read.At <= from || read.At >= to)
+                continue;
+            if (read.Kind == RunEventKind.Exit)
+                statuses.Add(read.ExitCode);
+            outOfMemory |= read.Kind == RunEventKind.OutOfMemory;
         }
-        return exits;
+        return new(statuses, outOfMemory);
     }
 
     /// <summary>Reads what the stream has read ahead, without waiting, and drops the events no later
@@ -319,17 +326,17 @@ internal sealed class ProxyRunEvents : IDisposable
     {
         for (var i = _events.Count - 1; i >= 0; i--)
         {
-            if (_events[i].ExitCode is null && _events[i].At >= time)
+            if (_events[i].Kind == RunEventKind.Start && _events[i].At >= time)
                 return true;
         }
         return false;
     }
 
-    /// <summary>Reads a line of the stream: "time start name", or "time die name status".</summary>
+    /// <summary>Reads a line of the stream: "time start name", "time oom name", or "time die name status".</summary>
     /// <param name="line">The line.</param>
     /// <param name="name">The container it's about, which may be another whose name starts with the one asked for.
     /// </param>
-    /// <param name="read">The start or exit.</param>
+    /// <param name="read">The start, exit or out-of-memory kill.</param>
     private static bool TryParseEvent(byte[] line, out string name, out RunEvent read)
     {
         name = "";
@@ -345,19 +352,33 @@ internal sealed class ProxyRunEvents : IDisposable
         switch (fields)
         {
             case [_, "start", _]:
-                read = new(at, null);
+                read = new(at, RunEventKind.Start);
+                return true;
+            case [_, "oom", _]:
+                read = new(at, RunEventKind.OutOfMemory);
                 return true;
             case [_, "die", _, var status]
                 when int.TryParse(status, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var code):
-                read = new(at, code);
+                read = new(at, RunEventKind.Exit, code);
                 return true;
             default:
                 return false;
         }
     }
 
-    /// <summary>A start, or an exit, of the container.</summary>
+    /// <summary>What happened to the container.</summary>
+    private enum RunEventKind
+    {
+        Start,
+        Exit,
+
+        /// <summary>The kernel killed a process in it for reaching its memory limit.</summary>
+        OutOfMemory,
+    }
+
+    /// <summary>A start, an exit, or an out-of-memory kill in the container.</summary>
     /// <param name="At">When, in nanoseconds since the Unix epoch, by Docker's clock.</param>
-    /// <param name="ExitCode">The status it exited with; null for a start.</param>
-    private readonly record struct RunEvent(long At, int? ExitCode);
+    /// <param name="Kind">What happened.</param>
+    /// <param name="ExitCode">The status it exited with, for an exit.</param>
+    private readonly record struct RunEvent(long At, RunEventKind Kind, int ExitCode = 0);
 }

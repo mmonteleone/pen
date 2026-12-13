@@ -9,9 +9,9 @@ public class TreeRulesTests
 
     private static readonly TreeRules Rules = new(Tree, $"{Tree}/.git", ["vendor/lib/.git"]);
 
-    private static TreeNotice Entry(string path) => new(TreeNoticeKind.Entry, TreePaths.FromText(path));
+    private static TreeNotice Entry(string path) => new(TreeNoticeKind.Entry, TreePaths.FromText(path), 0);
 
-    private static TreeNotice DotGit(string path) => new(TreeNoticeKind.DotGit, TreePaths.FromText(path));
+    private static TreeNotice DotGit(string path) => new(TreeNoticeKind.DotGit, TreePaths.FromText(path), 0);
 
     /// <summary>Decides what a change a notifier reports by its full path asks, as the watcher does.</summary>
     private static TreeNotice? NoticeFor(TreeRules rules, string fullPath, bool contentChanged) =>
@@ -255,6 +255,23 @@ public class TreeRulesTests
     // Paths as bytes
 
     [Fact]
+    public void MapsAKernelPathUnderTheTreesRoot_AndNothingBesideOrAboveIt()
+    {
+        Assert.True(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree/big/sub"u8, out var relative));
+        Assert.Equal("big/sub"u8.ToArray(), relative);
+        Assert.True(TreePaths.TryRelativeTo("/w/tree/"u8, "/w/tree"u8, out relative));
+        Assert.Empty(relative);
+        Assert.True(TreePaths.TryRelativeTo("/"u8, "/a"u8, out relative));
+        Assert.Equal("a"u8.ToArray(), relative);
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree2/a"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree/"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "big (deleted)"u8, out _));
+        Assert.Equal(["a"u8.ToArray(), "b"u8.ToArray()], TreePaths.Names("a/b"u8));
+        Assert.Empty(TreePaths.Names(""u8));
+    }
+
+    [Fact]
     public void JoinsAndSplitsNamesUnderTheTree()
     {
         Assert.Equal(".git"u8.ToArray(), TreePaths.Join([], ".git"u8));
@@ -307,10 +324,10 @@ public class TreeRulesTests
         byte[] badDotGit = [.. bad, .. "/.git"u8];
         byte[] dotGitThenBad = [.. "src/.git"u8, 0xFF];
 
-        Assert.Equal(new TreeNotice(TreeNoticeKind.Entry, bad), Rules.NoticeFor(bad, false, 0));
-        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, badDotGit), Rules.NoticeFor(badDotGit, true, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.Entry, bad, 0), Rules.NoticeFor(bad, false, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, badDotGit, 0), Rules.NoticeFor(badDotGit, true, 0));
         // Git reads a name up to its first byte that isn't UTF-8.
-        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, dotGitThenBad), Rules.NoticeFor(dotGitThenBad, true, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, dotGitThenBad, 0), Rules.NoticeFor(dotGitThenBad, true, 0));
         Assert.Null(Rules.NoticeFor([.. bad, .. "/main.c"u8], true, 0));
     }
 
