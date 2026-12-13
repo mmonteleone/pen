@@ -73,7 +73,18 @@ internal sealed record GitChangeRefused(
 /// a backslash.</param>
 /// <param name="MovedTo">Where it is now, in the same form: in the same directory, so renaming it back restores it.
 /// </param>
-internal sealed record GitMovedAside(DateTimeOffset Time, string Tree, string Path, string MovedTo) : ProxyEvent;
+/// <param name="DirectoryMoved">Whether the directory it was in had been moved by the time it was moved aside, to
+/// where the watcher couldn't name: <paramref name="Path"/> and <paramref name="MovedTo"/> are where it was found,
+/// and neither may lead to it now. Written only when true, so a Pen that doesn't know it reads every other event:
+/// its reader disallows unknown members, so it skips only a marked line, and that move is missing from its listing.
+/// </param>
+internal sealed record GitMovedAside(
+    DateTimeOffset Time,
+    string Tree,
+    string Path,
+    string MovedTo,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool DirectoryMoved = false)
+    : ProxyEvent;
 
 /// <summary>The working-tree watcher found a .git (or a git dir layout's HEAD) it would move aside, but couldn't: it's
 /// still there, and the watcher keeps trying. Published once each time one first can't be moved.</summary>

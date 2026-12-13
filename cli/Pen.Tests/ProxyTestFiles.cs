@@ -41,9 +41,10 @@ internal static class ProxyTestFiles
     /// <param name="tree">The tree it watched.</param>
     /// <param name="path">Where the .git was, relative to the tree.</param>
     /// <param name="movedTo">Where it is now, relative to the tree.</param>
-    public static string Moved(string tree, string path, string movedTo) =>
+    /// <param name="directoryMoved">Whether its directory had been moved where the watcher couldn't name.</param>
+    public static string Moved(string tree, string path, string movedTo, bool directoryMoved = false) =>
         JsonSerializer.Serialize<ControlReply>(
-            new ControlReply.Event(new GitMovedAside(DateTimeOffset.UnixEpoch, tree, path, movedTo)),
+            new ControlReply.Event(new GitMovedAside(DateTimeOffset.UnixEpoch, tree, path, movedTo, directoryMoved)),
             ControlJson.Default.ControlReply);
 
     /// <summary>Makes an event log line of a .git the watcher couldn't move aside.</summary>

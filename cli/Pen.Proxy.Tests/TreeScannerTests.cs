@@ -457,7 +457,75 @@ public sealed class TreeScannerTests : IDisposable
         Assert.Null(scanner.UntilRecheck());
     }
 
+    [Fact]
+    public void ARepoWhoseDirectoryIsRenamedInTheTreeDuringTheScan_IsNamedWhereItIsNow()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux names a held directory through /proc/self/fd");
+        Git.Run(_tree, "init", "-q", "big2/sub/inner");
+        using var scanner = NewScanner();
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (name == "inner")
+                Directory.Move(At("big2"), At("big"));
+            return DirectoryWatch.Watched;
+        });
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big/sub/inner/.git", moved.Path);
+        Assert.False(moved.DirectoryMoved);
+        Assert.True(Directory.Exists(At(moved.MovedTo)));
+        Assert.False(Directory.Exists(At("big/sub/inner/.git")));
+    }
+
+    [Fact]
+    public void ARepoWhoseDirectoryStaysPutDuringTheScan_IsNamedWhereItWasFound_Unmarked()
+    {
+        Git.Run(_tree, "init", "-q", "big/sub/inner");
+        using var scanner = NewScanner();
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big/sub/inner/.git", moved.Path);
+        Assert.False(moved.DirectoryMoved);
+    }
+
+    [Fact]
+    public void ARepoWhoseDirectoryLeavesTheTreeDuringTheScan_IsMovedAsideThere_AndMarkedAsWhereItWasFound()
+    {
+        Git.Run(_tree, "init", "-q", "big2/sub/inner");
+        var outside = Path.Combine(_dir.Path, "outside");
+        using var scanner = NewScanner();
+        scanner.Watch = new HookedWatch(name =>
+        {
+            if (name == "inner")
+                Directory.Move(At("big2"), outside);
+            return DirectoryWatch.Watched;
+        });
+
+        scanner.ScanAll(Cancellation);
+
+        var moved = Assert.Single(MovedEvents());
+        Assert.Equal("big2/sub/inner/.git", moved.Path);
+        Assert.True(moved.DirectoryMoved);
+        Assert.False(Directory.Exists(Path.Combine(outside, "sub/inner/.git")));
+        Assert.True(Directory.Exists(Path.Combine(outside, moved.MovedTo["big2/".Length..])));
+    }
+
     private static TimeSpan OneTick => TimeSpan.FromTicks(1);
+
+    private List<GitMovedAside> MovedEvents()
+    {
+        List<GitMovedAside> events = [];
+        while (_published.Reader.TryRead(out var published))
+        {
+            if (published is GitMovedAside moved)
+                events.Add(moved);
+        }
+        return events;
+    }
 
     /// <summary>Changes <paramref name="path"/>'s access control list with macOS's chmod.</summary>
     private static void SetAccess(string path, params string[] arguments)

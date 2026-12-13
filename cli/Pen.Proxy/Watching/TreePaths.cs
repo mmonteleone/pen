@@ -36,6 +36,37 @@ internal static class TreePaths
         return slash < 0 ? ([], relative.ToArray()) : (relative[..slash].ToArray(), relative[(slash + 1)..].ToArray());
     }
 
+    /// <summary>Splits a path into its names, none for the tree.</summary>
+    public static IReadOnlyList<byte[]> Names(ReadOnlySpan<byte> relative)
+    {
+        List<byte[]> names = [];
+        foreach (var range in relative.Split((byte)'/'))
+        {
+            if (!relative[range].IsEmpty)
+                names.Add(relative[range].ToArray());
+        }
+        return names;
+    }
+
+    /// <summary>Gets the path of <paramref name="absolute"/> relative to <paramref name="root"/>, both absolute paths
+    /// as the kernel gives them, when it's <paramref name="root"/> or under it.</summary>
+    /// <returns>False when it's neither, or either isn't absolute.</returns>
+    public static bool TryRelativeTo(ReadOnlySpan<byte> root, ReadOnlySpan<byte> absolute, out byte[] relative)
+    {
+        relative = [];
+        if (root.IsEmpty || root[0] != '/' || absolute.IsEmpty || absolute[0] != '/')
+            return false;
+        var trimmed = root.Length > 1 && root[^1] == '/' ? root[..^1] : root;
+        if (absolute.SequenceEqual(trimmed))
+            return true;
+        // Past the root's own slash, or past the root itself when it's "/".
+        var start = trimmed.Length == 1 ? 1 : trimmed.Length + 1;
+        if (absolute.Length <= start || !absolute.StartsWith(trimmed) || absolute[start - 1] != '/')
+            return false;
+        relative = absolute[start..].ToArray();
+        return true;
+    }
+
     /// <summary>Tells whether a name is one Git treats as <c>.git</c> (<see cref="DotGit"/>), reading it as Git does:
     /// up to its first byte that isn't UTF-8, so <c>.git</c> followed by such a byte is one too.</summary>
     public static bool IsDotGit(ReadOnlySpan<byte> name)

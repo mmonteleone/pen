@@ -813,6 +813,37 @@ internal static partial class Native
         return length > MaxLinkTarget ? null : buffer[..(int)length];
     }
 
+    [LibraryImport(Libc, EntryPoint = "readlink", SetLastError = true)]
+    private static partial nint ReadLinkBytesNative(ReadOnlySpan<byte> path, Span<byte> buffer, nuint size);
+
+    /// <summary>Reads the path the kernel has now for the open file <paramref name="handle"/>, through
+    /// <c>/proc/self/fd</c> (Linux only), as this process's mount namespace sees it.</summary>
+    /// <returns>The path's bytes, or null when this isn't Linux, or it can't be read or is longer than
+    /// <see cref="MaxLinkTarget"/> bytes.</returns>
+    /// <remarks>The kernel's path for a file that's been removed ends in <c>" (deleted)"</c>, and one it can't name
+    /// from this process's root isn't absolute: whoever uses it checks it leads to the file.</remarks>
+    public static byte[]? PathOf(SafeHandle handle)
+    {
+        if (!OperatingSystem.IsLinux())
+            return null;
+        Span<byte> path = stackalloc byte[48];
+        var buffer = new byte[MaxLinkTarget + 1];
+        var added = false;
+        nint length;
+        try
+        {
+            handle.DangerousAddRef(ref added);
+            var pathLength = DescriptorPath((int)handle.DangerousGetHandle(), parent: false, path);
+            length = ReadLinkBytesNative(path[..pathLength], buffer, (nuint)buffer.Length);
+        }
+        finally
+        {
+            if (added)
+                handle.DangerousRelease();
+        }
+        return length is < 0 or > MaxLinkTarget ? null : buffer[..(int)length];
+    }
+
     /// <summary>Reads the symlink at <paramref name="path"/>, as a check that it can be read.</summary>
     /// <returns>0 when it can, or the errno <c>readlink</c> failed with.</returns>
     public static int ReadLinkError(string path)

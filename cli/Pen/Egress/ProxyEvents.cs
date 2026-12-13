@@ -49,7 +49,7 @@ internal static class ProxyEvents
             if (Parse(line) is ControlReply.Event { Body: var body })
             {
                 if (body is GitMovedAside moved)
-                    found.Add(new(moved.Tree, moved.Path, moved.MovedTo, Reason: null));
+                    found.Add(new(moved.Tree, moved.Path, moved.MovedTo, Reason: null, moved.DirectoryMoved));
                 else if (body is GitNotMovedAside notMoved)
                     found.Add(new(notMoved.Tree, notMoved.Path, MovedTo: null, notMoved.Reason));
             }

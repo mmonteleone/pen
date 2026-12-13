@@ -712,10 +712,7 @@ internal sealed partial class TreeScanner : IDisposable
             {
                 case RenameOutcome.Done:
                     _unbroken.Remove(directory.ToArray());
-                    var path = Display(relative);
-                    var movedTo = Display(TreePaths.Join(directory, aside));
-                    LogMovedAside(_logger, path, movedTo);
-                    _events.Publish(new GitMovedAside(_time.GetUtcNow(), _rules.Tree, path, movedTo));
+                    PublishMovedAside(handle, directory, Head, aside);
                     return;
                 case RenameOutcome.NotFound:
                     return;
@@ -1280,10 +1277,7 @@ internal sealed partial class TreeScanner : IDisposable
                 case RenameOutcome.Done:
                     _retries.Remove(relative);
                     BreakLayout(parent, aside);
-                    var path = Display(relative);
-                    var movedTo = Display(TreePaths.Join(directory, aside));
-                    LogMovedAside(_logger, path, movedTo);
-                    _events.Publish(new GitMovedAside(_time.GetUtcNow(), _rules.Tree, path, movedTo));
+                    PublishMovedAside(parent, directory, name, aside);
                     return;
                 case RenameOutcome.NotFound:
                     _retries.Remove(relative);
@@ -1306,6 +1300,53 @@ internal sealed partial class TreeScanner : IDisposable
             RenameOutcome.NameTooLong => "its new name was too long",
             _ => "the rename failed",
         });
+    }
+
+    /// <summary>Logs and publishes <see cref="GitMovedAside"/> for <paramref name="name"/>, renamed to
+    /// <paramref name="aside"/> in the open directory <paramref name="handle"/>, which the scan found at
+    /// <paramref name="directory"/> (<see cref="WhereNow"/>).</summary>
+    private void PublishMovedAside(SafeFileHandle handle, ReadOnlySpan<byte> directory, byte[] name, byte[] aside)
+    {
+        var now = WhereNow(handle, directory, out var directoryMoved);
+        var path = Display(TreePaths.Join(now, name));
+        var movedTo = Display(TreePaths.Join(now, aside));
+        LogMovedAside(_logger, path, movedTo);
+        _events.Publish(new GitMovedAside(_time.GetUtcNow(), _rules.Tree, path, movedTo, directoryMoved));
+    }
+
+    /// <summary>Finds the path in the tree that leads to the open directory <paramref name="handle"/> now, which the
+    /// scan found at <paramref name="directory"/> and may since have been renamed: the scan holds its descriptor, so
+    /// what it moved aside is in that directory wherever it is.</summary>
+    /// <param name="handle">The directory; not disposed.</param>
+    /// <param name="directory">Where the scan found it.</param>
+    /// <param name="moved">Whether neither leads to it: it's left the tree, or was moved again in between, or is
+    /// gone, so the path returned is where it was found, not where it is.</param>
+    /// <returns><paramref name="directory"/> while that still leads to it from the tree's root, never through a
+    /// symlink; otherwise the path the kernel has for it now, when that's in the tree and leads to it.</returns>
+    private byte[] WhereNow(SafeFileHandle handle, ReadOnlySpan<byte> directory, out bool moved)
+    {
+        moved = false;
+        try
+        {
+            var id = Native.FileIdOf(handle);
+            if (FollowNames(_root, 0, TreePaths.Names(directory), out _) == id)
+                return directory.ToArray();
+            // The paths of the tree's root and of the directory as the proxy's container sees them now, both from
+            // the kernel, so a root renamed meanwhile or reached through a symlink still maps.
+            if (Native.PathOf(_root) is { } root
+                && Native.PathOf(handle) is { } absolute
+                && TreePaths.TryRelativeTo(root, absolute, out var relative)
+                && FollowNames(_root, 0, TreePaths.Names(relative), out _) == id)
+            {
+                return relative;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // Out of descriptors or failing: only where it was found can be named.
+        }
+        moved = true;
+        return directory.ToArray();
     }
 
     /// <summary>Renames the <c>HEAD</c> in what was just moved aside as <paramref name="aside"/>, where that's a

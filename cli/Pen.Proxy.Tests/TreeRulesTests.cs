@@ -255,6 +255,23 @@ public class TreeRulesTests
     // Paths as bytes
 
     [Fact]
+    public void MapsAKernelPathUnderTheTreesRoot_AndNothingBesideOrAboveIt()
+    {
+        Assert.True(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree/big/sub"u8, out var relative));
+        Assert.Equal("big/sub"u8.ToArray(), relative);
+        Assert.True(TreePaths.TryRelativeTo("/w/tree/"u8, "/w/tree"u8, out relative));
+        Assert.Empty(relative);
+        Assert.True(TreePaths.TryRelativeTo("/"u8, "/a"u8, out relative));
+        Assert.Equal("a"u8.ToArray(), relative);
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree2/a"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "/w/tree/"u8, out _));
+        Assert.False(TreePaths.TryRelativeTo("/w/tree"u8, "big (deleted)"u8, out _));
+        Assert.Equal(["a"u8.ToArray(), "b"u8.ToArray()], TreePaths.Names("a/b"u8));
+        Assert.Empty(TreePaths.Names(""u8));
+    }
+
+    [Fact]
     public void JoinsAndSplitsNamesUnderTheTree()
     {
         Assert.Equal(".git"u8.ToArray(), TreePaths.Join([], ".git"u8));
