@@ -34,4 +34,12 @@ internal static class FileSystemTypes
         Fuse or FakeOwner or V9fs or Vboxsf => FileSystemKind.VmShared,
         _ => FileSystemKind.Unknown,
     };
+
+    /// <summary>Tells whether a kind of file system's stats show each change the host makes as it's made.</summary>
+    /// <remarks>
+    /// A VM's file sharing, or a file system of a kind not known here, needn't. Docker Desktop's keeps a directory's
+    /// times and link count as a running container first read them while the host adds entries, though a listing
+    /// and a lookup of a new name find them.
+    /// </remarks>
+    public static bool TrustsStats(FileSystemKind kind) => kind is FileSystemKind.Local or FileSystemKind.Overlay;
 }

@@ -1689,6 +1689,7 @@ public class SessionEndTests
             Assert.Contains("couldn't check all of", output);
             Assert.Contains(blocker.Why, output);
             Assert.Contains("no session starts here until that check finishes", output);
+            Assert.Contains("a deny delete ACL (chmod -N on macOS) or a mount", output);
             Assert.Contains("session 12345678 is retained, and the next pen command here checks its working tree again", output);
             Assert.True(session.IsOpen());
             Assert.True(File.Exists(session.EndCheckPendingMarker));
@@ -1957,6 +1958,9 @@ public class SessionEndTests
         Assert.False(result.EndCheckPending);
         Assert.Equal(!docker, result.CheckFinished);
         Assert.Contains("isn't the directory the session started with any more", output);
+        Assert.Contains("Find where the directory went, and check the config and hooks of its git dirs (its own " +
+            ".git, and those of the repos nested in it and of its submodules) before running git in them: none of " +
+            "them was checked", output);
         Assert.Contains(docker ? "git wasn't checked" : "Inspect those directories by hand", output);
         Assert.DoesNotContain("is retained", output);
         Assert.False(session.IsOpen());
@@ -1985,6 +1989,7 @@ public class SessionEndTests
         Assert.Equal(!docker, result.CheckFinished);
         Assert.Contains("isn't there any more: it was moved or removed during the session", output);
         Assert.Contains("Git there, wherever it went, wasn't checked", output);
+        Assert.Contains($"If it was moved, find where it went, and {GitCheckWording.MovedProjectAdvice}", output);
         Assert.DoesNotContain("is retained", output);
         Assert.False(session.IsOpen());
         Assert.False(File.Exists(session.EndCheckPendingMarker));
@@ -2159,6 +2164,7 @@ public class SessionEndTests
         Assert.False(result.EndCheckPending);
         Assert.False(result.CheckFinished);
         Assert.Contains($"{common} isn't the directory the session started with any more", output);
+        Assert.DoesNotContain(GitCheckWording.MovedProjectAdvice, output);
         Assert.Equal(configNow, File.ReadAllText(config));
         Assert.False(File.Exists(Path.Combine(sneaky, ".git")));
         Assert.Contains($"saved in {Shell.Quote(common)}, since that isn't the directory", output);
@@ -2354,7 +2360,7 @@ public class SessionEndTests
 
     /// <summary>
     /// A symlink in the project's place that leads to the project itself, moved, is the pinned directory: the check
-    /// runs, and moves aside a repo planted there.
+    /// runs, and moves aside a repo planted there, and warns that the git dirs below it weren't checked.
     /// </summary>
     [Fact]
     public void ASessionWithoutDocker_WhoseProjectIsReachedThroughASymlinkToItself_IsChecked()
@@ -2373,6 +2379,9 @@ public class SessionEndTests
 
         Assert.True(Directory.Exists(Path.Combine(repo + ".moved", "sub", ".git" + GitQuarantine.Suffix)));
         Assert.DoesNotContain("moved or replaced", output);
+        Assert.Contains($"pen: warning: {repo} is a symlink to the project dir, which was moved during the session.",
+            output, StringComparison.Ordinal);
+        Assert.Contains(GitCheckWording.MovedProjectAdvice, output, StringComparison.Ordinal);
     }
 
     /// <summary>

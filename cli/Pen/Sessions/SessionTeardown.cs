@@ -279,6 +279,8 @@ internal static class SessionTeardown
         if (check.Moved.Count > 0)
             Out.Warning(GitCheckWording.TreeWarning(projectDir, check.Moved));
         GitCheckReport.PrintModeChanges(projectDir, check);
+        if (check.ProjectThroughLink)
+            Out.Warning(GitCheckWording.ProjectThroughLinkWarning(projectDir));
         var pending = check.ChecksAgain;
         if (check.Failure is not null)
             Out.Warning(GitCheckWording.TreeNotCheckedWarning(projectDir, check.Failure, pending));
@@ -294,7 +296,7 @@ internal static class SessionTeardown
             UnmarkEndCheckPending(session);
         if (marked)
             UnmarkEndCheckRunning(session);
-        var isClean = check.Failure is null && check.Moved.Count == 0;
+        var isClean = check.Failure is null && check.Moved.Count == 0 && !check.ProjectThroughLink;
         var result = new SessionEndResult(CheckFinished: true, isClean ? projectDir : null)
         {
             EndCheckPending = pending,

@@ -530,8 +530,9 @@ public class ExportFileSystemChangesTests
         using var t = new TempDir();
         var root = t.Sub("tree");
         File.WriteAllText(Path.Combine(root, "readme"), "ours");
-        using var fs = OpenTree(root);
-        Assert.SkipUnless(fs.FoldsNames, "the temp dir's file system tells names apart by case and normalization");
+        var folding = new NameFolding();
+        folding.Alias(Path.Combine(root, "readme"), "README");
+        using var fs = GitFilterTesting.OpenFolding(root, Policy.ForWorkingTree(), folding);
 
         Assert.Equal(FsStatus.Exists, (await fs.CreateAsync(NodeIds.RootId, "README", Octal("644"), Caller)).Status);
         Assert.Equal(FsStatus.NotFound, (await fs.RemoveAsync(NodeIds.RootId, "README", Caller)).Status);

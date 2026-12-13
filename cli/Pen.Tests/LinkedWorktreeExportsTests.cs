@@ -352,12 +352,11 @@ public class LinkedWorktreeExportsTests
         var mounts = planner.EnsureTargetsAndPlan();
         Assert.Contains(new Mount(gitFile, ReadOnly: true), mounts);
 
-        var wiring = new ProxyFileWiring(
-            plan, "/run/s1/git-closed", [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
+        var wiring = new ProxyFileWiring(plan, [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
         var agent = wiring.SelectAgentMounts(mounts);
         var yaml = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false, dind: null, ports: null, wiring);
 
-        Assert.Contains(new Mount(common, ReadOnly: true, Source: "/run/s1/git-closed"), agent);
+        Assert.Contains(Mount.EmptyReadOnly(common), agent);
         Assert.Contains(new Mount(links, ReadOnly: true, Source: "/run/s1/l/0"), agent);
         Assert.Contains(new Mount(gitFile, ReadOnly: true), agent);
         using var document = JsonDocument.Parse(yaml);
@@ -379,8 +378,7 @@ public class LinkedWorktreeExportsTests
         var plan = ProxyFilePlan.For(Project.Resolve(ws, t.Host()), worktrees: worktrees);
         var common = Path.Combine(main, "a", ".git");
         var mounts = new MountPlanner(ws, t.Sub("home"), [], [.. worktrees.Worktrees]).EnsureTargetsAndPlan();
-        var wiring = new ProxyFileWiring(
-            plan, "/run/s1/git-closed", [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
+        var wiring = new ProxyFileWiring(plan, [new(links, ReadOnly: true, Source: "/run/s1/l/0")]);
 
         var yaml = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false, dind: new("x-dind", "dind-0011aabb"),
             ports: null, wiring);

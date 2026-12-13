@@ -10,7 +10,7 @@ namespace Pen.IntegrationTests;
 /// <remarks>
 /// Each test makes its own target, as a session's agent would be: a container running a readable busybox (so, like
 /// the agent, it's dumpable) as the session's user with no capabilities, its project bound at the same path as on the
-/// host, and an empty read-only directory over the project's <c>.git</c>, the fail-closed mount the filter goes over.
+/// host, and an empty read-only tmpfs over the project's <c>.git</c>, the fail-closed mount the filter goes over.
 /// The project is a scratch repository. The image is the one the pen under test runs
 /// (<see cref="ProxyContainers.Image"/>).
 /// </remarks>
@@ -73,14 +73,58 @@ public sealed class ProxyGitFilterMountTests
         var missing = expected.Where(line => !proc.StdoutLines.Contains(line)).ToList();
         Assert.True(missing.Count == 0, $"no line \"{string.Join("\", \"", missing)}\" in:\n{proc.Stdout}");
 
-        // The target runs as pen-proxy's user, so only pen-proxy's non-dumpability keeps it out.
-        foreach (var command in new[] { "cat environ", "cat mem", "ls root/", "ls fd/" })
+        // The target runs as pen-proxy's user, so only pen-proxy's non-dumpability keeps it out. Under rootless
+        // Docker the target is root in the user namespace that owns pen-proxy's /proc entries, so it may list fd/,
+        // but not read a link there or open a file through one.
+        string[] probes = IntegrationEnvironment.IsRootless
+            ? ["cat environ", "cat mem", "ls root/"]
+            : ["cat environ", "cat mem", "ls root/", "ls fd/"];
+        foreach (var command in probes)
         {
             var opened = scene.InAgent($"cd /proc/{pid} && {command} > /dev/null");
             Assert.True(
                 opened.ExitCode != 0 && opened.Output.Contains("Permission denied", StringComparison.Ordinal),
                 $"the target got past \"{command}\" in /proc/{pid}; {opened.Describe()}");
         }
+        if (IntegrationEnvironment.IsRootless)
+            AssertDescriptorLinksRefused(scene, pid);
+    }
+
+    /// <summary>Checks that the target, which can list pen-proxy's <c>fd/</c>, can neither read a link there nor
+    /// open a file through one.</summary>
+    /// <remarks>pen-proxy opens and closes descriptors as it runs, so one listed may be gone by the time it's tried:
+    /// that one is passed over once a fresh listing lacks it too.</remarks>
+    private static void AssertDescriptorLinksRefused(Scene scene, string pid)
+    {
+        foreach (var fd in ListDescriptors(scene, pid))
+        {
+            // busybox's ls -l reads each link, saying why it can't; the redirection opens the file the link names.
+            foreach (var command in new[] { $"ls -l fd/{fd}", $": < fd/{fd}" })
+            {
+                var tried = scene.InAgent($"cd /proc/{pid} && {command}");
+                if (tried.Output.Contains("No such file or directory", StringComparison.Ordinal)
+                    && !ListDescriptors(scene, pid).Contains(fd, StringComparer.Ordinal))
+                {
+                    break;
+                }
+                Assert.True(
+                    tried.OutputComplete
+                        && tried.Output.Contains("Permission denied", StringComparison.Ordinal)
+                        && !tried.Output.Contains("->", StringComparison.Ordinal),
+                    $"the target got past \"{command}\" in /proc/{pid}; {tried.Describe()}");
+            }
+        }
+    }
+
+    /// <summary>Lists pen-proxy's descriptors as the target sees them.</summary>
+    private static IReadOnlyList<string> ListDescriptors(Scene scene, string pid)
+    {
+        var listed = scene.InAgent($"ls /proc/{pid}/fd/");
+        // An empty stdout splits into one empty line, which has no digits.
+        Assert.True(
+            listed.ExitCode == 0 && listed.StdoutLines.All(fd => fd.Length > 0 && fd.All(char.IsAsciiDigit)),
+            $"expected descriptor numbers; {listed.Describe()}");
+        return listed.StdoutLines;
     }
 
     [Fact(DisplayName = "start.sh holds the mount while the target has a capability the proxy lacks, and mounts " +
@@ -422,10 +466,12 @@ public sealed class ProxyGitFilterMountTests
 
         // The host can: a fresh fail-closed mount and the filter go over what's at the export's path now, served
         // as pen-proxy finds it, and nested is bound over itself again. pen-proxy is killed, as a liveness check
-        // would restart it, where the kernel doesn't take the old mounts away (Linux moves them with nested).
+        // would restart it, where the kernel doesn't take the old mounts away (Linux moves them with nested). The
+        // count is read first: where the rename takes them away (Docker Desktop), pen-proxy may fail and be
+        // restarted before the kill, which then finds no pen-proxy to kill.
+        var restarts = scene.RestartCount();
         Directory.Move(nested, Path.Combine(scene.Project, "moved"));
         Directory.CreateDirectory(export);
-        var restarts = scene.RestartCount();
         scene.KillProxy();
         scene.WaitUntilRemounted(restarts, export);
 
@@ -718,7 +764,6 @@ public sealed class ProxyGitFilterMountTests
             Project = Git.Repo(Path.Combine(Root, "project"));
             GitDir = Path.Combine(Project, ".git");
             Directory.CreateDirectory(Path.Combine(GitDir, "hooks"));
-            Empty = Directory.CreateDirectory(Path.Combine(Root, "empty")).FullName;
             Bin = Directory.CreateDirectory(Path.Combine(Root, "bin")).FullName;
             CopyBusybox();
         }
@@ -728,8 +773,6 @@ public sealed class ProxyGitFilterMountTests
         public string Project { get; }
 
         public string GitDir { get; }
-
-        public string Empty { get; }
 
         public string Bin { get; }
 
@@ -746,10 +789,11 @@ public sealed class ProxyGitFilterMountTests
             return checkout;
         }
 
-        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and the empty read-only
-        /// directory over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when that's a
-        /// directory. The target runs as <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c>
-        /// is false, gets the fail-closed mounts in <c>closed</c>, if given, in place of those, and has a read-only
+        /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and an empty read-only tmpfs,
+        /// as a session's agent has, over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when
+        /// that's a directory; and an empty read-write tmpfs over each of <c>writable</c>. The target runs as
+        /// <c>user</c> (uid:gid) if given, has a /tmp of its own unless <c>ownTmp</c> is false, gets the fail-closed
+        /// mounts in <c>closed</c>, if given, in place of those, and has a read-only
         /// root file system with <c>readOnlyRoot</c>. With <c>holdsCapability</c> it starts as root with CHOWN, which
         /// the proxy's container lacks, as a session's agent does, and drops to its user and every capability once
         /// <c>/tmp/drop</c> exists.</summary>
@@ -778,12 +822,16 @@ public sealed class ProxyGitFilterMountTests
                 "-e", "PATH=/agent",
                 "--mount", $"type=bind,source={Bin},target=/agent,readonly",
                 "--mount", $"type=bind,source={tree},target={Project}",
-                .. closed.SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path},readonly" }),
-                .. (writable ?? []).SelectMany(path => new[] { "--mount", $"type=bind,source={Empty},target={path}" }),
+                .. closed.SelectMany(path => new[] { "--mount", EmptyTmpfs(path) + ",readonly" }),
+                .. (writable ?? []).SelectMany(path => new[] { "--mount", EmptyTmpfs(path) }),
                 "--entrypoint", "/agent/busybox", ProxyContainers.Image,
                 .. holdsCapability ? new[] { "sh", "-c", DropScript(user ?? User) } : ["sleep", "3600"],
             ]);
         }
+
+        /// <summary>Makes the --mount of an empty tmpfs at <paramref name="path"/>, as a session's fail-closed mount
+        /// is but for being read-only.</summary>
+        private static string EmptyTmpfs(string path) => $"type=tmpfs,target={path},tmpfs-size=4096,tmpfs-mode=0555";
 
         /// <summary>Makes the script of a target that holds its capabilities until <c>/tmp/drop</c> exists, then
         /// execs a sleep as <paramref name="user"/> (uid:gid) with none, keeping its PID.</summary>

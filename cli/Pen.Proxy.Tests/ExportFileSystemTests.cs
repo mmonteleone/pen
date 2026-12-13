@@ -14,15 +14,37 @@ public class ExportFileSystemTests
     private static ExportFileSystem Open(string root) => GitFilterTesting.Open(root, Policy.ForWorkingTree());
 
     /// <summary>Opens a working tree on the host as if its file system were of a kind.</summary>
-    private static ExportFileSystem Open(string root, FileSystemKind kind) =>
+    private static ExportFileSystem Open(string root, FileSystemKind kind, TimeProvider? time = null) =>
         new(
             root,
             Policy.ForWorkingTree(),
             new GitFilterOptions(),
-            TimeProvider.System,
+            time ?? TimeProvider.System,
             new ScriptedGitDirFiles(kind, GitFilterTesting.Files),
             GitFilterTesting.NewEvents(),
             GitFilterTesting.NewBudget());
+
+    /// <summary>
+    /// Opens a working tree on the host as if its file system were of a kind and folded names, whatever the host's
+    /// does, with the other spellings a <see cref="NameFolding"/> makes.
+    /// </summary>
+    private static ExportFileSystem OpenFolding(
+        string root, FileSystemKind kind, NameFolding folding, TimeProvider? time = null)
+    {
+        var fs = new ExportFileSystem(
+            root,
+            Policy.ForWorkingTree(),
+            new GitFilterOptions(),
+            time ?? TimeProvider.System,
+            new ScriptedGitDirFiles(kind, GitFilterTesting.Files),
+            GitFilterTesting.NewEvents(),
+            GitFilterTesting.NewBudget())
+        {
+            FoldsNames = true,
+        };
+        fs.Names.Listed = folding.Unlisted;
+        return fs;
+    }
 
     /// <summary>Opens a working tree on the host as a pinned export.</summary>
     private static ExportFileSystem Open(string root, RootPin pin) =>
@@ -1212,6 +1234,146 @@ public class ExportFileSystemTests
         Assert.Equal(FsStatus.Exists, fs.CheckNewName(root, changed, "tmpidx"));
         Assert.Equal(FsStatus.Ok, fs.CheckNewName(root, changed, "TMPIDX"));
         Assert.Equal(FsStatus.Ok, (await fs.LookupAsync(NodeIds.RootId, "TMPIDX", Caller)).Status);
+    }
+
+    [Fact]
+    public async Task OnAFileSystemThatFoldsNames_ANameTheHostAddsWithoutChangingTheDirectorysTime_IsFoundAsSpelled()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var objects = Directory.CreateDirectory(Path.Combine(root, "objects")).FullName;
+        File.WriteAllText(Path.Combine(objects, "ab"), "");
+        var settled = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(objects, settled);
+        var folding = new NameFolding();
+        // Where the times are trusted, so the directory's listing is kept.
+        using var fs = OpenFolding(root, FileSystemKind.Local, folding);
+        var directory = await LookAsync(fs, NodeIds.RootId, "objects");
+        await LookAsync(fs, directory.Id, "ab");
+
+        // The host adds entries and the directory keeps its time, as Docker Desktop's file sharing shows it.
+        File.WriteAllText(Path.Combine(objects, "cd"), "");
+        Directory.SetLastWriteTimeUtc(objects, settled);
+        var cd = await LookAsync(fs, directory.Id, "cd");
+        File.WriteAllText(Path.Combine(objects, "ef"), "");
+        folding.Alias(Path.Combine(objects, "ef"), "EF");
+        folding.Alias(Path.Combine(objects, "cd"), "CD");
+        Directory.SetLastWriteTimeUtc(objects, settled);
+
+        Assert.Equal(FsNodeType.File, cd.Type);
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, directory.Id, "EF"));
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, directory.Id, "CD"));
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, directory.Id, "gh"));
+        Assert.Equal(FsNodeType.File, (await LookAsync(fs, directory.Id, "ef")).Type);
+        Assert.Equal(settled, (await fs.GetAttrAsync(directory.Id, Caller)).Value.MTime);
+    }
+
+    [Fact]
+    public async Task OnAFileSystemThatFoldsNames_AKeptListingThatLacksANameTheHostAdded_LetsNoOtherSpellingBeMade()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var heads = Directory.CreateDirectory(Path.Combine(root, "heads")).FullName;
+        File.WriteAllText(Path.Combine(heads, "main"), "");
+        var settled = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        var folding = new NameFolding();
+        using var fs = OpenFolding(root, FileSystemKind.Local, folding);
+        var directory = await LookAsync(fs, NodeIds.RootId, "heads");
+        var (_, attributes) = await fs.GetAttrAsync(directory.Id, Caller);
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(heads, attributes, "main"));
+
+        File.WriteAllText(Path.Combine(heads, "topic"), "");
+        folding.Alias(Path.Combine(heads, "topic"), "TOPIC");
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        var (_, unchanged) = await fs.GetAttrAsync(directory.Id, Caller);
+        Assert.Equal(attributes.MTime, unchanged.MTime);
+        Assert.Equal(FsStatus.Exists, fs.CheckNewName(heads, unchanged, "TOPIC"));
+
+        File.WriteAllText(Path.Combine(heads, "next"), "");
+        folding.Alias(Path.Combine(heads, "next"), "Next");
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(heads, unchanged, "next"));
+        Assert.Equal(FsStatus.Exists, fs.CheckNewName(heads, unchanged, "Next"));
+        Assert.Equal(FsStatus.Ok, fs.CheckNewName(heads, unchanged, "other"));
+    }
+
+    [Fact]
+    public async Task WhereStatsArentTrusted_AListingShowsWhatTheHostAddsWithoutChangingTheDirectorysTime()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var heads = Directory.CreateDirectory(Path.Combine(root, "heads")).FullName;
+        File.WriteAllText(Path.Combine(heads, "a"), "");
+        var settled = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        // The clock stands still, so a listing kept for lookups never runs out here.
+        using var fs = Open(root, FileSystemKind.VmShared, new ManualTimeProvider(DateTimeOffset.UtcNow));
+        var directory = await LookAsync(fs, NodeIds.RootId, "heads");
+        Assert.Equal([".", "..", "a"], (await ListAllAsync(fs, directory.Id)).Select(e => e.Name));
+
+        File.WriteAllText(Path.Combine(heads, "b"), "");
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        Assert.Equal([".", "..", "a", "b"], (await ListAllAsync(fs, directory.Id)).Select(e => e.Name));
+        Assert.Equal(FsStatus.Ok, await LookupStatusAsync(fs, directory.Id, "b"));
+
+        File.Delete(Path.Combine(heads, "a"));
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        Assert.Equal([".", "..", "b"], (await ListAllAsync(fs, directory.Id)).Select(e => e.Name));
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, directory.Id, "a"));
+        Assert.Equal(settled, (await fs.GetAttrAsync(directory.Id, Caller)).Value.MTime);
+    }
+
+    [Fact]
+    public async Task WhereStatsArentTrusted_ALaterPageGoesOnFromTheListingItsFirstMade()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var heads = Directory.CreateDirectory(Path.Combine(root, "heads")).FullName;
+        File.WriteAllText(Path.Combine(heads, "a"), "");
+        File.WriteAllText(Path.Combine(heads, "c"), "");
+        var settled = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        using var fs = Open(root, FileSystemKind.VmShared, new ManualTimeProvider(DateTimeOffset.UtcNow));
+        var directory = await LookAsync(fs, NodeIds.RootId, "heads");
+
+        var (status, first) = await fs.ReadDirAsync(directory.Id, 0, 3, Caller);
+        File.WriteAllText(Path.Combine(heads, "b"), "");
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        var (_, rest) = await fs.ReadDirAsync(directory.Id, first.Entries[^1].Cookie, 10, Caller);
+
+        Assert.Equal(FsStatus.Ok, status);
+        Assert.Equal([".", "..", "a"], first.Entries.Select(e => e.Name));
+        Assert.Equal(["c"], rest.Entries.Select(e => e.Name));
+        Assert.True(rest.IsComplete);
+    }
+
+    [Fact]
+    public async Task OnAShareThatFoldsNames_AListingKeptForLookupsRunsOutAfterItsLifetime()
+    {
+        using var t = new TempDir();
+        var root = t.Sub("export");
+        var heads = Directory.CreateDirectory(Path.Combine(root, "heads")).FullName;
+        File.WriteAllText(Path.Combine(heads, "topic"), "");
+        var settled = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var folding = new NameFolding();
+        using var fs = OpenFolding(root, FileSystemKind.VmShared, folding, clock);
+        var directory = await LookAsync(fs, NodeIds.RootId, "heads");
+        await LookAsync(fs, directory.Id, "topic");
+
+        // The host respells the name and the directory keeps its time.
+        File.Move(Path.Combine(heads, "topic"), Path.Combine(heads, "Topic"));
+        folding.Alias(Path.Combine(heads, "Topic"), "topic");
+        Directory.SetLastWriteTimeUtc(heads, settled);
+        // Within its lifetime the kept listing answers a name it has on its own.
+        var kept = await LookupStatusAsync(fs, directory.Id, "topic");
+        clock.Advance(new GitFilterOptions().UntrustedListingLifetime);
+
+        Assert.Equal(FsStatus.Ok, kept);
+        Assert.Equal(FsStatus.NotFound, await LookupStatusAsync(fs, directory.Id, "topic"));
+        Assert.Equal(FsNodeType.File, (await LookAsync(fs, directory.Id, "Topic")).Type);
     }
 
     [Fact]

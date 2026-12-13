@@ -24,8 +24,39 @@ internal static class GitCheckWording
         "the session started in the repos outside the project it served, any you've added since included, naming " +
         "each.";
 
+    /// <summary>Says how to clear what stops a rename the check couldn't make.</summary>
+    private const string ClearWhatStopsTheRename = "clear what stops the rename, such as a file flag (chflags on " +
+        "macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS) or a mount";
+
+    /// <summary>
+    /// Says what the check of a project dir that was moved or replaced during a session leaves for the user to do,
+    /// after "find where it went, and": the agent may have reached the real git dirs below it once it was moved, and
+    /// none of them was checked.
+    /// </summary>
+    internal const string MovedProjectAdvice = "check the config and hooks of its git dirs (its own .git, and those " +
+        "of the repos nested in it and of its submodules) before running git in them: none of them was checked, and " +
+        "the sandbox may have reached them once the project was moved";
+
+    /// <summary>
+    /// Warns that the project dir <paramref name="dir"/> is a symlink to the project, moved during a session without
+    /// Docker-in-Docker, whose working tree its end check reached through it, but not its git dirs.
+    /// </summary>
+    public static MessageParts ProjectThroughLinkWarning(string dir) =>
+        new($"{Out.Field(dir)} is a symlink to the project dir, which was moved during the session.",
+            ["pen checked its working tree for repos the sandbox made through the symlink, but not its git dirs."],
+            $"The project is where the symlink leads: {MovedProjectAdvice}.");
+
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
+
+    /// <summary>
+    /// Says the check removed the deny delete ACL entry Docker Desktop for Mac leaves from <paramref name="path"/>, and
+    /// whether it then moved it aside (<paramref name="movedAside"/>): something else, a file flag say, can still stop
+    /// the rename. The path is shown relative to <paramref name="dir"/>, the directory checked.
+    /// </summary>
+    public static string AclRemoved(string dir, string path, bool movedAside) =>
+        $"removed a deny delete ACL (Docker Desktop leaves one) from {PathChecks.FormatPath(dir, path)} " +
+        (movedAside ? "so it could be moved aside" : "to move it aside, but it still couldn't be moved");
 
     /// <summary>How many of the repos the proxy's watcher moved aside its warning lists.</summary>
     internal const int MaxWatcherMovesListed = 20;
@@ -239,9 +270,8 @@ internal static class GitCheckWording
             rerun
                 ? "Don't run git in or below those directories yet. Fix what's named above (chmod u+rwx a directory " +
                     "pen can't enter, list or rename in; rename a name that isn't UTF-8; for a repo pen couldn't " +
-                    "move, clear what stops the rename, such as a file flag (chflags on macOS, chattr on Linux) or a " +
-                    "mount, or delete the repo): the next pen command here checks again, and no session starts here " +
-                    "until that check finishes."
+                    "move, " + ClearWhatStopsTheRename + ", or delete the repo): the next pen command here checks " +
+                    "again, and no session starts here until that check finishes."
                 : "Inspect those directories by hand before running git in them.");
 
     /// <summary>Formats the line that makes <paramref name="removed"/> again, or says why there's none.</summary>
@@ -427,12 +457,16 @@ internal static class GitCheckWording
     }
 
     /// <summary>Words the warning for a check that couldn't vouch for <paramref name="dir"/>.</summary>
-    public static MessageParts NotCheckedWarning(string dir, string why) =>
+    /// <param name="dir">The directory checked.</param>
+    /// <param name="why">Why the check couldn't finish.</param>
+    /// <param name="failedMoves">Whether the check couldn't move, remove or restore something it named.</param>
+    public static MessageParts NotCheckedWarning(string dir, string why, bool failedMoves = false) =>
         new($"git wasn't checked: don't run git here ({Out.Field(dir)}).",
             [
                 "The check for files that make git on this machine run code from the sandbox couldn't finish: " + why,
                 "Your shell prompt and IDE may run git too, so keep them out of this directory.",
             ],
             "Inspect its .git (config, hooks, modules, rebase-merge, rebase-apply, sequencer) and any repos " +
-                "nested in it by hand first.");
+                "nested in it by hand first." +
+                (failedMoves ? " For what pen couldn't move, " + ClearWhatStopsTheRename + "." : ""));
 }

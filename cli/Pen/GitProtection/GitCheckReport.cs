@@ -25,12 +25,18 @@ internal static class GitCheckReport
         if (check.Paused.Count > 0)
             Out.Warning(PausedGit.Warning(dir, check.Paused));
         if (check.Failure is not null)
-            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
+        {
+            var failedMoves = check.Moved.Any(quarantined => quarantined is Quarantined.Failed);
+            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure, failedMoves));
+        }
         if (check.OutsideRepos.Count > 0)
             Out.Warning(GitCheckWording.OutsideReposWarning(check.OutsideRepos));
     }
 
-    /// <summary>Prints the directories a check made listable, and kept that way.</summary>
+    /// <summary>
+    /// Prints the directories a check made listable, and kept that way, and those it removed Docker Desktop's deny
+    /// delete ACL entry from.
+    /// </summary>
     public static void PrintModeChanges(string dir, CheckResult check)
     {
         foreach (var change in check.ModeChanges)
@@ -38,6 +44,12 @@ internal static class GitCheckReport
             Out.WriteLine(
                 $"changed {PathChecks.FormatPath(dir, change.Path)} from mode {FileModes.Octal(change.Was)} " +
                 $"to {FileModes.Octal(change.Now)} so it could be checked, and left it that way");
+        }
+        foreach (var removal in check.AclRemovals)
+        {
+            var movedAside = check.Moved.Any(moved => moved is Quarantined.Moved { From: var from }
+                && from == removal.Path);
+            Out.WriteLine(GitCheckWording.AclRemoved(dir, removal.Path, movedAside));
         }
     }
 }

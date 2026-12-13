@@ -431,9 +431,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Writes the stack's files: proxy.json (and proxy-dind's), the mask files, the empty dir over the git dir the git
-    /// filter serves, the copies of the symlinks linked worktrees' gitdirs go through, the override, the proxy's events
-    /// dir and compose.yaml.
+    /// Writes the stack's files: proxy.json (and proxy-dind's), the mask files, the copies of the symlinks linked
+    /// worktrees' gitdirs go through, the override, the proxy's events dir and compose.yaml.
     /// </summary>
     private static void WriteStackFiles(
         SessionDir session,
@@ -459,14 +458,9 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         prepared.Files.Nested.ThrowIfChanged();
         prepared.Files.Worktrees.ThrowIfChanged();
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
-        // Empty for as long as the session runs: what the agent sees at each directory the git filter serves while
-        // the filter isn't there.
-        if (prepared.Files.FilterRoots.Count > 0)
-            Directory.CreateDirectory(session.FailClosedDir, Dir700);
         var links = WriteWorktreeLinks(session, prepared.Files.Worktrees.LinkDirs);
         File.WriteAllText(session.OverrideFile,
-            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports,
-                new(prepared.Files, session.FailClosedDir, links)));
+            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports, new(prepared.Files, links)));
         // Last before compose.yaml: it outlives the session, so a start that fails before here leaves nothing.
         Directory.CreateDirectory(session.EventsDir, Dir700);
         // compose.yaml goes last: its presence is what marks a session as open.

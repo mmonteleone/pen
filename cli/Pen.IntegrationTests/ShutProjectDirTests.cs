@@ -13,6 +13,13 @@ public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
     public void ProjectIsShut()
     {
         SkipIfNested();
+        if (IntegrationEnvironment.IsDockerDesktop)
+        {
+            // Docker Desktop's file sharing keeps the owner's read and write, but the directory can't be searched.
+            Assert.Equal("600", fixture.ModeAfter);
+            Assert.False(fixture.SearchableAfter, "the host found the project's .git in it");
+            return;
+        }
         Assert.Equal("0", fixture.ModeAfter);
     }
 
@@ -86,6 +93,10 @@ public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
         /// <summary>Gets the project's mode after the session, as stat -c %a prints it.</summary>
         internal string ModeAfter { get; private set; } = null!;
 
+        /// <summary>Gets whether the host could look a name up in the project after the session, as it can't in a
+        /// directory without search permission.</summary>
+        internal bool SearchableAfter { get; private set; }
+
         internal int ContainersAfterShut { get; private set; }
 
         internal CommandResult StartedThere { get; private set; } = null!;
@@ -121,6 +132,7 @@ public sealed class ShutProjectDirTests(ShutProjectDirTests.Fixture fixture)
                     $"sh -c \"printf '[core]\\n fsmonitor = {hook}\\n' >> /src/.git/config\" && chmod 000 .";
                 Shut = Cli.Run("--docker", "run", "bash", "-c", plant);
                 ModeAfter = Files.GetMode(Project.Dir);
+                SearchableAfter = Directory.Exists(Path.Combine(Project.Dir, ".git"));
                 ContainersAfterShut = Docker.CountContainers(Key);
                 shell.WriteStdin("\n");
                 shell.CloseStdin();

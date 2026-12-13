@@ -468,6 +468,23 @@ public sealed class ProxyLivenessSessionTests(
 
             if (!WaitFor("b-ready", agent))
                 return;
+            RenameSubAndBack(agent);
+            Signal("b-done");
+
+            if (!WaitFor("c-done", agent))
+                return;
+            ExhaustInotify();
+            Signal("d-done");
+
+            if (!WaitFor("e-killed", agent) || !WatchPause("e", () => { }))
+                return;
+            Signal("e-resumed");
+        }
+
+        /// <summary>Renames sub and, once the agent has looked for its mounts at the new path and the proxy is ready
+        /// again, renames it back.</summary>
+        private void RenameSubAndBack(RunningCommand agent)
+        {
             var logs = ReadProxyLogs().Length;
             Directory.Move(_sub, _sub + "-moved");
             Signal("b-renamed");
@@ -482,16 +499,6 @@ public sealed class ProxyLivenessSessionTests(
             // Ready again (not mounted there) before the rename back.
             Polling.WaitUntil(() => AgentStatus() == "running", TimeSpan.FromSeconds(60));
             Directory.Move(_sub + "-moved", _sub);
-            Signal("b-done");
-
-            if (!WaitFor("c-done", agent))
-                return;
-            ExhaustInotify();
-            Signal("d-done");
-
-            if (!WaitFor("e-killed", agent) || !WatchPause("e", () => { }))
-                return;
-            Signal("e-resumed");
         }
 
         /// <summary>Has host Git deinit and update sub, again while pen-proxy hasn't found it (OrbStack's file

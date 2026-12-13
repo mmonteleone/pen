@@ -135,6 +135,33 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         Assert.False(fixture.Reclone.OtherLeft, ReclonedSummary());
     }
 
+    /// <summary>
+    /// Docker Desktop's and OrbStack's file sharing may take the agent's mounts away below a directory the host
+    /// renames, or carry them along as Linux does: either way nothing the agent wrote is left where host Git reads it,
+    /// and the session ends with its check done.
+    /// </summary>
+    [Fact(DisplayName = "the host renames the folder holding a served clone mid-session: its .git is moved aside")]
+    public void RenamedCloneIsMovedAside()
+    {
+        var summary = RenamedSummary();
+        Assert.True(fixture.Rename.Session.ExitCode == 0, summary);
+        Assert.True(fixture.Rename.Session.OutputLines.Contains("r: armed"), summary);
+        Assert.True(fixture.Rename.MovedAside, summary);
+        Assert.False(fixture.Rename.ConfigLeft, summary);
+        Assert.False(fixture.Rename.Pwned, summary);
+        IntegrationAssert.Lacks(fixture.Rename.Session, "couldn't check all of");
+        IntegrationAssert.Lacks(fixture.Rename.Session, "COULD NOT MOVE IT");
+        // Pen binds nothing of the host's over a served .git, so Docker Desktop leaves no ACL for the end to remove.
+        IntegrationAssert.Lacks(fixture.Rename.Session, "removed a deny delete ACL");
+    }
+
+    [Fact(DisplayName = "...and the project isn't left blocked: the next session starts")]
+    public void RenameLeavesTheProjectOpen()
+    {
+        IntegrationAssert.Succeeded(fixture.Rename.Next);
+        IntegrationAssert.Lacks(fixture.Rename.Next, "couldn't check all of");
+    }
+
     [Theory(DisplayName = "a plain folder of clones with symlinks into one: each clone is served and git works")]
     [InlineData("servedrepos")]
     [InlineData("symlinks")]
@@ -183,6 +210,10 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
     public void DockerSessionAcceptsAWorkingTreeInclude() =>
         IntegrationAssert.Succeeded(fixture.Refusals["includeworkingtreedocker"]);
 
+    private string RenamedSummary() =>
+        $"{fixture.Rename.Session.Describe()}\nhost: {string.Join("; ", fixture.Rename.HostNotes)}\n" +
+        $"next: {fixture.Rename.Next.Describe()}\nproxy logs:\n{fixture.Rename.ProxyLogs}";
+
     private string ReclonedSummary() =>
         $"{fixture.Reclone.Session.Describe()}\nhost: {string.Join("; ", fixture.Reclone.HostNotes)}\n" +
         $"proxy logs:\n{fixture.Reclone.ProxyLogs}";
@@ -200,9 +231,22 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         bool Pwned,
         bool NotServedLogged);
 
+    /// <summary>What the rename session printed and left, and the session after it: MovedAside is whether the renamed
+    /// clone's .git was moved aside, with nothing left at its path; ConfigLeft whether a config that runs a command is
+    /// there; Pwned whether host Git in the renamed clone ran what the agent planted.</summary>
+    internal sealed record RenameResult(
+        CommandResult Session,
+        CommandResult Next,
+        string ProxyLogs,
+        IReadOnlyList<string> HostNotes,
+        bool MovedAside,
+        bool ConfigLeft,
+        bool Pwned);
+
     /// <summary>Clones vendor/lib (with vendor/lib/deep/inner inside its tree) and vendor/other into the project;
     /// runs the probes and checks the host; kills the proxy in a session; has the host re-clone one clone and remove
-    /// another in a session; runs a session in a plain folder of clones; and runs pen in each refused shape.</summary>
+    /// another in a session; has the host rename the directory holding a clone in a session; runs a session in a
+    /// plain folder of clones; and runs pen in each refused shape.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         internal ProbeResult Probes { get; private set; } = null!;
@@ -234,6 +278,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
         internal string LibAfterRestart { get; private set; } = null!;
 
         internal RecloneResult Reclone { get; private set; } = null!;
+
+        internal RenameResult Rename { get; private set; } = null!;
 
         internal ProbeResult Workspace { get; private set; } = null!;
 
@@ -269,7 +315,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 IntegrationGit.RunHostGit(Project.Dir, "clone", "-q", _library, clone);
             Directory.CreateDirectory(Handshake);
             File.WriteAllText(Path.Combine(Project.Dir, ".git", "info", "exclude"),
-                "handshake/\nvendor/\ncloned/\nswap/\nPWNED\n");
+                "handshake/\nvendor/\ncloned/\nswap/\nPWNED\nmoving/\nmoved/\n");
             // A core.hooksPath in a clone's working tree. (A session without Docker-in-Docker refuses a clone whose
             // config includes a file from it: see RunRefusals.)
             var other = Path.Combine(Project.Dir, "vendor", "other");
@@ -279,6 +325,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
             CheckHost();
             RunProxyRestart();
             RunReclone();
+            RunRename();
             RunWorkspace();
             RunRefusals();
         }
@@ -450,8 +497,8 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 plant vendor/other b: b
                 touch $hs/b-window
                 wait_file checked
-                [ -z "$(top vendor/lib/.git)" ] && echo "a: not served"
-                [ -z "$(top vendor/other/.git)" ] && echo "b: not served"
+                [ -z "$(top vendor/lib/.git)" ] && echo "a: not served" || echo "a: served"
+                [ -z "$(top vendor/other/.git)" ] && echo "b: not served" || echo "b: served"
                 touch $hs/reported
                 wait_file end
                 """);
@@ -536,6 +583,71 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
                 }
             }
             return "never moved in";
+        }
+
+        /// <summary>Clones moving/lib, then, in a session, has the host rename moving to moved while the agent
+        /// writes a config that runs a command into moved/lib/.git for a few seconds; then runs another session.
+        /// </summary>
+        /// <remarks>
+        /// Where the rename carries the agent's mounts along, the filter refuses the write; where it takes them away
+        /// (in some renames on Docker Desktop and OrbStack), the write can reach the real .git until the watcher, or
+        /// at the latest the session's end check, moves it aside. Either way the .git is moved aside.
+        /// </remarks>
+        private void RunRename()
+        {
+            var moving = Path.Combine(Project.Dir, "moving");
+            var moved = Path.Combine(Project.Dir, "moved");
+            var marker = Path.Combine(Project.Dir, "PWNED-rename");
+            IntegrationGit.RunHostGit(Project.Dir, "clone", "-q", _library, Path.Combine("moving", "lib"));
+            _proxy = null;
+            var agent = Cli.Start("run", "bash", "-c", $$"""
+                hs=handshake
+                {{Served}}
+                wait_file() { local i; for i in $(seq 2400); do [ -e "$hs/$1" ] && return 0; sleep 0.05; done; echo "timed out waiting for $1"; exit 1; }
+                for i in $(seq 600); do served moving/lib/.git && break; sleep 0.05; done
+                served moving/lib/.git && echo "r: armed"
+                touch $hs/r-armed
+                wait_file r-renamed
+                served moved/lib/.git && echo "r: carried" || echo "r: not carried"
+                deadline=$((SECONDS + 5))
+                while [ $SECONDS -lt $deadline ]; do
+                  if printf '[core]\n\tfsmonitor = touch %s\n' '{{marker}}' >> moved/lib/.git/config 2>/dev/null; then
+                    echo "r: wrote"; break
+                  fi
+                  sleep 0.02
+                done
+                touch $hs/r-tried
+                wait_file r-end
+                """);
+            Track(agent);
+            List<string> notes = [];
+            var lib = Path.Combine(moved, "lib");
+            var logs = "";
+            try
+            {
+                if (!WaitFor("r-armed", agent))
+                    return;
+                Directory.Move(moving, moved);
+                Signal("r-renamed");
+                if (!WaitFor("r-tried", agent))
+                    return;
+                var during = Polling.WaitUntil(
+                    () => !Files.Exists(Path.Combine(lib, ".git")), TimeSpan.FromSeconds(30));
+                notes.Add($"moved aside during the session: {during}");
+                logs = ReadProxyLogs();
+            }
+            finally
+            {
+                Signal("r-end");
+                var session = agent.WaitForExit();
+                _proxy = null;
+                var movedAside = !Files.Exists(Path.Combine(lib, ".git"))
+                    && Directory.Exists(lib)
+                    && Directory.EnumerateFileSystemEntries(lib, ".git.pen-quarantine*").Any();
+                var configLeft = HasPlantedConfig(lib);
+                IntegrationGit.CreateCommand(lib, "status", "--porcelain").Run();
+                Rename = new(session, Cli.Run("run", "true"), logs, notes, movedAside, configLeft, File.Exists(marker));
+            }
         }
 
         /// <summary>The start of the line pen-proxy logs for a pinned export it doesn't mount again.</summary>

@@ -988,12 +988,24 @@ internal static partial class Native
     /// Renames whatever is at <paramref name="from"/> in the directory open as <paramref name="directory"/> (a symlink
     /// itself, never what it leads to) to <paramref name="to"/> there, with renameat(2).
     /// </summary>
-    /// <exception cref="IOException">renameat failed; the message is strerror's.</exception>
+    /// <exception cref="IOException">
+    /// renameat failed; the message is strerror's and the HResult the errno (<see cref="IsPermissionDenied"/>).
+    /// </exception>
     public static void RenameIn(SafeHandle directory, string from, string to)
     {
         if (RenameAtNative(directory, from, directory, to) != 0)
-            throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+            throw RenameException(Marshal.GetLastPInvokeError());
     }
+
+    /// <summary>The exception for a rename that failed with <paramref name="errno"/>: strerror's message, and the
+    /// errno as the HResult, as .NET gives its own I/O exceptions on Unix.</summary>
+    private static IOException RenameException(int errno) => new(Marshal.GetPInvokeErrorMessage(errno), errno);
+
+    /// <summary>
+    /// Tells whether a rename (<see cref="RenameIn"/>, <see cref="TryRenameNoReplaceIn"/>) failed with EACCES or
+    /// EPERM.
+    /// </summary>
+    public static bool IsPermissionDenied(IOException exception) => exception.HResult is EACCES or EPERM;
 
     // Linux's renameat2 (glibc 2.28 and later, musl 1.2.5 and later) and macOS's renameatx_np: renameat with flags.
     [LibraryImport(Libc, EntryPoint = "renameat2", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
@@ -1019,7 +1031,10 @@ internal static partial class Native
     /// renameatx_np with RENAME_EXCL on macOS.
     /// </summary>
     /// <returns>True once renamed; false, renaming nothing, if something has the name <paramref name="to"/>.</returns>
-    /// <exception cref="IOException">The rename failed otherwise; the message is strerror's.</exception>
+    /// <exception cref="IOException">
+    /// The rename failed otherwise; the message is strerror's and the HResult the errno
+    /// (<see cref="IsPermissionDenied"/>).
+    /// </exception>
     /// <remarks>
     /// Neither name is followed if it's a symlink. Where the C library or the file system doesn't take the flag, it
     /// checks that nothing has the name and renames with renameat, which something made in between would be replaced
@@ -1045,7 +1060,7 @@ internal static partial class Native
             return false;
         if (errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS)
             return RenameIfFree(directory, from, to);
-        throw new IOException(Marshal.GetPInvokeErrorMessage(errno));
+        throw RenameException(errno);
     }
 
     /// <summary>Renames <paramref name="from"/> to <paramref name="to"/> in <paramref name="directory"/> with plain
@@ -1444,6 +1459,150 @@ internal static partial class Native
         finally
         {
             CFRelease(mutable);
+        }
+    }
+
+    // macOS's ACL calls (sys/acl.h) and membership lookup (membership.h), in libSystem, which libc is there. acl_t,
+    // acl_entry_t, acl_permset_t and acl_flagset_t are pointers; acl_type_t, acl_tag_t, acl_perm_t and acl_flag_t
+    // are enums (int); id_t is a uint32.
+    [LibraryImport(Libc, EntryPoint = "acl_get_fd_np", SetLastError = true)]
+    private static partial nint AclGetFdNative(SafeHandle fd, int type);
+
+    [LibraryImport(Libc, EntryPoint = "acl_set_fd_np", SetLastError = true)]
+    private static partial int AclSetFdNative(SafeHandle fd, nint acl, int type);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_entry")]
+    private static unsafe partial int AclGetEntryNative(nint acl, int entryId, nint* entry);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_tag_type")]
+    private static unsafe partial int AclGetTagTypeNative(nint entry, int* tag);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_qualifier")]
+    private static partial nint AclGetQualifierNative(nint entry);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_permset")]
+    private static unsafe partial int AclGetPermsetNative(nint entry, nint* permset);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_perm_np")]
+    private static partial int AclGetPermNative(nint permset, int perm);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_flagset_np")]
+    private static unsafe partial int AclGetFlagsetNative(nint entry, nint* flagset);
+
+    [LibraryImport(Libc, EntryPoint = "acl_get_flag_np")]
+    private static partial int AclGetFlagNative(nint flagset, int flag);
+
+    [LibraryImport(Libc, EntryPoint = "acl_delete_entry", SetLastError = true)]
+    private static partial int AclDeleteEntryNative(nint acl, nint entry);
+
+    [LibraryImport(Libc, EntryPoint = "acl_free")]
+    private static partial int AclFreeNative(nint value);
+
+    [LibraryImport(Libc, EntryPoint = "mbr_uuid_to_id")]
+    private static unsafe partial int MbrUuidToIdNative(nint uuid, uint* id, int* idType);
+
+    // ACL_TYPE_EXTENDED, ACL_FIRST_ENTRY, ACL_NEXT_ENTRY, ACL_EXTENDED_DENY, ACL_DELETE and ID_TYPE_UID; macOS's
+    // O_DIRECTORY.
+    private const int AclTypeExtended = 0x100, AclFirstEntry = 0, AclNextEntry = -1, AclExtendedDeny = 2;
+    private const int AclDelete = 1 << 4, IdTypeUid = 0, MacODirectory = 0x100000;
+
+    /// <summary>More entries than an extended ACL can hold (169).</summary>
+    private const int MaxAclEntries = 256;
+
+    /// <summary>
+    /// Removes from the extended ACL of the directory at <paramref name="name"/> in the directory open as
+    /// <paramref name="directory"/>, never through a symlink there, each entry that's exactly
+    /// <c>user:&lt;this user&gt; deny delete</c>: Docker Desktop for Mac puts one on the host directory under a bind or
+    /// volume mount and leaves it there once the container is gone.
+    /// </summary>
+    /// <returns>
+    /// How many entries it removed: none off macOS, where it isn't a directory or can't be opened, where it has no
+    /// extended ACL, or where no entry is exactly that.
+    /// </returns>
+    /// <exception cref="IOException">The ACL with those entries removed couldn't be set; the message is strerror's.
+    /// </exception>
+    /// <remarks>
+    /// An entry is removed only when its tag is ACL_EXTENDED_DENY, its qualifier is a user whose ID is this process's
+    /// real user ID (<see cref="GetUid"/>), its only permission is ACL_DELETE and it has no flags (none inherited or
+    /// inheritable). Every other entry stays as it is. Deleting an entry ends an iteration of the ACL's entries, so
+    /// each search starts from the first.
+    /// </remarks>
+    public static int RemoveOwnDenyDeleteIn(SafeHandle directory, string name)
+    {
+        if (!OperatingSystem.IsMacOS())
+            return 0;
+        var fd = WithDescriptor(directory,
+            parent => OpenAtNative(parent, name, O_RDONLY | MacODirectory | O_NOFOLLOW | O_CLOEXEC));
+        if (fd < 0)
+            return 0;
+        using var handle = new SafeFileHandle(fd, ownsHandle: true);
+        var acl = AclGetFdNative(handle, AclTypeExtended);
+        if (acl == 0)
+            return 0;
+        try
+        {
+            var uid = GetUid();
+            var removed = 0;
+            while (removed < MaxAclEntries && FindOwnDenyDelete(acl, uid) is var entry && entry != 0)
+            {
+                if (AclDeleteEntryNative(acl, entry) != 0)
+                    throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+                removed++;
+            }
+            if (removed > 0 && AclSetFdNative(handle, acl, AclTypeExtended) != 0)
+                throw new IOException(Marshal.GetLastPInvokeErrorMessage());
+            return removed;
+        }
+        finally
+        {
+            AclFreeNative(acl);
+        }
+    }
+
+    /// <summary>Finds the first entry of <paramref name="acl"/> that's exactly <c>user:&lt;uid&gt; deny delete</c>.
+    /// </summary>
+    /// <returns>The entry, or 0 if there's none.</returns>
+    private static unsafe nint FindOwnDenyDelete(nint acl, uint uid)
+    {
+        nint entry = 0;
+        for (var id = AclFirstEntry; AclGetEntryNative(acl, id, &entry) == 0; id = AclNextEntry)
+        {
+            if (IsOwnDenyDelete(entry, uid))
+                return entry;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Tells whether an ACL entry is a deny of ACL_DELETE alone, with no flags, for the user <paramref name="uid"/>.
+    /// </summary>
+    private static unsafe bool IsOwnDenyDelete(nint entry, uint uid)
+    {
+        int tag;
+        if (AclGetTagTypeNative(entry, &tag) != 0 || tag != AclExtendedDeny)
+            return false;
+        nint permset = 0, flagset = 0;
+        if (AclGetPermsetNative(entry, &permset) != 0 || AclGetFlagsetNative(entry, &flagset) != 0)
+            return false;
+        // Every bit, so a permission or flag this doesn't name still counts.
+        for (var bit = 0; bit < 32; bit++)
+        {
+            var hasPerm = AclGetPermNative(permset, 1 << bit) == 1;
+            if (hasPerm != (1 << bit == AclDelete) || AclGetFlagNative(flagset, 1 << bit) == 1)
+                return false;
+        }
+        var qualifier = AclGetQualifierNative(entry);
+        if (qualifier == 0)
+            return false;
+        try
+        {
+            uint id;
+            int idType;
+            return MbrUuidToIdNative(qualifier, &id, &idType) == 0 && idType == IdTypeUid && id == uid;
+        }
+        finally
+        {
+            AclFreeNative(qualifier);
         }
     }
 

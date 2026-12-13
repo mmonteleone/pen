@@ -19,6 +19,12 @@ internal sealed record CheckResult
     /// <summary>Gets the directories the check made listable (or writable) and left so.</summary>
     public IReadOnlyList<ModeChange> ModeChanges { get; init; } = [];
 
+    /// <summary>
+    /// Gets the directories the check removed the deny delete ACL entry Docker Desktop leaves from, so it could move
+    /// them aside.
+    /// </summary>
+    public IReadOnlyList<AclRemoval> AclRemovals { get; init; } = [];
+
     /// <summary>Gets the protected files that changed with nothing to set aside.</summary>
     public IReadOnlyList<RestoredFile> Restored { get; init; } = [];
 
@@ -49,6 +55,12 @@ internal sealed record CheckResult
     /// Gets whether the project dir is among <see cref="RootsReplaced"/>: then nothing was checked or put back.
     /// </summary>
     public bool ProjectReplaced { get; init; }
+
+    /// <summary>
+    /// Gets whether the project dir is a symlink to the directory the session pinned, moved during the session, which
+    /// the check reached it through: the agent may have reached the git dirs below it once it was moved.
+    /// </summary>
+    public bool ProjectThroughLink { get; init; }
 
     /// <summary>
     /// Gets whether <see cref="Failure"/> names anything beyond the git dir in <see cref="RootsReplaced"/> and the
@@ -133,3 +145,9 @@ internal sealed record RestoredFile(string Path, string What);
 
 /// <summary>A directory the check made listable (or writable) and left that way.</summary>
 internal sealed record ModeChange(string Path, UnixFileMode Was, UnixFileMode Now);
+
+/// <summary>
+/// A directory the check removed the <c>user:&lt;you&gt; deny delete</c> ACL entry from, which Docker Desktop for Mac
+/// leaves on a directory it had a mount over, so it could move it aside; its path before it was moved.
+/// </summary>
+internal sealed record AclRemoval(string Path);

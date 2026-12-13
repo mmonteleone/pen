@@ -105,8 +105,12 @@ public sealed class TreeEndCheckSessionTests(TreeEndCheckSessionTests.Fixture fi
     [Fact(DisplayName = "...the end opening the project dir with u+rx, which it reports")]
     public void TheShutProjectDirIsOpened()
     {
-        IntegrationAssert.Contains(fixture.ShutRoot, "changed . from mode 0 to 500");
-        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserExecute, fixture.ShutRootModeAfter);
+        // Docker Desktop's file sharing keeps the owner's read and write on the agent's chmod 000.
+        var (change, opened) = IntegrationEnvironment.IsDockerDesktop
+            ? ("from mode 600 to 700", UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute)
+            : ("from mode 0 to 500", UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        IntegrationAssert.Contains(fixture.ShutRoot, $"changed . {change}");
+        Assert.Equal(opened, fixture.ShutRootModeAfter);
         Assert.DoesNotContain("couldn't check all of", fixture.ShutRoot.Output, StringComparison.Ordinal);
     }
 

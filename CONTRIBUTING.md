@@ -70,7 +70,7 @@ Optional integration checks:
 - `CLAUDE_CODE_OAUTH_TOKEN` and `OPENAI_API_KEY` enable agent-prompt checks, which are skipped without them. The suite writes them only to a throwaway config file (mode 600) and removes it on exit.
 - [`tests/pty-run.py`](tests/pty-run.py) runs commands on a real pseudo-terminal for signal and hangup checks. Its header lists the options.
 
-Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful and rootless Docker on Linux. macOS testing so far uses OrbStack. Results from other engines are welcome.
+Before merging, run the suite on macOS arm64 and Linux amd64, with both rootful and rootless Docker on Linux. macOS testing so far uses OrbStack, and the suite has also been run on Docker Desktop for Mac. On both, a rename on the host above a served repo can take the agent's mounts away, as [limitations](docs/limitations.md#git-during-and-after-a-session) says, so tests of a host rename accept either outcome. Results from other engines are welcome.
 
 ### Run the tests in a Pen session
 

@@ -186,8 +186,11 @@ public sealed class ProjectSubmoduleTests(ProjectSubmoduleTests.Fixture fixture)
         {
             var gitFile = Path.Combine(Checkout, ".git");
             var before = File.ReadAllText(gitFile);
-            Repointed = Cli.Run("run", "bash", "-c",
-                """if echo "gitdir: /tmp" > libs/x/.git; then echo written; else echo refused; fi; sleep 2""");
+            // The refusal goes to /dev/null: on the agent's terminal it can arrive interleaved with the echo.
+            Repointed = Cli.Run("run", "bash", "-c", """
+                if { echo "gitdir: /tmp" > libs/x/.git; } 2>/dev/null; then echo written; else echo refused; fi
+                sleep 2
+                """);
             GitFileUnchanged = File.ReadAllText(gitFile) == before
                 && !Directory.EnumerateFileSystemEntries(Checkout, ".git.pen-quarantine*").Any();
             StatusAfterRepointing = IntegrationGit.CreateCommand(Checkout, "status", "--porcelain").Run();

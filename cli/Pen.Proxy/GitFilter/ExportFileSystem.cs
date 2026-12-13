@@ -122,10 +122,16 @@ internal sealed partial class ExportFileSystem : IDisposable
         _pinnedRoot = pinnedRoot;
         Policy = policy;
         FoldsNames = DetectFoldsNames(root);
-        Ids = new NodeIds(root, kind: files.KindOf(root));
+        var kind = files.KindOf(root);
+        Ids = new NodeIds(root, kind: kind);
         Gate = new ExportGate();
         Locks = new PathLocks();
-        Names = new DirectoryNames(time, options.MaxCachedDirectories, options.RacyListingWindow);
+        Names = new DirectoryNames(
+            time,
+            options.MaxCachedDirectories,
+            options.RacyListingWindow,
+            FileSystemTypes.TrustsStats(kind),
+            options.UntrustedListingLifetime);
         Descriptors = new WriteDescriptors(time, options.MaxKeptDescriptors, options.KeptDescriptorIdleTimeout);
         Indexes = new IndexCheck(root, policy.GitDirs, files, options.MaxIndexSize);
         Snapshots = new FileSnapshots(root, Ids, files, options, time, events, snapshotBudget);
@@ -142,7 +148,8 @@ internal sealed partial class ExportFileSystem : IDisposable
     /// <summary>
     /// Gets whether the export's file system treats names that differ in case or Unicode normalization as one.
     /// </summary>
-    public bool FoldsNames { get; }
+    /// <remarks>Tests set it to check spellings on a file system that tells names apart.</remarks>
+    public bool FoldsNames { get; internal init; }
 
     /// <summary>Gets the IDs given to the export's paths.</summary>
     public NodeIds Ids { get; }
@@ -390,7 +397,12 @@ internal sealed partial class ExportFileSystem : IDisposable
         if (status != FsStatus.Ok)
             return new(status, DirListing.Empty);
         var directory = resolved.Path;
-        status = Names.Get(directoryId, directory, resolved.Attributes.MTime, out var snapshot);
+        // Where the directory's time can't show the host's changes, a listing from the start is made afresh; later
+        // pages go on from the one it kept.
+        var mtime = resolved.Attributes.MTime;
+        status = cookie == 0 && !Names.TrustsTimes
+            ? Names.List(directoryId, directory, mtime, out var snapshot)
+            : Names.Get(directoryId, directory, mtime, out snapshot);
         if (status != FsStatus.Ok)
             return new(status, DirListing.Empty);
 
@@ -474,12 +486,17 @@ internal sealed partial class ExportFileSystem : IDisposable
             return status;
         try
         {
-            return (int)new FileInfo(Path.Join(directory, name)).Attributes == -1 ? FsStatus.Ok : FsStatus.Exists;
+            if ((int)new FileInfo(Path.Join(directory, name)).Attributes == -1)
+                return FsStatus.Ok;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             return StatusOf(exception);
         }
+
+        // Something answers to the name, and the listing may be older than it: a new one tells its spelling.
+        status = Names.List(directoryAttributes.Id, directory, directoryAttributes.MTime, out snapshot);
+        return status == FsStatus.Ok && !snapshot.Contains(name) ? FsStatus.Exists : status;
     }
 
     /// <summary>
@@ -614,9 +631,19 @@ internal sealed partial class ExportFileSystem : IDisposable
 
     /// <summary>Finds whether a name in a resolved directory is spelled as its entry is on disk.</summary>
     /// <returns><see cref="FsStatus.NotFound"/> if no entry is spelled exactly so.</returns>
+    /// <remarks>
+    /// A listing that lacks the name doesn't answer alone: the host can add an entry without the directory's time
+    /// changing, so the path is looked up on disk, where nothing in any spelling is a miss, and anything there is
+    /// answered by a new listing.
+    /// </remarks>
     private FsStatus CheckSpelling(string directory, FsAttributes directoryAttributes, string name)
     {
         var status = Names.Get(directoryAttributes.Id, directory, directoryAttributes.MTime, out var snapshot);
+        if (status != FsStatus.Ok || snapshot.Contains(name))
+            return status;
+        if (TypeOf(Path.Join(directory, name)) is null)
+            return FsStatus.NotFound;
+        status = Names.List(directoryAttributes.Id, directory, directoryAttributes.MTime, out snapshot);
         return status == FsStatus.Ok && !snapshot.Contains(name) ? FsStatus.NotFound : status;
     }
 

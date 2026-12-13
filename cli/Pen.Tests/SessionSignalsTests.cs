@@ -526,10 +526,11 @@ public class SessionSignalsAttachedTests
     {
         using var t = new TempDir();
         var marker = Path.Combine(t.Path, "proxy-paused");
+        var stoppedAgent = Path.Combine(t.Path, "stopped-agent");
         File.WriteAllText(marker, "");
         using var fake = new FakeDocker(t, $$"""
             case "$*" in
-              "exec "*) [ -e '{{marker}}' ] && exit 1; exit 0 ;;
+              "exec "*) [ -e '{{marker}}' ] && exit 1; : > '{{stoppedAgent}}'; exit 0 ;;
               "ps -a "*"status=paused"*) [ -e '{{marker}}' ] && echo {{Container}}; exit 0 ;;
             esac
             exit 0
@@ -547,9 +548,10 @@ public class SessionSignalsAttachedTests
 
             Assert.True(WaitForCount(t, StopAgentCall, 2), ReadCalls(t));
             Assert.False(child.WaitForExit(Grace * 10), "compose was ended while the proxy's pause held");
+            // Wait for the exec that succeeds rather than for one more call: the retry can come between the
+            // marker's removal and a count taken after it.
             File.Delete(marker);
-            var tries = CountCalls(t, StopAgentCall);
-            Assert.True(WaitForCount(t, StopAgentCall, tries + 1), ReadCalls(t));
+            Assert.True(WaitForFile(stoppedAgent), ReadCalls(t));
             var stopped = CountCalls(t, StopAgentCall);
             Assert.False(child.WaitForExit(Grace * 10), "compose was ended");
             Assert.Equal(stopped, CountCalls(t, StopAgentCall));
@@ -846,6 +848,14 @@ public class SessionSignalsAttachedTests
 
     private static int CountCalls(TempDir t, string call) =>
         ReadCalls(t).Split('\n').Count(line => line + "\n" == call);
+
+    private static bool WaitForFile(string path)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (!File.Exists(path) && elapsed.Elapsed < Timeout)
+            Thread.Sleep(10);
+        return File.Exists(path);
+    }
 
     private static bool WaitForCount(TempDir t, string call, int count)
     {

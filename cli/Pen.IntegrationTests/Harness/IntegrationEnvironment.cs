@@ -18,6 +18,7 @@ internal static class IntegrationEnvironment
     private static readonly Lazy<string> LazyDockerPath = new(() => FindOnPath("docker")
         ?? throw new InvalidOperationException("docker not found on PATH"));
     private static readonly Lazy<bool> LazyIsRootless = new(ReadIsRootless);
+    private static readonly Lazy<bool> LazyIsDockerDesktop = new(ReadIsDockerDesktop);
     private static readonly Lazy<(bool Confined, string Detail)> LazyAppArmor = new(ProbeAppArmor);
     private static readonly Lazy<string> LazyRealHome = new(FindRealHome);
 
@@ -68,6 +69,10 @@ internal static class IntegrationEnvironment
 
     /// <summary>Gets whether Docker runs rootless, which makes the agent container root (UID 0).</summary>
     public static bool IsRootless => LazyIsRootless.Value;
+
+    /// <summary>Gets whether Docker is Docker Desktop for Mac, whose file sharing keeps the owner's read and write on
+    /// chmod 000.</summary>
+    public static bool IsDockerDesktop => LazyIsDockerDesktop.Value;
 
     /// <summary>Gets whether Docker confines a container run as the agent's is (no capabilities, no new privileges)
     /// with an AppArmor profile in enforce mode, as rootful Docker's docker-default is where the host has AppArmor.
@@ -163,6 +168,14 @@ internal static class IntegrationEnvironment
         if (info.ExitCode != 0)
             throw new InvalidOperationException($"docker info failed: {info.Output}");
         return info.Stdout.Contains("name=rootless", StringComparison.Ordinal);
+    }
+
+    private static bool ReadIsDockerDesktop()
+    {
+        var info = Docker.Run("info", "--format", "{{.OperatingSystem}}");
+        if (info.ExitCode != 0)
+            throw new InvalidOperationException($"docker info failed: {info.Output}");
+        return OperatingSystem.IsMacOS() && info.Stdout.Trim() == "Docker Desktop";
     }
 
     /// <summary>Reads the AppArmor label of a container run as the agent's is, where docker info lists AppArmor, so

@@ -6,8 +6,8 @@ namespace Pen.Proxy.Configuration;
 /// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the exports and each time span.</remarks>
 internal sealed class GitFilterOptions
 {
-    /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/>, <see cref="RacyListingWindow"/> and
-    /// <see cref="ExportCheckInterval"/> allowed.</summary>
+    /// <summary>The longest <see cref="KeptDescriptorIdleTimeout"/>, <see cref="RacyListingWindow"/>,
+    /// <see cref="UntrustedListingLifetime"/> and <see cref="ExportCheckInterval"/> allowed.</summary>
     public static readonly TimeSpan MaxTimeSpan = TimeSpan.FromMinutes(1);
 
     /// <summary>The shortest <see cref="KeptDescriptorIdleTimeout"/> allowed.</summary>
@@ -68,11 +68,22 @@ internal sealed class GitFilterOptions
 
     /// <summary>Gets or sets how far a directory's modification time must be behind the moment it was listed for
     /// the listing to be kept: at least the coarsest step a file system takes its times in, plus any difference
-    /// between pen-proxy's clock and the one that stamps the times (a VM's file sharing). A snapshot's stat stands for
-    /// its content only once the file's change time was this far behind the read, by the same rule.</summary>
+    /// between pen-proxy's clock and the one that stamps the times. A snapshot's stat stands for its content only once
+    /// the file's change time was this far behind the read, by the same rule. Where stats can't be trusted, as on a
+    /// VM's file sharing, a listing is kept for <see cref="UntrustedListingLifetime"/> instead, and no stat stands for
+    /// a snapshot's content.</summary>
     /// <remarks>From <see cref="MinRacyListingWindow"/> to <see cref="MaxTimeSpan"/>, which
     /// <c>ProxyOptionsLoader</c> checks.</remarks>
     public TimeSpan RacyListingWindow { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>Gets or sets how long a directory's listing is kept for lookups where the file system's stats can't be
+    /// trusted to show the host's changes (a VM's file sharing, whose directory times can stay as first read while the
+    /// host adds entries). A lookup of a name the kept listing lacks still looks at the disk, and a directory listed
+    /// from its start is listed afresh, so this bounds only how long a name the host removed or respelled can still be
+    /// found as the listing had it.</summary>
+    /// <remarks>From zero, which keeps no listing, to <see cref="MaxTimeSpan"/>, which <c>ProxyOptionsLoader</c>
+    /// checks.</remarks>
+    public TimeSpan UntrustedListingLifetime { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>Gets or sets how long a lookup of a file Git replaces by rename keeps reading it while it's missing
     /// or doesn't look whole, before going on with what it finds: a VM's file sharing can show a file the host

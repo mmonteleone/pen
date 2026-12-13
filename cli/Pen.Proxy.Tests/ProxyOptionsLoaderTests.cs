@@ -46,6 +46,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.KeptDescriptorIdleTimeout);
         Assert.Equal(4096, options.GitFilter.MaxCachedDirectories);
         Assert.Equal(TimeSpan.FromSeconds(2), options.GitFilter.RacyListingWindow);
+        Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.UntrustedListingLifetime);
         Assert.Equal(256 * 1024 * 1024, options.GitFilter.MaxIndexSize);
         Assert.Equal(TimeSpan.FromMilliseconds(400), options.GitFilter.SnapshotPatience);
         Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.ExportCheckInterval);
@@ -250,6 +251,8 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:00:00.999" } }""", "GitFilter:RacyListingWindow")]
     [InlineData("""{ "GitFilter": { "RacyListingWindow": "00:01:01" } }""", "GitFilter:RacyListingWindow")]
+    [InlineData("""{ "GitFilter": { "UntrustedListingLifetime": "-00:00:00.001" } }""", "GitFilter:Untrusted")]
+    [InlineData("""{ "GitFilter": { "UntrustedListingLifetime": "00:01:01" } }""", "GitFilter:Untrusted")]
     [InlineData("""{ "GitFilter": { "ExportCheckInterval": "00:00:00.099" } }""", "GitFilter:ExportCheckInterval")]
     [InlineData("""{ "GitFilter": { "ExportCheckInterval": "00:01:01" } }""", "GitFilter:ExportCheckInterval")]
     [InlineData("""{ "GitFilter": { "SnapshotPatience": "-00:00:00.001" } }""", "GitFilter:SnapshotPatience")]
@@ -478,6 +481,19 @@ public partial class ProxyOptionsLoaderTests
         var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
 
         Assert.Equal(TimeSpan.FromSeconds(seconds), options.GitFilter.SnapshotPatience);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(60)]
+    public void AcceptsTheUntrustedListingLifetimeAtItsBounds(int seconds)
+    {
+        using var dir = new TempDir();
+        var json = $$"""{ "GitFilter": { "UntrustedListingLifetime": "{{TimeSpan.FromSeconds(seconds)}}" } }""";
+
+        var options = ProxyOptionsLoader.Load(TestProxyHost.WriteConfig(dir, json));
+
+        Assert.Equal(TimeSpan.FromSeconds(seconds), options.GitFilter.UntrustedListingLifetime);
     }
 
     [Theory]

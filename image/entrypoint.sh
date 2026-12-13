@@ -328,7 +328,7 @@ has_git_filter() {
 # Where PEN_GIT_FILTER names the directories the session's proxy serves (the
 # git dir and the submodules' checkouts, a line each), waits until the deadline
 # $1 (in SECONDS) for its git filter to be mounted at each, ending the session
-# if one isn't. Until then the empty read-only directory Pen mounts there first
+# if one isn't. Until then the empty read-only tmpfs Pen mounts there first
 # shows, where Git finds no repo. The proxy mounts the filter before it starts
 # serving, so this comes first.
 wait_for_git_filter() {

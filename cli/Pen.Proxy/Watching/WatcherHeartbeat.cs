@@ -18,6 +18,8 @@ namespace Pen.Proxy.Watching;
 /// hasn't come back after more than that, which measures the whole way from the notifier to the loop. It isn't ready,
 /// either, while the scanner keeps or waits on more <c>.git</c> files than <see cref="TreeScanner.MaxTracked"/>, which
 /// it checks again on the clock all the same, so Pen pauses the agent rather than let it grow that list without bound.
+/// Nor is it ready, whatever else holds, while a <c>.git</c> it found couldn't be moved aside and hasn't been since
+/// (<see cref="NotMovedAside"/>): Pen pauses the agent, and ends the session if that lasts.
 /// </para>
 /// <para>The loop calls in on its thread and the timer on the thread pool; one lock orders them, and the timer does
 /// nothing once disposed.</para>
@@ -78,6 +80,9 @@ internal sealed partial class WatcherHeartbeat : IDisposable
     private bool _stopped;
     private bool _scanningAll;
     private bool _tooManyGitFiles;
+
+    // What it says of a .git that couldn't be moved aside, while one is outstanding.
+    private string? _notMovedAside;
 
     // Whether the loop is at work rather than waiting; when it last reached a checkpoint, and how overdue the scanner
     // was then; when it started waiting, and for how long it meant to (null: until a notice comes).
@@ -184,6 +189,24 @@ internal sealed partial class WatcherHeartbeat : IDisposable
         }
     }
 
+    /// <summary>Notes a <c>.git</c> that couldn't be moved aside and hasn't been since, naming it, or that none is
+    /// outstanding any more.</summary>
+    /// <param name="outstanding">The path of one, relative to the tree, and why it couldn't be moved; null when none is
+    /// outstanding.</param>
+    public void NotMovedAside((string Path, string Reason)? outstanding)
+    {
+        lock (_gate)
+        {
+            _notMovedAside = outstanding is var (path, reason) ? NotMovedAsideDetail(path, reason) : null;
+            Evaluate();
+        }
+    }
+
+    /// <summary>Words what it reports while the <c>.git</c> at <paramref name="path"/> couldn't be moved aside for
+    /// <paramref name="reason"/>.</summary>
+    public static string NotMovedAsideDetail(string path, string reason) =>
+        $"{WatcherDetails.NotMovedAside}{WatcherDetails.Separator}{path} ({reason})";
+
     /// <summary>Notes that the loop is handling <paramref name="notice"/>, until <see cref="Handled"/>.</summary>
     public void Handling(TreeNotice notice)
     {
@@ -271,6 +294,9 @@ internal sealed partial class WatcherHeartbeat : IDisposable
     /// <returns>Why, or null when it isn't.</returns>
     private string? Behind()
     {
+        // First, so Pen sees it for as long as it lasts, whatever else holds the watcher up meanwhile.
+        if (_notMovedAside is { } notMoved)
+            return notMoved;
         if (_scanningAll)
             return ScanningAllDetail;
         if (_notices.Lost)

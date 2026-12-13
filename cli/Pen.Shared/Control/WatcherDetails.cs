@@ -12,6 +12,13 @@ internal static class WatcherDetails
     /// <see cref="MaxTracked"/>.</summary>
     public const string TooManyGitFiles = "too many .git files to check again";
 
+    /// <summary>What its detail starts with while a <c>.git</c> it found couldn't be moved aside, followed by
+    /// <see cref="Separator"/>, the path of one in the tree and, in parentheses, why.</summary>
+    public const string NotMovedAside = "couldn't move a .git aside";
+
+    /// <summary>What separates <see cref="NotMovedAside"/> from the path it names.</summary>
+    public const string Separator = ": ";
+
     /// <summary>Its detail while no watch runs.</summary>
     public const string Unwatched = "behind: the tree isn't watched";
 
