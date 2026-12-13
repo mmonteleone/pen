@@ -36,6 +36,21 @@ public class NativeTests
     }
 
     [Fact]
+    public void AnOpenAtANameThatFailsAsOnAnIOError_IsToldApartFromAnotherKindOfFileThere()
+    {
+        // EIO and ENOMEM: what's there may be a directory the scanner has to look in.
+        Assert.IsType<IOException>(Native.OpenAtFailure(5));
+        Assert.IsType<IOException>(Native.OpenAtFailure(12));
+        // ENOTDIR, ELOOP and ENXIO: another kind of file is there.
+        Assert.Null(Native.OpenAtFailure(20));
+        Assert.Null(Native.OpenAtFailure(OperatingSystem.IsMacOS() ? 62 : 40));
+        Assert.Null(Native.OpenAtFailure(6));
+        Assert.IsType<FileNotFoundException>(Native.OpenAtFailure(2));
+        Assert.IsType<UnauthorizedAccessException>(Native.OpenAtFailure(13));
+        Assert.IsType<TooManyOpenFilesException>(Native.OpenAtFailure(24));
+    }
+
+    [Fact]
     public void AStatOfAPathOrItsOpenFile_NamesTheFileAsLstatAndFstatDo_WithItsTimes()
     {
         using var t = new TempDir();

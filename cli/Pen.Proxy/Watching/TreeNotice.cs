@@ -4,7 +4,7 @@ namespace Pen.Proxy.Watching;
 /// <param name="Kind">What to do.</param>
 /// <param name="Path">The entry, relative to the tree, as the bytes its names are (<see cref="TreePaths"/>).</param>
 /// <param name="Queued">When the change was queued, as a timestamp of the watcher's clock.</param>
-internal readonly record struct TreeNotice(TreeNoticeKind Kind, byte[] Path, long Queued = 0)
+internal readonly record struct TreeNotice(TreeNoticeKind Kind, byte[] Path, long Queued)
 {
     public bool Equals(TreeNotice other) =>
         Kind == other.Kind && Queued == other.Queued && Path.AsSpan().SequenceEqual(other.Path);

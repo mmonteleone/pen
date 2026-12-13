@@ -110,6 +110,9 @@ internal static partial class Native
     private const int EEXIST = 17, EXDEV = 18, EISDIR = 21, EINVAL = 22, ENFILE = 23, EMFILE = 24;
     private static int ENOTEMPTY => OperatingSystem.IsMacOS() ? 66 : 39;
     private static int ENAMETOOLONG => OperatingSystem.IsMacOS() ? 63 : 36;
+    private const int ENXIO = 6;
+    private static int ELOOP => OperatingSystem.IsMacOS() ? 62 : 40;
+    private static int EOPNOTSUPP => OperatingSystem.IsMacOS() ? 102 : 95;
     private static int AT_SYMLINK_NOFOLLOW => OperatingSystem.IsMacOS() ? 0x20 : 0x100;
     private const int StatBufferBytes = 256;
     private static int O_CREAT => OperatingSystem.IsMacOS() ? 0x200 : 0x40;
@@ -901,11 +904,12 @@ internal static partial class Native
     /// <paramref name="directory"/> for reading, never through a symlink at that name.
     /// </summary>
     /// <returns>
-    /// The handle, or null if a symlink or anything but a directory is there, or it can't be opened.
+    /// The handle, or null if a symlink or anything but a directory is there (<see cref="OpenAtFailure"/>).
     /// </returns>
     /// <exception cref="FileNotFoundException">Nothing is at the name.</exception>
     /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
     /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    /// <exception cref="IOException">It failed some other way, as on an I/O error.</exception>
     public static SafeFileHandle? OpenDirectoryAt(SafeHandle directory, ReadOnlySpan<byte> name) =>
         OpenAtNoFollow(directory, name, O_DIRECTORY, FileHandleType.Directory);
 
@@ -914,11 +918,12 @@ internal static partial class Native
     /// <paramref name="directory"/> for reading, never through a symlink at that name, and without blocking on a FIFO.
     /// </summary>
     /// <returns>
-    /// The handle, or null if a symlink or anything but a regular file is there, or it can't be opened.
+    /// The handle, or null if a symlink or anything but a regular file is there (<see cref="OpenAtFailure"/>).
     /// </returns>
     /// <exception cref="FileNotFoundException">Nothing is at the name.</exception>
     /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
     /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    /// <exception cref="IOException">It failed some other way, as on an I/O error.</exception>
     /// <remarks>
     /// The type is checked on the descriptor that's read, so swapping the file after the check changes nothing.
     /// </remarks>
@@ -942,6 +947,27 @@ internal static partial class Native
         _ => null,
     };
 
+    /// <summary>Gets what an open of a single name in an open directory that never follows a symlink throws for an
+    /// errno.</summary>
+    /// <returns>Null for one that means a symlink or another kind of file is at the name (ELOOP; ENOTDIR, which
+    /// O_DIRECTORY gives for anything but a directory; ENXIO, ENODEV and EOPNOTSUPP for a socket or a device), or that
+    /// nothing can have it (ENAMETOOLONG).</returns>
+    /// <remarks>Any other errno (EIO, ENOMEM and the like) is an <see cref="IOException"/>: what's there may be what
+    /// the caller wants, so one that has to see it tries again rather than take it as gone or as another kind.
+    /// </remarks>
+    internal static Exception? OpenAtFailure(int errno)
+    {
+        if (errno is EACCES or EPERM)
+            return new UnauthorizedAccessException("openat failed: permission denied");
+        if (errno is ENOENT)
+            return new FileNotFoundException("openat failed: nothing has the name");
+        if (errno is EMFILE or ENFILE)
+            return new TooManyOpenFilesException($"openat failed: errno {errno}");
+        if (errno is ENOTDIR or ENXIO or ENODEV || errno == ELOOP || errno == EOPNOTSUPP || errno == ENAMETOOLONG)
+            return null;
+        return new IOException($"openat failed: errno {errno}");
+    }
+
     private static SafeFileHandle? OpenAtNoFollow(
         SafeHandle directory, ReadOnlySpan<byte> name, int flags, FileHandleType type)
     {
@@ -949,17 +975,7 @@ internal static partial class Native
             throw new FileNotFoundException("no file has an empty name or one with a NUL in it");
         var fd = OpenatNative(directory, terminated, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | flags);
         if (fd < 0)
-        {
-            var errno = Marshal.GetLastPInvokeError();
-            // A single name: ENOTDIR is another kind of file there, which O_DIRECTORY refuses.
-            return errno switch
-            {
-                EACCES or EPERM => throw new UnauthorizedAccessException("openat failed: permission denied"),
-                ENOENT => throw new FileNotFoundException("openat failed: nothing has the name"),
-                EMFILE or ENFILE => throw new TooManyOpenFilesException($"openat failed: errno {errno}"),
-                _ => null,
-            };
-        }
+            return OpenAtFailure(Marshal.GetLastPInvokeError()) is { } failure ? throw failure : null;
         var handle = new SafeFileHandle(fd, ownsHandle: true);
         if (handle.Type == type)
             return handle;

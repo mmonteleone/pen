@@ -9,9 +9,9 @@ public class TreeRulesTests
 
     private static readonly TreeRules Rules = new(Tree, $"{Tree}/.git", ["vendor/lib/.git"]);
 
-    private static TreeNotice Entry(string path) => new(TreeNoticeKind.Entry, TreePaths.FromText(path));
+    private static TreeNotice Entry(string path) => new(TreeNoticeKind.Entry, TreePaths.FromText(path), 0);
 
-    private static TreeNotice DotGit(string path) => new(TreeNoticeKind.DotGit, TreePaths.FromText(path));
+    private static TreeNotice DotGit(string path) => new(TreeNoticeKind.DotGit, TreePaths.FromText(path), 0);
 
     /// <summary>Decides what a change a notifier reports by its full path asks, as the watcher does.</summary>
     private static TreeNotice? NoticeFor(TreeRules rules, string fullPath, bool contentChanged) =>
@@ -307,10 +307,10 @@ public class TreeRulesTests
         byte[] badDotGit = [.. bad, .. "/.git"u8];
         byte[] dotGitThenBad = [.. "src/.git"u8, 0xFF];
 
-        Assert.Equal(new TreeNotice(TreeNoticeKind.Entry, bad), Rules.NoticeFor(bad, false, 0));
-        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, badDotGit), Rules.NoticeFor(badDotGit, true, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.Entry, bad, 0), Rules.NoticeFor(bad, false, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, badDotGit, 0), Rules.NoticeFor(badDotGit, true, 0));
         // Git reads a name up to its first byte that isn't UTF-8.
-        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, dotGitThenBad), Rules.NoticeFor(dotGitThenBad, true, 0));
+        Assert.Equal(new TreeNotice(TreeNoticeKind.DotGit, dotGitThenBad, 0), Rules.NoticeFor(dotGitThenBad, true, 0));
         Assert.Null(Rules.NoticeFor([.. bad, .. "/main.c"u8], true, 0));
     }
 

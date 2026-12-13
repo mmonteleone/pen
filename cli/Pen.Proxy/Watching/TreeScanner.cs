@@ -38,6 +38,10 @@ namespace Pen.Proxy.Watching;
 /// with another name is moved at once. What's due is looked at in one round, in path order through
 /// one walk, a step at a time (<see cref="RecheckDue"/>): a step ends once a notification waits or after
 /// <see cref="StepBudget"/>, and the next goes on where it ended, so the watcher handles notifications first.</para>
+/// <para>It remembers when each scan of a new entry or of the whole tree that finished in full started, each from a
+/// walk of its own, so the watcher can skip a new entry's notice one of them has answered (<see cref="FinishedScans"/>,
+/// <see cref="AlreadyScanned"/>). A round's scans, whose walk may hold directories opened before they started, don't
+/// count.</para>
 /// <para>Every <see cref="TicksPerCheckpoint"/> opens or entries, whatever it's doing, it tells the watcher how far
 /// behind its clock it is, and learns whether a notification waits.</para>
 /// <para>Running out of descriptors (<see cref="TooManyOpenFilesException"/>) ends what it's doing, for the caller to
@@ -108,6 +112,13 @@ internal sealed partial class TreeScanner : IDisposable
 
     // The directories whose git dir layout couldn't be broken, scanned again until it is, so that's published once.
     private readonly HashSet<byte[]> _unbroken = new(TreePaths.Comparer);
+
+    // The scans that finished in full, which answer the new entries' notices queued before they started.
+    private readonly FinishedScans _finished = new();
+
+    // How many times a scan left something unseen: noted to look at again (RetryLater), or dropped as out of its
+    // reach (ReturnToParent). A scan during which it rose didn't finish in full.
+    private long _leftUnseen;
 
     private long _retriedAt;
     private long _filesCheckedAt;
@@ -412,8 +423,12 @@ internal sealed partial class TreeScanner : IDisposable
     {
         _scanAllDue = false;
         Watch?.FullScanStarting();
+        var started = _time.GetTimestamp();
+        var leftUnseen = _leftUnseen;
         using (var walk = new Walk(this))
             Scan(walk, [], cancellationToken);
+        if (_leftUnseen == leftUnseen)
+            _finished.Add([], started);
         Watch?.FullScanFinished();
     }
 
@@ -423,6 +438,9 @@ internal sealed partial class TreeScanner : IDisposable
     /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
     public void Handle(TreeNotice notice, CancellationToken cancellationToken)
     {
+        // Before the walk opens anything (see FinishedScans).
+        var started = _time.GetTimestamp();
+        var leftUnseen = _leftUnseen;
         using var walk = new Walk(this);
         if (notice.Kind is TreeNoticeKind.Entry)
         {
@@ -430,12 +448,25 @@ internal sealed partial class TreeScanner : IDisposable
             if (TreePaths.IsGitDirLayoutName(name))
                 BreakLayoutIn(walk, directory);
             ScanIfDirectory(walk, notice.Path, cancellationToken);
+            if (_leftUnseen == leftUnseen)
+                _finished.Add(notice.Path, started);
         }
         else
         {
             Check(walk, notice.Path);
         }
     }
+
+    /// <summary>Tells whether a scan that finished in full has already done what <paramref name="notice"/> asks, so
+    /// the watcher can skip it: it's a new entry's, and a scan at its path or a directory it's in started after it was
+    /// queued (<see cref="FinishedScans"/>).</summary>
+    public bool AlreadyScanned(TreeNotice notice) =>
+        notice.Kind is TreeNoticeKind.Entry && _finished.Answers(notice.Path, notice.Queued);
+
+    /// <summary>Forgets the scans that finished, as when no notice waits for them to answer. A notice they would
+    /// have answered after all (stamped before one started, but queued after the queue was found empty) is handled
+    /// rather than skipped.</summary>
+    public void ForgetFinishedScans() => _finished.Clear();
 
     /// <summary>Breaks the git dir layout of the directory <paramref name="directory"/>, if it has one.</summary>
     private void BreakLayoutIn(Walk walk, byte[] directory)
@@ -735,17 +766,37 @@ internal sealed partial class TreeScanner : IDisposable
 
     /// <summary>Moves <paramref name="walk"/> back up to the directory <paramref name="scan"/> goes on listing,
     /// dropping the levels of the scan it can no longer reach.</summary>
-    private static void ReturnToParent(ScanState scan, Walk walk)
+    /// <remarks>What a dropped level had yet to list goes unseen, so the scan doesn't finish in full; where a directory
+    /// on the way is there but couldn't be opened, the shallowest level dropped is scanned again later.</remarks>
+    private void ReturnToParent(ScanState scan, Walk walk)
     {
         if (walk.TryClimb())
             return;
         // Moved, or no longer readable by "..": it's opened by its path from the root again, as far as that goes.
         var parent = walk.PathAt(walk.Depth - 1).ToArray();
         walk.Reset();
-        walk.TryMoveTo(parent, out _);
+        if (walk.TryMoveTo(parent, out var denied))
+            return;
         var reachable = Math.Max(0, walk.Depth - scan.Depth + 1);
-        if (scan.Frames.Count > reachable)
-            scan.Frames.RemoveRange(reachable, scan.Frames.Count - reachable);
+        scan.Frames.RemoveRange(reachable, scan.Frames.Count - reachable);
+        _leftUnseen++;
+        if (denied)
+            RetryLater(FirstNames(parent, Math.Max(walk.Depth + 1, scan.Depth)), Retry.Scan);
+    }
+
+    /// <summary>Gets the directory <paramref name="names"/> names down <paramref name="path"/>, a directory's path in
+    /// the tree with no empty name: the tree for zero, and the path itself when it has no more.</summary>
+    private static byte[] FirstNames(byte[] path, int names)
+    {
+        if (names <= 0)
+            return [];
+        var seen = 0;
+        for (var i = 0; i < path.Length; i++)
+        {
+            if (path[i] == (byte)'/' && ++seen == names)
+                return path[..i];
+        }
+        return path;
     }
 
     /// <summary>Lists the open directory <paramref name="directory"/>, trying again later if it can't.</summary>
@@ -1160,7 +1211,8 @@ internal sealed partial class TreeScanner : IDisposable
             missing = true;
             return null;
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or (IOException and not TooManyOpenFilesException))
         {
             return null;
         }
@@ -1201,7 +1253,8 @@ internal sealed partial class TreeScanner : IDisposable
             missing = true;
             return null;
         }
-        catch (UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or (IOException and not TooManyOpenFilesException))
         {
             return null;
         }
@@ -1268,9 +1321,10 @@ internal sealed partial class TreeScanner : IDisposable
             if (moved is not null)
                 _ = RenameNoReplace(moved, Head, HeadAside);
         }
-        catch (Exception exception) when (exception is FileNotFoundException or UnauthorizedAccessException)
+        catch (Exception exception) when (
+            exception is UnauthorizedAccessException or (IOException and not TooManyOpenFilesException))
         {
-            // Gone or shut since the move: nothing to rename, or nothing Git can read either.
+            // Gone, shut or failing since the move: nothing to rename, or nothing Git can read either.
         }
     }
 
@@ -1294,6 +1348,7 @@ internal sealed partial class TreeScanner : IDisposable
     /// <see cref="MaxTracked"/> paths, the whole tree is scanned then instead.</summary>
     private void RetryLater(byte[] relative, Retry retry)
     {
+        _leftUnseen++;
         if (_retries.ContainsKey(relative) || _retries.Count < MaxTracked)
         {
             if (_retries.Count == 0 && !_scanAllDue)
@@ -1325,7 +1380,8 @@ internal sealed partial class TreeScanner : IDisposable
     /// <param name="parentPath">The parent, relative to the tree, for the log; with a '/' after it but for the tree.
     /// </param>
     /// <param name="name">The directory's name, or "." for the parent itself.</param>
-    /// <param name="denied">Whether it's there but couldn't be opened even so.</param>
+    /// <param name="denied">Whether it's there, or may be, but couldn't be opened even so: permission was denied, or
+    /// the open failed some other way (an I/O error and the like), for the caller to try again later.</param>
     private SafeFileHandle? OpenChild(
         SafeFileHandle parent, ReadOnlySpan<byte> parentPath, ReadOnlySpan<byte> name, out bool denied)
     {
@@ -1354,6 +1410,12 @@ internal sealed partial class TreeScanner : IDisposable
             }
             catch (UnauthorizedAccessException)
             {
+                denied = true;
+                return null;
+            }
+            catch (IOException exception) when (exception is not TooManyOpenFilesException)
+            {
+                LogOpenFailed(_logger, Display(TreePaths.Join(parentPath, name)), exception.Message);
                 denied = true;
                 return null;
             }
@@ -1476,6 +1538,9 @@ internal sealed partial class TreeScanner : IDisposable
 
     [LoggerMessage(EventId = 73, Level = LogLevel.Debug, Message = "couldn't list {Path} ({Reason}): trying again")]
     private static partial void LogListFailed(ILogger logger, string path, string reason);
+
+    [LoggerMessage(EventId = 99, Level = LogLevel.Debug, Message = "couldn't open {Path} ({Reason}): trying again")]
+    private static partial void LogOpenFailed(ILogger logger, string path, string reason);
 
     [LoggerMessage(EventId = 77, Level = LogLevel.Debug,
         Message = "couldn't watch {Path} (permission denied): scanning it again")]

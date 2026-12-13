@@ -10,7 +10,8 @@ namespace Pen.Proxy.Watching;
 /// itself is the empty path. A path that is UTF-8 is the same bytes as its text.</remarks>
 internal static class TreePaths
 {
-    /// <summary>Compares paths by their bytes, for dictionaries keyed by path.</summary>
+    /// <summary>Compares paths by their bytes, for dictionaries keyed by path, which it lets look a path up by a span
+    /// of bytes too (<see cref="Dictionary{TKey, TValue}.GetAlternateLookup{TAlternateKey}"/>).</summary>
     public static IEqualityComparer<byte[]> Comparer { get; } = new BytesComparer();
 
     /// <summary>Gets the path that names <paramref name="relative"/>'s text.</summary>
@@ -110,16 +111,23 @@ internal static class TreePaths
     private static void AppendOctal(StringBuilder builder, byte value) =>
         builder.Append('\\').Append(Convert.ToString(value, 8).PadLeft(3, '0'));
 
-    private sealed class BytesComparer : IEqualityComparer<byte[]>
+    private sealed class BytesComparer
+        : IEqualityComparer<byte[]>, IAlternateEqualityComparer<ReadOnlySpan<byte>, byte[]>
     {
         public bool Equals(byte[]? x, byte[]? y) =>
             ReferenceEquals(x, y) || (x is not null && y is not null && x.AsSpan().SequenceEqual(y));
 
-        public int GetHashCode(byte[] obj)
+        public int GetHashCode(byte[] obj) => GetHashCode(obj.AsSpan());
+
+        public bool Equals(ReadOnlySpan<byte> alternate, byte[] other) => alternate.SequenceEqual(other);
+
+        public int GetHashCode(ReadOnlySpan<byte> alternate)
         {
             var hash = default(HashCode);
-            hash.AddBytes(obj);
+            hash.AddBytes(alternate);
             return hash.ToHashCode();
         }
+
+        public byte[] Create(ReadOnlySpan<byte> alternate) => alternate.ToArray();
     }
 }
