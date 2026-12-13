@@ -166,7 +166,7 @@ internal static partial class Native
     [LibraryImport(Libc, EntryPoint = "fchmod", SetLastError = true)]
     private static partial int FchmodNative(SafeHandle fd, uint mode);
 
-    private const int PR_GET_DUMPABLE = 3, PR_SET_DUMPABLE = 4;
+    private const int PR_GET_DUMPABLE = 3, PR_SET_DUMPABLE = 4, PR_SET_THP_DISABLE = 41, PR_GET_THP_DISABLE = 42;
 
     [LibraryImport(Libc, EntryPoint = "statfs", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int StatfsNative(string path, Span<byte> buffer);
@@ -243,6 +243,26 @@ internal static partial class Native
         if (dumpable < 0)
             throw new IOException($"prctl(PR_GET_DUMPABLE) failed: errno {Marshal.GetLastPInvokeError()}");
         return dumpable != 0;
+    }
+
+    /// <summary>Keeps the kernel from backing the process's memory with transparent huge pages, or lets it again.
+    /// </summary>
+    /// <remarks>Linux 3.15 and later. It lasts across fork and execve.</remarks>
+    /// <exception cref="IOException">prctl failed; the message names the errno.</exception>
+    public static void SetTransparentHugePagesDisabled(bool disabled)
+    {
+        if (PrctlNative(PR_SET_THP_DISABLE, disabled ? 1u : 0u, 0, 0, 0) != 0)
+            throw new IOException($"prctl(PR_SET_THP_DISABLE) failed: errno {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>Tells whether transparent huge pages are disabled for the process (Linux only).</summary>
+    /// <exception cref="IOException">prctl failed; the message names the errno.</exception>
+    public static bool AreTransparentHugePagesDisabled()
+    {
+        var disabled = PrctlNative(PR_GET_THP_DISABLE, 0, 0, 0, 0);
+        if (disabled < 0)
+            throw new IOException($"prctl(PR_GET_THP_DISABLE) failed: errno {Marshal.GetLastPInvokeError()}");
+        return disabled != 0;
     }
 
     /// <summary>Sets the mode of the open file <paramref name="handle"/>.</summary>

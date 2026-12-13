@@ -46,6 +46,8 @@ internal static partial class Program
             ReportStartupFailure(raiseFailure);
             return 1;
         }
+        if (DisableTransparentHugePages() is { } hugePagesFailure)
+            ReportHugePagesNotDisabled(hugePagesFailure);
 
         var configPath = ResolveConfigPath();
         FuseMounts? mounts = null;
@@ -265,6 +267,29 @@ internal static partial class Program
         }
     }
 
+    /// <summary>Keeps the kernel from backing the server's memory with transparent huge pages.</summary>
+    /// <remarks>The git filter's FUSE buffers are sized for the largest request and kept once allocated, and most of
+    /// each is never touched. Where THP is <c>always</c>, khugepaged collapses each 2 MiB range of memory like that
+    /// into a huge page in the minutes after start, so the resident set grows towards everything allocated rather
+    /// than what's used. Without THP the kernel backs only the pages that are touched. It's an optimization, so a
+    /// failure doesn't stop the server. pen-proxy runs on Linux; its tests also run on macOS, which has no such
+    /// setting.</remarks>
+    /// <returns>Null, or why it couldn't.</returns>
+    private static string? DisableTransparentHugePages()
+    {
+        if (!OperatingSystem.IsLinux())
+            return null;
+        try
+        {
+            Native.SetTransparentHugePagesDisabled(true);
+            return null;
+        }
+        catch (IOException ex)
+        {
+            return ex.Message;
+        }
+    }
+
     /// <summary>Raises the soft limit on open descriptors to the hard limit, which container runtimes often set far
     /// higher (containerd's soft limit is 1024).</summary>
     /// <remarks>The git filter holds a host descriptor for each file the agent has open to read, up to
@@ -316,6 +341,18 @@ internal static partial class Program
         using var factory = LoggerFactory.Create(ProxyLogging.Configure);
         LogStartupFailed(factory.CreateLogger("Pen.Proxy"), message);
     }
+
+    /// <summary>Logs, as JSON like every other log line, that the server runs with transparent huge pages.</summary>
+    private static void ReportHugePagesNotDisabled(string reason)
+    {
+        using var factory = LoggerFactory.Create(ProxyLogging.Configure);
+        LogHugePagesNotDisabled(factory.CreateLogger("Pen.Proxy"), reason);
+    }
+
+    [LoggerMessage(EventId = 6, Level = LogLevel.Warning,
+        Message = "pen-proxy can't turn off transparent huge pages for itself, so its memory may grow where the " +
+            "kernel collapses its buffers into them: {Reason}")]
+    private static partial void LogHugePagesNotDisabled(ILogger logger, string reason);
 
     [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
         Message = "pen-proxy was asked to stop while the git filter's target runs; it exits with status 1, so " +

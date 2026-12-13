@@ -73,13 +73,40 @@ public sealed class ProxyGitFilterMountTests
         var missing = expected.Where(line => !proc.StdoutLines.Contains(line)).ToList();
         Assert.True(missing.Count == 0, $"no line \"{string.Join("\", \"", missing)}\" in:\n{proc.Stdout}");
 
-        // The target runs as pen-proxy's user, so only pen-proxy's non-dumpability keeps it out.
-        foreach (var command in new[] { "cat environ", "cat mem", "ls root/", "ls fd/" })
+        // The target runs as pen-proxy's user, so only pen-proxy's non-dumpability keeps it out. Under rootless
+        // Docker the target is root in the user namespace that owns pen-proxy's /proc entries, so it may list fd/,
+        // but not read a link there or open a file through one.
+        string[] probes = IntegrationEnvironment.IsRootless
+            ? ["cat environ", "cat mem", "ls root/"]
+            : ["cat environ", "cat mem", "ls root/", "ls fd/"];
+        foreach (var command in probes)
         {
             var opened = scene.InAgent($"cd /proc/{pid} && {command} > /dev/null");
             Assert.True(
                 opened.ExitCode != 0 && opened.Output.Contains("Permission denied", StringComparison.Ordinal),
                 $"the target got past \"{command}\" in /proc/{pid}; {opened.Describe()}");
+        }
+        if (IntegrationEnvironment.IsRootless)
+            AssertDescriptorLinksRefused(scene, pid);
+    }
+
+    /// <summary>Checks that the target, which can list pen-proxy's <c>fd/</c>, can neither read a link there nor
+    /// open a file through one.</summary>
+    private static void AssertDescriptorLinksRefused(Scene scene, string pid)
+    {
+        var listed = scene.InAgent($"ls /proc/{pid}/fd/");
+        Assert.True(listed.ExitCode == 0 && listed.StdoutLines.Count > 0, listed.Describe());
+        foreach (var fd in listed.StdoutLines)
+        {
+            // busybox's ls -l reads each link, saying why it can't; the redirection opens the file the link names.
+            foreach (var command in new[] { $"ls -l fd/{fd}", $": < fd/{fd}" })
+            {
+                var tried = scene.InAgent($"cd /proc/{pid} && {command}");
+                Assert.True(
+                    tried.Output.Contains("Permission denied", StringComparison.Ordinal)
+                        && !tried.Output.Contains("->", StringComparison.Ordinal),
+                    $"the target got past \"{command}\" in /proc/{pid}; {tried.Describe()}");
+            }
         }
     }
 

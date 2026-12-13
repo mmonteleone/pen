@@ -21,6 +21,23 @@ public class NativeTests
         Assert.Equal((hard, hard), (raised, soft));
     }
 
+    [Fact]
+    public void OnLinux_TheProcessCanTurnOffTransparentHugePagesForItself()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "only Linux has transparent huge pages");
+        var before = Native.AreTransparentHugePagesDisabled();
+        try
+        {
+            Native.SetTransparentHugePagesDisabled(true);
+
+            Assert.True(Native.AreTransparentHugePagesDisabled());
+        }
+        finally
+        {
+            Native.SetTransparentHugePagesDisabled(before);
+        }
+    }
+
     [Theory]
     [InlineData(23)]
     [InlineData(24)]
