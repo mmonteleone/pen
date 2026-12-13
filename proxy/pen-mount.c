@@ -149,6 +149,9 @@
 // statx's attribute for a mount's root (Linux 5.8); the kernel says in stx_attributes_mask whether it reports it.
 #define PEN_STATX_ATTR_MOUNT_ROOT 0x2000
 
+// statx's flag to answer from what the kernel holds, never asking the file system (AT_STATX_DONT_SYNC).
+#define PEN_AT_STATX_DONT_SYNC 0x4000
+
 // /dev/fuse's device number.
 #define FUSE_MAJOR 10
 #define FUSE_MINOR 229
@@ -549,7 +552,10 @@ static int point_is(const char *escaped, const char *path) {
 // Tells whether an open directory in the target is a mount's root.
 static int is_mount_root(int fd, const char *path) {
   struct statx found;
-  if (statx(fd, "", AT_EMPTY_PATH, 0, &found) != 0)
+  // Whether it's a mount's root comes from the mount, not the file system. Older kernels' FUSE (5.15's among them)
+  // asks its server for attributes gone stale even when none are asked for, so a dead filter mount at path, which a
+  // remount replaces, would answer ENOTCONN.
+  if (statx(fd, "", AT_EMPTY_PATH | PEN_AT_STATX_DONT_SYNC, 0, &found) != 0)
     die("can't stat %s in the target: %s", path, strerror(errno));
   if ((found.stx_attributes_mask & PEN_STATX_ATTR_MOUNT_ROOT) != 0)
     return (found.stx_attributes & PEN_STATX_ATTR_MOUNT_ROOT) != 0;
