@@ -37,6 +37,15 @@ internal static class GitCheckWording
         "of the repos nested in it and of its submodules) before running git in them: none of them was checked, and " +
         "the sandbox may have reached them once the project was moved";
 
+    /// <summary>
+    /// Warns that the project dir <paramref name="dir"/> is a symlink to the project, moved during a session without
+    /// Docker-in-Docker, whose working tree its end check reached through it, but not its git dirs.
+    /// </summary>
+    public static MessageParts ProjectThroughLinkWarning(string dir) =>
+        new($"{Out.Field(dir)} is a symlink to the project dir, which was moved during the session.",
+            ["pen checked its working tree for repos the sandbox made through the symlink, but not its git dirs."],
+            $"The project is where the symlink leads: {MovedProjectAdvice}.");
+
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
 

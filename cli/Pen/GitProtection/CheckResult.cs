@@ -57,6 +57,12 @@ internal sealed record CheckResult
     public bool ProjectReplaced { get; init; }
 
     /// <summary>
+    /// Gets whether the project dir is a symlink to the directory the session pinned, moved during the session, which
+    /// the check reached it through: the agent may have reached the git dirs below it once it was moved.
+    /// </summary>
+    public bool ProjectThroughLink { get; init; }
+
+    /// <summary>
     /// Gets whether <see cref="Failure"/> names anything beyond the git dir in <see cref="RootsReplaced"/> and the
     /// protected files in it that couldn't be put back.
     /// </summary>

@@ -1136,6 +1136,63 @@ public sealed class TreeWatcherTests : IAsyncDisposable
         Assert.Empty(PlantedDotGits());
     }
 
+    /// <summary>A <c>.git</c> it couldn't move while it had no room to look again at one more, past
+    /// <see cref="TreeScanner.MaxTracked"/> it couldn't move either, is outstanding too: once those are gone, the
+    /// watcher stays not ready, naming it, until a scan of the whole tree finds it moved aside or gone.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task StaysNotReadyForAGitItCouldntMoveWithNoRoomToLookAgain_UntilItsMovedAsideOrGone(bool moved)
+    {
+        const string Taken = ".git.pen-quarantine-0000000000000007";
+        File.WriteAllText(At(Taken), "taken");
+        for (var i = 0; i < TreeScanner.MaxTracked; i++)
+        {
+            Directory.CreateDirectory(At($"d{i}/.git"));
+            File.WriteAllText(At($"d{i}/{Taken}"), "taken");
+        }
+        Directory.CreateDirectory(At("late"));
+        File.WriteAllText(At($"late/{Taken}"), "taken");
+        // Notices only as the test reports them, and a clock that stands still until the test moves it, so nothing is
+        // looked at again, nor the whole tree scanned, until then.
+        var notifier = new ScriptedTreeNotifier();
+        var time = new SteppingTimeProvider(TimeSpan.Zero);
+        Build(""" "MaxLag": "00:00:10", """, notifier, new QuarantineNames(() => 7), time);
+        await Host.StartAsync(Cancellation);
+        await WaitUntilAsync(
+            () => Published().OfType<GitNotMovedAside>().Count() == TreeScanner.MaxTracked,
+            "couldn't move any of them",
+            TimeSpan.FromSeconds(60));
+        var late = WatcherHeartbeat.NotMovedAsideDetail("late/.git", "every name tried for it was taken");
+
+        Directory.CreateDirectory(At("late/.git"));
+        notifier.Notices.Appeared(At("late/.git"));
+        await WaitUntilAsync(
+            () => Published().OfType<GitNotMovedAside>().Any(notMoved => notMoved.Path == "late/.git"),
+            "couldn't move the late one");
+        Assert.NotEqual(late, WatcherDetail());
+        for (var i = 0; i < TreeScanner.MaxTracked; i++)
+        {
+            Directory.Delete(At($"d{i}/.git"));
+            notifier.Notices.Appeared(At($"d{i}/.git"));
+        }
+
+        await WaitUntilAsync(() => WatcherDetail() == late, "not ready, naming the late one", TimeSpan.FromSeconds(60));
+        Assert.False(Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady);
+        Assert.Equal(["late/.git"], PlantedDotGits());
+
+        if (moved)
+            File.Delete(At($"late/{Taken}"));
+        else
+            Directory.Delete(At("late/.git"));
+        time.Advance(TreeScanner.RetryInterval);
+
+        await WaitUntilAsync(
+            () => Host.Services.GetRequiredService<Readiness>().Snapshot().IsReady, "ready once it's settled");
+        Assert.Equal(moved ? ["late/.git"] : [], Moves().Select(move => move.Path));
+        Assert.Empty(PlantedDotGits());
+    }
+
     [Fact]
     public async Task NeverChangesTheModeOfWhatASymlinkSwappedInForADirectoryPointsAt()
     {

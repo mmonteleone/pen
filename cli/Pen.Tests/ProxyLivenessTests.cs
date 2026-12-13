@@ -1403,6 +1403,27 @@ public class ProxyLivenessTests
             "ending", scene.Stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A project dir moved away with a symlink to it left at its path isn't the one the session pinned either: the
+    /// rename can have taken the agent's mounts away, so the next look ends the session.
+    /// </summary>
+    [Fact]
+    public void AProjectDirMovedWithASymlinkToItLeftInItsPlace_EndsTheSession()
+    {
+        using var t = new TempDir();
+        var project = Scene.Pin(t, "project");
+        using var scene = new Scene(project: project);
+        Directory.Move(project.Path, project.Path + ".moved");
+        File.CreateSymbolicLink(project.Path, project.Path + ".moved");
+
+        Assert.False(scene.Liveness.Check());
+
+        Assert.True(scene.Called($"pause {Agent}"));
+        Assert.True(scene.Called($"rm -f {Agent}"));
+        Assert.Contains($"pen: error: {project.Path} was moved or replaced during the session, so the session is " +
+            "ending", scene.Stderr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void AProjectDirStillThePinnedOne_LeavesTheAgentAlone()
     {
@@ -1480,7 +1501,7 @@ public class ProxyLivenessTests
         File.SetUnixFileMode(parent, UnixFileMode.UserRead | UnixFileMode.UserWrite);
         try
         {
-            Assert.Null(Native.Stat(project.Path, follow: true, out var missing));
+            Assert.Null(Native.Stat(project.Path, follow: false, out var missing));
             Assert.False(missing);
 
             Assert.True(scene.Liveness.Check());

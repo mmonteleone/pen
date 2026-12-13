@@ -540,10 +540,14 @@ internal sealed class ProxyLiveness : IDisposable
     }
 
     /// <summary>Tells whether the project dir isn't the directory <paramref name="project"/> pinned at its path any
-    /// more: nothing is there, or something else is.</summary>
-    /// <remarks>A stat that fails for another reason tells nothing, and the next look tries again.</remarks>
+    /// more: nothing is there, or something else is, a symlink to the pinned directory, moved, among them.</summary>
+    /// <remarks>
+    /// The path is a real path, pinned without following its last component, and isn't followed here either: the
+    /// rename that put a symlink there can still have taken the agent's mounts away. A stat that fails for another
+    /// reason tells nothing, and the next look tries again.
+    /// </remarks>
     private static bool IsMoved(PinnedDir project) =>
-        Native.Stat(project.Path, follow: true, out var missing) is { } now
+        Native.Stat(project.Path, follow: false, out var missing) is { } now
             ? !now.IsDirectory || !project.IsSameRoot(now)
             : missing;
 

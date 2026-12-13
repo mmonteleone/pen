@@ -56,6 +56,10 @@ internal sealed class GitCheck
     /// </summary>
     private string? _lostGitDir;
 
+    /// <summary>Whether the project dir is a symlink to the directory the session pinned, moved, which this run
+    /// reached it through.</summary>
+    private bool _projectThroughLink;
+
     /// <summary>The directories this run holds open for its roots, which it closes once it's done.</summary>
     private readonly List<SafeFileHandle> _rootHandles = [];
 
@@ -390,6 +394,7 @@ internal sealed class GitCheck
             OutsideRepos = [.. _outsideRepos],
             RootsReplaced = [.. _rootsReplaced],
             ProjectReplaced = _rootsReplaced.Contains(_dir),
+            ProjectThroughLink = _projectThroughLink,
             RestoreLostWithReplacedRoots = !_restoreDone && IsRestoreLostWithReplacedRoots(),
         };
     }
@@ -594,6 +599,8 @@ internal sealed class GitCheck
         }
         var held = TrustedRoot.Held(dir, handle);
         _roots.Add(held);
+        if (dir == _dir && PathChecks.IsLink(dir))
+            _projectThroughLink = true;
         return held;
     }
 

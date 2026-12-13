@@ -2360,7 +2360,7 @@ public class SessionEndTests
 
     /// <summary>
     /// A symlink in the project's place that leads to the project itself, moved, is the pinned directory: the check
-    /// runs, and moves aside a repo planted there.
+    /// runs, and moves aside a repo planted there, and warns that the git dirs below it weren't checked.
     /// </summary>
     [Fact]
     public void ASessionWithoutDocker_WhoseProjectIsReachedThroughASymlinkToItself_IsChecked()
@@ -2379,6 +2379,9 @@ public class SessionEndTests
 
         Assert.True(Directory.Exists(Path.Combine(repo + ".moved", "sub", ".git" + GitQuarantine.Suffix)));
         Assert.DoesNotContain("moved or replaced", output);
+        Assert.Contains($"pen: warning: {repo} is a symlink to the project dir, which was moved during the session.",
+            output, StringComparison.Ordinal);
+        Assert.Contains(GitCheckWording.MovedProjectAdvice, output, StringComparison.Ordinal);
     }
 
     /// <summary>
