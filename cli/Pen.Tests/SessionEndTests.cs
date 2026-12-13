@@ -1531,8 +1531,9 @@ public class SessionEndTests
         Assert.Contains("w4/.git → w4/.git.pen-quarantine", output);
         Assert.Contains("w5/.git → w5/.git.pen-quarantine", output);
         Assert.Contains("x/.git → x/.git.pen-quarantine", output);
-        Assert.DoesNotContain("w2/", output);
-        Assert.DoesNotContain("w3/", output);
+        // By the .git's own path: the temp dir's random name can end in "w2" or "w3".
+        Assert.DoesNotContain("w2/.git", output);
+        Assert.DoesNotContain("w3/.git", output);
         Assert.Contains("git worktree add of a repo whose worktrees the session didn't serve", output);
     }
 
