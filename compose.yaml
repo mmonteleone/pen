@@ -177,13 +177,14 @@ services:
     # pen-proxy's threads: one reading each git filter export's connection
     # (up to 100), and the runtime's own.
     pids_limit: 512
-    # pen-proxy's memory: about 100 MiB serving 69 repos, and at most its FUSE
-    # buffers (64 MiB, or 96 MiB with 64 KiB pages), its snapshots (64 MiB)
-    # and a rename's check of two indexes of up to 256 MiB each besides. .NET
-    # keeps its heap within 75% of the limit; reaching the limit kills
-    # pen-proxy, a stop the session's pen counts and names. memswap_limit, the
-    # same, lets it swap nothing past the limit (where the kernel accounts swap;
-    # elsewhere Docker warns and leaves swap as it is).
+    # pen-proxy's memory: about 40 MiB of its own serving 69 repos (measured
+    # idle: 47 MiB resident on Linux), and at most its FUSE buffers (64 MiB, or
+    # 96 MiB with 64 KiB pages), its snapshots (64 MiB) and a rename's check of
+    # two indexes of up to 256 MiB each besides: about 680 to 710 MiB in all.
+    # .NET keeps its heap within 75% of the limit (768 MiB); reaching the limit
+    # kills pen-proxy, a stop the session's pen counts and names. memswap_limit,
+    # the same, lets it swap nothing past the limit (where the kernel accounts
+    # swap; elsewhere Docker warns and leaves swap as it is).
     mem_limit: 1g
     memswap_limit: 1g
     ulimits:

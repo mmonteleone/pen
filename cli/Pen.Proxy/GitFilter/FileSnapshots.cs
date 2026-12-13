@@ -76,8 +76,9 @@ namespace Pen.Proxy.GitFilter;
 /// An <see cref="OutOfMemoryException"/> at the heap's limit can cut a mutation under the lock short and leave the
 /// room counted here and in the budget off from what's held. Room counted that nothing holds only makes later reads
 /// find no room, so their paths are served from the host; bytes held that aren't counted are bounded by the heap's
-/// limit. Nothing unchecked is served either way: a version is made only from bytes that passed their checks, and
-/// answers only for the IDs it was given.
+/// limit. A cut can also leave a path's current version without an entry by ID, which then answers for nothing. It
+/// never makes anything unchecked servable: a version is made only from bytes that passed their checks, and answers
+/// only for the IDs it was given.
 /// </para>
 /// </remarks>
 internal sealed class FileSnapshots
