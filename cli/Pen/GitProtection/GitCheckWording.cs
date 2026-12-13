@@ -24,6 +24,10 @@ internal static class GitCheckWording
         "the session started in the repos outside the project it served, any you've added since included, naming " +
         "each.";
 
+    /// <summary>Says how to clear what stops a rename the check couldn't make.</summary>
+    private const string ClearWhatStopsTheRename = "clear what stops the rename, such as a file flag (chflags on " +
+        "macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS; Docker Desktop can leave one) or a mount";
+
     /// <summary>The indent of an item nested under a detail line.</summary>
     private const string Nested = "  ";
 
@@ -239,10 +243,8 @@ internal static class GitCheckWording
             rerun
                 ? "Don't run git in or below those directories yet. Fix what's named above (chmod u+rwx a directory " +
                     "pen can't enter, list or rename in; rename a name that isn't UTF-8; for a repo pen couldn't " +
-                    "move, clear what stops the rename, such as a file flag (chflags on macOS, chattr on Linux), a " +
-                    "deny delete ACL (chmod -N on macOS; Docker Desktop can leave one) or a mount, or delete the " +
-                    "repo): the next pen command here checks again, and no session starts here until that check " +
-                    "finishes."
+                    "move, " + ClearWhatStopsTheRename + ", or delete the repo): the next pen command here checks " +
+                    "again, and no session starts here until that check finishes."
                 : "Inspect those directories by hand before running git in them.");
 
     /// <summary>Formats the line that makes <paramref name="removed"/> again, or says why there's none.</summary>
@@ -428,12 +430,16 @@ internal static class GitCheckWording
     }
 
     /// <summary>Words the warning for a check that couldn't vouch for <paramref name="dir"/>.</summary>
-    public static MessageParts NotCheckedWarning(string dir, string why) =>
+    /// <param name="dir">The directory checked.</param>
+    /// <param name="why">Why the check couldn't finish.</param>
+    /// <param name="failedMoves">Whether the check couldn't move, remove or restore something it named.</param>
+    public static MessageParts NotCheckedWarning(string dir, string why, bool failedMoves = false) =>
         new($"git wasn't checked: don't run git here ({Out.Field(dir)}).",
             [
                 "The check for files that make git on this machine run code from the sandbox couldn't finish: " + why,
                 "Your shell prompt and IDE may run git too, so keep them out of this directory.",
             ],
             "Inspect its .git (config, hooks, modules, rebase-merge, rebase-apply, sequencer) and any repos " +
-                "nested in it by hand first.");
+                "nested in it by hand first." +
+                (failedMoves ? " For what pen couldn't move, " + ClearWhatStopsTheRename + "." : ""));
 }

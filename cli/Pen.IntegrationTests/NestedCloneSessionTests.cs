@@ -116,6 +116,7 @@ public sealed class NestedCloneSessionTests(NestedCloneSessionTests.Fixture fixt
             // The host's removal empties each clone's .git but can't remove it, and the filter stays on top there.
             Assert.True(fixture.Reclone.HostRemovalRefused, ReclonedSummary());
             Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: no window"), ReclonedSummary());
+            Assert.True(fixture.Reclone.Session.ExitCode == 0, ReclonedSummary());
             Assert.Skip(IntegrationEnvironment.NoHostRemovalOnDockerDesktop);
         }
         Assert.True(fixture.Reclone.Session.OutputLines.Contains("a: planted"), ReclonedSummary());

@@ -25,7 +25,10 @@ internal static class GitCheckReport
         if (check.Paused.Count > 0)
             Out.Warning(PausedGit.Warning(dir, check.Paused));
         if (check.Failure is not null)
-            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure));
+        {
+            var failedMoves = check.Moved.Any(quarantined => quarantined is Quarantined.Failed);
+            Out.Warning(GitCheckWording.NotCheckedWarning(dir, check.Failure, failedMoves));
+        }
         if (check.OutsideRepos.Count > 0)
             Out.Warning(GitCheckWording.OutsideReposWarning(check.OutsideRepos));
     }

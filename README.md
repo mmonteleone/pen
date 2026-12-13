@@ -81,7 +81,7 @@ Pen limits what an agent can access. It doesn't stop the agent from damaging wha
 - macOS or Linux
 - Docker and Compose v2
 
-On macOS, Pen is tested with [OrbStack](https://orbstack.dev); Docker Desktop hasn't been tested. On Linux, the binary needs glibc 2.34 or later and works with rootful Docker, or rootless Docker with cgroup v2. Docker needs Linux 5.6 or later with FUSE, in its VM on macOS: see [platforms](docs/sessions.md#platforms).
+On macOS, Pen is tested with [OrbStack](https://orbstack.dev). Its integration suite has also been run on Docker Desktop for Mac, which differs [in what the host can remove or rename](docs/limitations.md#git-during-and-after-a-session) while a session runs. On Linux, the binary needs glibc 2.34 or later and works with rootful Docker, or rootless Docker with cgroup v2. Docker needs Linux 5.6 or later with FUSE, in its VM on macOS: see [platforms](docs/sessions.md#platforms).
 
 ### Install from a package
 
