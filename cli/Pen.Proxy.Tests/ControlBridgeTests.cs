@@ -146,12 +146,20 @@ public sealed class ControlBridgeTests : IDisposable
         var bridge = StartBridge(output);
         using var server = await listener.AcceptAsync(Cancellation).AsTask().WaitAsync(Patience, Cancellation);
 
-        // The server streams and never closes; only the failed write can end the bridge.
+        // The server streams and never closes; only the failed write can end the bridge. The bridge closes its end
+        // as it ends, which a send already past the loop's check meets as a broken pipe.
         var streaming = Task.Run(async () =>
         {
             while (!bridge.IsCompleted)
             {
-                await server.SendAsync(Encoding.UTF8.GetBytes("event\n"), Cancellation);
+                try
+                {
+                    await server.SendAsync(Encoding.UTF8.GetBytes("event\n"), Cancellation);
+                }
+                catch (SocketException)
+                {
+                    return;
+                }
                 await Task.Delay(10, Cancellation);
             }
         }, Cancellation);
