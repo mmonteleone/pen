@@ -3,17 +3,20 @@ namespace Pen.Proxy.GitFilter.Fuse;
 /// <summary>A FUSE connection's device: requests read whole, one per read, and replies written whole.</summary>
 /// <remarks>
 /// /dev/fuse in the container, and an in-memory channel in tests. Several readers may read at once, each getting its
-/// own request, and replies may be written in any order from any thread.
+/// own request, and replies may be written in any order from any thread. Each request is read into buffers from the
+/// <see cref="FuseBufferPool"/> the channel was made with, taken only once a request is there to read, so a read that
+/// waits holds none.
 /// </remarks>
 internal interface IFuseChannel
 {
     /// <summary>Reads the next request.</summary>
-    /// <param name="buffer">Where it goes: at least the size the INIT reply's max_write calls for.</param>
     /// <param name="cancellationToken">Cancelled when the server stops.</param>
-    /// <returns>The request's length in bytes, or 0 once the file system is unmounted and nothing more comes.
+    /// <returns>
+    /// The buffers the request was read into (<see cref="FuseBuffers.Received"/>), which the caller gives back once
+    /// it has answered the request; or null once the file system is unmounted and nothing more comes.
     /// </returns>
     /// <exception cref="IOException">The connection failed.</exception>
-    public ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken);
+    public ValueTask<FuseBuffers?> ReadAsync(CancellationToken cancellationToken);
 
     /// <summary>Writes a reply.</summary>
     /// <param name="reply">The whole reply, its header included.</param>

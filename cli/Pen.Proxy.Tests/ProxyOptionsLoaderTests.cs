@@ -52,6 +52,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(4, options.GitFilter.MaxSupersededVersions);
         Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
         Assert.Equal(16, options.GitFilter.MaxConcurrentRequests);
+        Assert.Equal(32, options.GitFilter.MaxBufferPairs);
         Assert.Equal(4096, options.GitFilter.MaxOpenFiles);
         Assert.Null(options.Watcher.Tree);
         Assert.Null(options.Watcher.GitDir);
@@ -236,6 +237,8 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "GitFilter": { "MaxKeptDescriptors": 0 } }""", "MaxKeptDescriptors")]
     [InlineData("""{ "GitFilter": { "MaxCachedDirectories": 0 } }""", "MaxCachedDirectories")]
     [InlineData("""{ "GitFilter": { "MaxConcurrentRequests": 0 } }""", "MaxConcurrentRequests")]
+    [InlineData("""{ "GitFilter": { "MaxBufferPairs": 0 } }""", "MaxBufferPairs")]
+    [InlineData("""{ "GitFilter": { "MaxBufferPairs": 1025 } }""", "MaxBufferPairs")]
     [InlineData("""{ "GitFilter": { "MaxOpenFiles": 0 } }""", "MaxOpenFiles")]
     [InlineData("""{ "GitFilter": { "MaxIndexSize": 1048575 } }""", "MaxIndexSize")]
     [InlineData("""{ "GitFilter": { "MaxIndexSize": 1073741825 } }""", "MaxIndexSize")]

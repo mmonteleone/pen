@@ -94,11 +94,19 @@ internal sealed class GitFilterOptions
     public int MaxSnapshotBytes { get; set; } = 1 << 29;
 
     /// <summary>Gets or sets how many FUSE requests an export serves at once; the kernel queues the rest.</summary>
-    /// <remarks>Each has two buffers of its own for as long as the export is served: one for a request, a mebibyte
-    /// (the largest write) and a page, and one for a reply, as large as the largest read the kernel can ask for (a
-    /// mebibyte, or two on a kernel with 64 KiB pages that can't be told the largest).</remarks>
+    /// <remarks>Each request is served in a pair of buffers from the pool every export shares
+    /// (<see cref="MaxBufferPairs"/>), held only while it's answered.</remarks>
     [Range(1, 256)]
     public int MaxConcurrentRequests { get; set; } = 16;
+
+    /// <summary>Gets or sets how many FUSE requests every export together holds buffers for at once; a request
+    /// read while all are out waits for a pair, in the kernel's queue.</summary>
+    /// <remarks>A pair is allocated when first needed and kept: one buffer for a request, a mebibyte (the largest
+    /// write) and a page, and one for a reply, as large as the largest read the kernel can ask for (a mebibyte, or two
+    /// on a kernel with 64 KiB pages that can't be told the largest). So the default holds up to about 64 MiB, or 96
+    /// MiB with 64 KiB pages.</remarks>
+    [Range(1, 1024)]
+    public int MaxBufferPairs { get; set; } = 32;
 
     /// <summary>Gets or sets how often the git filter looks at its exports: at the mount on top at each mounted
     /// export's root in its target's mount namespace, and at the root of each export start.sh didn't mount (no
