@@ -35,8 +35,11 @@ public sealed class FileSnapshotsTests : IDisposable
 
     private ScriptedGitDirFiles Files { get; set; } = new(FileSystemKind.VmShared);
 
-    private FileSnapshots Open(GitFilterOptions? options = null) =>
-        new(Root, _ids, Files, options ?? new GitFilterOptions(), _time, _events);
+    private FileSnapshots Open(GitFilterOptions? options = null, SnapshotBudget? budget = null)
+    {
+        options ??= new GitFilterOptions();
+        return new(Root, _ids, Files, options, _time, _events, budget ?? new SnapshotBudget(options.MaxSnapshotBytes));
+    }
 
     /// <summary>Looks a path up as the export does, moving the clock on for each wait it asks for.</summary>
     /// <returns>How the lookup ended, and how many times it waited.</returns>
@@ -782,6 +785,76 @@ public sealed class FileSnapshotsTests : IDisposable
 
         Assert.InRange(snapshots.HeldBytes, 1, budget);
         Assert.InRange(snapshots.Count, 1, budget / FileSnapshots.VersionOverhead);
+    }
+
+    /// <summary>Another export's snapshots, sharing <paramref name="budget"/>, with IDs of their own.</summary>
+    private FileSnapshots OpenOther(string root, SnapshotBudget budget) =>
+        new(root, new NodeIds(root), Files, new GitFilterOptions(), _time, _events, budget);
+
+    [Fact]
+    public void EveryExportsSnapshotsStayWithinOneBudget_TheExportLookedUpInLeastRecentlyLettingGoFirst()
+    {
+        var budget = new SnapshotBudget(1 << 20);
+        var first = Open(budget: budget);
+        var second = OpenOther("/git/second", budget);
+        var third = OpenOther("/git/third", budget);
+        var size = 400 * 1024;
+        Files.Script(Config, ScriptedGitDirFiles.Holding(Enumerable.Repeat((byte)1, size).ToArray()));
+        Files.Script("/git/second/config", ScriptedGitDirFiles.Holding(Enumerable.Repeat((byte)2, size).ToArray()));
+        Files.Script("/git/third/config", ScriptedGitDirFiles.Holding(Enumerable.Repeat((byte)3, size).ToArray()));
+        var firstId = ServedNew(first, Config, SnapshotKind.Config);
+        var secondId = ServedNew(second, "/git/second/config", SnapshotKind.Config);
+
+        var thirdId = ServedNew(third, "/git/third/config", SnapshotKind.Config);
+
+        Assert.False(first.TryGetAttributes(firstId, Caller, out _));
+        Assert.True(second.TryGetAttributes(secondId, Caller, out _));
+        Assert.True(third.TryGetAttributes(thirdId, Caller, out _));
+        Assert.Equal((0L, second.HeldBytes + third.HeldBytes), (first.HeldBytes, budget.Used));
+        Assert.InRange(budget.Used, 1, budget.MaxBytes);
+    }
+
+    [Fact]
+    public void AVersionThatFitsInNoExportIsServedFromItsPath_AndLetsNothingOpenGo()
+    {
+        var budget = new SnapshotBudget(1 << 20);
+        var first = Open(budget: budget);
+        var second = OpenOther("/git/second", budget);
+        var size = 400 * 1024;
+        Files.Script(Config, ScriptedGitDirFiles.Holding(Enumerable.Repeat((byte)1, size).ToArray()));
+        Files.Script("/git/second/config", ScriptedGitDirFiles.Holding(Enumerable.Repeat((byte)2, size).ToArray()));
+        Files.Script("/git/second/packed-refs", Lines(size));
+        var firstId = ServedNew(first, Config, SnapshotKind.Config);
+        var secondId = ServedNew(second, "/git/second/config", SnapshotKind.Config);
+        first.Open(firstId);
+        second.Open(secondId);
+        var used = budget.Used;
+
+        var look = Look(second, "/git/second/packed-refs", SnapshotKind.PackedRefs);
+
+        Assert.Equal(SnapshotOutcome.FromHost, look.Look.Outcome);
+        Assert.True(first.TryGetAttributes(firstId, Caller, out _));
+        Assert.True(second.TryGetAttributes(secondId, Caller, out _));
+        Assert.Equal(used, budget.Used);
+    }
+
+    [Fact]
+    public void ACheckedIndexPlacedTakesRoomAnotherExportLetsGo()
+    {
+        var budget = new SnapshotBudget(1 << 20);
+        var other = OpenOther("/git/other", budget);
+        var snapshots = Open(budget: budget);
+        Files.Script("/git/other/config", ScriptedGitDirFiles.Holding(new byte[700 * 1024]));
+        var otherId = ServedNew(other, "/git/other/config", SnapshotKind.Config);
+        Assert.True(_ids.TryIdOf(Index, FsNodeType.File, out var old));
+        Assert.True(_ids.TryNewVersion(Index, out var placed));
+        var index = IndexOfSize(400 * 1024);
+
+        snapshots.Placed(Index, placed, old, index, default);
+
+        Assert.True(snapshots.TryGetAttributes(placed, Caller, out _));
+        Assert.False(other.TryGetAttributes(otherId, Caller, out _));
+        Assert.Equal(FileSnapshots.RoomFor(Index, index.Length), budget.Used);
     }
 
     [Fact]

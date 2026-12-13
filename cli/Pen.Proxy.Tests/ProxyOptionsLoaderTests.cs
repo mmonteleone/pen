@@ -50,7 +50,7 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMilliseconds(400), options.GitFilter.SnapshotPatience);
         Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.ExportCheckInterval);
         Assert.Equal(4, options.GitFilter.MaxSupersededVersions);
-        Assert.Equal(1 << 29, options.GitFilter.MaxSnapshotBytes);
+        Assert.Equal(1 << 26, options.GitFilter.MaxSnapshotBytes);
         Assert.Equal(16, options.GitFilter.MaxConcurrentRequests);
         Assert.Equal(32, options.GitFilter.MaxBufferPairs);
         Assert.Equal(4096, options.GitFilter.MaxOpenFiles);

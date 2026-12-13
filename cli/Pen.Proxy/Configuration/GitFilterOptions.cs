@@ -85,13 +85,16 @@ internal sealed class GitFilterOptions
     [Range(1, 64)]
     public int MaxSupersededVersions { get; set; } = 4;
 
-    /// <summary>Gets or sets the most bytes of snapshots an export holds, current and superseded versions (each with
-    /// a small fixed amount for its bookkeeping) and the reads under way together; a version that doesn't fit is
+    /// <summary>Gets or sets the most bytes of snapshots every export together holds, current and superseded versions
+    /// (each with a small fixed amount for its bookkeeping) and the reads under way; a version that doesn't fit is
     /// served from its path.</summary>
-    /// <remarks>The default is twice the default <see cref="MaxIndexSize"/>, so the largest index can be held while
-    /// its next version is read.</remarks>
+    /// <remarks>The default, 64 MiB, keeps the heap's most within .NET's cap of 75% of the proxy container's 1 GiB
+    /// memory limit (768 MiB) with room to spare: the buffers (<see cref="MaxBufferPairs"/>: 64 MiB, or 96 MiB on a
+    /// kernel with 64 KiB pages), the snapshots, a rename's check of two indexes of <see cref="MaxIndexSize"/>
+    /// (512 MiB) and what serving takes besides (about 40 MiB) come to about 680 to 710 MiB. An index larger than it,
+    /// of over about half a million files, is served from its path.</remarks>
     [Range(1 << 20, int.MaxValue)]
-    public int MaxSnapshotBytes { get; set; } = 1 << 29;
+    public int MaxSnapshotBytes { get; set; } = 1 << 26;
 
     /// <summary>Gets or sets how many FUSE requests an export serves at once; the kernel queues the rest.</summary>
     /// <remarks>Each request is served in a pair of buffers from the pool every export shares

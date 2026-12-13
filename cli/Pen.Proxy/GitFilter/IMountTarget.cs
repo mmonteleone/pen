@@ -13,8 +13,9 @@ internal interface IMountTarget
 
     /// <summary>Reads the mounts of the target's mount namespace, as its mountinfo lists them, with paths as the
     /// target sees them.</summary>
-    /// <returns>The table's text.</returns>
+    /// <returns>The table's bytes, valid until the next read: each is read into the same buffer, so a read about once a
+    /// second makes no garbage.</returns>
     /// <exception cref="IOException">It can't be read.</exception>
     /// <exception cref="UnauthorizedAccessException">It can't be read.</exception>
-    public string ReadMounts();
+    public ReadOnlySpan<byte> ReadMounts();
 }

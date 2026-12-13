@@ -23,14 +23,18 @@ public class ExportFileSystemSnapshotsTests
     }
 
     private static ExportFileSystem OpenGitDir(
-        string root, IGitDirFiles? files = null, TimeProvider? time = null, GitFilterOptions? options = null) =>
-        new(
+        string root, IGitDirFiles? files = null, TimeProvider? time = null, GitFilterOptions? options = null)
+    {
+        options ??= new GitFilterOptions();
+        return new(
             root,
             GitFilterTesting.ForGitDir(root),
-            options ?? new GitFilterOptions(),
+            options,
             time ?? TimeProvider.System,
             files ?? GitFilterTesting.Files,
-            GitFilterTesting.NewEvents());
+            GitFilterTesting.NewEvents(),
+            new SnapshotBudget(options.MaxSnapshotBytes));
+    }
 
     private static async Task<ulong> IdOfAsync(ExportFileSystem fs, string relative)
     {

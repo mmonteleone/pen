@@ -56,14 +56,16 @@ internal sealed class FuseTestSession : IAsyncDisposable
         string gitDir, GitFilterOptions? options = null, IGitDirFiles? files = null, FuseBufferPool? pool = null)
     {
         var events = GitFilterTesting.NewEvents();
+        options ??= new GitFilterOptions();
         var export = new ExportFileSystem(
             gitDir,
             GitFilterTesting.ForGitDir(gitDir),
-            options ?? new GitFilterOptions(),
+            options,
             TimeProvider.System,
             files ?? GitFilterTesting.Files,
-            events);
-        return new FuseTestSession(export, events, options ?? new GitFilterOptions(), pool);
+            events,
+            new SnapshotBudget(options.MaxSnapshotBytes));
+        return new FuseTestSession(export, events, options, pool);
     }
 
     /// <summary>Starts a server for a git dir on the host, and negotiates protocol 7.31.</summary>

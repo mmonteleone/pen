@@ -55,7 +55,9 @@ namespace Pen.Sessions;
 /// couldn't read, couldn't be opened, once didn't catch up with the current run within
 /// <see cref="RunEventsCatchUp"/>, or isn't trusted from the run that was ready last, as the proxy had run again
 /// before the stream was live), or ran again with no exit found; or, where pen-proxy didn't run again or that can't
-/// be told, when it didn't answer. The agent can cause each of those. Neither a stall nor a look that goes
+/// be told, when it didn't answer. The agent can cause each of those. A kill for reaching the proxy's memory limit
+/// counts as any exit does, and the stop's messages name it: Docker's inspect says so until the proxy runs again,
+/// moments later, and its <c>oom</c> event, read with the exits, after. Neither a stall nor a look that goes
 /// unanswered counts within <see cref="ProxyLivenessTiming.LateGrace"/> of a look of pen's own that came more than
 /// <see cref="ProxyLivenessTiming.Late"/> late (the host slept, or was too busy to run pen on time): the proxy
 /// was likely held up with it, which the agent can't cause. A watcher that falls behind or can't watch, and a remount
@@ -88,6 +90,13 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>What a docker session's proxy-dind is called in messages.</summary>
     internal const string DindProxyLabel = "the session's proxy-dind";
+
+    /// <summary>The proxies' memory limit, compose.yaml's <c>mem_limit</c>, as messages give it.</summary>
+    internal const string ProxyMemoryLimit = "1 GiB";
+
+    /// <summary>What to do about a proxy that ran out of memory.</summary>
+    private const string OutOfMemoryHint =
+        "start the session in a folder with fewer repos; if it happens with few, report it as a bug in Pen";
 
     private readonly SessionDir _session;
     private readonly ProxyControl _control;
@@ -405,6 +414,7 @@ internal sealed class ProxyLiveness : IDisposable
             ? DescribeNoAnswer(containers, stop.Baseline)
             : problem;
         stop.Remounted |= stop.Problem.Kind == ProblemKind.Remount;
+        stop.OutOfMemory |= stop.Problem.OutOfMemory;
         Announce(stop);
         // A watcher scanning or catching up, after a large change or at the start, makes progress while the agent is
         // paused, so it has longer.
@@ -617,21 +627,34 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="baseline">When the proxy's run that was ready last started, by Docker's clock.</param>
     private Problem DescribeNoAnswer(Containers containers, string? baseline)
     {
-        var proxy = _proxy;
-        var status = containers.StatusOf(proxy);
+        var proxy = containers.Find(_proxy);
+        var status = proxy?.Status;
+        var exits = status == "running" && baseline is not null && proxy!.StartedAt != baseline
+            ? ReadExitStatusesBetween(baseline, proxy.StartedAt)
+            : null;
         var remount = status switch
         {
-            "restarting" => containers.Find(proxy)?.ExitCode == ProxyExitCodes.Remount,
-            "running" => baseline is not null && containers.StartedAt(proxy) is { } startedAt
-                && startedAt != baseline
-                && ReadExitStatusesBetween(baseline, startedAt) is { Count: > 0 } statuses
-                && statuses.All(exit => exit == ProxyExitCodes.Remount),
+            "restarting" => proxy!.ExitCode == ProxyExitCodes.Remount,
+            "running" => exits is { Statuses.Count: > 0 }
+                && exits.Statuses.All(exit => exit == ProxyExitCodes.Remount),
             _ => false,
         };
         if (remount)
         {
             return new(ProblemKind.Remount, "host Git removed, replaced or moved a directory the git filter serves, " +
                 "and the proxy restarted to mount it again");
+        }
+        if (proxy?.OutOfMemory == true || exits?.OutOfMemory == true)
+        {
+            var then = status switch
+            {
+                "running" => "was restarted",
+                "restarting" => "is restarting",
+                _ => "has stopped",
+            };
+            return new(ProblemKind.NoAnswer,
+                $"{_label} ran out of memory (its limit is {ProxyMemoryLimit}), and {then}", OutOfMemoryHint,
+                OutOfMemory: true);
         }
         return new(ProblemKind.NoAnswer, status switch
         {
@@ -783,7 +806,9 @@ internal sealed class ProxyLiveness : IDisposable
         }
         _stop = null;
         var startedAt = ReadContainers()?.StartedAt(_proxy);
-        var counts = stop.Stalled || Counts(stop, startedAt);
+        // Counts reads the exits first even for a stall, which counts whatever they say, to note an out-of-memory kill
+        // among them.
+        var counts = Counts(stop, startedAt) || stop.Stalled;
         // In a docker session, containers the agent starts can take an export's mounts away as host Git can, from
         // a non-recursive bind, so remounts count once there have been more than the session's share.
         if (!counts && stop.Remounted && File.Exists(_session.DockerMarker)
@@ -793,13 +818,16 @@ internal sealed class ProxyLiveness : IDisposable
         }
         _startedAt = startedAt ?? _startedAt;
         var counted = counts ? _holds.CountStop() : _holds.Stops;
+        var outOfMemory = stop.OutOfMemory
+            ? $" (the last time, {_label} ran out of memory: its limit is {ProxyMemoryLimit})"
+            : "";
         if (counts && counted >= _timing.Stops)
         {
             End(_sharesStops
-                    ? $"the session's proxy and proxy-dind stopped {_timing.Stops} times between them, so the " +
-                        "session is ending"
-                    : $"{_label} stopped {_timing.Stops} times, so the session is ending",
-                "start the session again");
+                    ? $"the session's proxy and proxy-dind stopped {_timing.Stops} times between them{outOfMemory}, " +
+                        "so the session is ending"
+                    : $"{_label} stopped {_timing.Stops} times{outOfMemory}, so the session is ending",
+                stop.OutOfMemory ? OutOfMemoryHint : "start the session again");
             return false;
         }
         UnpauseAll();
@@ -807,10 +835,12 @@ internal sealed class ProxyLiveness : IDisposable
         {
             var left = _timing.Stops - counted;
             var times = $"{left} more {(left == 1 ? "time" : "times")}";
-            Out.NoteBesideAgent($"the agent carries on: {_label} is ready again after it stopped, and pen " +
+            var stopped = stop.OutOfMemory ? $"it ran out of memory (its limit is {ProxyMemoryLimit})" : "it stopped";
+            Out.NoteBesideAgent($"the agent carries on: {_label} is ready again after {stopped}, and pen " +
                 (_sharesStops
                     ? $"ends the session if the session's proxy and proxy-dind stop {times} between them"
-                    : $"ends the session if that happens {times}"));
+                    : $"ends the session if that happens {times}"),
+                stop.OutOfMemory ? $"if it keeps happening, {OutOfMemoryHint}" : null);
         }
         else if (stop.Said.Count > 0)
         {
@@ -821,7 +851,8 @@ internal sealed class ProxyLiveness : IDisposable
 
     /// <summary>Tells whether a stop in which the proxy didn't say it was held up counts: where pen-proxy ran again,
     /// by how it exited, since only exits to have an export mounted again don't count, and exits that can't be read
-    /// do; and otherwise, or where that can't be told, by whether it went unanswered.</summary>
+    /// do; and otherwise, or where that can't be told, by whether it went unanswered. Notes in
+    /// <paramref name="stop"/> an out-of-memory kill its exits show.</summary>
     /// <param name="stop">The stop.</param>
     /// <param name="startedAt">When the proxy's current run started, by Docker's clock, or null when Docker couldn't
     /// say.</param>
@@ -829,8 +860,10 @@ internal sealed class ProxyLiveness : IDisposable
     {
         if (startedAt is null || stop.Baseline is not { } baseline || startedAt == baseline)
             return stop.EverUnanswered;
-        var statuses = ReadExitStatusesBetween(baseline, startedAt);
-        return statuses is not { Count: > 0 } || statuses.Any(status => status != ProxyExitCodes.Remount);
+        var exits = ReadExitStatusesBetween(baseline, startedAt);
+        stop.OutOfMemory |= exits?.OutOfMemory == true;
+        return exits is not { Statuses.Count: > 0 }
+            || exits.Statuses.Any(status => status != ProxyExitCodes.Remount);
     }
 
     /// <summary>Unpauses what this paused, the last first, keeping any still paused for the next look.</summary>
@@ -877,14 +910,15 @@ internal sealed class ProxyLiveness : IDisposable
         RunDocker(["rm", "-f", _session.Container], _timing.DockerTimeout);
     }
 
-    /// <summary>Reads the status, start time, exit code and restart count of the session's agent, proxy and dind
-    /// containers.</summary>
+    /// <summary>Reads the status, start time, exit code, restart count and out-of-memory kill of the session's agent,
+    /// proxy and dind containers.</summary>
     /// <returns>Them, missing those that don't exist; or null when Docker couldn't say.</returns>
     private Containers? ReadContainers()
     {
         var result = RunDocker(
             ["inspect", "--type", "container", "--format",
-                "{{.Name}} {{.State.Status}} {{.State.StartedAt}} {{.State.ExitCode}} {{.RestartCount}}",
+                "{{.Name}} {{.State.Status}} {{.State.StartedAt}} {{.State.ExitCode}} {{.RestartCount}} " +
+                    "{{.State.OOMKilled}}",
                 _session.Container, _proxy, _session.DindContainer],
             _timing.DockerTimeout);
         if (result is null)
@@ -899,42 +933,50 @@ internal sealed class ProxyLiveness : IDisposable
         return Containers.Parse(stdout);
     }
 
-    /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock: from
-    /// the live stream of its run events, or, where that has failed or can't say, from Docker's replay of its events.
-    /// </summary>
-    /// <returns>The statuses, or null when neither could say.</returns>
+    /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock, and
+    /// whether it ran out of memory meanwhile: from the live stream of its run events, or, where that has failed or
+    /// can't say, from Docker's replay of its events.</summary>
+    /// <returns>The exits, or null when neither could say.</returns>
     /// <remarks>Docker's replay holds only its last 256 events, so on a busy host it can have lost them: then none
     /// are found, and the stop counts.</remarks>
-    private IReadOnlyList<int>? ReadExitStatusesBetween(string since, string until) =>
+    private ProxyExits? ReadExitStatusesBetween(string since, string until) =>
         _runEvents?.ReadExitsBetween(since, until, RunEventsCatchUp) ?? ReadReplayedExitStatuses(since, until);
 
     /// <summary>Reads the statuses pen-proxy's container exited with between two of its starts, by Docker's clock,
-    /// from Docker's replay of its last events.</summary>
-    /// <returns>The statuses, or null when Docker couldn't say.</returns>
-    /// <remarks>Docker's <c>container=</c> filter matches names by prefix, so the exits of others whose names start
+    /// and whether it ran out of memory meanwhile, from Docker's replay of its last events.</summary>
+    /// <returns>The exits, or null when Docker couldn't say.</returns>
+    /// <remarks>Docker's <c>container=</c> filter matches names by prefix, so the events of others whose names start
     /// with the proxy's, as its proxy-dind's do, are passed over.</remarks>
-    private List<int>? ReadReplayedExitStatuses(string since, string until)
+    private ProxyExits? ReadReplayedExitStatuses(string since, string until)
     {
         var result = RunDocker(
             ["events", "--since", since, "--until", until, "--filter", $"container={_proxy}",
-                "--filter", "event=die", "--format",
-                "{{.Actor.Attributes.name}} {{index .Actor.Attributes \"exitCode\"}}"],
+                "--filter", "event=die", "--filter", "event=oom", "--format",
+                "{{.Action}} {{.Actor.Attributes.name}} {{index .Actor.Attributes \"exitCode\"}}"],
             _timing.DockerTimeout);
         if (result is not ({ } done) || done.ExitCode != 0)
             return null;
         var statuses = new List<int>();
+        var outOfMemory = false;
         const StringSplitOptions fields = StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries;
         foreach (var line in done.Stdout.Split('\n', fields))
         {
-            if (line.Split(' ', fields) is not [var name, var exitCode]
-                || !int.TryParse(exitCode, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var status))
+            switch (line.Split(' ', fields))
             {
-                return null;
+                case ["oom", var name]:
+                    outOfMemory |= name == _proxy;
+                    break;
+                case ["die", var name, var exitCode]
+                    when int.TryParse(exitCode, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture,
+                        out var status):
+                    if (name == _proxy)
+                        statuses.Add(status);
+                    break;
+                default:
+                    return null;
             }
-            if (name == _proxy)
-                statuses.Add(status);
         }
-        return statuses;
+        return new(statuses, outOfMemory);
     }
 
     /// <summary>Runs docker within <paramref name="timeout"/>.</summary>
@@ -1020,7 +1062,8 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="Kind">What's wrong.</param>
     /// <param name="Text">What to tell the user, escaped.</param>
     /// <param name="Hint">What to tell the user to do when it ends the session, if not to start it again.</param>
-    internal sealed record Problem(ProblemKind Kind, string Text, string? Hint = null);
+    /// <param name="OutOfMemory">Whether the kernel killed pen-proxy for reaching the proxy's memory limit.</param>
+    internal sealed record Problem(ProblemKind Kind, string Text, string? Hint = null, bool OutOfMemory = false);
 
     /// <summary>A time the proxy wasn't ready.</summary>
     /// <param name="started">When it began.</param>
@@ -1050,6 +1093,10 @@ internal sealed class ProxyLiveness : IDisposable
 
         /// <summary>Gets or sets whether the proxy was mounting an export again in this stop.</summary>
         public bool Remounted { get; set; }
+
+        /// <summary>Gets or sets whether the kernel killed pen-proxy for reaching the proxy's memory limit in this
+        /// stop: Docker's inspect says so until it runs again, and its events after.</summary>
+        public bool OutOfMemory { get; set; }
     }
 
     /// <summary>A docker session's two checks, stopped together.</summary>
@@ -1067,14 +1114,17 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="StartedAt">When it last started, by Docker's clock.</param>
     /// <param name="ExitCode">The status it last exited with, while it isn't running.</param>
     /// <param name="RestartCount">How many times Docker restarted it for its restart policy.</param>
-    private sealed record Container(string Status, string StartedAt, int? ExitCode, int? RestartCount);
+    /// <param name="OutOfMemory">Whether the kernel killed a process in it for reaching its memory limit in its last
+    /// run: Docker says so only until it runs again, which for the proxy is moments later.</param>
+    private sealed record Container(
+        string Status, string StartedAt, int? ExitCode, int? RestartCount, bool OutOfMemory);
 
     /// <summary>The session's containers as docker inspect showed them.</summary>
     private sealed class Containers
     {
         private readonly Dictionary<string, Container> _byName = new(StringComparer.Ordinal);
 
-        /// <summary>Parses lines of "/name status started-at exit-code restart-count".</summary>
+        /// <summary>Parses lines of "/name status started-at exit-code restart-count oom-killed".</summary>
         public static Containers Parse(string text)
         {
             var containers = new Containers();
@@ -1082,10 +1132,10 @@ internal sealed class ProxyLiveness : IDisposable
             foreach (var line in text.Split('\n', lines))
             {
                 var fields = line.Split(' ');
-                if (fields.Length != 5)
+                if (fields.Length != 6)
                     continue;
-                containers._byName[fields[0].TrimStart('/')] =
-                    new(fields[1], fields[2], ParseNumber(fields[3]), ParseNumber(fields[4]));
+                containers._byName[fields[0].TrimStart('/')] = new(fields[1], fields[2], ParseNumber(fields[3]),
+                    ParseNumber(fields[4]), fields[5] == "true");
             }
             return containers;
         }

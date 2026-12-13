@@ -90,7 +90,7 @@ public class ComposeHardeningTests
     public void ProxyDindIsHardenedAsTheProxyIs_ForDockerSessionsOnly_WithNoNetwork()
     {
         foreach (var key in new[] { "image", "cap_drop", "cap_add", "devices", "security_opt", "read_only", "init",
-            "pids_limit", "ulimits", "stop_grace_period", "tmpfs", "restart" })
+            "pids_limit", "mem_limit", "memswap_limit", "ulimits", "stop_grace_period", "tmpfs", "restart" })
         {
             Assert.Equal(Proxy[key], ProxyDind[key]);
         }
@@ -142,6 +142,20 @@ public class ComposeHardeningTests
         Assert.All(overrides, json => Assert.DoesNotContain("cap_add", json, StringComparison.Ordinal));
         Assert.All(overrides, json => Assert.DoesNotContain("privileged", json, StringComparison.Ordinal));
         Assert.All(overrides, json => Assert.DoesNotContain("\"pid\"", json, StringComparison.Ordinal));
+    }
+
+    /// <summary>A memory limit, with no swap past it, bounds what the agent can make pen-proxy hold, and nothing in
+    /// the environment moves .NET's heap cap from its default, 75% of it.</summary>
+    [Fact]
+    public void TheProxiesHaveAMemoryLimitWithNoSwapPastIt_AndTheRuntimesDefaultHeapCapUnderIt()
+    {
+        Assert.Equal("1 GiB", ProxyLiveness.ProxyMemoryLimit);
+        foreach (var service in new[] { Proxy, ProxyDind })
+        {
+            Assert.Equal("1g", service["mem_limit"]);
+            Assert.Equal("1g", service["memswap_limit"]);
+            Assert.DoesNotContain("DOTNET_", service["environment"], StringComparison.Ordinal);
+        }
     }
 
     [Fact]

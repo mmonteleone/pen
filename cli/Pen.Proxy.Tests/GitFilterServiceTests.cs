@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
+using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Pen.Proxy.GitFilter;
@@ -435,6 +436,7 @@ public sealed class GitFilterServiceTests : IDisposable
             return Gone;
         }
 
-        public string ReadMounts() => Mounts ?? throw new IOException("no table");
+        public ReadOnlySpan<byte> ReadMounts() =>
+            Encoding.UTF8.GetBytes(Mounts ?? throw new IOException("no table"));
     }
 }
