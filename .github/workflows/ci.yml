@@ -2,7 +2,7 @@ name: CI
 
 # Build, unit tests on macOS and Linux, then the integration suite on Linux (rootful
 # Docker), and alongside them the proxy image for both Linux architectures, built on
-# x64 (cross-compiling arm64's) and run on arm64. PRs that touch only docs skip these
+# x64 (cross-compiling arm64's) and run on arm64. PRs that touch only docs or the site skip these
 # jobs. The release workflow calls this too. Rootless Docker and macOS integration
 # runs stay manual (CONTRIBUTING.md).
 #
@@ -27,8 +27,8 @@ env:
 
 jobs:
   changes:
-    name: Check for docs-only changes
-    # Docs-only means every path is under docs/, LICENSE, or Markdown outside the
+    name: Check for changes outside docs and the site
+    # Skip when every path is under docs/ or site/, is LICENSE, or is Markdown outside the
     # embedded and code folders (templates/ ships Markdown inside the CLI).
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
@@ -54,11 +54,11 @@ jobs:
              ! git diff --no-renames --name-only -z "$merge_base" "$HEAD_SHA" -- > "$paths"; then
             mode=unknown
           elif [[ -s "$paths" ]]; then
-            mode=docs-only
+            mode=docs-or-site
             while IFS= read -r -d '' path; do
               case "$path" in
                 cli/*|image/*|proxy/*|templates/*|tools/*) mode=full; break ;;
-                docs/*|*.md|LICENSE) ;;
+                docs/*|site/*|*.md|LICENSE) ;;
                 *) mode=full; break ;;
               esac
             done < "$paths"
@@ -68,7 +68,7 @@ jobs:
   unit:
     name: Build and unit tests (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.mode == 'docs-only') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.mode == 'docs-or-site') }}
     strategy:
       fail-fast: false
       matrix:
@@ -154,7 +154,7 @@ jobs:
   proxy-image:
     name: Build the proxy image (linux/amd64 and linux/arm64)
     needs: changes
-    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.mode == 'docs-only') }}
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.mode == 'docs-or-site') }}
     # On x64, so the arm64 image is cross-compiled, as the release builds it.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -214,15 +214,15 @@ jobs:
           PROXY_IMAGE_RESULT: ${{ needs.proxy-image.result }}
           PROXY_IMAGE_ARM64_RESULT: ${{ needs.proxy-image-arm64.result }}
         run: |
-          if [[ "$CHANGES_RESULT" == success && "$CI_MODE" == docs-only &&
+          if [[ "$CHANGES_RESULT" == success && "$CI_MODE" == docs-or-site &&
                 "$UNIT_RESULT" == skipped && "$INTEGRATION_RESULT" == skipped &&
                 "$PROXY_IMAGE_RESULT" == skipped && "$PROXY_IMAGE_ARM64_RESULT" == skipped ]]; then
-            echo 'Docs-only PR. Unit tests, integration tests and the proxy image build skipped.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Only docs or site files changed. Unit tests, integration tests and the proxy image build skipped.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
           if [[ "$EVENT_NAME" == pull_request &&
-                ( "$CHANGES_RESULT" != success || ( "$CI_MODE" != full && "$CI_MODE" != docs-only ) ) ]]; then
+                ( "$CHANGES_RESULT" != success || ( "$CI_MODE" != full && "$CI_MODE" != docs-or-site ) ) ]]; then
             echo '::warning::Could not classify the full PR diff. Checking the full test run.'
           fi
 
