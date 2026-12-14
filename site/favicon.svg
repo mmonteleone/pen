@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <style>
+    path { fill: #111 }
+    @media (prefers-color-scheme: dark) { path { fill: white } }
+  </style>
+  <!-- Wider gaps keep the three layers distinct at tab size. -->
+  <path d="M0 15 10 9 21 15 26 12 21 9V6.5L28 10.75 29.5 10 21 5V2.5L32 9V11.5L21 18 10 12 0 18Z"/>
+  <path d="M0 20 10 14 21 20 32 13.5V16.5L21 23 10 17 0 23Z"/>
+  <path d="M0 25 10 19 21 25 32 18.5V21.5L21 28 10 22 0 28Z"/>
+</svg>

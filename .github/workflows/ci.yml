@@ -27,9 +27,10 @@ env:
 
 jobs:
   changes:
-    name: Check for docs-only changes
-    # Docs-only means every path is under docs/, LICENSE, or Markdown outside the
-    # embedded and code folders (templates/ ships Markdown inside the CLI).
+    name: Check for changes outside docs and the site
+    # The existing docs-only mode covers the site and its deployment workflow too.
+    # Check embedded and code folders before matching Markdown because the CLI
+    # ships some Markdown, including files under templates/.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
     outputs:
@@ -46,6 +47,16 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          # Compare everything outside this job, including the next job's header.
+          without_classifier() {
+            git show "$1:.github/workflows/ci.yml" |
+              awk '
+                /^  changes:$/ { classifier = 1; next }
+                /^[^ ]|^ [^ ]|^  [^ ]/ { classifier = 0 }
+                !classifier
+              '
+          }
+
           paths="$RUNNER_TEMP/pen-pr-paths"
           mode=full
           # Use the PR's merge base and see both paths of any rename.
@@ -58,7 +69,15 @@ jobs:
             while IFS= read -r -d '' path; do
               case "$path" in
                 cli/*|image/*|proxy/*|templates/*|tools/*) mode=full; break ;;
-                docs/*|*.md|LICENSE) ;;
+                .github/workflows/ci.yml)
+                  if ! without_classifier "$merge_base" > "$RUNNER_TEMP/ci-base" ||
+                     ! without_classifier "$HEAD_SHA" > "$RUNNER_TEMP/ci-head" ||
+                     ! cmp -s "$RUNNER_TEMP/ci-base" "$RUNNER_TEMP/ci-head"; then
+                    mode=full
+                    break
+                  fi
+                  ;;
+                docs/*|site/*|.github/workflows/site.yml|*.md|LICENSE) ;;
                 *) mode=full; break ;;
               esac
             done < "$paths"

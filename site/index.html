@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Pen — A sandbox for coding agents</title>
+  <link rel="canonical" href="https://pen.montele.one/">
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <meta name="description" content="Run a coding agent in a container on your live checkout, alongside you and your tools or unattended.">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Pen — A sandbox for coding agents">
+  <meta property="og:description" content="Run a coding agent in a container on your live checkout, alongside you and your tools or unattended.">
+  <meta property="og:url" content="https://pen.montele.one/">
+  <meta property="og:image" content="https://pen.montele.one/preview.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Pen — A sandbox for coding agents. Example command: pen claude">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="../docs/assets/pen-logo-white.svg">
+        <img src="../docs/assets/pen-logo-black.svg" alt="">
+      </picture>
+      Pen
+    </h1>
+  </header>
+  <main>
+    <p>A sandbox for coding agents.</p>
+    <fieldset>
+      <legend>Choose a coding agent</legend>
+      <label><input type="radio" value="claude" name="agent" checked>Claude Code</label>
+      <label><input type="radio" value="codex" name="agent">Codex</label>
+      <label><input type="radio" value="opencode" name="agent">OpenCode</label>
+      <label><input type="radio" value="pi" name="agent">Pi</label>
+    </fieldset>
+    <code aria-live="polite"><span aria-hidden="true">$ </span>pen <b>claude</b></code>
+    <p>Pen sets up a container with your coding agent and development tools. The agent works directly on your checkout, alongside you and your tools or unattended. Pen’s network and filesystem proxy safely filters outbound traffic and protects Git configuration and hooks.</p>
+    <a href="https://github.com/mmonteleone/pen">GitHub ↗</a>
+  </main>
+  <script>
+    const agents = document.querySelector('fieldset');
+    function showCommand() {
+      document.querySelector('code b').textContent = agents.querySelector(':checked').value;
+    }
+    agents.addEventListener('change', showCommand);
+    window.addEventListener('pageshow', showCommand);
+  </script>
+</body>
+</html>
