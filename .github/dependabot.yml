@@ -1,0 +1,29 @@
+# Bumps the digest-pinned images in proxy/Dockerfile (busybox and the .NET SDK
+# image its build stage runs in) and the SHA-pinned Actions, one grouped PR per
+# ecosystem a month. Not covered: image/Dockerfile's ubuntu:26.04 and
+# compose.yaml's docker:dind, which float on purpose. Major bumps of the SDK
+# image are ignored, since its major moves with cli/global.json.
+version: 2
+updates:
+  - package-ecosystem: docker
+    directory: /proxy
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      proxy-bases:
+        patterns: ['*']
+    ignore:
+      - dependency-name: '*dotnet/sdk'
+        update-types: ['version-update:semver-major']
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

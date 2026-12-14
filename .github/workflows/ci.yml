@@ -1,8 +1,10 @@
 name: CI
 
 # Build, unit tests on macOS and Linux, then the integration suite on Linux (rootful
-# Docker). PRs that touch only docs skip these jobs. The release workflow calls
-# this too. Rootless Docker and macOS integration runs stay manual (CONTRIBUTING.md).
+# Docker), and alongside them the proxy image for both Linux architectures, built on
+# x64 (cross-compiling arm64's) and run on arm64. PRs that touch only docs skip these
+# jobs. The release workflow calls this too. Rootless Docker and macOS integration
+# runs stay manual (CONTRIBUTING.md).
 #
 # Pushes to main don't run CI: the main ruleset requires an up-to-date PR with a
 # passing "CI result", so the merged tree is the tree CI tested.
@@ -116,9 +118,10 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
       # install.sh also built Pen's proxy image for this runner's architecture,
       # tagged pen-proxy:dev as well as the tag pen runs. Its gzip-compressed size
-      # stands for what a user pulls. The limit is about four times its size on
-      # scratch (3.8 MB): room for pen-proxy to grow, while a distro base such as
-      # Debian or Ubuntu, a .NET runtime image or shipped debug symbols fails.
+      # stands for what a user pulls. The limit is about one and a half times its
+      # size on scratch (10.4 MB on amd64, 10.0 MB on arm64): room for pen-proxy
+      # to grow, while a distro base such as Debian or Ubuntu, a .NET runtime
+      # image or shipped debug symbols fails.
       - name: Check the proxy image's size
         env:
           MAX_COMPRESSED_BYTES: 15000000
@@ -148,9 +151,55 @@ jobs:
         working-directory: cli
         run: dotnet run --project Pen.IntegrationTests
 
+  proxy-image:
+    name: Build the proxy image (linux/amd64 and linux/arm64)
+    needs: changes
+    if: ${{ !cancelled() && !(needs.changes.result == 'success' && needs.changes.outputs.mode == 'docs-only') }}
+    # On x64, so the arm64 image is cross-compiled, as the release builds it.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build
+        run: |
+          docker buildx build --platform linux/amd64,linux/arm64 -f proxy/Dockerfile \
+            --provenance=false --sbom=false -t pen-proxy:ci \
+            --output "type=oci,dest=$RUNNER_TEMP/pen-proxy.tar" .
+      # Not named pen-*, which the release job collects when it calls this workflow.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: proxy-image-oci
+          path: ${{ runner.temp }}/pen-proxy.tar
+          if-no-files-found: error
+          retention-days: 1
+
+  proxy-image-arm64:
+    name: Run the proxy image (linux/arm64)
+    needs: proxy-image
+    if: ${{ !cancelled() && needs.proxy-image.result == 'success' }}
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: proxy-image-oci
+          path: ${{ runner.temp }}/proxy-image
+      - name: Load the arm64 image
+        run: docker load --platform linux/arm64 -i "$RUNNER_TEMP/proxy-image/pen-proxy.tar"
+      - name: Run the proxy image
+        run: bash .github/scripts/check-proxy-image.sh pen-proxy:ci linux/arm64
+
   result:
     name: CI result
-    needs: [changes, unit, integration]
+    needs: [changes, unit, integration, proxy-image, proxy-image-arm64]
     if: ${{ always() }}
     runs-on: ubuntu-26.04
     steps:
@@ -162,10 +211,13 @@ jobs:
           CI_MODE: ${{ needs.changes.outputs.mode }}
           UNIT_RESULT: ${{ needs.unit.result }}
           INTEGRATION_RESULT: ${{ needs.integration.result }}
+          PROXY_IMAGE_RESULT: ${{ needs.proxy-image.result }}
+          PROXY_IMAGE_ARM64_RESULT: ${{ needs.proxy-image-arm64.result }}
         run: |
           if [[ "$CHANGES_RESULT" == success && "$CI_MODE" == docs-only &&
-                "$UNIT_RESULT" == skipped && "$INTEGRATION_RESULT" == skipped ]]; then
-            echo 'Docs-only PR. Unit and integration tests skipped.' >> "$GITHUB_STEP_SUMMARY"
+                "$UNIT_RESULT" == skipped && "$INTEGRATION_RESULT" == skipped &&
+                "$PROXY_IMAGE_RESULT" == skipped && "$PROXY_IMAGE_ARM64_RESULT" == skipped ]]; then
+            echo 'Docs-only PR. Unit tests, integration tests and the proxy image build skipped.' >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
@@ -174,8 +226,11 @@ jobs:
             echo '::warning::Could not classify the full PR diff. Checking the full test run.'
           fi
 
-          echo "Build and unit tests: $UNIT_RESULT. Integration tests: $INTEGRATION_RESULT." >> "$GITHUB_STEP_SUMMARY"
-          if [[ "$UNIT_RESULT" != success || "$INTEGRATION_RESULT" != success ]]; then
-            echo "::error::Build and unit tests: $UNIT_RESULT. Integration tests: $INTEGRATION_RESULT."
+          summary="Build and unit tests: $UNIT_RESULT. Integration tests: $INTEGRATION_RESULT."
+          summary+=" Proxy image build: $PROXY_IMAGE_RESULT. Proxy image run (arm64): $PROXY_IMAGE_ARM64_RESULT."
+          echo "$summary" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$UNIT_RESULT" != success || "$INTEGRATION_RESULT" != success ||
+                "$PROXY_IMAGE_RESULT" != success || "$PROXY_IMAGE_ARM64_RESULT" != success ]]; then
+            echo "::error::$summary"
             exit 1
           fi

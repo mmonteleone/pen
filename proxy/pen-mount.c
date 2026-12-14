@@ -176,7 +176,7 @@
 // How long a filter mount on top has to answer statfs, in seconds.
 #define STATFS_PATIENCE 10
 
-struct open_how {
+struct pen_open_how {
   uint64_t flags;
   uint64_t mode;
   uint64_t resolve;
@@ -314,7 +314,7 @@ static int open_target_namespace(const char *pid) {
 // was seen to leave the target's read-only mount over a file the host had just replaced detached. Returns -1 with
 // errno set when it can't.
 static int open_directory(int dirfd, const char *path, uint64_t resolve) {
-  struct open_how how = {
+  struct pen_open_how how = {
       .flags = O_PATH | O_DIRECTORY | O_CLOEXEC,
       .resolve = PEN_RESOLVE_NO_SYMLINKS | PEN_RESOLVE_NO_MAGICLINKS | resolve,
   };
