@@ -94,13 +94,15 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
 
     [Fact(DisplayName = "registrations that name no running attach don't hold the session: an ended attach, a dead "
         + "PID, PID 1 with another start time, a garbled and an empty file, a process the agent started and one it "
-        + "orphaned, both with their true start times, a FIFO, and a link to a file naming a docker exec process")]
+        + "orphaned, both with their true start times, the proxy's process (PPid 0 here too, but in another "
+        + "container's cgroup), a FIFO, and a link to a file naming a docker exec process")]
     public void RegistrationsOfNoRunningAttachDontCount() =>
         Assert.True(
             fixture.Forged.ExitCode == 0
                 && new[]
                     {
-                        "ended", "dead", "restarted", "garbled", "empty", "agents", "orphaned", "fifo", "linked",
+                        "ended", "dead", "restarted", "garbled", "empty", "agents", "orphaned", "proxy", "fifo",
+                        "linked",
                     }
                     .All(id => fixture.Forged.HasStdoutLine($"{id}.pid"))
                 && fixture.Unheld.ExitCode == 2
@@ -641,6 +643,10 @@ public sealed class AttachEntrypointTests(AttachEntrypointTests.Fixture fixture)
                 child=$(cat /tmp/agents-child) orphan=$(cat /tmp/agents-orphan)
                 echo "$child $(start_of "$child")" >/run/pen/attach/agents.pid
                 echo "$orphan $(start_of "$orphan")" >/run/pen/attach/orphaned.pid
+                # The proxy container shares this PID namespace: its server's parent is outside this container too.
+                proxy=$(pgrep -x pen-proxy | head -n 1)
+                [ "$(awk '/^PPid:/ { print $2 }' "/proc/$proxy/status")" = 0 ]
+                echo "$proxy $(start_of "$proxy")" >/run/pen/attach/proxy.pid
                 mkfifo /run/pen/attach/fifo.pid
                 echo "$execd $(start_of "$execd")" >/run/pen/exec.pid
                 ln -s /run/pen/exec.pid /run/pen/attach/linked.pid

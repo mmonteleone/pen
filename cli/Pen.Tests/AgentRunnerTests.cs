@@ -54,13 +54,13 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System);
         var session = NewSession(t);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals)
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System)
             .Run(["true"], "tok_secret", [new("FOO", "foo_secret")]);
 
         Assert.Equal(0, exit);
         // -T only when stdin or stdout isn't a terminal, as under a test runner.
         var notTty = Native.IsATty(0) && Native.IsATty(1) ? "" : " -T";
-        var call = Assert.Single(File.ReadAllLines(Calls(t)));
+        var call = Assert.Single(File.ReadAllLines(Calls(t)), call => call.StartsWith("compose ", StringComparison.Ordinal));
         Assert.EndsWith($" run --rm --name {session.Container}{notTty} -e GH_TOKEN -e FOO agent true", call,
             StringComparison.Ordinal);
         Assert.DoesNotContain("_secret", call, StringComparison.Ordinal);
@@ -95,7 +95,7 @@ public class AgentRunnerTests
         try
         {
             var (exit, stderr) = RunCapturingStderr(() =>
-                new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
+                new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
             Assert.Equal(1, exit);
             Assert.Equal("pen: error: docker not found: is it installed and on PATH?\n", stderr);
@@ -109,23 +109,224 @@ public class AgentRunnerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void AFailedRunReportsOnlyTheExitedProxysDiagnostic(bool proxyExited)
+    public void AFailedRunReportsTheErrorsTheProxyLogged(bool proxyFailed)
     {
         using var t = new TempDir();
+        var session = NewSession(t);
+        var logs = proxyFailed
+            ? """
+                echo '{"EventId":1,"LogLevel":"Information","Category":"Pen.Proxy","Message":"pen-proxy started"}'
+                echo '{"EventId":4,"LogLevel":"Critical","Category":"Pen.Proxy","Message":"pen-proxy start failed: bad"}'
+                echo 'pen-proxy start: fs.suid_dumpable is 1 on the host; it must be 0 or 2' >&2
+                """
+            : """
+                echo '{"EventId":1,"LogLevel":"Information","Category":"Pen.Proxy","Message":"pen-proxy started"}'
+                """;
         using var fake = new FakeDocker(t, $$"""
             case " $* " in
               *" run --rm "*) exit 1 ;;
-              *" ps --all --status exited --quiet proxy "*) {{(proxyExited ? "echo deadbeef" : ":")}} ;;
-              " logs --tail 30 deadbeef ") echo 'access log'; echo 'squid failed to start' >&2 ;;
+              " logs --tail 50 {{session.ProxyContainer}} ")
+                {{logs}}
+                ;;
             esac
             """);
         using var signals = new SessionSignals(TimeProvider.System);
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(1, exit);
-        Assert.Equal(proxyExited ? "pen: Squid proxy diagnostics:\n  squid failed to start\n" : "", stderr);
+        Assert.Equal(proxyFailed
+            ? "pen: the session's proxy reported:\n  pen-proxy start failed: bad\n"
+                + "  pen-proxy start: fs.suid_dumpable is 1 on the host; it must be 0 or 2\n"
+            : "", stderr);
+    }
+
+    [Fact]
+    public void AFailedDockerRunReportsTheErrorsProxyDindLoggedToo()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.CreateDirectory(session.ProxyDindConfigDir);
+        File.WriteAllText(session.ProxyDindConfigPath, "{}");
+        const string Failed = """echo '{"EventId":4,"LogLevel":"Error","Message":"lost /repo/.git"}'""";
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*) exit 1 ;;
+              " logs --tail 50 {{session.ProxyContainer}} ") {{Failed}} ;;
+              " logs --tail 50 {{session.ProxyDindContainer}} ") {{Failed}} ;;
+            esac
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+        var env = new Dictionary<string, string> { ["PEN_UID"] = "501", ["PEN_GID"] = "20" };
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, env, signals, TimeProvider.System).Run(["true"], null, []));
+
+        Assert.Equal(1, exit);
+        Assert.Equal("pen: the session's proxy reported:\n  lost /repo/.git\n"
+            + "pen: the session's proxy-dind reported:\n  lost /repo/.git\n", stderr);
+    }
+
+    [Fact]
+    public void TheProxysErrorsAreTheLastFew_AndEscapedWhenShown()
+    {
+        var stdout = string.Concat(Enumerable.Range(1, 12).Select(i =>
+            $$"""{"LogLevel":"Error","Message":"error {{i}}"}""" + "\n"));
+        var errors = AgentRunner.SelectProxyErrors(stdout + "{\"LogLevel\":\"Warning\",\"Message\":\"w\"}\nnot json\n", "");
+        Assert.Equal(Enumerable.Range(3, 10).Select(i => $"error {i}"), errors);
+        Assert.Equal(["a\u001b[2Jb"], AgentRunner.SelectProxyErrors("", "a\u001b[2Jb\n"));
+    }
+
+    [Fact]
+    public void TheProxyStartsOnceTheAgentsContainerRuns()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*)
+                i=0; while [ ! -e proxy-up ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+                [ -e proxy-up ] || exit 9
+                exit 0 ;;
+              " ps -a --filter name=^/?{{session.Container}}$ --filter status=running "*)
+                n=$(cat polls 2>/dev/null || echo 0); n=$((n + 1)); echo $n > polls
+                # Running from the third look on.
+                [ $n -lt 3 ] || echo {{session.Container}}
+                exit 0 ;;
+              *" up -d --no-deps proxy ") : > proxy-up; exit 0 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
+
+        Assert.Equal(0, exit);
+        Assert.Equal("3", File.ReadAllText(Path.Combine(t.Path, "polls")).Trim());
+        var calls = ReadCallLines(t);
+        Assert.EndsWith($" -p {session.ComposeProject} up -d --no-deps proxy",
+            Assert.Single(calls, call => call.Contains(" up ", StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.True(File.Exists(session.ProxyStartedMarker), "the proxy's start is recorded");
+    }
+
+    [Fact]
+    public void AProxyStartThatCantBeRecordedEndsTheSession_SayingWhy()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        // Something in the way of the marker.
+        Directory.CreateDirectory(session.ProxyStartedMarker);
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*)
+                i=0; while [ ! -e removed ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+                exit 137 ;;
+              " ps -a --filter name=^/?{{session.Container}}$ --filter status=running "*) echo {{session.Container}}; exit 0 ;;
+              " rm -f {{session.Container}} ") : > removed; exit 0 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
+
+        Assert.Equal(137, exit);
+        Assert.StartsWith(
+            "pen: error: couldn't record that the session's proxy started, so the session is ending: ", stderr);
+        Assert.Contains($"rm -f {session.Container}", ReadCallLines(t));
+    }
+
+    [Fact]
+    public void AProxyThatWontStartEndsTheSession_SayingWhy()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*)
+                i=0; while [ ! -e removed ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+                exit 137 ;;
+              " ps -a --filter name=^/?{{session.Container}}$ --filter status=running "*) echo {{session.Container}}; exit 0 ;;
+              *" up -d --no-deps proxy ") echo 'Error response from daemon: no such image' >&2; exit 1 ;;
+              " rm -f {{session.Container}} ") : > removed; exit 0 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
+
+        Assert.Equal(137, exit);
+        Assert.StartsWith("pen: error: couldn't start the session's proxy, so the session is ending: Error response from daemon: no such image\n",
+            stderr);
+        Assert.Contains($"rm -f {session.Container}", ReadCallLines(t));
+        Assert.False(File.Exists(session.ProxyStartedMarker), "a proxy that didn't start is recorded as started");
+    }
+
+    [Fact]
+    public void AnAgentThatExitsBeforeItsProxyStartsIsntBlamedOnTheProxy()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        // The agent's entrypoint fails as the proxy starts, so compose run removes its container and up can't join
+        // its PID namespace.
+        using var fake = new FakeDocker(t, $$"""
+            case " $* " in
+              *" run --rm "*)
+                i=0; while [ ! -e gone ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done
+                sleep 0.2; exit 1 ;;
+              " ps -a --filter name=^/?{{session.Container}}$ --filter status=running "*)
+                [ -e gone ] || echo {{session.Container}}; exit 0 ;;
+              *" up -d --no-deps proxy ")
+                : > gone
+                echo 'Error response from daemon: No such container: {{session.Container}}' >&2; exit 1 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
+
+        Assert.Equal(1, exit);
+        Assert.DoesNotContain("proxy", stderr, StringComparison.Ordinal);
+        Assert.DoesNotContain($"rm -f {session.Container}", ReadCallLines(t));
+    }
+
+    [Fact]
+    public void AStopWhileProxyDindStartsEndsTheSessionWithoutAnError()
+    {
+        using var t = new TempDir();
+        var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.CreateDirectory(session.ProxyDindConfigDir);
+        File.WriteAllText(session.ProxyDindConfigPath, "{}");
+        using var fake = new FakeDocker(t, """
+            case " $* " in
+              *" up -d --wait --no-deps dind "*) exit 0 ;;
+              *" up -d --no-deps proxy-dind "*) sleep 1; echo boom >&2; exit 1 ;;
+            esac
+            exit 0
+            """);
+        using var signals = new SessionSignals(TimeProvider.System);
+        var env = new Dictionary<string, string> { ["PEN_UID"] = "501", ["PEN_GID"] = "20" };
+        var stop = new Thread(() =>
+        {
+            Thread.Sleep(300);
+            signals.RequestStop();
+        });
+        stop.Start();
+
+        var (exit, stderr) = RunCapturingStderr(() =>
+            new AgentRunner(session, env, signals, TimeProvider.System).Run(["true"], null, []));
+        stop.Join();
+
+        Assert.Equal(1, exit);
+        Assert.Equal("pen: stopped before the session started\n", stderr);
     }
 
     [Fact]
@@ -137,7 +338,7 @@ public class AgentRunnerTests
         signals.RequestStop();
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
         Thread.Sleep(Settle);
 
         Assert.Equal(1, exit);
@@ -163,7 +364,7 @@ public class AgentRunnerTests
         });
         stopper.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         stopper.Join();
 
         Assert.True(File.Exists(running), "the agent never started");
@@ -178,13 +379,14 @@ public class AgentRunnerTests
         using var fake = new FakeDocker(t, Docker);
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
-        var exit = new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(NewSession(t), new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         signals.RequestStop(); // a hangup during teardown, say
         Thread.Sleep(Settle);
 
         Assert.Equal(0, exit);
-        var call = Assert.Single(File.ReadAllLines(Calls(t)));
-        Assert.Contains(" run --rm ", call, StringComparison.Ordinal);
+        var calls = File.ReadAllLines(Calls(t));
+        Assert.Single(calls, call => call.Contains(" run --rm ", StringComparison.Ordinal));
+        Assert.DoesNotContain(calls, call => call.StartsWith("rm ", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -225,7 +427,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(5, exit);
         Assert.Equal("", stderr);
@@ -247,21 +449,22 @@ public class AgentRunnerTests
         using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(0, exit);
         Assert.Contains($"wait {session.Container}", ReadCallLines(t));
     }
 
     /// <summary>
-    /// A container paused by pen worktree add or remove is still waited for, and the agent is stopped once it's
-    /// unpaused, rather than teardown removing it under the attached processes.
+    /// A docker session's container paused by pen worktree add or remove is still waited for, and the agent is stopped
+    /// once it's unpaused, rather than teardown removing it under the attached processes.
     /// </summary>
     [Fact]
     public void ComposeExitingUnderAPausedContainerKeptForAttachedProcesses_WaitsForIt()
     {
         using var t = new TempDir();
         var session = NewSession(t);
+        File.WriteAllText(session.DockerMarker, "");
         using var fake = new FakeDocker(t, HungUpCompose(session));
         var paused = Path.Combine(t.Path, "paused");
         File.WriteAllText(paused, "");
@@ -285,7 +488,7 @@ public class AgentRunnerTests
         });
         unpauser.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         unpauser.Join();
 
         Assert.False(execWhilePaused, "the agent was stopped while the session was paused");
@@ -305,12 +508,13 @@ public class AgentRunnerTests
         File.WriteAllText(session.AttachGateFile, "");
         using var signals = new SessionSignals(TimeProvider.System);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(129, exit);
         Assert.False(signals.Stopping);
+        // The proxy's start looks for the container running; only the wait for attached processes looks for it paused.
         Assert.DoesNotContain(ReadCallLines(t), call =>
-            call.StartsWith("ps -a ", StringComparison.Ordinal) || call.StartsWith("exec ", StringComparison.Ordinal)
+            call.Contains("status=paused", StringComparison.Ordinal) || call.StartsWith("exec ", StringComparison.Ordinal)
                 || call.StartsWith("wait ", StringComparison.Ordinal));
     }
 
@@ -325,7 +529,7 @@ public class AgentRunnerTests
         using var attached = FileLock.TryTake(session.AttachGateFile, exclusive: false);
         using var signals = new SessionSignals(TimeProvider.System);
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
 
         Assert.Equal(129, exit);
         Assert.False(signals.Stopping);
@@ -345,7 +549,7 @@ public class AgentRunnerTests
         using var signals = new SessionSignals(TimeProvider.System) { Grace = TimeSpan.FromMilliseconds(100) };
 
         var (exit, stderr) = RunCapturingStderr(() =>
-            new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []));
+            new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []));
 
         Assert.Equal(129, exit);
         Assert.Equal("", stderr);
@@ -378,7 +582,7 @@ public class AgentRunnerTests
         });
         stopper.Start();
 
-        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals).Run(["true"], null, []);
+        var exit = new AgentRunner(session, new Dictionary<string, string>(), signals, TimeProvider.System).Run(["true"], null, []);
         stopper.Join();
 
         Assert.False(removedAfterFirst, "the first stop removed the container");

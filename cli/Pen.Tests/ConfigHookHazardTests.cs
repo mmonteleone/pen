@@ -39,7 +39,7 @@ public sealed class ConfigHookHazardTests : IDisposable
     {
         var open = running ?? [];
         var lists = ModuleBaseline.ReadOpenLists(open, _git, dir);
-        var mounts = new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var found = RepoScan.FindModuleRepos(_git);
         var modules = ModuleBaseline.Choose(found, lists);
         var session = new SessionDir(Key, _t.Sub("runtime", "sessions", id));

@@ -18,6 +18,7 @@
     </AssemblyAttribute>
     <InternalsVisibleTo Include="Pen.Tests" />
     <InternalsVisibleTo Include="Pen.IntegrationTests" />
+    <InternalsVisibleTo Include="Pen.Proxy.Tests" />
   </ItemGroup>
 
   <ItemGroup>

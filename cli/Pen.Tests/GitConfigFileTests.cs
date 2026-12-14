@@ -21,7 +21,7 @@ public class GitConfigFileTests
             	long = one \
             two
             """;
-        var e = GitConfigFile.Parse(text);
+        var e = GitConfigReader.Parse(text);
         Assert.Contains(new GitConfigFile.Entry("core", null, "bare", "false"), e);
         Assert.Contains(new GitConfigFile.Entry("core", null, "fsmonitor", "a \"quoted\" value"), e);
         Assert.Contains(new GitConfigFile.Entry("remote", "Origin", "url", "x"), e);
@@ -38,15 +38,15 @@ public class GitConfigFileTests
     public void AComment_EndsAtItsNewline_EvenAfterABackslash(string body)
     {
         // git reads the next line as a key, so taking it as continuing the comment would miss it.
-        var e = GitConfigFile.Parse("[core]\n" + body + "\n");
+        var e = GitConfigReader.Parse("[core]\n" + body + "\n");
         Assert.Contains(new GitConfigFile.Entry("core", null, "hookspath", "x"), e);
     }
 
     [Fact]
     public void AValue_ContinuesAfterABackslash_ButNotAfterAnEscapedOne()
     {
-        Assert.Contains(new GitConfigFile.Entry("a", null, "k", "xy"), GitConfigFile.Parse("[a]\nk = x\\\ny # c\n"));
-        Assert.Contains(new GitConfigFile.Entry("a", null, "k", "x\\"), GitConfigFile.Parse("[a]\nk = x\\\\\nother = 1\n"));
+        Assert.Contains(new GitConfigFile.Entry("a", null, "k", "xy"), GitConfigReader.Parse("[a]\nk = x\\\ny # c\n"));
+        Assert.Contains(new GitConfigFile.Entry("a", null, "k", "x\\"), GitConfigReader.Parse("[a]\nk = x\\\\\nother = 1\n"));
     }
 
     [Theory]
@@ -57,7 +57,7 @@ public class GitConfigFileTests
     [InlineData("\" \" x  ", "  x")]
     [InlineData("x\\t  ", "x\t")]
     public void Whitespace_IsTrimmedOnlyWhereItIsNotQuotedOrEscaped(string written, string value) =>
-        Assert.Contains(new GitConfigFile.Entry("a", null, "k", value), GitConfigFile.Parse($"[a]\nk = {written}\n"));
+        Assert.Contains(new GitConfigFile.Entry("a", null, "k", value), GitConfigReader.Parse($"[a]\nk = {written}\n"));
 
     [Theory]
     [InlineData("true", true)]
@@ -84,7 +84,7 @@ public class GitConfigFileTests
         File.WriteAllText(bad, "[core\n");
         var dir = t.Sub("dir");
         static IReadOnlyList<GitConfigFile.Entry>? TryParseFile(string path) =>
-            GitConfigFile.TryParseFile(path, out var entries, out _, out _) ? entries : null;
+            GitConfigReader.TryParseFile(path, out var entries, out _, out _) ? entries : null;
 
         Assert.Equal([new GitConfigFile.Entry("core", null, "bare", "false")], TryParseFile(good));
         Assert.Empty(TryParseFile(Path.Combine(t.Path, "missing"))!);
@@ -93,15 +93,15 @@ public class GitConfigFileTests
         Assert.Null(TryParseFile(dir));
         foreach (var unparseable in new[] { bad, dir })
         {
-            Assert.False(GitConfigFile.TryParseFile(unparseable, out _, out var error, out _));
-            Assert.Equal(Assert.Throws<PenException>(() => GitConfigFile.ParseFile(unparseable)).Message, error);
+            Assert.False(GitConfigReader.TryParseFile(unparseable, out _, out var error, out _));
+            Assert.Equal(Assert.Throws<PenException>(() => GitConfigReader.ParseFile(unparseable)).Message, error);
         }
     }
 
     [Fact]
     public void FindLast_TakesTheLastValue_InExactlyTheSubsectionAsked()
     {
-        var entries = GitConfigFile.Parse("""
+        var entries = GitConfigReader.Parse("""
             [core]
             	worktree = first
             [core "x"]
@@ -126,7 +126,7 @@ public class GitConfigFileTests
     [Fact]
     public void FindLast_IgnoresEntriesOnlyInASubsection_WhenNoneIsAsked()
     {
-        var entries = GitConfigFile.Parse("[extensions \"x\"]\n\tworktreeConfig = true\n");
+        var entries = GitConfigReader.Parse("[extensions \"x\"]\n\tworktreeConfig = true\n");
         Assert.Null(GitConfigFile.FindLast(entries, "extensions", "worktreeconfig"));
         Assert.Equal("true", GitConfigFile.FindLast(entries, "extensions", "worktreeconfig", "x"));
     }
@@ -134,7 +134,7 @@ public class GitConfigFileTests
     [Fact]
     public void FindLast_MatchesTheLowercasedSectionAndKey_AsTheEntriesHoldThem()
     {
-        var entries = GitConfigFile.Parse("[Extensions]\n\tWorktreeConfig = true\n");
+        var entries = GitConfigReader.Parse("[Extensions]\n\tWorktreeConfig = true\n");
         Assert.Equal("true", GitConfigFile.FindLast(entries, "extensions", "worktreeconfig"));
         Assert.Null(GitConfigFile.FindLast(entries, "Extensions", "WorktreeConfig"));
     }

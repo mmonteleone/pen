@@ -1,7 +1,10 @@
 using System.Globalization;
+using System.Text.Json;
 using Pen.GitProtection;
+using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
+using Pen.Shared.Control;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Sessions;
@@ -10,8 +13,9 @@ namespace Pen.Sessions;
 /// One session's directory, sessions/&lt;id&gt; under the project's runtime dir, and the files in it.
 /// </summary>
 /// <remarks>
-/// It holds the session's lock, its gate and attach files, the generated compose.yaml, squid.conf and ACL files, the
-/// env compose needs, the records pen ps and the session-end check read, and the proxy log, which outlives the session.
+/// It holds the session's lock, its gate and attach files, the generated compose.yaml, the proxy's proxy.json, the env
+/// compose needs, the records pen ps and the session-end check read, and the proxy's event log, which outlives the
+/// session.
 /// </remarks>
 internal sealed class SessionDir(string projectKey, string path)
 {
@@ -44,71 +48,194 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </summary>
     public string OverrideFile => GetPath("session.yaml");
 
-    /// <summary>
-    /// Gets the path of the proxy's allowlist ACL file: the domains allowed by name, in open egress too.
-    /// </summary>
-    public string AllowlistFile => GetPath("allowlist.txt");
+    /// <summary>Gets the name of the proxy's container.</summary>
+    public string ProxyContainer => $"{ComposeProject}-proxy";
 
-    /// <summary>Gets the path of the proxy's deny ACL file: the denied domains, which beat every allow.</summary>
+    /// <summary>
+    /// Gets the path of the dir holding proxy.json, which the proxy's container mounts read-only at /etc/pen-proxy.
+    /// </summary>
+    /// <remarks>The dir, not the file, is mounted, so a proxy.json replaced through a rename is what it sees.</remarks>
+    public string ProxyConfigDir => GetPath("proxy");
+
+    /// <summary>Gets the path of proxy.json, the proxy's settings and the policy it starts with
+    /// (<see cref="ProxyConfigFile"/>).</summary>
+    public string ProxyConfigPath => System.IO.Path.Combine(ProxyConfigDir, "proxy.json");
+
+    /// <summary>Gets the name of the container of dind's git filter, in a docker session (proxy-dind).</summary>
+    public string ProxyDindContainer => $"{ComposeProject}-proxy-dind";
+
+    /// <summary>
+    /// Gets the path of the dir holding proxy-dind's proxy.json, which its container mounts read-only at
+    /// /etc/pen-proxy: there only in a docker session whose proxy runs the git filter.
+    /// </summary>
+    public string ProxyDindConfigDir => GetPath("proxy-dind");
+
+    /// <summary>Gets the path of proxy-dind's proxy.json (<see cref="ProxyConfigFile.ForDind"/>).</summary>
+    public string ProxyDindConfigPath => System.IO.Path.Combine(ProxyDindConfigDir, "proxy.json");
+
+    /// <summary>Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started proxy-dind.
+    /// </summary>
+    public string ProxyDindStartedMarker => GetPath("proxy-dind-started");
+
+    /// <summary>Tells whether the session runs proxy-dind: a docker session whose proxy runs the git filter.</summary>
+    public bool HasProxyDind => IsDocker && File.Exists(ProxyDindConfigPath);
+
+    /// <summary>
+    /// Gets the path of the marker <see cref="AgentRunner"/> writes once compose up has started the session's proxy.
+    /// </summary>
     /// <remarks>
-    /// A session started by a Pen without deny has none, and no deny or open ACL in its squid.conf either.
+    /// Before it's there, a missing proxy container is one not created yet, which reads proxy.json when it starts;
+    /// after, one that was removed, leaving the session without a network. Only Pen writes it: the session dir isn't
+    /// mounted into any container.
     /// </remarks>
-    public string DenylistFile => GetPath("denylist.txt");
-
-    /// <summary>Gets the path of the proxy's open-egress ACL file, which matches any name in open egress.</summary>
-    public string OpenEgressFile => GetPath("open-egress.txt");
+    public string ProxyStartedMarker => GetPath("proxy-started");
 
     /// <summary>
-    /// Checks whether the session's proxy has the deny and open ACLs, as one started by this Pen does.
+    /// Gets the path of the marker the session's own pen keeps while it holds the agent paused because the session's
+    /// proxy isn't ready (<see cref="ProxyLiveness"/>), for pen ps and pen attach.
     /// </summary>
-    public bool HasDenyAndOpen() => File.Exists(DenylistFile);
+    public string ProxyPausedMarker => GetPath("proxy-paused");
 
-    /// <summary>Reads whether the session's open-egress.txt opens egress.</summary>
-    /// <remarks>False without one, as in a session started by a Pen without open egress.</remarks>
-    public bool HasOpenEgress() =>
-        File.Exists(OpenEgressFile) && Allowlist.IsOpenEgress(File.ReadAllText(OpenEgressFile));
+    /// <summary>
+    /// Gets the path of the marker a session's end writes when its check couldn't finish (the check of the working
+    /// tree, or a docker session's full .git check), keeping the session open for the next pen command to check again.
+    /// </summary>
+    /// <remarks>
+    /// Its containers are gone by then, so the next end only checks again and closes the session. Its name is the one
+    /// older Pens wrote for the check of the working tree, so the sessions they left are read the same way.
+    /// </remarks>
+    public string EndCheckPendingMarker => GetPath("tree-check-pending");
 
-    /// <summary>Reads what the session's proxy enforces now, from its ACL files.</summary>
-    /// <returns>
-    /// The allowed domains, with <see cref="Allowlist.AnyDomain"/> in open egress, and the denied ones; a missing
-    /// file adds none.
-    /// </returns>
-    public (IReadOnlySet<string> Allow, IReadOnlySet<string> Deny) ReadEgress()
+    /// <summary>
+    /// Gets the path of the marker a session's end keeps from before it removes the session's containers until its
+    /// check is over, so a session start in a project that check covers refuses meanwhile.
+    /// </summary>
+    /// <remarks>
+    /// A check that can't finish writes <see cref="EndCheckPendingMarker"/> before this is deleted, so there's never a
+    /// moment with neither. One a killed Pen leaves stays until the next end of the session deletes it; only
+    /// <see cref="EndCheckPendingMarker"/> words that end's output.
+    /// </remarks>
+    public string EndCheckRunningMarker => GetPath("tree-check-running");
+
+    /// <summary>
+    /// Gets the path of the marker a docker session's end writes when it keeps the session open, its check not
+    /// pending, for the copies of protected files it couldn't put back because the project dir or the git dir it
+    /// started with outside it isn't the directory the session pinned any more: it lists those dirs, for pen ps.
+    /// </summary>
+    /// <remarks>
+    /// Each later end of the session writes it again or deletes it, and it goes with the session's files.
+    /// </remarks>
+    public string KeptForCopiesMarker => GetPath("copies-kept");
+
+    /// <summary>Writes <see cref="KeptForCopiesMarker"/>, listing <paramref name="replaced"/>.</summary>
+    public void WriteKeptForCopies(IEnumerable<string> replaced) =>
+        File.WriteAllText(KeptForCopiesMarker, string.Concat(replaced.Select(dir => dir + "\0")));
+
+    /// <summary>Reads the dirs <see cref="KeptForCopiesMarker"/> lists.</summary>
+    /// <returns>The dirs, or null when the session isn't kept for its copies or the marker can't be read.</returns>
+    public IReadOnlyList<string>? ReadKeptForCopies()
     {
-        static IEnumerable<string> ReadList(string file) =>
-            File.Exists(file) ? Allowlist.ParseList(File.ReadAllText(file)) : [];
-        var allow = ReadList(AllowlistFile).ToHashSet(StringComparer.Ordinal);
-        if (HasOpenEgress())
-            allow.Add(Allowlist.AnyDomain);
-        return (allow, ReadList(DenylistFile).ToHashSet(StringComparer.Ordinal));
+        try
+        {
+            return File.ReadAllText(KeptForCopiesMarker).Split('\0')[..^1];
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
-    public string ProxyLog => GetPath("proxy.log");
+    /// <summary>Gets the path of the dir the proxy writes its event log to, which outlives the session.</summary>
+    public string EventsDir => GetPath("events");
 
-    /// <summary>
-    /// Gets the path of the tail of proxy.log when it was last trimmed (<see cref="ProxyLogTrimmer"/>).
-    /// </summary>
-    public string PreviousProxyLog => GetPath("proxy.log.1");
-
-    /// <summary>Reads the proxy's log lines, oldest first: proxy.log.1, then proxy.log.</summary>
-    /// <returns>The lines, read as they're enumerated; a missing file adds none.</returns>
-    public IEnumerable<string> ReadProxyLogLines()
+    /// <summary>Reads the session's proxy.json.</summary>
+    /// <returns>Its settings, or null when it's missing, unreadable, or not what Pen writes.</returns>
+    public ProxyConfigFile? ReadProxyConfig()
     {
-        foreach (var log in new[] { PreviousProxyLog, ProxyLog })
+        try
         {
-            if (!File.Exists(log))
+            return JsonSerializer.Deserialize(File.ReadAllBytes(ProxyConfigPath),
+                ProxyConfigJson.Default.ProxyConfigFile);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+            or NotSupportedException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Writes the session's proxy.json, replacing it whole through a rename.</summary>
+    /// <remarks>
+    /// The proxy reads it only when it starts, so one restarting meanwhile reads the old file or the new one, never
+    /// a mix. The dir is the host user's alone; the proxy, which runs as that user, reads it.
+    /// </remarks>
+    public void WriteProxyConfig(ProxyConfigFile config)
+    {
+        var temporary = System.IO.Path.Combine(ProxyConfigDir, "proxy.json.tmp");
+        File.Delete(temporary);
+        File.WriteAllBytes(temporary,
+            JsonSerializer.SerializeToUtf8Bytes(config, ProxyConfigJson.Default.ProxyConfigFile));
+        File.Move(temporary, ProxyConfigPath, overwrite: true);
+    }
+
+    /// <summary>Writes proxy-dind's proxy.json, once, at the start: it holds no policy, so nothing changes it.
+    /// </summary>
+    public void WriteProxyDindConfig(ProxyConfigFile config) =>
+        File.WriteAllBytes(ProxyDindConfigPath,
+            JsonSerializer.SerializeToUtf8Bytes(config, ProxyConfigJson.Default.ProxyConfigFile));
+
+    /// <summary>Reads what the session's proxy enforces now, from its proxy.json.</summary>
+    /// <returns>
+    /// The policy pen last set; with no proxy.json, or one that can't be read, nothing allowed or denied. It records
+    /// the tool domains the session started with.
+    /// </returns>
+    /// <remarks>
+    /// The session's end only reports from it, so a damaged file doesn't fail the end.
+    /// </remarks>
+    public EgressPolicy ReadEgress()
+    {
+        try
+        {
+            if (ReadProxyConfig() is { } config)
+                return config.Policy.ToPolicy();
+        }
+        catch (ArgumentException)
+        {
+            // An entry pen wouldn't write: reported as nothing allowed.
+        }
+        return new([], open: false, deny: [], toolDomains: []);
+    }
+
+    /// <summary>Reads the proxy's event log, oldest first: events.jsonl.1, then events.jsonl.</summary>
+    /// <returns>Its lines, read as they're enumerated, within <see cref="EventLogReader"/>'s limits; a missing file
+    /// adds none.</returns>
+    /// <remarks>Each file is opened only if it's a regular file, never through a link.</remarks>
+    public IEnumerable<string> ReadEventLines()
+    {
+        foreach (var name in new[] { EventLogFiles.Previous, EventLogFiles.Current })
+        {
+            using var handle = Native.OpenRegularNoFollow(System.IO.Path.Combine(EventsDir, name));
+            if (handle is null)
                 continue;
-            foreach (var line in File.ReadLines(log))
+            // Unbuffered: the reader reads in large blocks of its own.
+            using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 0);
+            foreach (var line in EventLogReader.ReadLines(stream))
                 yield return line;
         }
     }
+
+    /// <summary>
+    /// Tells whether the proxy's event log has rotated, so the events at the start of the session may be gone: it keeps
+    /// only <see cref="EventLogFiles.Current"/> and the file before it.
+    /// </summary>
+    public bool HasRotatedEventLog() => File.Exists(System.IO.Path.Combine(EventsDir, EventLogFiles.Previous));
 
     /// <summary>Gets the path of the session's lock, which its Pen holds exclusive while it runs.</summary>
     public string LockFile => GetPath("session.lock");
 
     /// <summary>
-    /// Gets the path of the lock pen allow and pen deny hold exclusive while they rewrite the session's ACL files and
-    /// have its proxy reload them.
+    /// Gets the path of the lock pen allow and pen deny hold exclusive while they choose the next policy revision,
+    /// rewrite proxy.json and have the proxy apply the policy.
     /// </summary>
     /// <remarks>
     /// Nothing else takes it, and a session's presence goes by compose.yaml, not by it. Deleting the session's files
@@ -139,13 +266,6 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <remarks>Written and deleted along with the gate.</remarks>
     public string AttachableMarker => GetPath("attachable");
 
-    /// <summary>
-    /// Gets the path of the lock each trim of proxy.log holds exclusive (<see cref="ProxyLogTrimmer"/>), so the
-    /// session's Pen and its pen attaches trim one at a time.
-    /// </summary>
-    /// <remarks>A leaf lock: no other lock is taken while it's held.</remarks>
-    public string TrimLockFile => GetPath("trim.lock");
-
     /// <summary>Gets the path of the env compose runs with, one NAME=value per line.</summary>
     public string EnvFile => GetPath("session.env");
 
@@ -162,6 +282,82 @@ internal sealed class SessionDir(string projectKey, string path)
     /// session's files are deleted, so an open session started in a repo always has it.
     /// </remarks>
     public string ModulesFile => GetPath("modules");
+
+    /// <summary>
+    /// Gets the path of the list of the nested clones' .git the session's git filter serves
+    /// (<see cref="NestedExports"/>), each with its device, inode and birth time at the start.
+    /// </summary>
+    /// <remarks>
+    /// Each is the device, the inode and the birth time (nanoseconds since the Unix epoch), each followed by a space,
+    /// then the path, NUL-terminated. The session-end check leaves one that's still that directory where it is.
+    /// </remarks>
+    public string ServedReposFile => GetPath("served-repos");
+
+    /// <summary>
+    /// Gets the path of the directories the session's end may change things in, which a path inside another session's
+    /// project could lead elsewhere from: the project dir and the common dirs outside it the session serves, each with
+    /// its device, inode and birth time at the start (<see cref="GitProtection.TrustedRoot"/>).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each is the device, the inode and the birth time (nanoseconds since the Unix epoch, or "-" where the file system
+    /// gives none), each followed by a space, then the path, NUL-terminated.
+    /// </para>
+    /// <para>
+    /// Every session this Pen starts has it, docker or not, and the Pens before had none: one without it came from a
+    /// Pen whose sessions' end checked .git in full, which it still gets (<see cref="NeedsFullCheck"/>). It goes after
+    /// compose.yaml when the session's files are deleted, so an open session started by this Pen always has it.
+    /// </para>
+    /// </remarks>
+    public string TrustedRootsFile => GetPath("trusted-roots");
+
+    /// <summary>
+    /// Gets the path of the list of the linked worktrees' .git files the session's watcher keeps by their content
+    /// (<see cref="WorktreeExports"/>), each with what it held at the start.
+    /// </summary>
+    /// <remarks>
+    /// Each is the path, NUL-terminated, then the content, NUL-terminated (neither holds a NUL). The session-end check
+    /// leaves one that still holds just that where it is.
+    /// </remarks>
+    public string ServedWorktreesFile => GetPath("served-worktrees");
+
+    /// <summary>
+    /// Gets the path of where a linked worktree host Git adds to the project while a session without Docker-in-Docker
+    /// runs may lead for the session-end check to keep it (<see cref="Sessions.HostWorktreeDirs"/>).
+    /// </summary>
+    /// <remarks>
+    /// Each common dir is "common " and its path, NUL-terminated; each directory of symlinks, "links " and its path,
+    /// NUL-terminated.
+    /// </remarks>
+    public string HostWorktreeDirsFile => GetPath("host-worktree-dirs");
+
+    /// <summary>
+    /// Gets the path of what could make host Git run a program in each common dir outside the project a docker session
+    /// serves, at its start (<see cref="CommonDirScan"/>), for its end check to report what's new.
+    /// </summary>
+    /// <remarks>
+    /// The host user's home, NUL-terminated; then for each common dir its path, NUL-terminated, and its items'
+    /// fingerprints (<see cref="CommonDirScan.Fingerprint"/>), separated by spaces, NUL-terminated.
+    /// </remarks>
+    public string ServedCommonDirsFile => GetPath("served-common-dirs");
+
+    /// <summary>
+    /// Gets the path of the hooks in each git dir inside the project that a docker session's containers in dind can
+    /// reach past the git filter (its own .git and each served clone's), and in their module repos, at its start
+    /// (<see cref="CommonDirScan.TakeHooks"/>), for its end check to move aside what's new or changed.
+    /// </summary>
+    /// <remarks>
+    /// For each git dir its path, NUL-terminated, and its hooks' fingerprints
+    /// (<see cref="CommonDirScan.Fingerprint"/>), separated by spaces, NUL-terminated.
+    /// </remarks>
+    public string ServedHooksFile => GetPath("served-hooks");
+
+    /// <summary>
+    /// Gets the path of the copies of the symlinks linked worktrees' gitdirs go through, a directory for each directory
+    /// holding them, which the agent's container mounts read-only at that directory's path
+    /// (<see cref="WorktreeExports.LinkDirs"/>).
+    /// </summary>
+    public string WorktreeLinksDir => GetPath("worktree-links");
 
     /// <summary>
     /// Gets the path of the copies of the protected files, and their manifest (<see cref="ProtectedFiles"/>).
@@ -210,7 +406,23 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <summary>
     /// Gets the path of the marker of a docker session, whose compose calls all pass --profile docker.
     /// </summary>
+    /// <remarks>
+    /// Written before compose.yaml, so an open session that has none isn't a docker session. It decides the stack's
+    /// wiring (dind and proxy-dind); the session-end bookkeeping goes by <see cref="NeedsFullCheck"/>.
+    /// </remarks>
     public string DockerMarker => GetPath("docker");
+
+    /// <summary>Tells whether this is a docker session (<see cref="DockerMarker"/>).</summary>
+    public bool IsDocker => File.Exists(DockerMarker);
+
+    /// <summary>
+    /// Tells whether the session keeps the session-end bookkeeping: protected copies, the session-end .git check, the
+    /// "git wasn't checked" states and pausing for host Git. A docker session does, since containers its agent starts
+    /// in Docker-in-Docker can reach the git dirs past the git filter, and so does one started by a Pen without the git
+    /// filter's records (<see cref="TrustedRootsFile"/>), whose agent may have written them directly.
+    /// </summary>
+    /// <remarks>Every other session's git dirs were served by the git filter throughout.</remarks>
+    public bool NeedsFullCheck => IsDocker || !File.Exists(TrustedRootsFile);
 
     public string GetPath(string name) => System.IO.Path.Combine(Path, name);
 
@@ -233,6 +445,172 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <returns>The repos, or null for a session started by a Pen that didn't record them.</returns>
     public string[]? ReadModules() =>
         File.Exists(ModulesFile) ? File.ReadAllText(ModulesFile).Split('\0')[..^1] : null;
+
+    /// <summary>Writes the nested clones' .git the session serves, as they were pinned at the start.</summary>
+    /// <remarks>Each has a birth time: <see cref="NestedExports.Plan"/> refuses a clone without one.</remarks>
+    public void WriteServedRepos(IEnumerable<PinnedDir> gitDirs) =>
+        File.WriteAllText(ServedReposFile, string.Concat(gitDirs.Select(gitDir =>
+            string.Create(CultureInfo.InvariantCulture,
+                $"{gitDir.Device} {gitDir.Inode} {gitDir.BirthTime} {gitDir.Path}\0"))));
+
+    /// <summary>Reads the nested clones' .git the session served.</summary>
+    /// <returns>
+    /// Each one as pinned at the start, by its path; none for a session that recorded none. An entry that can't be
+    /// read, or has no birth time, is left out, so the session-end check doesn't keep that clone.
+    /// </returns>
+    public IReadOnlyDictionary<string, PinnedDir> ReadServedRepos()
+    {
+        Dictionary<string, PinnedDir> served = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedReposFile))
+            return served;
+        foreach (var entry in File.ReadAllText(ServedReposFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = entry.Split(' ', 4);
+            var invariant = CultureInfo.InvariantCulture;
+            if (parts.Length == 4
+                && ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+                && ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode)
+                && long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birthTime))
+            {
+                served[parts[3]] = new(parts[3], parts[3], device, inode, birthTime);
+            }
+        }
+        return served;
+    }
+
+    /// <summary>Writes the directories the session's end may change things in, as they were pinned at the start.
+    /// </summary>
+    public void WriteTrustedRoots(IEnumerable<PinnedDir> dirs) =>
+        File.WriteAllText(TrustedRootsFile, string.Concat(dirs.Select(dir =>
+        {
+            var birthTime = dir.BirthTime?.ToString(CultureInfo.InvariantCulture) ?? "-";
+            return string.Create(CultureInfo.InvariantCulture, $"{dir.Device} {dir.Inode} {birthTime} {dir.Path}\0");
+        })));
+
+    /// <summary>Reads the directories the session's end may change things in.</summary>
+    /// <returns>
+    /// Each one as pinned at the start, by its path; or null for a session that recorded none, whose end opens each
+    /// as named. An entry that can't be read is left out, and its directory opened as named.
+    /// </returns>
+    public IReadOnlyDictionary<string, PinnedDir>? ReadTrustedRoots()
+    {
+        if (!File.Exists(TrustedRootsFile))
+            return null;
+        Dictionary<string, PinnedDir> pinned = new(StringComparer.Ordinal);
+        foreach (var entry in File.ReadAllText(TrustedRootsFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = entry.Split(' ', 4);
+            var invariant = CultureInfo.InvariantCulture;
+            long? birthTime = null;
+            if (parts.Length == 4 && parts[2] != "-")
+            {
+                if (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birth))
+                    continue;
+                birthTime = birth;
+            }
+            if (parts.Length == 4
+                && ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+                && ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode))
+            {
+                pinned[parts[3]] = new(parts[3], parts[3], device, inode, birthTime);
+            }
+        }
+        return pinned;
+    }
+
+    /// <summary>Writes the linked worktrees' .git files the session keeps, with what each held at the start.</summary>
+    public void WriteServedWorktrees(IEnumerable<ServedWorktree> worktrees) =>
+        File.WriteAllText(ServedWorktreesFile,
+            string.Concat(worktrees.Select(worktree => $"{worktree.GitFile}\0{worktree.Content}\0")));
+
+    /// <summary>Reads the linked worktrees' .git files the session kept.</summary>
+    /// <returns>What each held at the start, by its path; none for a session that recorded none.</returns>
+    public IReadOnlyDictionary<string, string> ReadServedWorktrees()
+    {
+        Dictionary<string, string> served = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedWorktreesFile))
+            return served;
+        var fields = File.ReadAllText(ServedWorktreesFile).Split('\0');
+        for (var i = 0; i + 1 < fields.Length; i += 2)
+            served[fields[i]] = fields[i + 1];
+        return served;
+    }
+
+    /// <summary>Writes where a linked worktree host Git adds while the session runs may lead to be kept.</summary>
+    public void WriteHostWorktreeDirs(HostWorktreeDirs dirs) =>
+        File.WriteAllText(HostWorktreeDirsFile, string.Concat(
+            dirs.CommonDirs.Select(dir => $"{CommonDirTag}{dir}\0").Concat(
+                dirs.LinkDirs.Select(dir => $"{LinkDirTag}{dir}\0"))));
+
+    /// <summary>Reads where a linked worktree host Git added while the session ran may lead to be kept.</summary>
+    /// <returns>What the session recorded; none for a session that recorded none.</returns>
+    public HostWorktreeDirs ReadHostWorktreeDirs()
+    {
+        if (!File.Exists(HostWorktreeDirsFile))
+            return HostWorktreeDirs.None;
+        List<string> commonDirs = [];
+        List<string> linkDirs = [];
+        foreach (var entry in File.ReadAllText(HostWorktreeDirsFile).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (entry.StartsWith(CommonDirTag, StringComparison.Ordinal))
+                commonDirs.Add(entry[CommonDirTag.Length..]);
+            else if (entry.StartsWith(LinkDirTag, StringComparison.Ordinal))
+                linkDirs.Add(entry[LinkDirTag.Length..]);
+        }
+        return new(commonDirs, linkDirs);
+    }
+
+    /// <summary>What starts a common dir's entry in <see cref="HostWorktreeDirsFile"/>.</summary>
+    private const string CommonDirTag = "common ";
+
+    /// <summary>What starts a directory of symlinks' entry in <see cref="HostWorktreeDirsFile"/>.</summary>
+    private const string LinkDirTag = "links ";
+
+    /// <summary>Writes what could make host Git run a program in each common dir the session serves, now.</summary>
+    /// <param name="home">The host user's home, which the end check expands includes of ~/ paths with too.</param>
+    /// <param name="commonDirs">The common dirs, real paths.</param>
+    public void WriteServedCommonDirs(string home, IEnumerable<string> commonDirs) =>
+        File.WriteAllText(ServedCommonDirsFile, home + "\0" + string.Concat(commonDirs.Select(dir =>
+            $"{dir}\0{string.Join(' ', CommonDirScan.Take(dir, home).Items.Select(CommonDirScan.Fingerprint))}\0")));
+
+    /// <summary>Reads what the session recorded of the common dirs it served at its start.</summary>
+    /// <returns>Each common dir with its record; none for a session that recorded none.</returns>
+    public IReadOnlyList<CommonDirBaseline> ReadServedCommonDirs()
+    {
+        if (!File.Exists(ServedCommonDirsFile))
+            return [];
+        var fields = File.ReadAllText(ServedCommonDirsFile).Split('\0');
+        List<CommonDirBaseline> baselines = [];
+        for (var i = 1; i + 1 < fields.Length; i += 2)
+        {
+            baselines.Add(new(fields[i], fields[0],
+                fields[i + 1].Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal)));
+        }
+        return baselines;
+    }
+
+    /// <summary>Writes the hooks in each git dir inside the project that containers in dind can reach past the git
+    /// filter, now.</summary>
+    /// <param name="gitDirs">The git dirs, real paths.</param>
+    public void WriteServedHooks(IEnumerable<string> gitDirs) =>
+        File.WriteAllText(ServedHooksFile, string.Concat(gitDirs.Select(dir =>
+            $"{dir}\0{string.Join(' ', CommonDirScan.TakeHooks(dir).Items.Select(CommonDirScan.Fingerprint))}\0")));
+
+    /// <summary>Reads what the session recorded of the hooks in the git dirs inside the project at its start.</summary>
+    /// <returns>Each git dir's hooks' fingerprints; none for a session that recorded none.</returns>
+    public IReadOnlyDictionary<string, IReadOnlySet<string>> ReadServedHooks()
+    {
+        Dictionary<string, IReadOnlySet<string>> hooks = new(StringComparer.Ordinal);
+        if (!File.Exists(ServedHooksFile))
+            return hooks;
+        var fields = File.ReadAllText(ServedHooksFile).Split('\0');
+        for (var i = 0; i + 1 < fields.Length; i += 2)
+        {
+            hooks[fields[i]] =
+                fields[i + 1].Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        }
+        return hooks;
+    }
 
     public void WriteStarted(DateTime utc) =>
         File.WriteAllText(StartedFile, utc.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture));

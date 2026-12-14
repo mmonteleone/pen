@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Pen.Shared.Control;
 
 namespace Pen.Tests;
 
@@ -111,14 +112,15 @@ public class LockAndProcessTests
         using var t = new TempDir();
         var runtime = t.Sub("runtime");
         var oldEnded = t.Sub("runtime", "sessions", "aaaa0001");
-        File.WriteAllText(Path.Combine(oldEnded, "proxy.log"), "");
+        var oldLog = Path.Combine(t.Sub("runtime", "sessions", "aaaa0001", "events"), EventLogFiles.Current);
+        File.WriteAllText(oldLog, "");
         var recentEnded = t.Sub("runtime", "sessions", "aaaa0002");
-        File.WriteAllText(Path.Combine(recentEnded, "proxy.log"), "");
+        File.WriteAllText(Path.Combine(t.Sub("runtime", "sessions", "aaaa0002", "events"), EventLogFiles.Current), "");
         var live = t.Sub("runtime", "sessions", "aaaa0003");
         File.WriteAllText(Path.Combine(live, "compose.yaml"), "");
 
         var old = DateTime.UtcNow - SessionRecovery.KeepEndedSessions - TimeSpan.FromHours(1);
-        File.SetLastWriteTimeUtc(Path.Combine(oldEnded, "proxy.log"), old);
+        File.SetLastWriteTimeUtc(oldLog, old);
         Directory.SetLastWriteTimeUtc(oldEnded, old);
 
         using (FileLock.TryTake(Path.Combine(live, "session.lock"), exclusive: true))

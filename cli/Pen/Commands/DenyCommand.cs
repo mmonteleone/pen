@@ -1,7 +1,8 @@
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
+using Pen.Shared.Egress;
 using Pen.Tools;
 
 namespace Pen.Commands;
@@ -111,7 +112,7 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
         {
             foreach (var domain in domains)
             {
-                var taken = Allowlist.FindDenyCoverage(denied, domain) switch
+                var taken = EgressDomains.FindDenyCoverage(denied, domain) switch
                 {
                     DenyCoverage.All => domain,
                     DenyCoverage.Part => "part of " + domain,

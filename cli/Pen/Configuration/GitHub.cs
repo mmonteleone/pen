@@ -11,7 +11,7 @@ internal static partial class GitHub
     /// <summary>Finds the origin URL in a .git/config's text, read directly (never by running git).</summary>
     /// <returns>The first url of remote "origin" (git uses it for fetch), or null if there's none.</returns>
     public static string? FindOriginUrl(string gitConfigText) =>
-        GitConfigFile.Parse(gitConfigText)
+        GitConfigReader.Parse(gitConfigText)
             .Where(e => e.Section == "remote" && e.Subsection == "origin" && e.Key == "url")
             .Select(e => e.Value)
             .FirstOrDefault();

@@ -92,6 +92,21 @@ public class EgressPolicyResolverTests
     }
 
     [Fact]
+    public void RunningSession_LeavesOutAToolDomainsLineThatIsntADomain()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var s = new SessionDir(project.Key, t.Sub("home", ".local", "state", "pen", project.Key, "sessions", "12345678"));
+        s.WriteTools([PenTest], ["recorded.example", "a$b.example", ""]);
+
+        var policy = EgressPolicyResolver.ForRunningSession(host, s, project.Dir, RecipeCatalog.Embedded);
+        Assert.Equal(["recorded.example"], policy.ToolDomains);
+    }
+
+    [Fact]
     public void AStarInAllowMakesTheMergedListJustTheStar_AndTheNamedListKeepsTheRest()
     {
         using var t = new TempDir();

@@ -25,6 +25,7 @@ internal static class GitWarnings
         Label(GitCheckWording.Warning(Marker, [], afterSession: false).Headline),
         Label(PausedGit.Warning(Marker, []).Headline),
         Label(GitCheckWording.NotCheckedWarning(Marker, "why").Headline),
+        Label(GitCheckWording.TreeNotCheckedWarning(Marker, "why", rerun: true).Headline),
         .. HomeRepoScan.FormatWarnings(Marker, new([Marker + "/.claude/repo"], [Marker + "/.config"], Capped: true))
             .Select(warning => Label(warning.Headline)),
     ];

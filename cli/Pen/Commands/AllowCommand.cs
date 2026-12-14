@@ -1,9 +1,10 @@
 using System.Globalization;
 using Pen.Configuration;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 using Pen.Tools;
 using Pen.Trust;
 
@@ -20,7 +21,7 @@ namespace Pen.Commands;
 internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalog catalog, TimeProvider clock)
 {
     /// <summary>Adds <paramref name="domains"/> to allow and applies them to running sessions.</summary>
-    /// <param name="domains">The domains to allow (lowercased), or <see cref="Allowlist.AnyDomain"/>.</param>
+    /// <param name="domains">The domains to allow (lowercased), or <see cref="EgressDomains.AnyDomain"/>.</param>
     /// <param name="global">
     /// Add to the user's config.toml and apply to every project's sessions (--global), rather than to .pen/ and
     /// the sessions started in this directory.
@@ -46,7 +47,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
     /// <returns>The file, as messages name it, and the domains that weren't in its allow yet.</returns>
     /// <remarks>
     /// The user typed them, so they're approved, also if they were already in the file;
-    /// <see cref="Allowlist.AnyDomain"/> too.
+    /// <see cref="EgressDomains.AnyDomain"/> too.
     /// </remarks>
     internal static ConfigAddition AddAllowed(
         HostEnv host,
@@ -89,15 +90,16 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
     /// <param name="denies">Each config file's deny list, with the file as messages name it.</param>
     /// <param name="domains">The domains just allowed.</param>
     /// <returns>One line per covered domain, naming the files whose deny covers it.</returns>
-    /// <remarks><see cref="Allowlist.AnyDomain"/> is left out: deny is meant to narrow it.</remarks>
+    /// <remarks><see cref="EgressDomains.AnyDomain"/> is left out: deny is meant to narrow it.</remarks>
     internal static IReadOnlyList<string> FormatDenyWins(
         IReadOnlyList<ConfigDenyList> denies,
         IReadOnlyList<string> domains)
     {
         var lines = new List<string>();
-        foreach (var domain in domains.Where(domain => domain != Allowlist.AnyDomain))
+        var sets = denies.Select(file => (file.Where, Deny: new DomainSet(file.Deny))).ToList();
+        foreach (var domain in domains.Where(domain => domain != EgressDomains.AnyDomain))
         {
-            var by = denies.Where(file => Allowlist.IsDenied(file.Deny, domain)).Select(file => file.Where).ToList();
+            var by = sets.Where(file => file.Deny.Covers(domain)).Select(file => file.Where).ToList();
             if (by.Count > 0)
                 lines.Add($"{domain} is also denied by {string.Join(" and ", by)}; deny wins");
         }
@@ -106,8 +108,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
 
     /// <summary>Formats pen allow --defaults: the built-in allowlist from its first section on.</summary>
     /// <remarks>
-    /// The section comments stay, since they say why each domain is there; the header about Squid's file format
-    /// goes.
+    /// The section comments stay, since they say why each domain is there; the header about the file's format goes.
     /// </remarks>
     internal static string FormatDefaults()
     {
@@ -128,7 +129,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         var project = context.Project;
         var runtimeDir = host.GetRuntimeDir(project.Key);
         ProjectRuntime.EnsureRuntimeDir(host, project);
-        // The listing only reads proxy logs and runs no git, so a check that didn't finish only warns.
+        // The listing only reads the proxies' event logs and runs no git, so a check that didn't finish only warns.
         _ = SessionRecovery.FinishAbandoned(project.Key, runtimeDir, clock);
 
         var policy = EgressPolicyResolver.ForListing(context, catalog);
@@ -145,7 +146,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         {
             var (section, shown) = ListHosts("blocked in this project's sessions, newest first:", found.NotAllowed);
             sections.Add(section);
-            allowable = [.. shown.Select(entry => entry.Host).Where(Allowlist.IsValidDomain)];
+            allowable = [.. shown.Select(entry => entry.Host).Where(EgressDomains.IsValidDomain)];
         }
         if (found.Unreachable.Count > 0)
         {

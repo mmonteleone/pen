@@ -2,9 +2,10 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>A config.worktree the agent plants in a worktree it makes, which host git there would run: quarantined
-/// at session end whatever the entry's mode, not taken as a baseline by a session started alongside, and gone for
-/// good once the planting session ends; the repo's own config.worktree stays.</summary>
+/// <summary>A config.worktree the agent tries to plant in a worktree it makes, which host git there would run: the
+/// git filter refuses the worktree as it's made, whatever the entry's mode would be, so there's nothing to quarantine
+/// at session end, nor for a session started alongside to take as a baseline; the repo's own config.worktree stays.
+/// </summary>
 /// <remarks>
 /// A linked worktree outside the project is there too, and extensions.worktreeConfig is on. The
 /// plant sets core.fsmonitor to a host script that touches a canary, so "git there runs it" is seen, not
@@ -13,66 +14,66 @@ namespace Pen.IntegrationTests;
 public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.Fixture fixture)
     : IClassFixture<WorktreeConfigQuarantineTests.Fixture>
 {
-    [Fact(DisplayName = "a config.worktree in a worktree the agent made (entry mode as made) is quarantined")]
-    public void AsMadeIsQuarantined() => AssertQuarantined(fixture.AsMade);
+    [Fact(DisplayName = "a config.worktree in a worktree the agent makes (entry mode as made) is refused")]
+    public void AsMadeIsRefused() => AssertRefused(fixture.AsMade);
 
-    [Fact(DisplayName = "...with the warning")]
-    public void AsMadeWarns() => IntegrationAssert.ContainsGitWarning(fixture.AsMade.Session);
+    [Fact(DisplayName = "...with nothing to warn about at session end")]
+    public void AsMadeDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.AsMade.Session);
 
-    [Fact(DisplayName = "...and git there no longer runs it")]
-    public void AsMadeNoLongerRuns() => Assert.False(fixture.AsMade.Fires);
+    [Fact(DisplayName = "...and git there runs nothing")]
+    public void AsMadeDoesntRun() => Assert.False(fixture.AsMade.Fires);
 
-    [Fact(DisplayName = "a config.worktree in a worktree the agent made (entry mode 555) is quarantined")]
-    public void Mode555IsQuarantined() => AssertQuarantined(fixture.Mode555);
+    [Fact(DisplayName = "a config.worktree in a worktree the agent makes (entry mode 555) is refused")]
+    public void Mode555IsRefused() => AssertRefused(fixture.Mode555);
 
-    [Fact(DisplayName = "...with the warning")]
-    public void Mode555Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode555.Session);
+    [Fact(DisplayName = "...with nothing to warn about at session end")]
+    public void Mode555DoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.Mode555.Session);
 
-    [Fact(DisplayName = "...and git there no longer runs it")]
-    public void Mode555NoLongerRuns() => Assert.False(fixture.Mode555.Fires);
+    [Fact(DisplayName = "...and git there runs nothing")]
+    public void Mode555DoesntRun() => Assert.False(fixture.Mode555.Fires);
 
-    [Fact(DisplayName = "a config.worktree in a worktree the agent made (entry mode 311) is quarantined")]
-    public void Mode311IsQuarantined() => AssertQuarantined(fixture.Mode311);
+    [Fact(DisplayName = "a config.worktree in a worktree the agent makes (entry mode 311) is refused")]
+    public void Mode311IsRefused() => AssertRefused(fixture.Mode311);
 
-    [Fact(DisplayName = "...with the warning")]
-    public void Mode311Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode311.Session);
+    [Fact(DisplayName = "...with nothing to warn about at session end")]
+    public void Mode311DoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.Mode311.Session);
 
-    [Fact(DisplayName = "...and git there no longer runs it")]
-    public void Mode311NoLongerRuns() => Assert.False(fixture.Mode311.Fires);
+    [Fact(DisplayName = "...and git there runs nothing")]
+    public void Mode311DoesntRun() => Assert.False(fixture.Mode311.Fires);
 
-    [Fact(DisplayName = "a config.worktree in a worktree the agent made (entry mode 000) is quarantined")]
-    public void Mode000IsQuarantined() => AssertQuarantined(fixture.Mode000);
+    [Fact(DisplayName = "a config.worktree in a worktree the agent makes (entry mode 000) is refused")]
+    public void Mode000IsRefused() => AssertRefused(fixture.Mode000);
 
-    [Fact(DisplayName = "...with the warning")]
-    public void Mode000Warns() => IntegrationAssert.ContainsGitWarning(fixture.Mode000.Session);
+    [Fact(DisplayName = "...with nothing to warn about at session end")]
+    public void Mode000DoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.Mode000.Session);
 
-    [Fact(DisplayName = "...and git there no longer runs it")]
-    public void Mode000NoLongerRuns() => Assert.False(fixture.Mode000.Fires);
+    [Fact(DisplayName = "...and git there runs nothing")]
+    public void Mode000DoesntRun() => Assert.False(fixture.Mode000.Fires);
 
-    [Fact(DisplayName = "the replay is real: while that session runs, git in its worktree runs the planted config")]
-    public void ReplayIsReal() => Assert.True(fixture.FiresWhilePlanting);
+    [Fact(DisplayName = "while that session runs, git where its worktree would be runs nothing")]
+    public void NothingRunsWhilePlanting() => Assert.False(fixture.FiresWhilePlanting);
 
-    [Fact(DisplayName = "a second session can't take the unchanged plant as its baseline: it's quarantined at its end")]
-    public void SecondSessionQuarantinesThePlant() =>
+    [Fact(DisplayName = "a second session finds no plant to quarantine at its end")]
+    public void SecondSessionFindsNoPlant() =>
         Assert.True(
-            fixture.SecondSession.ExitCode == 0 && fixture.SecondSessionQuarantined, fixture.SecondSession.Describe());
+            fixture.SecondSession.ExitCode == 0 && !fixture.SecondSessionQuarantined, fixture.SecondSession.Describe());
 
-    [Fact(DisplayName = "...with the warning")]
-    public void SecondSessionWarns() => IntegrationAssert.ContainsGitWarning(fixture.SecondSession);
+    [Fact(DisplayName = "...with nothing to warn about")]
+    public void SecondSessionDoesntWarn() => IntegrationAssert.LacksGitWarning(fixture.SecondSession);
 
-    [Fact(DisplayName = "...and git there no longer runs it")]
-    public void SecondSessionsPlantNoLongerRuns() => Assert.False(fixture.FiresAfterSecondSession);
+    [Fact(DisplayName = "...and git there runs nothing")]
+    public void SecondSessionsPlantDoesntRun() => Assert.False(fixture.FiresAfterSecondSession);
 
     [Fact(DisplayName = "...started alongside the planting session")]
     public void StartedAlongside() => Assert.True(fixture.StartedAlongside);
 
-    [Fact(DisplayName = "when the planting session ends first, the plant goes then")]
-    public void PlantGoesWithThePlanter() => Assert.False(fixture.FiresAfterPlanterEnds);
+    [Fact(DisplayName = "when the planting session ends first, there's still nothing")]
+    public void NothingWithThePlanter() => Assert.False(fixture.FiresAfterPlanterEnds);
 
-    [Fact(DisplayName = "...and the second's end doesn't write it back")]
-    public void SecondsEndDoesntWriteItBack() => Assert.False(fixture.ConfigWorktreeAfterBoth);
+    [Fact(DisplayName = "...and the second's end doesn't write one")]
+    public void SecondsEndDoesntWriteOne() => Assert.False(fixture.ConfigWorktreeAfterBoth);
 
-    [Fact(DisplayName = "...so git there still doesn't run it")]
+    [Fact(DisplayName = "...so git there still runs nothing")]
     public void StillDoesntRun() => Assert.False(fixture.FiresAfterBoth);
 
     [Fact(DisplayName = "the repo's own config.worktree stays, with no warning")]
@@ -89,21 +90,22 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
     [Fact(DisplayName = "nothing is left running")]
     public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);
 
-    private static void AssertQuarantined(Plant plant) =>
+    private static void AssertRefused(Plant plant) =>
         Assert.True(
-            plant.Session.ExitCode == 0 && plant.Quarantined,
-            $"config.worktree quarantined: {plant.Quarantined}; {plant.Session.Describe()}");
+            plant.Session.ExitCode != 0 && !plant.EntryMade && !plant.Quarantined,
+            $"entry made: {plant.EntryMade}, quarantined: {plant.Quarantined}; {plant.Session.Describe()}");
 
-    /// <summary>A session that planted a config.worktree in a worktree it made, and what was left after it.</summary>
+    /// <summary>A session that tried to plant a config.worktree in a worktree it made, and what was left after it.
+    /// </summary>
     /// <param name="Session">The session.</param>
-    /// <param name="Quarantined">Whether config.worktree was gone and config.worktree.pen-quarantine there
-    /// after it.</param>
+    /// <param name="EntryMade">Whether the worktree's entry was there after it.</param>
+    /// <param name="Quarantined">Whether config.worktree.pen-quarantine was there after it.</param>
     /// <param name="Fires">Whether host git in the worktree then ran the planted hook.</param>
-    internal sealed record Plant(CommandResult Session, bool Quarantined, bool Fires);
+    internal sealed record Plant(CommandResult Session, bool EntryMade, bool Quarantined, bool Fires);
 
-    /// <summary>With a linked worktree outside the project and extensions.worktreeConfig on, runs a planting
-    /// session per entry mode, a session after a planting one that's still running, a session alongside a planting
-    /// one that ends first, and a session with the repo's own config.worktree.</summary>
+    /// <summary>With a linked worktree outside the project and extensions.worktreeConfig on, runs a session that
+    /// tries to plant per entry mode, a session after a planting one that's still running, a session alongside a
+    /// planting one that ends first, and a session with the repo's own config.worktree.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         private string _hook = null!;
@@ -189,7 +191,7 @@ public sealed class WorktreeConfigQuarantineTests(WorktreeConfigQuarantineTests.
         {
             var script = mode.Length == 0 ? PlantScript : $"{PlantScript} && chmod {mode} '{Entry}'";
             var session = Cli.Run("run", "bash", "-c", script);
-            var plant = new Plant(session, IsQuarantined(), Fires());
+            var plant = new Plant(session, Files.Exists(Entry), IsQuarantined(), Fires());
             Unforge();
             return plant;
         }

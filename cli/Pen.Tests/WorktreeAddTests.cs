@@ -92,7 +92,7 @@ public sealed class WorktreeAddTests : IDisposable
         ProjectRuntime.EnsureRuntimeDir(_host, Project.Resolve(_repo, _host));
         var open = running ?? [];
         var lists = ModuleBaseline.ReadOpenLists(open, _git, dir);
-        var mounts = new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var found = RepoScan.FindModuleRepos(_git);
         var modules = ModuleBaseline.Choose(found, lists);
         var session = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", id));
@@ -253,13 +253,61 @@ public sealed class WorktreeAddTests : IDisposable
         Assert.DoesNotContain(moved, q => q.From == Path.Combine(Entry("wt"), "config.worktree"));
     }
 
+    /// <summary>A docker that runs the containers named by running-&lt;name&gt; files beside its calls, and pauses and
+    /// unpauses any.</summary>
+    private const string RunningDocker = """
+        case "$1" in
+          ps)
+            name=$(printf '%s' "$4" | sed 's/^name=^\/?//; s/\$$//')
+            if [ "$6" = status=running ] && [ -f "running-$name" ]; then echo "$name"; fi ;;
+        esac
+
+        """;
+
+    /// <summary>
+    /// Opens a running docker session in the main checkout, as pen worktree add finds one to pause, with a fake docker
+    /// that runs its agent; disposing it closes the session and puts docker back.
+    /// </summary>
+    private DockerSessionOpen OpenDockerSession()
+    {
+        ProjectRuntime.EnsureRuntimeDir(_host, Project.Resolve(_repo, _host));
+        var session = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", "aaaa0001"));
+        Directory.CreateDirectory(session.Path);
+        File.WriteAllText(session.EnvFile, $"PROJECT_DIR={_repo}\nPEN_PROJECT={Key}\n");
+        File.WriteAllText(session.StartedWithGit, _git + "\n");
+        File.WriteAllText(session.DockerMarker, "");
+        Directory.CreateDirectory(session.ProtectedDir);
+        File.WriteAllText(session.ProtectedManifest, ProtectedFiles.Serialize(new([], [])));
+        File.WriteAllText(session.ComposeFile, "");
+        File.WriteAllText(Path.Combine(_t.Path, "running-" + session.Container), "");
+        return new(session, FileLock.TryTake(session.LockFile, exclusive: true)!, new FakeDocker(_t, RunningDocker));
+    }
+
+    /// <summary>An open docker session, its lock held as its pen holds it, and the fake docker it runs under.</summary>
+    private sealed class DockerSessionOpen(SessionDir session, IDisposable sessionLock, FakeDocker docker)
+        : IDisposable
+    {
+        public SessionDir Session => session;
+
+        public void Dispose()
+        {
+            File.Delete(session.ComposeFile);
+            sessionLock.Dispose();
+            docker.Dispose();
+        }
+    }
+
     [Fact]
-    public void APlantedHazard_MakesAddRefuse_BeforeGitRuns()
+    public void APlantedHazard_MakesAddRefuse_BeforeGitRuns_WhileADockerSessionRuns()
     {
         var commondir = Path.Combine(_git, "commondir");
         File.WriteAllText(commondir, "../elsewhere\n");
 
-        Assert.Contains("deal with the files above first", Refused("../wt", branch: "wt"));
+        using (var open = OpenDockerSession())
+        {
+            Assert.Contains("deal with the files above first", Refused("../wt", branch: "wt"));
+            Assert.Contains($"pause {open.Session.Container}", File.ReadAllLines(Path.Combine(_t.Path, "calls")));
+        }
 
         Assert.False(File.Exists(commondir));
         Assert.False(Directory.Exists(At("wt")));
@@ -267,13 +315,30 @@ public sealed class WorktreeAddTests : IDisposable
     }
 
     [Fact]
-    public void APromptHazard_MakesAddRefuse()
+    public void APromptHazard_MakesAddRefuse_WhileADockerSessionRuns()
     {
         var state = Directory.CreateDirectory(Path.Combine(_git, "rebase-merge")).FullName;
         File.WriteAllText(Path.Combine(state, "msgnum"), "$(true)\n");
 
-        Assert.Contains("deal with the files above first", Refused("../wt", branch: "wt"));
+        using (OpenDockerSession())
+            Assert.Contains("deal with the files above first", Refused("../wt", branch: "wt"));
         Assert.False(Directory.Exists(At("wt")));
+    }
+
+    /// <summary>
+    /// Without a docker session, whose containers in Docker-in-Docker could write .git past the git filter, add
+    /// checks nothing there: the filter refused each hazard a session's agent tried, so one there is the user's own.
+    /// </summary>
+    [Fact]
+    public void WithoutADockerSession_AddChecksNothing()
+    {
+        var state = Directory.CreateDirectory(Path.Combine(_git, "rebase-merge")).FullName;
+        File.WriteAllText(Path.Combine(state, "msgnum"), "$(true)\n");
+
+        Added("../wt", branch: "wt");
+
+        Assert.True(File.Exists(Path.Combine(state, "msgnum")));
+        Assert.True(File.Exists(Path.Combine(At("wt"), "f")));
     }
 
     [Fact]

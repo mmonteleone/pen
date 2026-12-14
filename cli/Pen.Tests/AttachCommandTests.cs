@@ -134,7 +134,7 @@ public sealed class AttachCommandTests : IDisposable
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={key}\n");
         File.WriteAllText(session.StartedWithGit, Path.Combine(_repo, ".git") + "\n");
         File.WriteAllText(session.ModulesFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         File.WriteAllText(session.AttachGateFile, "");
         File.WriteAllText(session.AttachableMarker, "");
         session.WriteStarted(DateTime.UtcNow.AddMinutes(-12));
@@ -240,7 +240,8 @@ public sealed class AttachCommandTests : IDisposable
         Assert.Equal("pen ps lists the running sessions; pen attach --session <id> attaches to one from any directory",
             e.Hint);
         Assert.Equal("no session 00000001 is running", Unselected(_repo, "00000001").Message);
-        Assert.Equal("pen ps lists the running sessions and their IDs", Unselected(_repo, "00000001").Hint);
+        Assert.Equal("pen ps lists the sessions and their IDs, marking (pen exited) those pen attach can't reach",
+            Unselected(_repo, "00000001").Hint);
     }
 
     [Fact]
@@ -404,6 +405,25 @@ public sealed class AttachCommandTests : IDisposable
         Assert.Contains("pen: error: session 00000001 isn't running: it's starting or ending\n", stderr);
         Assert.DoesNotContain(Calls, call => call.StartsWith("exec", StringComparison.Ordinal));
         Assert.Empty(Directory.EnumerateFileSystemEntries(session.AttachDir));
+    }
+
+    [Fact]
+    public void AContainerItsPenPausedWhileItsProxyIsntReady_IsRefusedUntilThen()
+    {
+        var session = Session("00000001");
+        File.WriteAllText(session.ProxyPausedMarker, "");
+        using var docker = new FakeDocker(_t, $$"""
+            case "$*" in *status=paused*) echo '{{session.Container}}' ;; esac
+            exit 0
+
+            """);
+
+        var (exitCode, stderr) = Run(_repo, null, "true");
+
+        Assert.Equal(1, exitCode);
+        Assert.Contains("pen: error: session 00000001 is paused until its proxy is ready again\n" +
+            "  hint: try again in a moment\n", stderr);
+        Assert.DoesNotContain(Calls, call => call.StartsWith("exec", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -1030,7 +1050,7 @@ public sealed class AttachCommandTests : IDisposable
         }
 
         Assert.Equal("", Forwarded(registeredAt: 2));
-        Assert.Equal("pen: passing SIGINT on once the command starts (up to 45 s)\n", Forwarded(registeredAt: 4));
+        Assert.Equal("pen: passing SIGINT on once the command starts (up to 105 s)\n", Forwarded(registeredAt: 4));
     }
 
     [Fact]

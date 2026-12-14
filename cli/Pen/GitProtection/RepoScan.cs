@@ -1,4 +1,6 @@
 using Pen.Platform;
+using Pen.Shared.Git;
+using Pen.Shared.Text;
 
 namespace Pen.GitProtection;
 
@@ -22,12 +24,17 @@ internal static class RepoScan
     /// The module repos whose checkouts are the project's own too (see <see cref="ResolveModuleCheckout"/>).
     /// </param>
     /// <param name="tryMakeListable">
-    /// If given, gets each directory that can be entered but not listed and returns whether it changed its mode,
-    /// after which the listing is tried again.
+    /// If given, gets each directory that can be entered but not listed, or that this user owns and can't enter, and
+    /// returns whether it changed its mode, after which the listing is tried again.
     /// </param>
     /// <param name="from">
     /// Where to walk from instead of the root: directories below it, such as a nested .git directory just moved
     /// aside, whose contents the walk that found it didn't enter.
+    /// </param>
+    /// <param name="trustWorktrees">
+    /// Whether a .git file that's a worktree of <paramref name="commonGitDir"/> is the project's own; false where that
+    /// git dir isn't the one the session started with any more, since a worktree's record there is whoever's is at its
+    /// path now, so every such file is noted.
     /// </param>
     /// <remarks>
     /// Host git could run in a repo in a directory that can't be listed, so callers must not treat the scan as
@@ -38,11 +45,13 @@ internal static class RepoScan
         string commonGitDir,
         IReadOnlyCollection<string> moduleRepos,
         Func<string, bool>? tryMakeListable,
-        IEnumerable<string>? from = null)
+        IEnumerable<string>? from = null,
+        bool trustWorktrees = true)
     {
         var modules = new HashSet<string>(moduleRepos, StringComparer.Ordinal);
         var links = GitDirLinkCheck.ForProject(root, commonGitDir);
-        return new NestedWalk(root, commonGitDir, modules, tryMakeListable, links).Run(from ?? [root]);
+        var worktreesOf = trustWorktrees ? commonGitDir : null;
+        return new NestedWalk(root, commonGitDir, worktreesOf, modules, tryMakeListable, links).Run(from ?? [root]);
     }
 
     /// <summary>
@@ -74,7 +83,7 @@ internal static class RepoScan
         IEnumerable<string>? from = null)
     {
         var modules = new HashSet<string>(moduleRepos, StringComparer.Ordinal);
-        return new NestedWalk(gitDir, gitDir, modules, tryMakeListable, links: null).Run(from ?? [gitDir]);
+        return new NestedWalk(gitDir, gitDir, gitDir, modules, tryMakeListable, links: null).Run(from ?? [gitDir]);
     }
 
     private static bool HasReplacement(string name) => name.Contains('\uFFFD');
@@ -119,6 +128,107 @@ internal static class RepoScan
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Validates the linked worktree whose .git file is <paramref name="gitFile"/>, in the project
+    /// <paramref name="projectDir"/>, as <see cref="ResolveWorktree"/> does, but taking a gitdir reached through one
+    /// symlink outside the project too, as workspace tools make to keep the .git file's path stable.
+    /// </summary>
+    /// <param name="gitFile">The .git file.</param>
+    /// <param name="projectDir">The project dir, a real path: no symlink on the way may be in it.</param>
+    /// <returns>
+    /// The worktree, or null unless it has the layout <see cref="ResolveWorktree"/> takes, or this one: the file says
+    /// "gitdir: &lt;link&gt;", where &lt;link&gt; is a symlink, in a real directory outside the project that doesn't
+    /// hold the project either, whose target is the real path of &lt;common&gt;/worktrees/&lt;name&gt;, an entry whose
+    /// commondir is "../.." and whose gitdir file points back to this .git file.
+    /// </returns>
+    /// <remarks>
+    /// The agent can't reach a symlink outside the project, so it can't repoint one; inside it could, and host Git
+    /// would follow it to a git dir the agent made. Only one symlink, at the path's end: a symlink on the way to it,
+    /// or in its target, would be another the agent might reach, and so would one a ".." after a name goes back up
+    /// from, so neither the gitdir nor the target has one. This reads the files directly and never runs git.
+    /// </remarks>
+    internal static LinkedWorktree? ResolveLinkedWorktree(string gitFile, string projectDir)
+    {
+        try
+        {
+            if (PathChecks.IsLink(gitFile))
+                return null;
+            var content = ReadPathText(gitFile);
+            var gitdir = ReadPathFile(gitFile, "gitdir: ");
+            if (content is null || gitdir is null || HasDotAfterName(gitdir))
+                return null;
+            if (!Path.IsPathRooted(gitdir))
+                gitdir = Path.Combine(Paths.GetParent(gitFile), gitdir);
+            var written = Path.GetFullPath(gitdir).TrimEnd('/');
+            var entry = Native.RealPath(gitdir);
+            if (entry is null || written.Length == 0)
+                return null;
+            string? link = null;
+            if (entry != written && !IsOneLinkOutside(written, entry, projectDir))
+                return null;
+            if (entry != written)
+                link = written;
+            var worktrees = Path.GetDirectoryName(entry);
+            if (worktrees is null || Path.GetFileName(worktrees) != "worktrees")
+                return null;
+            var common = Path.GetDirectoryName(worktrees);
+            if (common is null || common == "/")
+                return null;
+            if (ReadPathFile(Path.Combine(entry, "commondir"), "") != "../..")
+                return null;
+            return PointsBackTo(entry, gitFile) ? new(gitFile, entry, common, link, content) : null;
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="link"/>, a full path with no "." or "..", is a symlink in a real directory outside
+    /// <paramref name="projectDir"/> that doesn't hold it either, whose target, as written, is
+    /// <paramref name="entry"/>.
+    /// </summary>
+    private static bool IsOneLinkOutside(string link, string entry, string projectDir)
+    {
+        var linkDir = Path.GetDirectoryName(link);
+        if (linkDir is null || linkDir == "/" || Native.RealPath(linkDir) != linkDir)
+            return false;
+        if (PathChecks.IsInside(projectDir, linkDir) || PathChecks.IsInside(linkDir, projectDir))
+            return false;
+        if (!PathChecks.IsLink(link) || Native.ReadLink(link) is not { } bytes
+            || StrictUtf8.DecodeOrNull(bytes) is not { Length: > 0 } target
+            || HasDotAfterName(target))
+        {
+            return false;
+        }
+        var resolved = Path.GetFullPath(Path.IsPathRooted(target) ? target : Path.Combine(linkDir, target));
+        return resolved.TrimEnd('/') == entry;
+    }
+
+    /// <summary>
+    /// Whether a path as written has a "." or ".." after another name, or any in an absolute path. Such a path is
+    /// compared with its real path as text, which can pass while it goes through a symlink and back up: one the agent
+    /// could repoint later. A relative path's leading ".." names only parents of a real directory.
+    /// </summary>
+    private static bool HasDotAfterName(string path)
+    {
+        var named = Path.IsPathRooted(path);
+        foreach (var name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (name is "." or "..")
+            {
+                if (named)
+                    return true;
+            }
+            else
+            {
+                named = true;
+            }
+        }
+        return false;
     }
 
     /// <summary>Whether the worktree entry's gitdir file names <paramref name="gitFile"/>.</summary>
@@ -219,7 +329,7 @@ internal static class RepoScan
         if (PathChecks.IsLink(config))
             return false;
         // An unreadable config: not a checkout Pen can vouch for.
-        if (!GitConfigFile.TryParseFile(config, out var entries, out _, out _))
+        if (!GitConfigReader.TryParseFile(config, out var entries, out _, out _))
             return false;
         var worktree = GitConfigFile.FindLast(entries, "core", "worktree");
         if (string.IsNullOrEmpty(worktree))
@@ -395,16 +505,18 @@ internal static class RepoScan
     /// <remarks>
     /// <para>
     /// The root is the project dir or the git dir; <paramref name="commonGitDir"/> is the project's common git dir,
-    /// the root itself in a walk of the git dir. <paramref name="links"/> decides whether a symlink in the tree leads
+    /// the root itself in a walk of the git dir, and <paramref name="worktreesOf"/> the git dir whose worktrees are the
+    /// project's own, or null where none are. <paramref name="links"/> decides whether a symlink in the tree leads
     /// into the git dir; it's null in a walk of the git dir or of a tree with no git dir, where symlinks aren't looked
     /// at. Names compare case-insensitively, because on the Mac's file system .GIT is .git.
     /// </para>
     /// <para>
     /// A directory that can be entered but not listed (chmod 311) is noted, since host git could run in a repo in it.
     /// One that can't be entered at all (a root-owned 700 database directory) isn't, since host git can't get in
-    /// either. The access(2) call and the read of a directory's raw names happen only after a listing fails or shows a
-    /// name with U+FFFD in it, so a healthy tree pays nothing for them. A plain file with an undecodable name can't
-    /// hold a repo, so it's left alone.
+    /// either, unless it's this user's own and the walk may change modes: the user could open it with chmod, so it's
+    /// opened, or noted if it can't be. The access(2) call and the read of a directory's raw names happen only after a
+    /// listing fails or shows a name with U+FFFD in it, so a healthy tree pays nothing for them. A plain file with an
+    /// undecodable name can't hold a repo, so it's left alone.
     /// </para>
     /// <para>
     /// A symlink is never followed. In the tree, one that leads to a directory at or inside the git dir, or would once
@@ -431,6 +543,7 @@ internal static class RepoScan
     private sealed class NestedWalk(
         string root,
         string commonGitDir,
+        string? worktreesOf,
         IReadOnlySet<string> moduleRepos,
         Func<string, bool>? tryMakeListable,
         GitDirLinkCheck? links)
@@ -573,15 +686,31 @@ internal static class RepoScan
             var entries = DirectoryListing.ReadOrNull(dir);
             if (entries is not null)
                 return entries;
-            // Gone, or shut: nothing host git could reach.
             if (Native.IsShutOrGone(dir))
-                return null;
-            if (tryMakeListable is not null && tryMakeListable(dir))
+            {
+                // Gone, or shut: nothing host git could reach until the user opens it, as easily as the sandbox shut
+                // it. A walk that may change modes opens what this user could, as the watcher does: the directory it
+                // listed this one in without search permission (mode 400), and this one if it's this user's. One it
+                // can't open is noted unlistable.
+                if (tryMakeListable is null)
+                    return null;
+                var parent = Paths.GetParent(dir);
+                if (dir != root && !Native.CanEnter(parent) && tryMakeListable(parent))
+                    entries = DirectoryListing.ReadOrNull(dir);
+                if (entries is null && Native.IsShutOrGone(dir) && !IsOwnDirectory(dir))
+                    return null;
+            }
+            if (entries is null && tryMakeListable is not null && tryMakeListable(dir))
                 entries = DirectoryListing.ReadOrNull(dir);
             if (entries is null)
                 _unlistable.Add(dir);
             return entries;
         }
+
+        /// <summary>Whether <paramref name="dir"/> is a directory, not a symlink, that this user owns.</summary>
+        private static bool IsOwnDirectory(string dir) =>
+            Native.Stat(dir, follow: false) is { IsDirectory: true, IsSymlink: false, Owner: { } owner }
+            && owner == Native.GetUid();
 
         /// <summary>
         /// Notes the entries of <paramref name="dir"/> whose names aren't valid UTF-8 and could hold a repo.
@@ -629,7 +758,8 @@ internal static class RepoScan
                 // Unless a real entry has the name it decodes to, which is scanned as usual.
                 if (undecodable.Contains(entry.Name) && !Path.Exists(path))
                     continue;
-                if (IsNamed(entry.Name, ".git"))
+                // Every spelling Git refuses to check out as .git, as the proxy's watcher matches them.
+                if (DotGit.IsDotGit(entry.Name))
                 {
                     NoteGitEntry(dir, entry, path);
                     continue; // a .git's contents belong to that repo
@@ -658,7 +788,7 @@ internal static class RepoScan
         /// </summary>
         private void NoteGitEntry(string dir, ListedEntry entry, string path)
         {
-            if (dir == root && !_insideGitDir)
+            if (dir == root && !_insideGitDir && IsNamed(entry.Name, ".git"))
                 return; // the project's own; never descended into
             if (entry.IsLink)
             {
@@ -669,7 +799,8 @@ internal static class RepoScan
             {
                 AddRepo(dir, path, NestedKind.GitDir);
             }
-            else if (ResolveWorktree(path) != commonGitDir && ResolveModuleCheckout(path, moduleRepos) is null)
+            else if ((worktreesOf is null || ResolveWorktree(path) != worktreesOf)
+                && ResolveModuleCheckout(path, moduleRepos) is null)
             {
                 AddRepo(dir, path, NestedKind.GitFile);
             }
@@ -810,6 +941,21 @@ internal static class RepoScan
             }
         }
     }
+}
+
+/// <summary>A linked worktree as <see cref="RepoScan.ResolveLinkedWorktree"/> validated it.</summary>
+/// <param name="GitFile">Its .git file.</param>
+/// <param name="Entry">Its entry, &lt;common&gt;/worktrees/&lt;name&gt;, by its real path.</param>
+/// <param name="CommonDir">Its common git dir, the main checkout's .git (or a bare repo).</param>
+/// <param name="Link">The symlink outside the project its .git file's gitdir goes through, or null for none.</param>
+/// <param name="Content">The .git file's content, exactly.</param>
+internal sealed record LinkedWorktree(string GitFile, string Entry, string CommonDir, string? Link, string Content)
+{
+    /// <summary>Gets the worktree's directory.</summary>
+    public string Dir => Paths.GetParent(GitFile);
+
+    /// <summary>Gets the entry's name in its common dir's worktrees/.</summary>
+    public string EntryName => System.IO.Path.GetFileName(Entry);
 }
 
 /// <summary>What the walk of a project's tree, or of its git dir, found.</summary>

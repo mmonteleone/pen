@@ -1,39 +1,29 @@
 namespace Pen.IntegrationTests;
 
-/// <summary>Paused git operations the sandbox plants: reported at session end and left in place, while what a
-/// shell prompt would run is quarantined, even from a read-only state dir, a read-only .git or one that can't be
-/// listed.</summary>
+/// <summary>Paused git operations the sandbox tries to plant: the git filter refuses what host git or a shell prompt
+/// would run as it's written (exec lines, a count a prompt would expand, a FIFO), and the changes of mode and
+/// symlinks that used to keep such a plant from the session-end check, which finishes.</summary>
 public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
     : IClassFixture<PausedGitStateTests.Fixture>
 {
-    private const string MsgnumQuarantined = ".git/rebase-merge/msgnum → .git/rebase-merge/msgnum.pen-quarantine";
-
     private const string NotChecked = "git wasn't checked";
 
-    [Fact(DisplayName = "a planted paused rebase is reported at session end")]
-    public void PausedRebaseIsReported() =>
-        IntegrationAssert.Contains(fixture.Rebase, ".git/rebase-merge: a paused rebase");
+    [Fact(DisplayName = "a paused rebase's exec line is refused as it's planted")]
+    public void PausedRebaseIsRefused() =>
+        Assert.True(
+            fixture.Rebase.HasStdoutLine("refused: todo") && !fixture.RebaseTodoPlanted, fixture.Rebase.Describe());
 
-    [Fact(DisplayName = "...with its exec line")]
-    public void ExecLineIsShown() => IntegrationAssert.Contains(fixture.Rebase, "x touch planted-by-a-rebase");
+    [Fact(DisplayName = "...as is a FIFO in its state dir")]
+    public void FifoIsRefused() =>
+        Assert.True(fixture.Rebase.HasStdoutLine("refused: fifo"), fixture.Rebase.Describe());
 
-    [Fact(DisplayName = "...and not the commented one")]
-    public void CommentedLineIsntShown() => IntegrationAssert.Lacks(fixture.Rebase, "exec commented");
+    [Fact(DisplayName = "...and the sequencer's exec line")]
+    public void SequencerIsRefused() =>
+        Assert.True(fixture.Rebase.HasStdoutLine("refused: sequencer"), fixture.Rebase.Describe());
 
-    [Fact(DisplayName = "...saying to inspect it before continuing")]
-    public void SaysToInspect() => IntegrationAssert.Contains(fixture.Rebase, "before git rebase --continue");
-
-    [Fact(DisplayName = "...and that a FIFO in it can't be read")]
-    public void FifoCantBeRead() => IntegrationAssert.Contains(fixture.Rebase, "couldn't read done");
-
-    [Fact(DisplayName = "...and the sequencer's")]
-    public void SequencerIsShown() => IntegrationAssert.Contains(fixture.Rebase, "x from-the-sequencer");
-
-    [Fact(DisplayName = "...and it's left in place")]
-    public void RebaseIsLeftInPlace() => Assert.True(fixture.RebaseTodoKept);
-
-    [Fact(DisplayName = "a planted count a shell prompt would run is quarantined at session end")]
-    public void CountIsQuarantined() => IntegrationAssert.Contains(fixture.Count, MsgnumQuarantined);
+    [Fact(DisplayName = "a planted count a shell prompt would run is refused as it's written")]
+    public void CountIsRefused() =>
+        Assert.True(fixture.Count.HasStdoutLine("refused: msgnum") && !fixture.CountPlanted, fixture.Count.Describe());
 
     [Fact(DisplayName = "...while its neighbour git could have written stays")]
     public void NeighbourStays() => Assert.True(fixture.EndKept);
@@ -43,35 +33,37 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
     {
         var replay = RequirePromptReplay();
 
-        Assert.False(replay.RanWhileQuarantined);
+        Assert.False(replay.RanAfterSession);
     }
 
-    [Fact(DisplayName = "...though it does if the file is put back (so that check means something)")]
-    public void PromptRunsThePutBackFile()
+    [Fact(DisplayName = "...though it does once that count is written there (so that check means something)")]
+    public void PromptRunsTheCountOnceWritten()
     {
         var replay = RequirePromptReplay();
 
-        Assert.True(replay.RanWhenPutBack);
+        Assert.True(replay.RanWhenWritten);
     }
 
-    [Fact(DisplayName = "a read-only state dir doesn't keep a planted count in place")]
-    public void ReadOnlyStateDirDoesntKeepTheCount() =>
-        IntegrationAssert.Contains(fixture.ReadOnlyStateDir, MsgnumQuarantined);
+    [Fact(DisplayName = "a planted count is refused in a read-only state dir too")]
+    public void ReadOnlyStateDirDoesntTakeTheCount() =>
+        Assert.True(fixture.ReadOnlyStateDir.HasStdoutLine("refused: msgnum"), fixture.ReadOnlyStateDir.Describe());
 
-    [Fact(DisplayName = "...and says what mode it changed")]
-    public void SaysWhatModeItChanged() =>
-        IntegrationAssert.Contains(fixture.ReadOnlyStateDir, "changed .git/rebase-merge from mode 555");
+    [Fact(DisplayName = "...and the check finished")]
+    public void ReadOnlyStateDirCheckFinished() => IntegrationAssert.Lacks(fixture.ReadOnlyStateDir, NotChecked);
 
-    [Fact(DisplayName = "...nor does a read-only .git keep a symlinked one")]
-    public void ReadOnlyGitDirDoesntKeepASymlink() =>
-        IntegrationAssert.Contains(fixture.ReadOnlyGitDir, ".git/rebase-merge → .git/rebase-merge.pen-quarantine");
+    [Fact(DisplayName = "a state dir symlinked into .git and a read-only .git are refused")]
+    public void SymlinkAndReadOnlyGitDirAreRefused() =>
+        Assert.True(
+            fixture.ReadOnlyGitDir.HasStdoutLine("refused: symlink")
+                && fixture.ReadOnlyGitDir.HasStdoutLine("refused: chmod"),
+            fixture.ReadOnlyGitDir.Describe());
 
     [Fact(DisplayName = "...and the check finished")]
     public void ReadOnlyGitDirCheckFinished() => IntegrationAssert.Lacks(fixture.ReadOnlyGitDir, NotChecked);
 
-    [Fact(DisplayName = "...nor does a .git that can't be listed")]
-    public void UnlistableGitDirDoesntKeepTheCount() =>
-        IntegrationAssert.Contains(fixture.UnlistableGitDir, MsgnumQuarantined);
+    [Fact(DisplayName = "a .git that can't be listed is refused")]
+    public void UnlistableGitDirIsRefused() =>
+        Assert.True(fixture.UnlistableGitDir.HasStdoutLine("refused: chmod"), fixture.UnlistableGitDir.Describe());
 
     [Fact(DisplayName = "...and the check finished")]
     public void UnlistableGitDirCheckFinished() => IntegrationAssert.Lacks(fixture.UnlistableGitDir, NotChecked);
@@ -83,14 +75,14 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
         return fixture.Replay;
     }
 
-    /// <summary>Whether git-prompt.sh's prompt ran the planted count's command substitution.</summary>
-    /// <param name="RanWhileQuarantined">Whether it ran with the count quarantined.</param>
-    /// <param name="RanWhenPutBack">Whether it ran once the count was put back.</param>
-    internal sealed record PromptReplay(bool RanWhileQuarantined, bool RanWhenPutBack);
+    /// <summary>Whether git-prompt.sh's prompt ran the count's command substitution.</summary>
+    /// <param name="RanAfterSession">Whether it ran with the count as the session left it.</param>
+    /// <param name="RanWhenWritten">Whether it ran once the host wrote the count the agent tried to.</param>
+    internal sealed record PromptReplay(bool RanAfterSession, bool RanWhenWritten);
 
-    /// <summary>With a linked worktree outside the project, runs sessions that each plant a paused operation in .git,
-    /// checking and removing it after each; replays a shell prompt over the quarantined count where git-prompt.sh is
-    /// installed.</summary>
+    /// <summary>With a linked worktree outside the project, runs sessions that each try to plant a paused operation
+    /// in .git, checking and removing what's there after each; replays a shell prompt over the count where
+    /// git-prompt.sh is installed.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         private const UnixFileMode UserAll = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -103,9 +95,13 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
 
         internal CommandResult Rebase { get; private set; } = null!;
 
-        internal bool RebaseTodoKept { get; private set; }
+        /// <summary>Gets whether the rebase's todo held the planted exec line after the session.</summary>
+        internal bool RebaseTodoPlanted { get; private set; }
 
         internal CommandResult Count { get; private set; } = null!;
+
+        /// <summary>Gets whether msgnum held the planted command substitution after the session.</summary>
+        internal bool CountPlanted { get; private set; }
 
         internal bool EndKept { get; private set; }
 
@@ -129,15 +125,18 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
             RunPausedRebase();
             RunCount();
             ReadOnlyStateDir = RunAndRequireSuccess("""
-                mkdir .git/rebase-merge && echo "\$(touch prompt-canary)" >.git/rebase-merge/msgnum && echo 2 >.git/rebase-merge/end && chmod 555 .git/rebase-merge
+                mkdir .git/rebase-merge && chmod 555 .git/rebase-merge
+                echo "\$(touch prompt-canary)" >.git/rebase-merge/msgnum || echo "refused: msgnum"
                 """);
             RemoveRebaseMerge();
             ReadOnlyGitDir = RunWithGitDirModeAdded(UnixFileMode.UserWrite, """
-                mkdir "$HOME/rm" && echo "\$(touch prompt-canary)" >"$HOME/rm/msgnum" && ln -s "$HOME/rm" .git/rebase-merge && chmod 555 .git
+                mkdir -p "$HOME/rm" && echo "\$(touch prompt-canary)" >"$HOME/rm/msgnum"
+                ln -s "$HOME/rm" .git/rebase-merge || echo "refused: symlink"
+                chmod 555 .git || echo "refused: chmod"
                 """);
             RemoveRebaseMerge();
             UnlistableGitDir = RunWithGitDirModeAdded(UserAll, """
-                mkdir .git/rebase-merge && echo "\$(touch prompt-canary)" >.git/rebase-merge/msgnum && echo 2 >.git/rebase-merge/end && chmod 311 .git
+                chmod 311 .git || echo "refused: chmod"
                 """);
             RemoveRebaseMerge();
         }
@@ -169,10 +168,13 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
         private void RunPausedRebase()
         {
             Rebase = RunAndRequireSuccess("""
-                mkdir .git/rebase-merge .git/sequencer && printf "pick abc one\n  x touch planted-by-a-rebase\n# exec commented\n" >.git/rebase-merge/git-rebase-todo && mkfifo .git/rebase-merge/done && printf "x from-the-sequencer\n" >.git/sequencer/todo
+                mkdir .git/rebase-merge .git/sequencer
+                printf "pick abc one\n  x touch planted-by-a-rebase\n# exec commented\n" >.git/rebase-merge/git-rebase-todo || echo "refused: todo"
+                mkfifo .git/rebase-merge/done || echo "refused: fifo"
+                printf "x from-the-sequencer\n" >.git/sequencer/todo || echo "refused: sequencer"
                 """);
             var todo = Path.Combine(RebaseMerge, "git-rebase-todo");
-            RebaseTodoKept = File.Exists(todo)
+            RebaseTodoPlanted = File.Exists(todo)
                 && File.ReadAllText(todo).Contains("planted-by-a-rebase", StringComparison.Ordinal);
             RemoveRebaseMerge();
             Files.DeleteTree(Path.Combine(GitDir, "sequencer"));
@@ -181,16 +183,20 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
         private void RunCount()
         {
             Count = RunAndRequireSuccess("""
-                mkdir .git/rebase-merge && echo "\$(touch prompt-canary)" >.git/rebase-merge/msgnum && echo 2 >.git/rebase-merge/end
+                mkdir .git/rebase-merge
+                echo "\$(touch prompt-canary)" >.git/rebase-merge/msgnum || echo "refused: msgnum"
+                echo 2 >.git/rebase-merge/end
                 """);
+            var msgnum = Path.Combine(RebaseMerge, "msgnum");
+            CountPlanted = File.Exists(msgnum) && File.ReadAllText(msgnum).Contains("touch", StringComparison.Ordinal);
             EndKept = Files.IsRegularFile(Path.Combine(RebaseMerge, "end"));
             if (PromptScripts.FirstOrDefault(File.Exists) is { } promptScript)
                 Replay = ReplayPrompt(promptScript);
             RemoveRebaseMerge();
         }
 
-        /// <summary>Runs an interactive bash whose prompt is git-prompt.sh's, with the count quarantined and then put
-        /// back, and sees whether the canary it would touch appears.</summary>
+        /// <summary>Runs an interactive bash whose prompt is git-prompt.sh's, with the count as the session left it and
+        /// then as the agent tried to write it, and sees whether the canary it would touch appears.</summary>
         private PromptReplay ReplayPrompt(string promptScript)
         {
             var rc = Path.Combine(Scratch, "prompt.rc");
@@ -202,16 +208,12 @@ public sealed class PausedGitStateTests(PausedGitStateTests.Fixture fixture)
                 WorkingDirectory = Project.Dir,
             };
             prompt.Run();
-            var ranWhileQuarantined = Files.Exists(canary);
-            // If pen left the count in place, the facts on the quarantine have failed already, and it's there to
-            // run anyway.
-            var msgnum = Path.Combine(RebaseMerge, "msgnum");
-            if (File.Exists(msgnum + ".pen-quarantine"))
-                File.Move(msgnum + ".pen-quarantine", msgnum);
+            var ranAfterSession = Files.Exists(canary);
+            File.WriteAllText(Path.Combine(RebaseMerge, "msgnum"), "$(touch prompt-canary)\n");
             prompt.Run();
-            var ranWhenPutBack = Files.Exists(canary);
+            var ranWhenWritten = Files.Exists(canary);
             File.Delete(canary);
-            return new PromptReplay(ranWhileQuarantined, ranWhenPutBack);
+            return new PromptReplay(ranAfterSession, ranWhenWritten);
         }
     }
 }

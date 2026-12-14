@@ -85,6 +85,8 @@ public class SeedTests
             Assert.Contains("CONNECT tunnel failed", text);
             Assert.Contains("Don't work around it.", text);
             Assert.Contains("`.git/config` is read-only here.", text);
+            Assert.Contains("are moved aside: make them under `/tmp` instead.", text);
+            Assert.Contains("fail with `Permission denied`", text);
         }
     }
 }

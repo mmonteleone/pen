@@ -38,19 +38,17 @@ public class DenyCommandTests
         ProjectRuntime.EnsureRuntimeDir(host, project);
         var s = new SessionDir(project.Key, t.Sub("home", ".local", "state", "pen", project.Key, "sessions", "12345678"));
         File.WriteAllText(s.ComposeFile, "");
-        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={project.Dir}\n");
-        File.WriteAllText(s.AllowlistFile, "");
-        File.WriteAllText(s.DenylistFile, "");
-        File.WriteAllText(s.OpenEgressFile, "");
+        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={project.Dir}\nPEN_UID=501\nPEN_GID=20\n");
+        ProxyTestFiles.WriteConfig(s);
         using var sessionLock = FileLock.TryTake(s.LockFile, exclusive: true);
-        using var fake = new FakeDocker(t, FakeDocker.ServingAclFiles + "exit 0\n");
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
 
         var where = host.Display(host.UserConfigPath);
         var err = CapturingStderr(() => Assert.Equal(0, new DenyCommand(host, new StartDir(null), Catalog, TimeProvider.System).Run(["gist.github.com"], global: true)));
         Assert.Contains($"pen: added to {where}: gist.github.com\n", err);
         Assert.Contains("pen: applied to 1 running session\n", err);
-        Assert.Equal("gist.github.com\n", File.ReadAllText(s.DenylistFile));
-        Assert.Contains("typed.example\n", File.ReadAllText(s.AllowlistFile));
+        Assert.Equal(["gist.github.com"], s.ReadEgress().Deny);
+        Assert.Contains("typed.example", s.ReadEgress().NamedAllow);
         var user = ConfigLoader.LoadUser(host.ConfigDir, "x", RecipeCatalog.Embedded);
         Assert.Equal(["typed.example"], user.Allow);
         Assert.Equal(["gist.github.com"], user.Deny);
@@ -104,16 +102,14 @@ public class DenyCommandTests
         ProjectRuntime.EnsureRuntimeDir(host, project);
         var s = new SessionDir(project.Key, t.Sub("home", ".local", "state", "pen", project.Key, "sessions", "12345678"));
         File.WriteAllText(s.ComposeFile, "");
-        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={project.Dir}\n");
-        File.WriteAllText(s.AllowlistFile, "");
-        File.WriteAllText(s.DenylistFile, "");
-        File.WriteAllText(s.OpenEgressFile, "");
+        File.WriteAllText(s.EnvFile, $"PROJECT_DIR={project.Dir}\nPEN_UID=501\nPEN_GID=20\n");
+        ProxyTestFiles.WriteConfig(s);
         using var sessionLock = FileLock.TryTake(s.LockFile, exclusive: true);
-        using var fake = new FakeDocker(t, FakeDocker.ServingAclFiles + "exit 0\n");
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
 
         var err = CapturingStderr(() => Assert.Equal(0, new DenyCommand(host, new StartDir(dir), Catalog, TimeProvider.System).Run(["gist.github.com"], global: false)));
         Assert.Equal("pen: added to .pen/config.toml: gist.github.com\npen: applied to 1 running session in this directory\n", err);
-        Assert.Equal("gist.github.com\n", File.ReadAllText(s.DenylistFile));
+        Assert.Equal(["gist.github.com"], s.ReadEgress().Deny);
         Assert.False(File.Exists(TrustStore.GetPath(host.GetRuntimeDir(project.Key), project.Dir)));
     }
 

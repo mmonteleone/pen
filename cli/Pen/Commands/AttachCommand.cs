@@ -6,7 +6,6 @@ using Pen.CommandLine;
 using Pen.Configuration;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Sessions;
 using Pen.Tools;
 
@@ -161,7 +160,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         {
             [var one] => one,
             [] => throw new PenException($"no session {Out.Field(sessionId)} is running",
-                hint: "pen ps lists the running sessions and their IDs"),
+                hint: "pen ps lists the sessions and their IDs, marking (pen exited) those pen attach can't reach"),
             _ => throw new PenException(
                 $"sessions with the ID {Out.Field(sessionId)} are running in {matches.Count} projects:",
                 details: [.. matches.Select(session => Out.Field(host.Display(ReadProjectDir(session) ?? "?")))],
@@ -244,8 +243,9 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
     }
 
     /// <summary>
-    /// Checks, holding worktree-admin.lock shared, that the session's container is running and not paused, so the
-    /// docker exec can start in it.
+    /// Checks that the session's container is running and not paused, so the docker exec can start in it, holding
+    /// worktree-admin.lock shared for a session pen worktree add and remove pause
+    /// (<see cref="SessionDir.NeedsFullCheck"/>).
     /// </summary>
     /// <param name="session">The session.</param>
     /// <param name="waitForUnpause">
@@ -258,7 +258,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         while (true)
         {
             bool paused;
-            using (SessionPause.TakeShared(session.RuntimeDir, clock, "not attaching"))
+            using (session.NeedsFullCheck ? SessionPause.TakeShared(session.RuntimeDir, clock, "not attaching") : null)
             {
                 if (Docker.IsRunning(session.Container))
                     return;
@@ -272,10 +272,14 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
                 throw new PenException($"session {Out.Field(session.Id)} isn't running: it's starting or ending",
                     hint: "try again in a moment");
             }
-            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait)
+            // A pause its pen, killed since, left is never undone: no use waiting.
+            if (!waitForUnpause || clock.GetElapsedTime(started) > SessionPause.LockWait
+                || ProxyLiveness.IsPauseLeft(session, clock))
             {
-                throw new PenException($"session {Out.Field(session.Id)} is paused",
-                    hint: $"docker unpause {session.Container} lets it carry on; then try again");
+                // Its own pen unpauses it once its proxy is ready again.
+                throw ProxyLiveness.RefusePaused(session, $"session {Out.Field(session.Id)} is paused", clock)
+                    ?? new PenException($"session {Out.Field(session.Id)} is paused",
+                        hint: $"docker unpause {session.Container} lets it carry on; then try again");
             }
             Retry.Wait(StatusPoll);
         }
@@ -283,7 +287,7 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
 
     /// <summary>
     /// Docker execs the entrypoint's --attach in the session's container, with the user's [env] by name, and waits for
-    /// it, passing signals on and trimming the proxy log meanwhile.
+    /// it, passing signals on meanwhile.
     /// </summary>
     /// <returns>
     /// The docker exec's exit code, which is the command's; or, when that exit was the docker exec's own reaction to a
@@ -311,7 +315,6 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
         var id = Out.Field(session.Id);
 
         using var signals = CreateSignals(clock);
-        using var trimmer = ProxyLogTrimmer.Start(session, session.ReadEnv());
         for (var start = 1; ; start++)
         {
             if (signals.IsHolding)
@@ -325,7 +328,8 @@ internal sealed partial class AttachCommand(HostEnv host, StartDir startDir, Rec
             bool passedOn;
             using (var client = Proc.Start(Proc.CreateStartInfo("docker", args, secrets)))
             {
-                signals.Track(session.Container, session.RuntimeDir, attachId, client, started);
+                signals.Track(session.Container, session.NeedsFullCheck ? session.RuntimeDir : null, attachId, client,
+                    started);
                 var status = client.WaitForExitStatus();
                 (got, var killed) = signals.Untrack(status);
                 outcome = AttachOutcome.Decide(got, killed, Proc.ToExitCode(status));

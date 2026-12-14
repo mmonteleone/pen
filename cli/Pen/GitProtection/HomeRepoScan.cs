@@ -1,4 +1,5 @@
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 
@@ -169,8 +170,9 @@ internal static class HomeRepoScan
             foreach (var entry in entries)
             {
                 var path = Path.Join(dir, entry.Name);
-                // Ignoring case, as RepoScan does: a file system that folds it finds .GIT for .git.
-                if (entry.Name.Equals(".git", StringComparison.OrdinalIgnoreCase))
+                // Every spelling Git refuses to check out as .git, as RepoScan matches them: a file system that
+                // folds case finds .GIT for .git.
+                if (DotGit.IsDotGit(entry.Name))
                     _repos.Add(path);
                 else if (enter && entry.IsDirectory && !entry.IsLink)
                     _pending.Push((path, childDepth));

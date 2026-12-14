@@ -23,7 +23,7 @@ public class MessageLayoutTests
     {
         const string Body =
             "this session left git files that would make git on this machine run code from the sandbox.\n" +
-            "  They've been moved out of git's way, or removed:\n" +
+            "  Some have been moved out of git's way, or removed; the rest say why pen couldn't:\n" +
             "    .git/hooks → .git/hooks.pen-quarantine\n" +
             "      hooks run on this machine\n" +
             "    docs (a symlink to .git/foo) removed\n" +
@@ -32,7 +32,7 @@ public class MessageLayoutTests
             "      it changed. COULD NOT MOVE IT (busy)\n" +
             "  Inspect each one before putting it back (a hook or a core.* setting in its config runs on this " +
             "machine). To restore one:\n" +
-            "    mv '/p/.git/hooks.pen-quarantine' '/p/.git/hooks'\n" +
+            "    mv -n '/p/.git/hooks.pen-quarantine' '/p/.git/hooks'\n" +
             "    ln -s '.git/foo' '/p/docs'";
         var warning = GitCheckWording.Warning("/p", Moved, afterSession: true);
 
@@ -60,9 +60,58 @@ public class MessageLayoutTests
         var details = GitCheckWording.Warning("/p", [moved], afterSession: true).Details;
 
         Assert.Equal(
-            "  mv '/p/sub/.git.pen-quarantine' '/p/sub/.git' && " +
-                "mv '/p/sub/.git/HEAD.pen-quarantine' '/p/sub/.git/HEAD'",
+            "  mv -n '/p/sub/.git.pen-quarantine' '/p/sub/.git' && " +
+                "mv -n '/p/sub/.git/HEAD.pen-quarantine' '/p/sub/.git/HEAD'",
             details[^1]);
+    }
+
+    /// <summary>
+    /// A moved-aside repo left its path empty, so its command won't replace what's there by now; a protected file's
+    /// changed version is meant to replace the original written back there.
+    /// </summary>
+    [Fact]
+    public void OnlyAWrittenBackFilesCommand_ReplacesWhatsAtThePath()
+    {
+        Quarantined[] moved =
+        [
+            new Quarantined.Moved("/p/sub/.git", "/p/sub/.git.pen-quarantine", "a nested repo"),
+            new Quarantined.Moved("/p/.git/config", "/p/.git/config.pen-quarantine", "it changed",
+                OriginalWrittenBack: true),
+        ];
+
+        var details = GitCheckWording.Warning("/p", moved, afterSession: true).Details;
+
+        Assert.Equal(
+            [
+                "  mv -n '/p/sub/.git.pen-quarantine' '/p/sub/.git'",
+                "  mv '/p/.git/config.pen-quarantine' '/p/.git/config'",
+            ],
+            details.TakeLast(2));
+    }
+
+    /// <summary>
+    /// A directory moved aside from a protected file's path can't be renamed over the original written back there, so
+    /// its command removes that file first; a file moved aside from there keeps its plain command.
+    /// </summary>
+    [Fact]
+    public void ADirectoryMovedAsideOverAWrittenBackFile_GetsACommandThatRemovesTheFileFirst()
+    {
+        Quarantined[] moved =
+        [
+            new Quarantined.Moved("/p/.git/config", "/p/.git/config.pen-quarantine", "not a file",
+                OriginalWrittenBack: true, ToIsDirectory: true),
+            new Quarantined.Moved("/p/.git/a b", "/p/.git/a b.pen-quarantine", "not a file",
+                OriginalWrittenBack: true),
+        ];
+
+        var details = GitCheckWording.Warning("/p", moved, afterSession: true).Details;
+
+        Assert.Equal(
+            [
+                "  rm -f '/p/.git/config' && mv -n '/p/.git/config.pen-quarantine' '/p/.git/config'",
+                "  mv '/p/.git/a b.pen-quarantine' '/p/.git/a b'",
+            ],
+            details.TakeLast(2));
     }
 
     [Fact]
@@ -78,6 +127,43 @@ public class MessageLayoutTests
 
         Assert.Equal("pen: warning: " + Body, warning.Format(MessageLevel.Warning));
         Assert.Equal(WarningLabel + Body, warning.Format(MessageLevel.Warning, color: true));
+    }
+
+    [Fact]
+    public void TheNotCheckedWarning_AfterAFailedMove_SaysHowToClearWhatStopsIt_TheAclIncluded()
+    {
+        var warning = GitCheckWording.NotCheckedWarning("/p", "busy", failedMoves: true);
+
+        Assert.EndsWith("nested in it by hand first. For what pen couldn't move, clear what stops the rename, such " +
+            "as a file flag (chflags on macOS, chattr on Linux), a deny delete ACL (chmod -N on macOS) or a " +
+            "mount.", warning.Hint);
+    }
+
+    [Fact]
+    public void TheOutsideReposWarning_NamesEachRepo_WithWhatWasFoundThereNested()
+    {
+        var warning = GitCheckWording.OutsideReposWarning(
+        [
+            new("/m/r1/.git", ["config sets core.fsmonitor", "hooks can't be listed"]),
+            new("/m/bare.git", ["pen couldn't finish checking it: busy"]),
+        ]);
+
+        Assert.Equal(
+            "pen: warning: don't run git in these 2 repos outside the project, or in any of their worktrees.\n" +
+                "  /m/r1 (its git dir /m/r1/.git):\n" +
+                "    config sets core.fsmonitor\n" +
+                "    hooks can't be listed\n" +
+                "  /m/bare.git (its git dir /m/bare.git):\n" +
+                "    pen couldn't finish checking it: busy\n" +
+                "  A privileged container in Docker-in-Docker could have changed what git on this machine runs " +
+                "there. Pen can't take a setting out of a config file without the rest of it, so it leaves what's " +
+                "named above in place, and git runs it in any worktree of the repo: keep your shell prompt, IDE and " +
+                "scripts out of all of them until it's gone.\n" +
+                "  hint: Inspect each one's config, its config.worktree files and what they include, and remove the " +
+                "lines you didn't add.",
+            warning.Format(MessageLevel.Warning));
+        Assert.StartsWith("don't run git in this repo outside the project",
+            GitCheckWording.OutsideReposWarning([new("/m/r1/.git", ["x"])]).Headline);
     }
 
     [Fact]
@@ -165,13 +251,15 @@ public class MessageLayoutTests
     {
         using var t = new TempDir();
         var repo = Git.Repo(t.Sub("repo"));
-        Git.Run(repo, "init", "-q", "libs/sub");
+        Git.Run(repo, "init", "-q", "--bare", "libs/sub");
 
         var error = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo));
 
         Assert.Equal(
             $"pen: error: refusing to run in {repo}: it has other git repos inside it, whose config and hooks pen " +
-                "can't protect:\n  libs/sub\n  hint: run pen in each repo instead",
+                "can't protect:\n  libs/sub (a bare repo)\n  hint: pen serves a repo inside the project only as a " +
+                "plain clone (a .git dir, with no submodules of its own) or a linked worktree of a repo outside the project: " +
+                "run pen in each repo instead",
             error.Text());
     }
 

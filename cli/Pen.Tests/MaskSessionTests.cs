@@ -465,7 +465,7 @@ public class MaskSessionTests
         var mounts = SessionFiles.WriteMasks(session, [new("/p/.git", false), new("/p/.pen", true)], Sample());
 
         var json = SessionCompose.GenerateOverride(mounts, readOnlyRoot: false,
-            dind: docker ? new("x-dind", "dind-0011aabb") : null, ports: null);
+            dind: docker ? new("x-dind", "dind-0011aabb") : null, ports: null, files: ProxyTestFiles.NoFilter);
 
         var services = JsonDocument.Parse(json).RootElement.GetProperty("services");
         var names = docker ? new[] { "agent", "dind" } : ["agent"];
@@ -495,7 +495,7 @@ public class MaskSessionTests
         var session = NewSession(t);
         File.WriteAllText(session.ComposeFile, "stack");
         File.WriteAllText(session.LockFile, "");
-        File.WriteAllText(session.ProxyLog, "");
+        ProxyTestFiles.WriteEvents(session);
         SessionFiles.WriteMasks(session, [], Sample());
         return session;
     }
@@ -509,7 +509,7 @@ public class MaskSessionTests
 
         SessionFiles.Delete(session);
 
-        Assert.Equal([session.ProxyLog], Directory.EnumerateFileSystemEntries(session.Path));
+        Assert.Equal([session.EventsDir], Directory.EnumerateFileSystemEntries(session.Path));
     }
 
     [Fact]
@@ -518,11 +518,11 @@ public class MaskSessionTests
         Assert.SkipWhen(Native.GetUid() == 0, "root removes anything, so this would prove nothing");
         using var t = new TempDir();
         var session = OpenSessionWithMasks(t);
-        // Ended with its files kept, as for a retry that later gave up: only the masks and the log are left.
+        // Ended with its files kept, as for a retry that later gave up: only the masks and the event log are left.
         File.Delete(session.ComposeFile);
         File.Delete(session.LockFile);
         var old = DateTime.UtcNow - SessionRecovery.KeepEndedSessions - TimeSpan.FromHours(1);
-        File.SetLastWriteTimeUtc(session.ProxyLog, old);
+        File.SetLastWriteTimeUtc(Path.Combine(session.EventsDir, Pen.Shared.Control.EventLogFiles.Current), old);
         Directory.SetLastWriteTimeUtc(session.Path, old);
 
         Assert.True(SessionRecovery.FinishAbandoned(session.ProjectKey, Path.Combine(t.Path, "runtime"), TimeProvider.System).EveryCheckFinished);

@@ -41,7 +41,7 @@ public class GitConfigDifferentialTests
     {
         try
         {
-            return GitConfigFile.ParseFile(file).Select(e =>
+            return GitConfigReader.ParseFile(file).Select(e =>
                 (e.Section.Length == 0 && e.Subsection == null ? e.Key
                     : e.Subsection == null ? $"{e.Section}.{e.Key}"
                     : $"{e.Section}.{e.Subsection}.{e.Key}", e.Value)).ToList();
@@ -202,7 +202,7 @@ public class GitConfigDifferentialTests
         var included = read!.Single(e => e.Name == "include.path").Value;
         var target = Path.GetFullPath(Path.Combine(dir, ".git", included));
         File.WriteAllText(target, "");
-        var mounts = new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == target && m.ReadOnly);
     }
 
@@ -212,7 +212,7 @@ public class GitConfigDifferentialTests
         using var t = new TempDir();
         var dir = Git.Repo(t.Sub("project"));
         File.AppendAllText(Path.Combine(dir, ".git", "config"), "[include]\n\tpath = ~someone/inc\n");
-        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan());
+        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan());
         Assert.Contains("can't resolve", e.Message);
     }
 
@@ -224,7 +224,7 @@ public class GitConfigDifferentialTests
         var home = t.Sub("home");
         File.WriteAllText(Path.Combine(dir, "inc"), "");
         File.AppendAllText(Path.Combine(dir, ".git", "config"), "[include]\n\tpath = ~/../project/inc\n");
-        var mounts = new MountPlanner(dir, home).EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, home, checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == Path.Combine(dir, "inc") && m.ReadOnly);
     }
 
@@ -236,7 +236,7 @@ public class GitConfigDifferentialTests
         var dir = Git.Repo(t.Sub("project"));
         File.WriteAllText(Path.Combine(dir, "inc"), "");
         File.AppendAllText(Path.Combine(dir, ".git", "config"), $"[include]\n\tpath = ~{Environment.UserName}/../../../../../../../../..{dir}/inc\n");
-        Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan());
+        Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan());
     }
 
     // The OS takes the ".." from where link leads, project/sub, which the agent could replace with a symlink.
@@ -250,7 +250,7 @@ public class GitConfigDifferentialTests
         Directory.CreateDirectory(Path.Combine(dir, "sub"));
         File.WriteAllText(Path.Combine(dir, "inc"), "");
         File.AppendAllText(Path.Combine(dir, ".git", "config"), $"[include]\n\tpath = {outside}/link/../inc\n");
-        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan());
+        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan());
         Assert.Contains($"includes {outside}/link/../inc, whose \"..\" passes through a directory", e.Message);
     }
 
@@ -267,7 +267,7 @@ public class GitConfigDifferentialTests
         var mounted = Path.Combine(dir, ".gitconfig");
         File.WriteAllText(mounted, "[pen]\n\tprobe = here\n");
         File.AppendAllText(Path.Combine(dir, ".git", "config"), $"[include]\n\tpath = {value}\n");
-        var mounts = new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan();
         Assert.Contains(mounts, m => m.Path == mounted && m.ReadOnly && m.Verify);
         var psi = new ProcessStartInfo("git", ["config", "--includes", "--show-origin", "--get", "pen.probe"])
         {
@@ -289,7 +289,7 @@ public class GitConfigDifferentialTests
         using var t = new TempDir();
         var dir = Git.Repo(t.Sub("project"));
         using (var c = new FileStream(Path.Combine(dir, ".git", "config"), FileMode.Append)) c.Write(B("[include]\npath=../inc\xa0\n"));
-        Assert.Contains("isn't valid UTF-8", Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan()).Message);
+        Assert.Contains("isn't valid UTF-8", Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan()).Message);
     }
 
     [Theory]
@@ -301,7 +301,7 @@ public class GitConfigDifferentialTests
         using var t = new TempDir();
         var file = Path.Combine(t.Path, "config");
         File.WriteAllBytes(file, B("# first\n" + text));
-        var e = Assert.Throws<PenException>(() => GitConfigFile.ParseFile(file));
+        var e = Assert.Throws<PenException>(() => GitConfigReader.ParseFile(file));
         Assert.Contains(file, e.Message);
         Assert.Contains("line ", e.Message);
     }
@@ -312,7 +312,7 @@ public class GitConfigDifferentialTests
         using var t = new TempDir();
         var dir = Git.Repo(t.Sub("project"));
         File.AppendAllText(Path.Combine(dir, ".git", "config"), "[core\n");
-        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home")).EnsureTargetsAndPlan());
+        var e = Assert.Throws<PenException>(() => new MountPlanner(dir, t.Sub("home"), checkedAtEnd: true).EnsureTargetsAndPlan());
         Assert.Contains(".git/config", e.Message);
         Assert.Contains("line ", e.Message);
     }

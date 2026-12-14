@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 
@@ -66,11 +67,11 @@ internal sealed class GitConfigIncludes(string home)
         new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Reads the config file at <paramref name="path"/> (<see cref="GitConfigFile.TryParseFile"/>), once.
+    /// Reads the config file at <paramref name="path"/> (<see cref="GitConfigReader.TryParseFile"/>), once.
     /// </summary>
     /// <returns>
     /// Whether it could be read and parsed, or is missing (no lines); otherwise the refusal
-    /// <see cref="GitConfigFile.ParseFile"/> would give.
+    /// <see cref="GitConfigReader.ParseFile"/> would give.
     /// </returns>
     public bool TryRead(
         string path,
@@ -80,7 +81,7 @@ internal sealed class GitConfigIncludes(string home)
     {
         if (!_files.TryGetValue(path, out var read))
         {
-            read = GitConfigFile.TryParseFile(path, out var entries, out var parseError, out var parseHint)
+            read = GitConfigReader.TryParseFile(path, out var entries, out var parseError, out var parseHint)
                 ? ([.. entries.Select(entry => new ConfigLine(entry, Match(path, entry)))], null, null)
                 : (null, parseError, parseHint);
             _files.Add(path, read);

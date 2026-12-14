@@ -1,5 +1,5 @@
-using System.Globalization;
 using System.Text;
+using Pen.Shared.Text;
 
 namespace Pen.Platform;
 
@@ -15,6 +15,9 @@ internal static class Out
 {
     /// <summary>Gets whether stdout is a terminal, as found when Pen started.</summary>
     internal static bool StdoutIsTerminal { get; private set; }
+
+    /// <summary>Gets whether stderr is a terminal, as found when Pen started.</summary>
+    internal static bool StderrIsTerminal { get; private set; }
 
     /// <summary>Gets whether what Pen writes to stdout is styled.</summary>
     internal static bool StdoutColor { get; private set; }
@@ -37,6 +40,7 @@ internal static class Out
     internal static void UseTerminals(bool stdoutIsTerminal, bool stderrIsTerminal, string? noColor, string? term)
     {
         StdoutIsTerminal = stdoutIsTerminal;
+        StderrIsTerminal = stderrIsTerminal;
         StdoutColor = OutputStyle.UsesColor(stdoutIsTerminal, noColor, term);
         StderrColor = OutputStyle.UsesColor(stderrIsTerminal, noColor, term);
     }
@@ -58,6 +62,20 @@ internal static class Out
 
     /// <summary>Writes <paramref name="message"/> to stderr as a note.</summary>
     public static void Note(MessageParts message) => Note(message.Headline, message.Details, message.Hint);
+
+    /// <summary>
+    /// Writes "pen: headline" to stderr, then its hint, while a session's agent has the terminal, on lines of its own
+    /// that start at the left edge (<see cref="WriteBesideAgent"/>).
+    /// </summary>
+    public static void NoteBesideAgent(string headline, string? hint = null) =>
+        WriteBesideAgent(MessageLevel.Note, headline, hint);
+
+    /// <summary>
+    /// Writes "pen: error: headline" to stderr, then its hint, while a session's agent has the terminal, as
+    /// <see cref="NoteBesideAgent"/> does.
+    /// </summary>
+    public static void ErrorBesideAgent(string headline, string? hint = null) =>
+        WriteBesideAgent(MessageLevel.Error, headline, hint);
 
     /// <summary>Writes "pen: message" as a line to stderr: a note.</summary>
     public static void WriteLine(string message) => Note(message);
@@ -131,8 +149,7 @@ internal static class Out
     /// <summary>
     /// Checks whether a terminal could act on this character: C0, DEL, C1, or one that reorders or breaks lines.
     /// </summary>
-    internal static bool IsControl(char character) => character is < ' ' or (>= '\x7f' and <= '\x9f')
-        or '\u061c' or '\u200e' or '\u200f' or (>= '\u2028' and <= '\u202e') or (>= '\u2066' and <= '\u2069');
+    internal static bool IsControl(char character) => Fields.IsControl(character);
 
     /// <summary>Removes a whole message's control characters. Its own newlines and tabs stay.</summary>
     internal static string StripControls(string text)
@@ -157,28 +174,7 @@ internal static class Out
     /// The escapes mean the value can't forge a line of Pen's output. Not for text a shell will read, which has to keep
     /// the real name.
     /// </remarks>
-    public static string Field(string value)
-    {
-        if (!value.Any(IsControl))
-            return value;
-        var builder = new StringBuilder(value.Length + 8);
-        foreach (var character in value)
-        {
-            if (!IsControl(character))
-                builder.Append(character);
-            else if (character == '\n')
-                builder.Append("\\n");
-            else if (character == '\t')
-                builder.Append("\\t");
-            else if (character == '\r')
-                builder.Append("\\r");
-            else if (character <= '\xff')
-                builder.Append("\\x").Append(((int)character).ToString("x2", CultureInfo.InvariantCulture));
-            else
-                builder.Append("\\u").Append(((int)character).ToString("x4", CultureInfo.InvariantCulture));
-        }
-        return builder.ToString();
-    }
+    public static string Field(string value) => Fields.Escape(value);
 
     /// <summary>Describes an exception for the user, on one line.</summary>
     /// <remarks>
@@ -251,6 +247,17 @@ internal static class Out
     private static void WriteMessage(
         MessageLevel level, string headline, IReadOnlyList<string>? details, string? hint) =>
         WriteStderrLine(OutputStyle.FormatMessage(level, headline, details, hint, StderrColor));
+
+    /// <summary>
+    /// Writes a message while compose run has the terminal in raw mode, which moves down a line at a newline without
+    /// going back to the left edge: on a terminal, each line ends with a carriage return too, and the message starts
+    /// on a line of its own, below whatever the agent was drawing.
+    /// </summary>
+    private static void WriteBesideAgent(MessageLevel level, string headline, string? hint)
+    {
+        var text = OutputStyle.FormatMessage(level, headline, null, hint, StderrColor);
+        WriteStderrLine(StderrIsTerminal ? "\r\n" + text.Replace("\n", "\r\n", StringComparison.Ordinal) + "\r" : text);
+    }
 
     /// <summary>Writes a line to stderr as given.</summary>
     /// <param name="text">Already sanitized, with only Pen's own escape sequences added.</param>

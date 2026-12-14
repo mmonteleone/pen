@@ -1,19 +1,34 @@
 using System.Diagnostics.CodeAnalysis;
 using Pen.Platform;
+using Pen.Shared.Control;
 using Pen.Signing;
 
 namespace Pen.Sessions;
 
 /// <summary>What finishing a project's abandoned sessions found.</summary>
 /// <param name="EveryCheckFinished">
-/// Whether every ended session's .git check finished; when one didn't, the caller must not run git, and recovery
-/// gave no signing reminders.
+/// Whether every docker session's .git check finished (any other session's check of the working tree counts as
+/// finished, warning of what it couldn't reach); when one didn't, the caller must not run git, and recovery gave no
+/// signing reminders.
 /// </param>
-internal readonly record struct RecoveryResult(bool EveryCheckFinished);
+internal readonly record struct RecoveryResult(bool EveryCheckFinished)
+{
+    /// <summary>
+    /// Gets whether a session's end check still couldn't finish, so the session stays open for the next pen command
+    /// (<see cref="SessionEndResult.EndCheckPending"/>); then no session may start in the project.
+    /// </summary>
+    public bool AnyEndCheckPending { get; init; }
+
+    /// <summary>
+    /// Gets whether one of those is a full check (<see cref="SessionDir.NeedsFullCheck"/>), a docker session's check
+    /// of Git, rather than a check of the working tree alone.
+    /// </summary>
+    public bool AnyFullCheckPending { get; init; }
+}
 
 /// <summary>
-/// Ends a project's sessions whose Pen crashed or was killed, through <see cref="SessionTeardown"/>, and deletes ended
-/// sessions' dirs once they're old.
+/// Ends a project's sessions whose Pen crashed or was killed, through <see cref="SessionTeardown"/>, which checks Git
+/// as a live session's end does, and deletes ended sessions' dirs once they're old.
 /// </summary>
 /// <remarks>
 /// The caller holds whatever project and worktree locks its command takes; each abandoned session is ended holding
@@ -21,7 +36,8 @@ internal readonly record struct RecoveryResult(bool EveryCheckFinished);
 /// </remarks>
 internal static class SessionRecovery
 {
-    /// <summary>How long an ended session's directory (and so its proxy.log) is kept after its last activity.</summary>
+    /// <summary>How long an ended session's directory (and so its proxy's event log) is kept after its last activity.
+    /// </summary>
     internal static readonly TimeSpan KeepEndedSessions = TimeSpan.FromDays(7);
 
     /// <summary>
@@ -36,14 +52,19 @@ internal static class SessionRecovery
     /// that session's lock is waited for while a probe holds it: any other's is taken once, so a session whose Pen runs
     /// doesn't slow recovery down.
     /// </param>
-    /// <returns>Whether every ended session's check finished: if not, neither the caller nor this runs git.</returns>
+    /// <returns>
+    /// Whether every ended session's check finished: if not, neither the caller nor this runs git; and whether an end
+    /// check still couldn't finish where it's run again, which a session start refuses for.
+    /// </returns>
     /// <remarks>
     /// First, whatever a Pen that died left paused in the repo is unpaused
     /// (<see cref="SessionPause.UnpauseLeftover"/>). An abandoned session still has a compose.yaml, but nobody holds
-    /// its lock. These sessions may share a repo, so their reminders wait until every check has finished. One whose
-    /// writers can't be removed throws, keeping it for a retry, and gives no reminders. One whose check waited too
-    /// long for worktree-admin.lock stays open for the next run. One with shells attached is skipped, with a warning,
-    /// and counts as a check that didn't finish.
+    /// its lock; so does a session whose end check couldn't finish (<see cref="SessionDir.EndCheckPendingMarker"/>),
+    /// which is ended again here, checking again. These sessions may share a repo, so their reminders wait until every
+    /// check has finished. One whose writers can't be removed throws, keeping it for a retry, and gives no reminders.
+    /// One whose check waited too long for worktree-admin.lock stays open for the next run. One with shells attached
+    /// is skipped, with a warning; a docker session skipped so counts as a check that didn't finish, since containers
+    /// in its Docker-in-Docker can still write the project's git dirs past the git filter.
     /// </remarks>
     internal static RecoveryResult FinishAbandoned(string projectKey, string runtimeDir, TimeProvider clock,
         string? abandonedId = null)
@@ -53,6 +74,7 @@ internal static class SessionRecovery
         if (!Directory.Exists(sessions))
             return new(EveryCheckFinished: true);
         var ended = new List<SessionEndResult>();
+        var fullCheckPending = false;
         foreach (var path in Directory.EnumerateDirectories(sessions))
         {
             var session = new SessionDir(projectKey, path);
@@ -60,18 +82,32 @@ internal static class SessionRecovery
             {
                 var waitOutProbes = session.Id == abandonedId;
                 if (TryEndAbandoned(session, clock, waitOutProbes) is { } result)
+                {
                     ended.Add(result);
+                    fullCheckPending |= result.EndCheckPending && session.NeedsFullCheck;
+                }
             }
             else if (clock.GetUtcNow().UtcDateTime - ReadLastActivity(path) > KeepEndedSessions)
             {
                 DeleteEnded(path);
             }
         }
+        var endCheckPending = ended.Any(result => result.EndCheckPending);
         if (ended.Any(result => !result.CheckFinished))
-            return new(EveryCheckFinished: false);
+        {
+            return new(EveryCheckFinished: false)
+            {
+                AnyEndCheckPending = endCheckPending,
+                AnyFullCheckPending = fullCheckPending,
+            };
+        }
         foreach (var result in ended)
             WriteSigningReminder(result);
-        return new(EveryCheckFinished: true);
+        return new(EveryCheckFinished: true)
+        {
+            AnyEndCheckPending = endCheckPending,
+            AnyFullCheckPending = fullCheckPending,
+        };
     }
 
     /// <summary>Writes the signing reminder for <paramref name="result"/>'s dir, if it has one.</summary>
@@ -93,14 +129,16 @@ internal static class SessionRecovery
     /// gate exclusive meanwhile.
     /// </summary>
     /// <returns>
-    /// How ending it went; a check that didn't finish when shells are attached to it, so it was skipped with a
-    /// warning; or null if its Pen is running or it ended while this looked.
+    /// How ending it went; when shells are attached to it, so it was skipped with a warning, a check that didn't
+    /// finish for a docker session and a finished one, with no reminder, for any other, still pending if its last end
+    /// left its check pending; or null if its Pen is running or it ended while this looked.
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Its container is still up while shells are attached, so its agent can still write and host Git isn't safe. The
-    /// gate held exclusive keeps new pen attaches out until it has ended; a session started by a Pen that made no gate
-    /// has none to take.
+    /// Its container is still up while shells are attached, so its agent can still write: in a docker session, past the
+    /// git filter, so host Git isn't safe; in any other, with no Pen checking its proxy, so a repo it makes may stay.
+    /// The gate held exclusive keeps new pen attaches out until it has ended; a session started by a Pen that made no
+    /// gate has none to take.
     /// </para>
     /// <para>
     /// Another Pen's probe of whether it's running (<see cref="SessionRegistry.IsOwned"/>) holds its lock exclusive for
@@ -121,19 +159,30 @@ internal static class SessionRecovery
         if (gate is null && !noGate)
         {
             var attached = Math.Max(1, AttachFile.CountHeld(session));
-            if (attached == 1)
+            // A session whose end checks .git in full: its agent can still write the git dirs past the git filter.
+            var fullCheck = session.NeedsFullCheck;
+            var them = attached == 1 ? "it" : "them";
+            var shells = attached == 1 ? "1 attached shell" : $"{attached} attached shells";
+            // Its Pen is gone, so nothing checks its proxy: the agent can keep the watcher stopped meanwhile.
+            IReadOnlyList<string>? details = fullCheck
+                ? null
+                : ["pen doesn't check its proxy until then, so a repo the sandbox makes in the project may stay " +
+                    "there."];
+            Out.Warning($"session {session.Id} has {shells}, so it wasn't ended", details,
+                fullCheck ? $"exit {them} before using host Git here" : $"exit {them} soon");
+            // A check that couldn't finish before stays pending until it runs again.
+            return new SessionEndResult(CheckFinished: !fullCheck, ReminderDir: null)
             {
-                Out.Warning($"session {session.Id} has 1 attached shell, so it wasn't ended",
-                    hint: "exit it before using host Git here");
-            }
-            else
-            {
-                Out.Warning($"session {session.Id} has {attached} attached shells, so it wasn't ended",
-                    hint: "exit them before using host Git here");
-            }
-            return new SessionEndResult(CheckFinished: false, ReminderDir: null);
+                EndCheckPending = File.Exists(session.EndCheckPendingMarker),
+            };
         }
-        Out.WriteLine($"ending session {session.Id}, whose pen exited without ending it");
+        Out.WriteLine((File.Exists(session.EndCheckPendingMarker), session.NeedsFullCheck) switch
+        {
+            (false, _) => $"ending session {session.Id}, whose pen exited without ending it",
+            (true, true) => $"checking Git again for session {session.Id}, whose end couldn't finish checking it",
+            (true, false) =>
+                $"checking the working tree again for session {session.Id}, whose end couldn't check all of it",
+        });
         return SessionTeardown.End(session, clock);
     }
 
@@ -168,14 +217,17 @@ internal static class SessionRecovery
         catch (UnauthorizedAccessException) { }
     }
 
-    /// <summary>Reads when a session's directory, or its proxy.log, last changed.</summary>
+    /// <summary>Reads when a session's directory, or its proxy's event log, last changed.</summary>
     private static DateTime ReadLastActivity(string dir)
     {
         var latest = Directory.GetLastWriteTimeUtc(dir);
-        var log = Path.Combine(dir, "proxy.log");
-        if (File.Exists(log))
+        var events = Path.Combine(dir, "events");
+        foreach (var log in new[] { EventLogFiles.Current, EventLogFiles.Previous })
         {
-            var logTime = File.GetLastWriteTimeUtc(log);
+            var path = Path.Combine(events, log);
+            if (!File.Exists(path))
+                continue;
+            var logTime = File.GetLastWriteTimeUtc(path);
             if (logTime > latest)
                 latest = logTime;
         }

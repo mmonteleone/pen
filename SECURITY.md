@@ -18,10 +18,10 @@ Ways an agent in a `pen` session, or a repo opened with `pen`, can:
 - get `.pen/` settings (domains, tools, Docker, a Dockerfile, another owner's token) used without your approval
 - read credentials it wasn't given, such as another owner's GitHub token or your signing key
 
-Bugs in `pen`'s own host-side handling, such as unsafe file operations, races or prompts that show something other than what gets approved, count too.
+Bugs in `pen`'s own host-side handling, such as unsafe file operations, races, or prompts that show something other than what gets approved, count too.
 
 ## Known limits and upstream bugs
 
 - The [documented limitations](docs/limitations.md) include uploads to allowed domains, host Git during a session, the case-insensitive `.git/CONFIG` gap, agent-written sandbox homes and shared caches, and Docker-in-Docker's privileged daemon. Please report anything that makes these worse than documented.
-- Container escapes through bugs in Docker, the kernel or the container runtime. Report those upstream. Please report Pen settings that make an escape easier here too.
+- Container escapes through bugs in Docker, the kernel, or the container runtime. Report those upstream. Please report Pen settings that make an escape easier here too.
 - What an agent does with the permissions you gave it, such as pushing with a write-capable token.

@@ -1,10 +1,10 @@
-# Pen default egress allowlist (Squid dstdomain). One domain per line.
+# Pen default egress allowlist. One domain per line.
 # A leading dot covers the domain and all its subdomains (.example.com).
-# Don't list a domain that a wildcard here already covers: Squid warns about
-# overlapping entries. Agents and tools bring their own domains (AI providers come with
-# the agents, NuGet with dotnet), so a session has them only when it has that recipe.
+# Don't list a domain that a wildcard here already covers. Agents and tools bring their
+# own domains (AI providers come with the agents, NuGet with dotnet), so a session has
+# them only when it has that recipe.
 # Extra domains go in `allow = [...]` in config.toml (user or project); Pen merges them
-# with these into each session's copy of this file.
+# with these into each session's egress policy.
 
 # --- GitHub -----------------------------------------------------------------
 github.com

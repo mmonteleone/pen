@@ -558,7 +558,8 @@ public class CliTests
     public void TheRootHelpAndSubcommandsKeepTheDescriptionHeading()
     {
         Assert.StartsWith("DESCRIPTION:\n  Runs coding agents in a sandbox", Render("--help"), StringComparison.Ordinal);
-        Assert.StartsWith("DESCRIPTION:\n  list running sessions", Render("ps", "--help"), StringComparison.Ordinal);
+        Assert.StartsWith("DESCRIPTION:\n  list sessions, in every project", Render("ps", "--help"),
+            StringComparison.Ordinal);
         // Apart from trailing spaces and capitalized section titles, System.CommandLine's text is kept as it is.
         var system = string.Join('\n', RenderSystemHelp("--help").Split('\n').Select(line => line.TrimEnd())
             .Select(line => HelpText.SectionTitles.Contains(line) ? line.ToUpperInvariant() : line));
@@ -611,7 +612,7 @@ public class CliTests
             ["deny"] = "Deny wins over every allow",
             ["init"] = "It never overwrites",
             ["trust"] = ".pen/ can be written by an agent",
-            ["ps"] = "Lists the running sessions of every project",
+            ["ps"] = "(pen exited, 1 attached)",
             ["home"] = "use pen run home",
             ["worktree"] = "use pen run worktree",
             ["sign"] = "Re-creates the commits in <base>..HEAD",

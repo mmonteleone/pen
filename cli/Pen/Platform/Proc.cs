@@ -140,6 +140,19 @@ internal static class Proc
         }
     }
 
+    /// <summary>Starts a child to talk to in lines over its stdin and stdout, keeping the start of its stderr.
+    /// </summary>
+    /// <param name="startInfo">The start info, from <see cref="CreateStartInfo"/> so it inherits no handles; all
+    /// three standard streams are redirected here.</param>
+    /// <param name="maxLineBytes">The longest line read from it, without the newline; a longer one kills it.</param>
+    /// <returns>The link; the caller disposes it, which kills the child if it's still running.</returns>
+    /// <exception cref="PenException">The program isn't found or can't be run.</exception>
+    public static ProcLink StartLink(ProcessStartInfo startInfo, int maxLineBytes)
+    {
+        startInfo.RedirectStandardInput = startInfo.RedirectStandardOutput = startInfo.RedirectStandardError = true;
+        return new ProcLink(Start(startInfo), maxLineBytes);
+    }
+
     /// <summary>Starts a child that shares the terminal; the caller waits on it.</summary>
     /// <remarks>
     /// Process.Start returns null only when shell execution reuses a running process, and Pen never turns
@@ -199,8 +212,8 @@ internal static class Proc
         return new CapturedBytes(end, -1, [], []);
     }
 
-    /// <summary>Kills a captured child and its process tree, unless it has exited already.</summary>
-    private static void KillTree(Process process)
+    /// <summary>Kills a child and its process tree, unless it has exited already.</summary>
+    internal static void KillTree(Process process)
     {
         try
         {

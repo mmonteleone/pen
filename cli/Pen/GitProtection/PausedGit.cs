@@ -1,5 +1,6 @@
 using System.Text;
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 
@@ -22,11 +23,6 @@ internal static class PausedGit
     /// <remarks>So a line can't flood the terminal or push its end out of sight unnoticed.</remarks>
     internal const int MaxLineLength = 200;
 
-    private static readonly HashSet<string> StockStrategies = new(StringComparer.Ordinal)
-    {
-        "ort", "recursive", "resolve", "octopus", "ours", "subtree"
-    };
-
     /// <summary>
     /// Finds the paused operations in <paramref name="gitDir"/>, its worktree entries, and its module repos and their
     /// worktree entries.
@@ -35,47 +31,6 @@ internal static class PausedGit
     /// What it found, in order; if it couldn't finish, last an entry for the git dir that says so. Never throws.
     /// </returns>
     public static IReadOnlyList<PausedOp> Find(string gitDir) => new PausedOpSearch(gitDir).Run();
-
-    /// <summary>
-    /// Tells whether a state file holds git's msgnum, end, next or last: a decimal number and a newline.
-    /// </summary>
-    /// <remarks>Digits and line ends alone can't expand, whatever else is odd about them.</remarks>
-    internal static bool IsCount(byte[] content) =>
-        content.All(b => b is (>= (byte)'0' and <= (byte)'9') or (byte)'\n' or (byte)'\r');
-
-    /// <summary>
-    /// Tells whether a state file holds what git writes as head-name: "detached HEAD", or the ref being rebased with
-    /// a newline. Empty passes too.
-    /// </summary>
-    /// <remarks>
-    /// Empty can't expand. A ref name may hold "$(cmd)", which the prompt protects from expansion, so this can only
-    /// rule out what git couldn't have written.
-    /// </remarks>
-    internal static bool IsHeadName(byte[] content)
-    {
-        var value = Encoding.Latin1.GetString(content).TrimEnd('\n', '\r');
-        return value.Length == 0
-            || value == "detached HEAD"
-            || (value.StartsWith("refs/", StringComparison.Ordinal) && IsRefName(value));
-    }
-
-    /// <summary>Tells whether git's check_refname_format with no flags accepts a name, on one char per byte.</summary>
-    internal static bool IsRefName(string name)
-    {
-        if (name == "@" || name.EndsWith('.'))
-            return false;
-        var parts = name.Split('/');
-        return parts.Length >= 2 && parts.All(IsRefNameComponent);
-    }
-
-    private static bool IsRefNameComponent(string part)
-    {
-        if (part.Length == 0 || part[0] == '.' || part.EndsWith(".lock", StringComparison.Ordinal))
-            return false;
-        if (part.Contains("..", StringComparison.Ordinal) || part.Contains("@{", StringComparison.Ordinal))
-            return false;
-        return !part.Any(c => c is < ' ' or '\x7f' or ' ' or '*' or ':' or '?' or '[' or '\\' or '^' or '~');
-    }
 
     private static string FormatNotRunHeading(string file) =>
         $"exec lines in {file} (git doesn't run them from this file):";
@@ -92,7 +47,7 @@ internal static class PausedGit
         var read = ReadText(Path.Combine(dir, file));
         if (read is FileText.Unreadable { Problem: var problem })
             return new($"couldn't read {file}, so pen can't say what it would run: {problem}", []);
-        return read is FileText.Read { Text: var text } ? CreateLinesNote(heading, ExecLines(text)) : null;
+        return read is FileText.Read { Text: var text } ? CreateLinesNote(heading, ContentRules.ExecLines(text)) : null;
     }
 
     /// <summary>Reads rebase-merge/strategy into a note if it names a strategy other than git's own.</summary>
@@ -106,7 +61,7 @@ internal static class PausedGit
         if (read is FileText.Unreadable { Problem: var problem })
             return new($"couldn't read strategy, which can name a program for git to run: {problem}", []);
         var value = read is FileText.Read { Text: var text } ? text.TrimEnd('\n', '\r') : null;
-        if (string.IsNullOrEmpty(value) || StockStrategies.Contains(value))
+        if (string.IsNullOrEmpty(value) || ContentRules.IsStockStrategy(value))
             return null;
         return CreateLinesNote(FormatStrategyHeading("strategy"), [value]);
     }
@@ -118,7 +73,7 @@ internal static class PausedGit
         if (read is FileText.Unreadable { Problem: var problem })
             return new($"couldn't read opts, which can name a program for git to run: {problem}", []);
         return read is FileText.Read { Text: var text }
-            ? CreateLinesNote(FormatStrategyHeading("opts"), StrategyLines(text))
+            ? CreateLinesNote(FormatStrategyHeading("opts"), ContentRules.StrategyLines(text))
             : null;
     }
 
@@ -204,68 +159,6 @@ internal static class PausedGit
 
         /// <summary>The file is there but can't be read as a regular file, and why.</summary>
         public sealed record Unreadable(string Problem) : FileText;
-    }
-
-    /// <summary>Finds the lines git parses as exec, without their leading blanks.</summary>
-    /// <remarks>
-    /// "exec" or "x", case-sensitive, after any spaces and tabs, then a space, tab, CR or the line's end. Comments
-    /// need no case of their own, whatever core.commentChar says, since git tries the commands first. git stops at a
-    /// NUL and this doesn't, which only lists more.
-    /// </remarks>
-    internal static IReadOnlyList<string> ExecLines(string text)
-    {
-        var found = new List<string>();
-        foreach (var raw in text.Split('\n'))
-        {
-            var line = raw.TrimStart(' ', '\t');
-            if (line.EndsWith('\r'))
-                line = line[..^1];
-            if (IsCommand(line, "exec") || IsCommand(line, "x"))
-                found.Add(line);
-        }
-        return found;
-    }
-
-    private static bool IsCommand(string line, string name) =>
-        line.StartsWith(name, StringComparison.Ordinal)
-        && (line.Length == name.Length || line[name.Length] is ' ' or '\t' or '\r' or '\0');
-
-    /// <summary>Finds the lines of sequencer/opts that could set a strategy other than git's own.</summary>
-    /// <remarks>
-    /// Only the plain form git writes passes. Anything else is listed, comments and other spellings included, rather
-    /// than parsed the way git might not. A key can't span lines, so each mention is on the line shown.
-    /// </remarks>
-    internal static IReadOnlyList<string> StrategyLines(string text)
-    {
-        var found = new List<string>();
-        foreach (var raw in text.Split('\n'))
-        {
-            var line = raw.Trim();
-            if (MentionsStrategy(line) && !IsStockStrategyLine(line))
-                found.Add(line);
-        }
-        return found;
-    }
-
-    private static bool MentionsStrategy(string line)
-    {
-        const string word = "strategy";
-        for (var at = line.IndexOf(word, StringComparison.OrdinalIgnoreCase);
-            at >= 0;
-            at = line.IndexOf(word, at + 1, StringComparison.OrdinalIgnoreCase))
-        {
-            var end = at + word.Length;
-            if (end == line.Length || line[end] != '-')
-                return true; // strategy-option only passes arguments to it
-        }
-        return false;
-    }
-
-    private static bool IsStockStrategyLine(string line)
-    {
-        var equals = line.IndexOf('=');
-        return equals > 0 && line[..equals].Trim().Equals("strategy", StringComparison.OrdinalIgnoreCase)
-            && StockStrategies.Contains(line[(equals + 1)..].Trim());
     }
 
     /// <summary>

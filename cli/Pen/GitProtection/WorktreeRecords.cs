@@ -1,8 +1,10 @@
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using System.Text;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Shared.Git;
+using Pen.Shared.Text;
 
 namespace Pen.GitProtection;
 
@@ -122,7 +124,7 @@ internal sealed class WorktreeRecords(string runtimeDir)
             return (null, "it isn't a regular file of at most 1 MB");
         try
         {
-            if (GitConfigFile.Parse(file.Bytes, "config.worktree").Any(IsInclude))
+            if (GitConfigReader.Parse(file.Bytes, "config.worktree").Any(IsInclude))
                 return (null, "it includes other files, which sessions can write");
         }
         catch (PenException)

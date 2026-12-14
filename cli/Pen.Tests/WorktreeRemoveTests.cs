@@ -136,7 +136,7 @@ public sealed class WorktreeRemoveTests : IDisposable
 
     /// <summary>
     /// Opens a session in <paramref name="dir"/> as pen ps sees one, holding the locks a session holds; with
-    /// <paramref name="record"/>, with an empty record of the files it protects, so it can be paused.
+    /// <paramref name="record"/>, a docker session with an empty record of the files it protects, so it's paused.
     /// </summary>
     private IDisposable OpenSession(string dir, string id, bool record = false)
     {
@@ -146,9 +146,11 @@ public sealed class WorktreeRemoveTests : IDisposable
         var session = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", id));
         Directory.CreateDirectory(session.Path);
         File.WriteAllText(session.EnvFile, $"PROJECT_DIR={dir}\nPEN_PROJECT={Key}\n");
+        session.WriteTrustedRoots([]);
         if (record)
         {
             File.WriteAllText(session.StartedWithGit, project.CommonGitDir + "\n");
+            File.WriteAllText(session.DockerMarker, "");
             Directory.CreateDirectory(session.ProtectedDir);
             File.WriteAllText(session.ProtectedManifest, ProtectedFiles.Serialize(new([], [])));
         }
@@ -345,14 +347,21 @@ public sealed class WorktreeRemoveTests : IDisposable
             Assert.True(File.Exists(Path.Combine(wt, "f")));
         }
 
-        // A dead session there is ended first; one in another checkout holds nothing of the target's. With no
-        // container behind it, the fake docker's empty answers make pausing refuse, as a session starting would.
-        using (OpenSession(_repo, "aaaa0002"))
+        // A dead session there is ended first; one in another checkout holds nothing of the target's. A docker
+        // session's, with no container behind it, makes pausing refuse, as a session starting would, as the fake
+        // docker's answers are empty.
+        using (OpenSession(_repo, "aaaa0002", record: true))
         {
             var message = Refused(other);
             Assert.Contains("a session is starting or ending in this repo", message);
             Assert.True(File.Exists(Path.Combine(other, "f")));
         }
+
+        // Any other session's isn't paused at all, so it makes no difference.
+        using (OpenSession(_repo, "aaaa0004"))
+            Removed(other);
+        Assert.False(Path.Exists(other));
+        Assert.DoesNotContain(DockerCalls.Split('\n'), call => call.StartsWith("pause ", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -391,16 +400,35 @@ public sealed class WorktreeRemoveTests : IDisposable
     }
 
     [Fact]
-    public void APlantedHazard_MakesItRefuse_BeforeGitRuns()
+    public void APlantedHazard_MakesItRefuse_BeforeGitRuns_WhileADockerSessionRuns()
     {
         var wt = AddWorktree(At("wt"));
         File.WriteAllText(Path.Combine(_git, "commondir"), "../elsewhere\n");
+        var container = new SessionDir(Key, Path.Combine(RuntimeDir, "sessions", "aaaa0003")).Container;
+        File.WriteAllText(Path.Combine(_t.Path, "running-" + container), "");
 
-        var message = Refused(wt, force: true);
+        string message;
+        using (OpenSession(_repo, "aaaa0003", record: true))
+            message = Refused(wt, force: true);
 
         Assert.Contains("deal with the files above first", message);
         Assert.True(File.Exists(Path.Combine(wt, "f")));
         Assert.True(Directory.Exists(Entry("wt")));
+    }
+
+    /// <summary>Without a docker session, remove checks nothing in the repo before Git runs.</summary>
+    [Fact]
+    public void WithoutADockerSession_RemoveChecksNothing()
+    {
+        var wt = AddWorktree(At("wt"));
+        // What a check would move aside: a user's own here, as no session's agent could make it.
+        var state = Directory.CreateDirectory(Path.Combine(_git, "rebase-merge")).FullName;
+        File.WriteAllText(Path.Combine(state, "msgnum"), "$(true)\n");
+
+        Removed(wt, force: true);
+
+        Assert.False(Path.Exists(wt));
+        Assert.True(File.Exists(Path.Combine(state, "msgnum")));
     }
 
     [Fact]

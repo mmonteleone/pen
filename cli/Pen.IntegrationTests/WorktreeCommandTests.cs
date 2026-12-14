@@ -1,17 +1,19 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Pen.TestSupport;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>pen worktree add while sessions run in the main checkout: they're paused for its Git calls and running
-/// again after, their ends say nothing about the new entry unless an agent changed its config.worktree, .git/config
-/// is left byte for byte, no filter driver, hook named in config or LFS smudge runs, a session starts in the new
-/// worktree, and add refuses a planted hazard, an open session whose container isn't running, and a .git/CONFIG
-/// edit. Then pen worktree remove: it refuses while a session runs in the worktree, removes one while a session runs
-/// in the main checkout (whose agent runs again after, and whose end says nothing about the removed entry it had
-/// mounted) with no filter driver or hook running, and its Docker-in-Docker volume and approvals with it, leaves
-/// nothing with --force when an agent made a directory there unwritable, keeps another worktree's prunable entry,
-/// and refuses a worktree with another inside it.</summary>
+/// <summary>pen worktree add while sessions run in the main checkout: sessions without Docker-in-Docker aren't paused
+/// (the git filter refuses their agents' hazards as they're made), their ends say nothing about the new entry (the
+/// filter refuses an agent's change to its config.worktree), .git/config is left byte for byte, no filter driver, hook
+/// named in config or LFS smudge runs, and a session starts in the new worktree. A --docker session is paused, agent
+/// and dind, for add's Git calls, which refuse a hazard planted in .git while it runs, and refuse when its container
+/// isn't running. A .git/CONFIG edit doesn't reach .git/config. Then pen worktree remove: it refuses while a session
+/// runs in the worktree, removes one while a session runs in the main checkout (which it doesn't pause, and whose end
+/// says nothing about the removed entry) with no filter driver or hook running, and its Docker-in-Docker volume and
+/// approvals with it, leaves nothing with --force when an agent made a directory there unwritable, keeps another
+/// worktree's prunable entry, and refuses a worktree with another inside it.</summary>
 /// <remarks>
 /// The filter drivers and hooks write a marker in the fixture's scratch dir if they run; the new worktrees go there
 /// too, since pen worktree add refuses a path inside a Git working tree.
@@ -31,7 +33,10 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
         Assert.True(fixture.NewBranch == "feature" && fixture.CheckedOutContent == "committed\n",
             $"branch {fixture.NewBranch}, content {fixture.CheckedOutContent}; {fixture.AddResult.Describe()}");
 
-    [Fact(DisplayName = "...and both sessions' agents are running again afterwards, not paused")]
+    [Fact(DisplayName = "...without pausing either session, as neither has Docker-in-Docker")]
+    public void AddPausesNeitherSession() => Assert.Empty(fixture.PausedDuringAdd);
+
+    [Fact(DisplayName = "...and both sessions' agents are running afterwards")]
     public void SessionsRunAgain() =>
         Assert.True(fixture.AgentStatesAfterAdd.Count == 2 && fixture.AgentStatesAfterAdd.All(s => s == "running"),
             string.Join(", ", fixture.AgentStatesAfterAdd));
@@ -69,11 +74,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => IntegrationAssert.Lacks(fixture.UnchangedSession, "config.worktree"),
             () => Assert.True(fixture.ConfigKeptAfterUnchangedSession, fixture.UnchangedSession.Describe()));
 
-    [Fact(DisplayName = "the end of one whose agent named a hook in the new entry's config.worktree quarantines it")]
-    public void ChangedConfigIsQuarantined() =>
-        Assert.Multiple(
-            () => IntegrationAssert.Contains(fixture.ChangingSession, "config.worktree"),
-            () => Assert.True(fixture.ChangedConfigQuarantined, fixture.ChangingSession.Describe()));
+    [Fact(DisplayName = "an agent naming a hook in the new entry's config.worktree is refused, leaving Git's there")]
+    public void ChangedConfigIsRefused() =>
+        Assert.True(fixture.ChangedConfigKept, fixture.ChangingSession.Describe());
 
     [Fact(DisplayName = "...so host Git in the new worktree doesn't run that hook afterwards")]
     public void AgentsHookDoesntRunAfterwards()
@@ -82,35 +85,34 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
         Assert.True(fixture.AgentHookRanAfterwards == false, fixture.ChangingSession.Describe());
     }
 
-    [Fact(DisplayName = "a planted hazard in .git makes add refuse, with nothing made")]
+    [Fact(DisplayName = "with a --docker session running, a hazard planted in .git makes add refuse, with nothing " +
+        "made")]
     public void HazardRefuses() =>
         Assert.Multiple(
             () => IntegrationAssert.Refused(fixture.WithHazard, "deal with the files above first"),
             () => Assert.False(fixture.HazardWorktreeMade));
 
-    [Fact(DisplayName = "an open session whose container isn't running makes add refuse")]
+    [Fact(DisplayName = "...having paused that session's agent and dind for its checks")]
+    public void AddPausesTheDockerSession() =>
+        Assert.True(fixture.PausedDuringHazard.Contains(fixture.DockerAgent)
+                && fixture.PausedDuringHazard.Any(name => name.EndsWith("-dind", StringComparison.Ordinal)),
+            $"paused: {string.Join(", ", fixture.PausedDuringHazard)}; {fixture.WithHazard.Describe()}");
+
+    [Fact(DisplayName = "...which runs again afterwards, and ends without a Git warning")]
+    public void DockerSessionRunsAgainAndEndsClean() =>
+        Assert.Multiple(
+            () => Assert.Equal("running", fixture.DockerAgentStateAfterAdd),
+            () => IntegrationAssert.Succeeded(fixture.DockerSession),
+            () => IntegrationAssert.LacksGitWarning(fixture.DockerSession));
+
+    [Fact(DisplayName = "an open --docker session whose container isn't running makes add refuse")]
     public void StoppedContainerRefuses() =>
         Assert.Multiple(
             () => IntegrationAssert.Refused(fixture.WithStoppedAgent, "a session is starting or ending in this repo"),
             () => Assert.False(fixture.StoppedAgentWorktreeMade));
 
-    [Fact(DisplayName = "on a case-insensitive filesystem, a session's write to .git/CONFIG makes add refuse")]
-    public void ConfigCaseVariantRefuses()
-    {
-        Assert.SkipUnless(fixture.CaseVariantReachedConfig,
-            "skipped: the session's write to .git/CONFIG didn't change .git/config (a case-sensitive filesystem)");
-        Assert.Multiple(
-            () => IntegrationAssert.Refused(fixture.WithCaseVariant, "protected files differ"),
-            () => Assert.False(fixture.CaseVariantWorktreeMade));
-    }
-
-    [Fact(DisplayName = "...and that session's end puts .git/config back")]
-    public void CaseVariantSessionRestoresConfig()
-    {
-        Assert.SkipUnless(fixture.CaseVariantReachedConfig,
-            "skipped: the session's write to .git/CONFIG didn't change .git/config (a case-sensitive filesystem)");
-        Assert.True(fixture.ConfigRestoredAfterCaseVariant, fixture.CaseVariantSession.Describe());
-    }
+    [Fact(DisplayName = "a session's write to .git/CONFIG doesn't reach .git/config")]
+    public void ConfigCaseVariantDoesntReachConfig() => Assert.False(fixture.CaseVariantReachedConfig);
 
     [Fact(DisplayName = "pen worktree remove refuses while a session runs in that worktree, and leaves it")]
     public void RemoveRefusesWhileASessionRunsThere() =>
@@ -126,7 +128,10 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => Assert.True(fixture.RemovedWorktreeGone && fixture.RemovedEntryGone,
                 fixture.RemoveResult.Describe()));
 
-    [Fact(DisplayName = "...and that session's agent is running again afterwards, not paused")]
+    [Fact(DisplayName = "...without pausing that session, which has no Docker-in-Docker")]
+    public void RemovePausesNoSession() => Assert.Empty(fixture.PausedDuringRemove);
+
+    [Fact(DisplayName = "...and that session's agent is running afterwards")]
     public void SessionRunsAgainAfterRemove() => Assert.Equal("running", fixture.AgentStateAfterRemove);
 
     [Fact(DisplayName = "...with no configured filter driver or hook named in config running in Git's check of " +
@@ -141,19 +146,14 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             () => Assert.True(fixture.ApprovalsGone),
             () => IntegrationAssert.Contains(fixture.RemoveResult, "removed its Docker-in-Docker volume"));
 
-    [Fact(DisplayName = "...and the end of that session, which had the removed entry mounted read-only, is clean: " +
-        "it only notes that the entry's protected files went with it")]
+    [Fact(DisplayName = "...and the end of that session, whose filter served the removed entry read-only, says " +
+        "nothing about it")]
     public void SessionEndAfterRemoveIsClean() =>
         Assert.Multiple(
             () => IntegrationAssert.Succeeded(fixture.SessionEndAfterRemove),
             () => IntegrationAssert.LacksGitWarning(fixture.SessionEndAfterRemove),
             () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "pen-quarantine"),
-            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "COULD NOT"),
-            () => Assert.True(
-                fixture.SessionEndAfterRemove.OutputLines
-                    .Where(line => line.Contains("wt-rm", StringComparison.Ordinal))
-                    .All(line => line.EndsWith("wt-rm was removed during the session", StringComparison.Ordinal)),
-                fixture.SessionEndAfterRemove.Describe()));
+            () => IntegrationAssert.Lacks(fixture.SessionEndAfterRemove, "wt-rm"));
 
     [Fact(DisplayName = "pen worktree remove --force with an unwritable directory in the worktree leaves nothing " +
         "behind")]
@@ -190,6 +190,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
         internal IReadOnlyList<string> AgentStatesAfterAdd { get; private set; } = [];
 
+        /// <summary>Gets the containers Docker paused while pen worktree add ran beside the two sessions.</summary>
+        internal IReadOnlyList<string> PausedDuringAdd { get; private set; } = [];
+
         internal bool GitConfigUnchanged { get; private set; }
 
         /// <summary>Gets the markers the filter drivers left, which they write whenever one runs.</summary>
@@ -207,7 +210,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
         internal CommandResult ChangingSession { get; private set; } = null!;
 
-        internal bool ChangedConfigQuarantined { get; private set; }
+        /// <summary>Gets whether the new entry's config.worktree was still what Git copied, and nothing quarantined,
+        /// after the session whose agent tried to name a hook in it.</summary>
+        internal bool ChangedConfigKept { get; private set; }
 
         /// <summary>
         /// Gets whether the agent's hook ran when host Git updated a ref in the new worktree, or null if that failed.
@@ -218,19 +223,21 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
         internal bool HazardWorktreeMade { get; private set; }
 
+        /// <summary>Gets the --docker session's agent container.</summary>
+        internal string DockerAgent { get; private set; } = "";
+
+        /// <summary>Gets the containers Docker paused while that add ran.</summary>
+        internal IReadOnlyList<string> PausedDuringHazard { get; private set; } = [];
+
+        internal string DockerAgentStateAfterAdd { get; private set; } = "";
+
+        internal CommandResult DockerSession { get; private set; } = null!;
+
         internal CommandResult WithStoppedAgent { get; private set; } = null!;
 
         internal bool StoppedAgentWorktreeMade { get; private set; }
 
         internal bool CaseVariantReachedConfig { get; private set; }
-
-        internal CommandResult WithCaseVariant { get; private set; } = null!;
-
-        internal bool CaseVariantWorktreeMade { get; private set; }
-
-        internal CommandResult CaseVariantSession { get; private set; } = null!;
-
-        internal bool ConfigRestoredAfterCaseVariant { get; private set; }
 
         internal CommandResult RemoveWhileBusy { get; private set; } = null!;
 
@@ -243,6 +250,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
         internal bool RemovedEntryGone { get; private set; }
 
         internal string AgentStateAfterRemove { get; private set; } = "";
+
+        /// <summary>Gets the containers Docker paused while that remove ran.</summary>
+        internal IReadOnlyList<string> PausedDuringRemove { get; private set; } = [];
 
         /// <summary>Gets the markers that appeared during the remove, which filter drivers and hooks write.</summary>
         internal IReadOnlyList<string> MarkersFromRemove { get; private set; } = [];
@@ -352,7 +362,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
 
             Worktree = Path.Combine(Scratch, "wt-add");
             var before = File.ReadAllBytes(GitConfig);
+            var started = DateTimeOffset.UtcNow;
             AddResult = Cli.Run("worktree", "add", "-b", "feature", Worktree, "origin/main");
+            PausedDuringAdd = ListPaused(started);
             GitConfigUnchanged = before.AsSpan().SequenceEqual(File.ReadAllBytes(GitConfig));
             AgentStatesAfterAdd = [.. agents.Select(ReadState)];
             Markers = Files.ListNames(MarkerDir);
@@ -373,7 +385,8 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             UnchangedSession = Stop(unchanged, "stop-unchanged");
             ConfigKeptAfterUnchangedSession = File.Exists(CopiedConfig);
             ChangingSession = Stop(changing, "stop-changing");
-            ChangedConfigQuarantined = !File.Exists(CopiedConfig) && File.Exists(CopiedConfig + ".pen-quarantine");
+            ChangedConfigKept = File.Exists(CopiedConfig) && File.ReadAllText(CopiedConfig) == WorktreeConfig
+                && !File.Exists(CopiedConfig + ".pen-quarantine");
             if (AddResult.ExitCode == 0)
             {
                 // As the user's own Git would, after the session: the host's hooks above run, the agent's mustn't.
@@ -382,25 +395,34 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             }
         }
 
-        /// <summary>Plants a .git/commondir, as an agent could, and runs add.</summary>
+        /// <summary>
+        /// With a --docker session running, plants a .git/commondir, as a container in its Docker-in-Docker could
+        /// through a non-recursive bind, and runs add; then ends the session.
+        /// </summary>
         private void RunWithHazard()
         {
+            var session = Track(Cli.Start("--docker", "run", "bash", "-c", WaitFor("stop-docker")));
+            DockerAgent = WaitForAgents(1, session).Single();
             var commondir = Path.Combine(GitDir, "commondir");
             File.WriteAllText(commondir, "../elsewhere\n");
             var path = Path.Combine(Scratch, "wt-hazard");
+            var started = DateTimeOffset.UtcNow;
             WithHazard = Cli.Run("worktree", "add", "--detach", path);
+            PausedDuringHazard = ListPaused(started);
             HazardWorktreeMade = Files.Exists(path);
+            DockerAgentStateAfterAdd = ReadState(DockerAgent);
             // The check moved it aside; it was never the user's.
             File.Delete(commondir + ".pen-quarantine");
+            DockerSession = Stop(session, "stop-docker");
         }
 
         /// <summary>
-        /// Stops a session's pen, kills its agent so the session is open with no running container, runs add, then
-        /// lets the pen end the session.
+        /// Stops a --docker session's pen, kills its agent so the session is open with no running container, runs add,
+        /// then lets the pen end the session.
         /// </summary>
         private void RunWithStoppedAgent()
         {
-            var session = Track(Cli.Start("run", "sleep", "120"));
+            var session = Track(Cli.Start("--docker", "run", "sleep", "120"));
             var agent = WaitForAgents(1, session).Single();
             session.Signal("STOP");
             try
@@ -417,7 +439,7 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             session.WaitForExit();
         }
 
-        /// <summary>Has an agent append to .git/CONFIG, and runs add if that reached .git/config.</summary>
+        /// <summary>Has an agent append to .git/CONFIG, and notes whether that reached .git/config.</summary>
         private void RunWithCaseVariant()
         {
             var before = File.ReadAllBytes(GitConfig);
@@ -430,11 +452,7 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
                 throw new InvalidOperationException($"the agent didn't write .git/CONFIG: {session.OutputSoFar}");
             }
             CaseVariantReachedConfig = !before.AsSpan().SequenceEqual(File.ReadAllBytes(GitConfig));
-            var path = Path.Combine(Scratch, "wt-case");
-            WithCaseVariant = Cli.Run("worktree", "add", "--detach", path);
-            CaseVariantWorktreeMade = Files.Exists(path);
-            CaseVariantSession = Stop(session, "stop-case");
-            ConfigRestoredAfterCaseVariant = before.AsSpan().SequenceEqual(File.ReadAllBytes(GitConfig));
+            Stop(session, "stop-case");
         }
 
         /// <summary>
@@ -463,7 +481,9 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
             inBusy.WaitForExit();
 
             var markersBefore = Files.ListNames(MarkerDir);
+            var started = DateTimeOffset.UtcNow;
             RemoveResult = Cli.Run("worktree", "remove", removed);
+            PausedDuringRemove = ListPaused(started);
             MarkersFromRemove = [.. Files.ListNames(MarkerDir).Except(markersBefore, StringComparer.Ordinal)];
             AgentStateAfterRemove = ReadState(agent);
             RemovedWorktreeGone = !Files.Exists(removed);
@@ -524,6 +544,16 @@ public sealed class WorktreeCommandTests(WorktreeCommandTests.Fixture fixture)
                 throw new InvalidOperationException($"the session didn't start: {started.OutputSoFar}");
             var agent = Agent;
             return [.. Docker.ListRunningNames().Where(name => agent.IsMatch(name))];
+        }
+
+        /// <summary>Lists this project's containers Docker paused from <paramref name="since"/> until now.</summary>
+        private IReadOnlyList<string> ListPaused(DateTimeOffset since)
+        {
+            var from = (since.ToUnixTimeSeconds() - 1).ToString(CultureInfo.InvariantCulture);
+            var until = (DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 1).ToString(CultureInfo.InvariantCulture);
+            return [.. Docker.ReadLines("events", "--since", from, "--until", until, "--filter", "type=container",
+                    "--filter", "event=pause", "--format", "{{.Actor.Attributes.name}}")
+                .Where(name => name.StartsWith(Key + "-", StringComparison.Ordinal))];
         }
 
         /// <summary>Gets a container's status, as docker inspect gives it: running, paused, exited.</summary>

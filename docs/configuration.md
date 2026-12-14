@@ -1,6 +1,6 @@
 # Configuration
 
-Pen needs no configuration to start. Add it when you want tokens, shared agent settings, toolchains or network rules to persist, or to share a project's setup through Git.
+Pen needs no configuration to start. Add it when you want tokens, shared agent settings, toolchains, or network rules to persist, or to share a project's setup through Git.
 
 - [Where settings live](#where-settings-live)
 - [Logins and API keys](#logins-and-api-keys)
@@ -16,16 +16,16 @@ For network rules, see [network](network.md). For toolchains, see [tools and age
 
 | Location | What goes there |
 |---|---|
-| `~/.config/pen/config.toml` | Personal tools, network rules, hide patterns, GitHub tokens and environment variables |
-| `~/.config/pen/home/` | Shared agent settings, instructions and shell config |
-| `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history and caches |
+| `~/.config/pen/config.toml` | Personal tools, network rules, hide patterns, GitHub tokens, and environment variables |
+| `~/.config/pen/home/` | Shared agent settings, instructions, and shell config |
+| `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history, and caches |
 | `~/.cache/pen/` | Caches every repo's sandbox shares, such as the NuGet cache (`nuget/`). Safe to delete while no session runs |
-| `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker and GitHub owner |
+| `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker, and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
 
 Pen creates `~/.config/pen/` on first run and `~/.cache/pen/` on the first session. On macOS it excludes the cache from Time Machine. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
 
-The `allow`, `deny`, `tools` and `hide` lists add together across files. Edits take effect at the next session. To change network rules in running sessions, use `pen allow` and `pen deny`.
+The `allow`, `deny`, `tools`, and `hide` lists add together across files. Edits take effect at the next session. To change network rules in running sessions, use `pen allow` and `pen deny`.
 
 Keep frequently used tools and shared agent settings in user config. Use `.pen/` for the setup a project needs. For example:
 
@@ -51,7 +51,7 @@ To skip the per-repo login, put an API key or token under `[env]` in your user c
 CLAUDE_CODE_OAUTH_TOKEN = "…"
 ```
 
-`[env]` can't set variables Pen manages, such as `HOME`, `GH_TOKEN`, `DOCKER_HOST` and the proxy variables. It also refuses `LD_*` and a few others that glibc would act on while the sandbox starts as root: `GCONV_PATH`, `GETCONF_DIR`, `HOSTALIASES`, `LOCPATH`, `MALLOC_TRACE`, `NLSPATH`, `RESOLV_HOST_CONF` and `TZDIR`.
+`[env]` can't set variables Pen manages, such as `HOME`, `GH_TOKEN`, `DOCKER_HOST`, and the proxy variables. It also refuses `LD_*` and a few others that glibc would act on while the sandbox starts as root: `GCONV_PATH`, `GETCONF_DIR`, `HOSTALIASES`, `LOCPATH`, `MALLOC_TRACE`, `NLSPATH`, `RESOLV_HOST_CONF`, and `TZDIR`.
 
 ## GitHub
 
@@ -86,30 +86,30 @@ Put settings you want in every sandbox under `~/.config/pen/home/`, using their 
 
 Pen creates a starter seed on first run, including a `.gitconfig` with your Git name and email when it can read them. Edit that file to choose the identity for sandbox commits. Your host signing keys and credential helpers aren't copied.
 
-Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. Known credential files, Docker settings and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
+Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. Known credential files, Docker settings, and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
 
-You can link individual skills or settings directories into the seed. Pen copies their contents, so sandbox edits don't change the originals. See [Home seed](home-seed.md) for examples, link restrictions and Claude project memory.
+You can link individual skills or settings directories into the seed. Pen copies their contents, so sandbox edits don't change the originals. See [Home seed](home-seed.md) for examples, link restrictions, and Claude project memory.
 
 ## Sandbox home
 
-Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
+Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history, and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
 
 Run `pen home` in the repo to find the directory on the host, even if your config has errors. The command doesn't create or change the home. If it doesn't exist yet, Pen prints the path with a note that the first session will create it. Scripts can capture the path from stdout, with notes and warnings sent separately to stderr.
 
 To run a program named `home` in the sandbox, use `pen run home`.
 
-You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
+You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs, and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
 
 ## Project settings
 
-Commit `.pen/config.toml` to share tools, network rules and other project settings. Tokens and `[env]` belong in your user config and aren't accepted in project config.
+Commit `.pen/config.toml` to share tools, network rules, and other project settings. Tokens and `[env]` belong in your user config and aren't accepted in project config.
 
 ### Starting with `pen init`
 
 `pen init` writes a commented `.pen/config.toml` and leaves an existing file in place. It looks up to three directories deep, skipping dependency and build directories such as `node_modules`, and fills in:
 
-- tools for .NET, Go, Rust and Java, from files such as `global.json`, `go.mod`, `Cargo.toml`, `pom.xml` and `build.gradle`
-- hide rules for files such as `.env`, private keys and `secrets/`, while leaving examples such as `.env.example` visible
+- tools for .NET, Go, Rust, and Java, from files such as `global.json`, `go.mod`, `Cargo.toml`, `pom.xml`, and `build.gradle`
+- hide rules for files such as `.env`, private keys, and `secrets/`, while leaving examples such as `.env.example` visible
 
 Each filled-in line has a comment saying what it was found from. Every other setting, including Docker and replacements, is there as a comment. Review the file before committing it. The tools it adds need [approval](#approving-project-settings) like any other change to `.pen/`.
 
@@ -123,7 +123,7 @@ A checkout can contain settings someone else wrote. Pen asks before a session us
 - a `github_owner` different from `origin`'s owner
 - a `.pen/Dockerfile` and its build context
 
-Port forwarding, deny rules, hiding and replacement need no approval.
+Port forwarding, deny rules, hiding, and replacement need no approval.
 
 ```sh
 pen trust --list    # show pending requests
@@ -191,10 +191,10 @@ Pen reports what it hid or replaced when the session starts. These mounts have [
 <details>
 <summary>Detailed pattern and replacement rules</summary>
 
-- Character classes, backslashes, comments, negation, empty segments and `.` or `..` segments are invalid in hide patterns. Pen refuses patterns that hide the whole project or explicitly target `.git` or the top-level `.pen/`.
+- Character classes, backslashes, comments, negation, empty segments, and `.` or `..` segments are invalid in hide patterns. Pen refuses patterns that hide the whole project or explicitly target `.git` or the top-level `.pen/`.
 - A matched symlink can hide its target inside the project. Pen leaves links to outside the project or to missing paths alone. Hide patterns don't traverse symlinked directories. Read startup warnings for hard links, paths that couldn't be listed, and filesystem case or Unicode behavior.
 - The replacement target and source are project-relative paths. Both must be regular files reached without symlinks. The target must be outside `.git/` and `.pen/`. The source must be outside `.git/`, visible under the hide rules, at most 1 MB, and have no other hard links. Pen copies it at session start.
 - Use the inline `replace = { … }` form above, or put a `[replace]` table after all top-level keys. If you have a `.pen/Dockerfile`, a source in `.pen/` is part of the approved build context.
-- A hide or replace mount can't overlap a mount Pen uses to protect Git. Pen allows up to 1,000 hide and replace mounts together. Hide a directory to cover its contents with one mount.
+- A hide or replace mount can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen allows up to 1,000 hide and replace mounts together. Hide a directory to cover its contents with one mount.
 
 </details>

@@ -1,0 +1,75 @@
+// APIs pen-proxy reaches only through its owners: Program owns the process's console, environment and clock, and
+// everything else gets them by injection. The owners are exempt from RS0030 in .editorconfig. Each overload is
+// listed, since an entry names one.
+
+P:System.DateTime.Now;Use the injected TimeProvider
+P:System.DateTime.UtcNow;Use the injected TimeProvider
+P:System.DateTime.Today;Use the injected TimeProvider
+P:System.DateTimeOffset.Now;Use the injected TimeProvider
+P:System.DateTimeOffset.UtcNow;Use the injected TimeProvider
+P:System.TimeProvider.System;Use the injected TimeProvider that Program passes in
+
+M:System.Threading.Thread.Sleep(System.Int32);Await a TimeProvider delay; never block a thread
+M:System.Threading.Thread.Sleep(System.TimeSpan);Await a TimeProvider delay; never block a thread
+M:System.Threading.Tasks.Task.Delay(System.Int32);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task.Delay(System.Int32,System.Threading.CancellationToken);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task.Delay(System.TimeSpan,System.Threading.CancellationToken);Pass the injected TimeProvider
+M:System.Threading.CancellationTokenSource.#ctor(System.Int32);Use the constructor that takes the injected TimeProvider
+M:System.Threading.CancellationTokenSource.#ctor(System.TimeSpan);Use the constructor that takes the injected TimeProvider
+M:System.Threading.CancellationTokenSource.CancelAfter(System.Int32);Create the source with a delay and the injected TimeProvider
+M:System.Threading.CancellationTokenSource.CancelAfter(System.TimeSpan);Create the source with a delay and the injected TimeProvider
+M:System.Threading.PeriodicTimer.#ctor(System.TimeSpan);Pass the injected TimeProvider
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback);Use the injected TimeProvider's CreateTimer
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int32,System.Int32);Use the injected TimeProvider's CreateTimer
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.Int64,System.Int64);Use the injected TimeProvider's CreateTimer
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.TimeSpan,System.TimeSpan);Use the injected TimeProvider's CreateTimer
+M:System.Threading.Timer.#ctor(System.Threading.TimerCallback,System.Object,System.UInt32,System.UInt32);Use the injected TimeProvider's CreateTimer
+M:System.Threading.Tasks.Task.WaitAsync(System.TimeSpan);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task.WaitAsync(System.TimeSpan,System.Threading.CancellationToken);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task`1.WaitAsync(System.TimeSpan);Pass the injected TimeProvider
+M:System.Threading.Tasks.Task`1.WaitAsync(System.TimeSpan,System.Threading.CancellationToken);Pass the injected TimeProvider
+P:System.Environment.TickCount;Use the injected TimeProvider's GetTimestamp and GetElapsedTime
+P:System.Environment.TickCount64;Use the injected TimeProvider's GetTimestamp and GetElapsedTime
+T:System.Diagnostics.Stopwatch;Use the injected TimeProvider's GetTimestamp and GetElapsedTime
+
+T:System.Diagnostics.Process;pen-proxy runs no other programs
+
+T:System.Console;Log through ILogger; only Program opens the console's streams
+
+M:System.Environment.GetEnvironmentVariable(System.String);Settings come from options; only Program reads the environment
+M:System.Environment.GetEnvironmentVariable(System.String,System.EnvironmentVariableTarget);Settings come from options; only Program reads the environment
+M:System.Environment.GetEnvironmentVariables;Settings come from options; only Program reads the environment
+M:System.Environment.GetEnvironmentVariables(System.EnvironmentVariableTarget);Settings come from options; only Program reads the environment
+M:System.Environment.SetEnvironmentVariable(System.String,System.String);Settings come from options
+M:System.Environment.SetEnvironmentVariable(System.String,System.String,System.EnvironmentVariableTarget);Settings come from options
+M:System.Environment.ExpandEnvironmentVariables(System.String);Settings come from options; only Program reads the environment
+M:System.Environment.Exit(System.Int32);Return from Main, or stop through IHostApplicationLifetime so services drain
+P:System.Environment.CurrentDirectory;Paths come from options, never the working directory
+M:System.IO.Directory.GetCurrentDirectory;Paths come from options, never the working directory
+M:System.IO.Directory.SetCurrentDirectory(System.String);Paths come from options, never the working directory
+
+M:System.Threading.Tasks.Task.Wait;Await instead of blocking a thread
+M:System.Threading.Tasks.Task.Wait(System.Int32);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.Wait(System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.Wait(System.Int32,System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.Wait(System.TimeSpan,System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[]);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Int32);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.TimeSpan);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Threading.Tasks.Task[],System.Int32,System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.Collections.Generic.IEnumerable{System.Threading.Tasks.Task},System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAll(System.ReadOnlySpan{System.Threading.Tasks.Task});Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[]);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Int32);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.TimeSpan);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Threading.CancellationToken);Await instead of blocking a thread
+M:System.Threading.Tasks.Task.WaitAny(System.Threading.Tasks.Task[],System.Int32,System.Threading.CancellationToken);Await instead of blocking a thread
+P:System.Threading.Tasks.Task`1.Result;Await instead of blocking a thread
+P:System.Threading.Tasks.ValueTask`1.Result;Await instead of blocking a thread
+M:System.Threading.Tasks.Task.GetAwaiter;Await instead of blocking a thread
+M:System.Threading.Tasks.Task`1.GetAwaiter;Await instead of blocking a thread
+M:System.Threading.Tasks.ValueTask.GetAwaiter;Await instead of blocking a thread
+M:System.Threading.Tasks.ValueTask`1.GetAwaiter;Await instead of blocking a thread

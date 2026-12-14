@@ -123,10 +123,11 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
         }
     }
 
-    /// <summary>Gets docker run's options for a session's agent: its capabilities, home and identity.</summary>
-    private static string[] SessionRunOptions(string uid, string gid) =>
+    /// <summary>Gets docker run's options for a session's agent: its capabilities, home and identity, and a stand-in
+    /// for the session's proxy, which its entrypoint waits for.</summary>
+    private string[] SessionRunOptions(string uid, string gid) =>
     [
-        "run", "--rm", "--network", "none", "--cap-drop", "ALL",
+        "run", "--rm", "--network", fixture.StandInProxy.Network, "--cap-drop", "ALL",
         "--cap-add", "CHOWN", "--cap-add", "SETUID", "--cap-add", "SETGID", "--cap-add", "SETPCAP",
         "--security-opt", "no-new-privileges:true", "--tmpfs", "/home/agent",
         "-e", $"PEN_UID={uid}", "-e", $"PEN_GID={gid}", "-e", "PROJECT_DIR=/tmp",
@@ -346,6 +347,10 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
 
         internal string ToolsImage { get; private set; } = null!;
 
+        /// <summary>Gets the stand-in for a session's proxy, to run <see cref="ToolsImage"/> as a session's agent
+        /// without pen.</summary>
+        internal StandInProxy StandInProxy { get; private set; } = null!;
+
         internal CommandResult AppAccount { get; private set; } = null!;
 
         internal CommandResult SdkAsApp { get; private set; } = null!;
@@ -394,6 +399,7 @@ public sealed class DotNetTests(DotNetTests.Fixture fixture) : IClassFixture<Dot
             Env = RunWithDotNet("env");
             var shim = new DockerShim(Path.Combine(Scratch, "docker-shim"));
             ToolsImage = shim.RunSessionImage(Cli, "--tool", "dotnet");
+            StandInProxy = Track(StandInProxy.Start($"{Key}-stand-in-proxy"));
             AppAccount = Docker.Run("run", "--rm", "--network", "none", "--entrypoint", "bash", ToolsImage, "-ec", """
                 [ "$APP_UID" = 1654 ]
                 [ "$(getent passwd app | cut -d: -f3-7)" = '1654:1654::/home/app:/bin/sh' ]

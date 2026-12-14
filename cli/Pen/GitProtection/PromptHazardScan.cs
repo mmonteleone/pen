@@ -1,4 +1,5 @@
 using Pen.Platform;
+using Pen.Shared.Git;
 
 namespace Pen.GitProtection;
 
@@ -27,7 +28,7 @@ namespace Pen.GitProtection;
 /// </para>
 /// <para>
 /// It looks in the same git dirs as <see cref="PausedGit.Find"/>. A real rebase's own files always pass: see
-/// <see cref="PausedGit.IsCount"/> and <see cref="PausedGit.IsHeadName"/>. A planted symlink counts whatever it
+/// <see cref="ContentRules.IsCount"/> and <see cref="ContentRules.IsHeadName"/>. A planted symlink counts whatever it
 /// points to, and a state directory Pen can't enter counts too, since the prompt reads it once the user fixes its
 /// mode. Every known name is tried directly, so a directory that can be searched but not listed (git and the prompt
 /// can read through one too) hides nothing. A worktree entry or worktrees dir still unlistable after
@@ -117,11 +118,11 @@ internal sealed class PromptHazardScan(
         foreach (var name in counts)
         {
             var path = Path.Combine(stateDir, name);
-            if (!HoldsWhatGitWrites(path, PausedGit.IsCount))
+            if (!HoldsWhatGitWrites(path, content => ContentRules.IsCount(content)))
                 _hazards.Add(new(path, stateDir, $"git only writes a number here: {Prompt}"));
         }
         var head = Path.Combine(stateDir, "head-name");
-        if (!HoldsWhatGitWrites(head, PausedGit.IsHeadName))
+        if (!HoldsWhatGitWrites(head, content => ContentRules.IsHeadName(content)))
             _hazards.Add(new(head, stateDir, $"git only writes a ref name here: {Prompt}"));
     }
 

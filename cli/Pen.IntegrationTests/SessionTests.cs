@@ -108,9 +108,9 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
     [Fact(DisplayName = "no session network is left")]
     public void NoNetworkIsLeft() => Assert.Empty(fixture.NetworksAfter);
 
-    [Fact(DisplayName = "an ended session keeps only its proxy.log")]
-    public void EndedSessionKeepsOnlyItsProxyLog() =>
-        Assert.Equal(["proxy.log"], Directory.EnumerateFileSystemEntries(fixture.LastSession).Select(Path.GetFileName));
+    [Fact(DisplayName = "an ended session keeps only its proxy's event log (events/)")]
+    public void EndedSessionKeepsOnlyItsEventLog() =>
+        Assert.Equal(["events"], Directory.EnumerateFileSystemEntries(fixture.LastSession).Select(Path.GetFileName));
 
     [Fact(DisplayName = "runtime and session dirs are 700")]
     public void RuntimeAndSessionDirsArePrivate() =>
@@ -121,9 +121,14 @@ public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<S
                 Files.GetMode(Path.Combine(fixture.RuntimeDir, "sessions")),
             ]);
 
-    [Fact(DisplayName = "proxy.log is 666")]
-    public void ProxyLogIsWorldWritable() =>
-        Assert.Equal("666", Files.GetMode(Path.Combine(fixture.LastSession, "proxy.log")));
+    [Fact(DisplayName = "the event log's dir is 700, and the proxy, as the host user, wrote its file there 600")]
+    public void EventLogIsPrivate() =>
+        Assert.Equal(
+            ["700", "600"],
+            [
+                Files.GetMode(Path.Combine(fixture.LastSession, "events")),
+                Files.GetMode(Path.Combine(fixture.LastSession, "events", "events.jsonl")),
+            ]);
 
     [Fact(DisplayName = "the runtime dir records the project's real path in project-dir (clean --stale D1)")]
     public void RuntimeDirRecordsTheProjectDir() =>

@@ -1,7 +1,7 @@
 using Pen.CommandLine;
+using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
-using Pen.Proxy;
 using Pen.Sessions;
 
 namespace Pen.Commands;
@@ -20,21 +20,12 @@ internal static class EgressMessages
     }
 
     /// <summary>
-    /// Says how applying the change to the running <paramref name="session"/> went: an error saying why it failed, or
-    /// what a session started by an older Pen can't take; nothing when it took everything.
+    /// Says why applying the change to the running <paramref name="session"/> failed; nothing when it was applied.
     /// </summary>
     public static void WriteUpdate(SessionDir session, AclUpdateResult result)
     {
-        switch (result)
-        {
-            case AclUpdateResult.Failed { Reason: var reason, Hint: var hint }:
-                Out.Error($"couldn't apply it to the running session {session.ComposeProject}: {reason}", hint: hint);
-                break;
-            case AclUpdateResult.Applied { Pending: { } pending }:
-                Out.WriteLine($"the running session {session.ComposeProject} was started by an older Pen: " +
-                    $"{pending} only to sessions started from now on");
-                break;
-        }
+        if (result is AclUpdateResult.Failed { Reason: var reason, Hint: var hint })
+            Out.Error($"couldn't apply it to the running session {session.ComposeProject}: {reason}", hint: hint);
     }
 
     /// <summary>

@@ -6,8 +6,8 @@ using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 using Pen.Platform;
-using Pen.Proxy;
 using Pen.Sessions;
+using Pen.Shared.Egress;
 using Pen.Tools;
 using SclCommand = System.CommandLine.Command;
 
@@ -151,7 +151,7 @@ internal sealed class CommandTree
                 result.AddError("--yes and --list don't go together");
         });
 
-        Ps = AddCommand("ps", "list running sessions, in every project", PsDetails);
+        Ps = AddCommand("ps", "list sessions, in every project", PsDetails);
         Ps.Aliases.Add("ls");
         Ps.Aliases.Add("list");
         PsNoHeader = AddFlag(Ps, "--no-header", null, "leave out the table's header row");
@@ -579,9 +579,9 @@ internal sealed class CommandTree
     /// lowercased, or says in <paramref name="error"/> why it's refused (an unknown option, or not a domain).
     /// </summary>
     /// <remarks>
-    /// <see cref="Allowlist.AnyDomain"/> is valid only with <paramref name="allowStar"/>: pen allow's, not pen deny's.
-    /// An argument that isn't a domain but names an entry of the start directory gets the advice for a shell that
-    /// expanded an unquoted *.
+    /// <see cref="EgressDomains.AnyDomain"/> is valid only with <paramref name="allowStar"/>: pen allow's, not pen
+    /// deny's. An argument that isn't a domain but names an entry of the start directory gets the advice for a shell
+    /// that expanded an unquoted *.
     /// </remarks>
     private static bool TryReadDomain(
         string name,
@@ -598,7 +598,7 @@ internal sealed class CommandTree
             error = $"unknown option \"{arg}\"";
             return false;
         }
-        if (arg == Allowlist.AnyDomain)
+        if (arg == EgressDomains.AnyDomain)
         {
             if (!allowStar)
             {
@@ -610,7 +610,7 @@ internal sealed class CommandTree
         }
 
         var lowered = arg.ToLowerInvariant();
-        if (Allowlist.IsValidDomain(lowered))
+        if (EgressDomains.IsValidDomain(lowered))
         {
             domain = lowered;
             return true;
@@ -773,13 +773,14 @@ internal sealed class CommandTree
         """;
 
     private const string UpgradeDetails = """
-        Rebuilds the base image, always as a new image, then pulls newer proxy and
-        Docker-in-Docker images. Agents and tools are built on the base, so all of them
-        are rebuilt: the tools and agents in your config right away, and run in a
-        project, the approved tools and .pen/Dockerfile there (see pen trust); any other
-        set of tools, such as an agent a command brings, on its next use. A rebuild
-        installs an agent or tool at latest at its newest release, and a pinned one at
-        the version given. Logins and config are kept.
+        Rebuilds the base image, always as a new image, then pulls a newer
+        Docker-in-Docker image and, if Docker doesn't have it, Pen's proxy image. Agents
+        and tools are built on the base, so all of them are rebuilt: the tools and
+        agents in your config right away, and run in a project, the approved tools and
+        .pen/Dockerfile there (see pen trust); any other set of tools, such as an agent
+        a command brings, on its next use. A rebuild installs an agent or tool at latest
+        at its newest release, and a pinned one at the version given.
+        Logins and config are kept.
 
         """;
 
@@ -849,14 +850,16 @@ internal sealed class CommandTree
         """;
 
     private const string PsDetails = """
-        Lists the running sessions of every project: the project's directory, the
-        session's id (its containers are named pen-<dir>-<hash>-<id>-…), docker for
-        a session with Docker-in-Docker, open for one whose egress is open
-        (allow = ["*"]), its ports and tools, how long it has been running, and its
-        command, in aligned columns on a terminal and separated by tabs when piped.
-        An id is marked (paused) while its session is paused, (N attached) while N
-        pen attach commands run in it, or (paused, N attached) for both. The table
-        starts with a header row, which --no-header leaves out.
+        Lists the sessions of every project, those whose pen has exited before
+        ending them included: the project's directory, the session's id (its
+        containers are named pen-<dir>-<hash>-<id>-…), docker for a session with
+        Docker-in-Docker, open for one whose egress is open (allow = ["*"]), its
+        ports and tools, how long it has been running, and its command, in aligned
+        columns on a terminal and separated by tabs when piped. An id is marked
+        (paused) while its session is paused, (pen exited) once its pen has exited,
+        and (N attached) while N pen attach commands run in it, in one mark where
+        several apply, as in (pen exited, 1 attached). The table starts with a
+        header row, which --no-header leaves out.
 
         """;
 

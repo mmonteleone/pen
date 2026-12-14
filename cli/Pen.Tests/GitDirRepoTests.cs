@@ -18,7 +18,7 @@ public class GitDirRepoTests
         RepoGuard.CheckAtStart(dir);
         // As SessionRunner does, with no other session open: every module repo found is listed.
         var lists = ModuleBaseline.ReadOpenLists([], common, dir);
-        var mounts = new MountPlanner(dir, "/nonexistent-home").EnsureTargetsAndPlan();
+        var mounts = new MountPlanner(dir, "/nonexistent-home", checkedAtEnd: true).EnsureTargetsAndPlan();
         var found = RepoScan.FindModuleRepos(common);
         var modules = ModuleBaseline.Choose(found, lists);
         var s = new SessionDir(Key, t.Sub("runtime", "sessions", id));
@@ -543,7 +543,7 @@ public class GitDirRepoTests
 
         foreach (var path in new[] { dir, Path.Combine(t.Path, "p", "file") })
         {
-            var attempt = GitQuarantine.RemoveLink(Path.Combine(t.Path, "p"), path, "why");
+            var attempt = GitQuarantine.RemoveLink(TrustedRoot.AsNamed(Path.Combine(t.Path, "p")), path, "why");
 
             Assert.IsType<Quarantined.Failed>(attempt);
             Assert.Contains("COULD NOT REMOVE IT (it isn't a symlink any more)", attempt.Why);
@@ -569,7 +569,7 @@ public class GitDirRepoTests
         Directory.Move(Path.Combine(project, "a"), Path.Combine(project, "a-moved"));
         Directory.CreateSymbolicLink(Path.Combine(project, "a"), Path.Combine(t.Path, "elsewhere"));
 
-        var attempt = GitQuarantine.RemoveLink(project, link, "why");
+        var attempt = GitQuarantine.RemoveLink(TrustedRoot.AsNamed(project), link, "why");
 
         Assert.IsType<Quarantined.Failed>(attempt);
         Assert.Contains("isn't a directory any more", attempt.Why);
@@ -610,7 +610,7 @@ public class GitDirRepoTests
         var link = Path.Combine(project, "docs");
         Sh(project, "ln -s \"$(printf '.git/objects/\\377x')\" docs");
 
-        var removed = GitQuarantine.RemoveLink(project, link, "why");
+        var removed = GitQuarantine.RemoveLink(TrustedRoot.AsNamed(project), link, "why");
 
         Assert.True(Assert.IsType<Quarantined.LinkRemoved>(removed).LinkTargetEscaped);
         Assert.Equal(@".git/objects/\377x", ((Quarantined.LinkRemoved)removed).LinkTarget);
@@ -1034,7 +1034,7 @@ public class GitDirRepoTests
         var message = Assert.Throws<PenException>(() => RepoGuard.CheckAtStart(repo)).Text();
 
         Assert.Contains(position, message);
-        Assert.Contains("inside what pen put aside at the end of an earlier session", message);
+        Assert.Contains("inside what pen put aside during or at the end of an earlier session", message);
         Assert.DoesNotContain("run pen in each repo instead", message);
     }
 
