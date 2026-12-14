@@ -38,34 +38,7 @@ Pen builds the image, installs the agent, and starts the container and its egres
 
 ## How it works
 
-```mermaid
-%%{init: {"flowchart": {"wrappingWidth": 260, "nodeSpacing": 30, "rankSpacing": 45}}}%%
-flowchart TB
-  subgraph session["Docker, per session"]
-    agent["<b>agent container</b><br/>your project at the same path,<br/>the repo's sandbox home as ~"]
-    subgraph proxy["Pen's proxy"]
-      watcher["<b>watcher</b><br/>moves aside new repos"]
-      filter["<b>git filter</b><br/>refuses hazardous writes"]
-      egress["<b>egress</b><br/>allowed domains only"]
-    end
-  end
-
-  subgraph host["Host"]
-    subgraph project["Project"]
-      tree["working tree"]
-      git[".git"]
-    end
-    pen["<b>pen</b><br/>starts the session, keeps watch<br/>over the proxy, checks the<br/>project when the session ends"]
-  end
-
-  internet(("Internet"))
-
-  agent -- "read-write" --> tree
-  agent -- ".git" --> filter --> git
-  agent -- "HTTP, HTTPS" --> egress --> internet
-  watcher -.-> tree
-  pen -.-> proxy
-```
+<img src="./docs/assets/how-it-works-light.svg#gh-light-mode-only" alt="Diagram: per session, Docker runs the agent container and Pen's proxy. The agent reads and writes the project's working tree directly, reaches .git through the proxy's git filter, which refuses hazardous writes, and reaches the internet through the proxy's egress, which allows listed domains only. The proxy's watcher moves aside new repos in the working tree, and pen on the host keeps watch over the proxy."><img src="./docs/assets/how-it-works-dark.svg#gh-dark-mode-only" alt="Diagram: per session, Docker runs the agent container and Pen's proxy. The agent reads and writes the project's working tree directly, reaches .git through the proxy's git filter, which refuses hazardous writes, and reaches the internet through the proxy's egress, which allows listed domains only. The proxy's watcher moves aside new repos in the working tree, and pen on the host keeps watch over the proxy.">
 
 The agent container gets no host home directory, SSH agent, or host Docker socket: only the project, its own sandbox home, a shared package cache, and the tokens and environment variables you configure. Each session gets its own containers, plus a Docker daemon of its own with `--docker`, while images are built once and shared.
 

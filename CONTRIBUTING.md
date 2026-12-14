@@ -137,7 +137,7 @@ Update the [tools reference](docs/tools.md) and run the relevant integration cla
 
 ### Documentation
 
-Check examples against the CLI and reread each edited page in full. Keep the README focused on what Pen is, installation, and a first session. Each page under `docs/` covers one topic: everyday sessions, network, configuration, the command reference, troubleshooting, and detailed behavior in the remaining pages. Add common errors to `docs/troubleshooting.md`.
+Check examples against the CLI and reread each edited page in full. Keep the README focused on what Pen is, installation, and a first session. Each page under `docs/` covers one topic: everyday sessions, network, configuration, the command reference, troubleshooting, and detailed behavior in the remaining pages. Add common errors to `docs/troubleshooting.md`. The README's architecture diagram comes from `docs/assets/how-it-works.py`: edit the script and run it to redraw both SVGs, rather than editing them by hand.
 
 Don't name doc files in code, messages, or templates. The docs aren't installed with the binary, and the paths break when pages move. Make messages and template comments complete on their own, pointing at `pen <command> --help` when more is needed. The config templates may link the project's home page, but nothing deeper. Check relative links and heading anchors after moving sections. Docs-only edits outside the embedded folders don't need a CLI rebuild.
 
