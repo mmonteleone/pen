@@ -1,48 +1,52 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1112" height="680" viewBox="0 0 1112 680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="824" height="644" viewBox="0 0 824 644" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif">
 <title>How Pen works</title>
 <defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#656c76"/></marker></defs>
-<rect x="24" y="24" width="920" height="364" rx="12" fill="#151b23" stroke="#3d444d"/>
-<text x="44" y="50" fill="#9198a1" font-size="11" text-anchor="start" font-weight="600" letter-spacing="0.08em">DOCKER, PER SESSION</text>
-<rect x="56" y="72" width="856" height="72" rx="8" fill="#0d1117" stroke="#3d444d"/>
-<text x="484.0" y="103.0" fill="#f0f6fc" font-size="15" text-anchor="middle" font-weight="600">agent container</text>
-<text x="484.0" y="123.0" fill="#9198a1" font-size="13" text-anchor="middle">your project at the same path, the repo's sandbox home as ~</text>
-<rect x="224" y="224" width="688" height="132" rx="12" fill="#0f1f35" stroke="#1f6feb"/>
-<text x="244" y="250" fill="#9198a1" font-size="11" text-anchor="start" font-weight="600" letter-spacing="0.08em">PEN'S PROXY</text>
-<rect x="244" y="264" width="200" height="72" rx="8" fill="#0d1117" stroke="#1f6feb"/>
-<text x="344.0" y="295.0" fill="#f0f6fc" font-size="15" text-anchor="middle" font-weight="600">watcher</text>
-<text x="344.0" y="315.0" fill="#9198a1" font-size="13" text-anchor="middle">moves aside new repos</text>
-<rect x="468" y="264" width="200" height="72" rx="8" fill="#0d1117" stroke="#1f6feb"/>
-<text x="568.0" y="295.0" fill="#f0f6fc" font-size="15" text-anchor="middle" font-weight="600">git filter</text>
-<text x="568.0" y="315.0" fill="#9198a1" font-size="13" text-anchor="middle">refuses hazardous writes</text>
-<rect x="692" y="264" width="200" height="72" rx="8" fill="#0d1117" stroke="#1f6feb"/>
-<text x="792.0" y="295.0" fill="#f0f6fc" font-size="15" text-anchor="middle" font-weight="600">egress</text>
-<text x="792.0" y="315.0" fill="#9198a1" font-size="13" text-anchor="middle">allowed domains only</text>
-<rect x="24" y="460" width="920" height="196" rx="12" fill="#151b23" stroke="#3d444d"/>
-<text x="44" y="486" fill="#9198a1" font-size="11" text-anchor="start" font-weight="600" letter-spacing="0.08em">HOST</text>
-<rect x="56" y="508" width="632" height="116" rx="12" fill="#0d1117" stroke="#3d444d"/>
-<text x="76" y="534" fill="#9198a1" font-size="11" text-anchor="start" font-weight="600" letter-spacing="0.08em">PROJECT</text>
-<rect x="76" y="548" width="368" height="56" rx="8" fill="#0d1117" stroke="#3d444d"/>
-<text x="260.0" y="581.0" fill="#f0f6fc" font-size="14" text-anchor="middle">working tree</text>
-<rect x="468" y="548" width="200" height="56" rx="8" fill="#0d1117" stroke="#3d444d"/>
-<text x="568.0" y="581.0" fill="#f0f6fc" font-size="14" text-anchor="middle">.git</text>
-<rect x="712" y="508" width="200" height="116" rx="8" fill="#0d1117" stroke="#3d444d"/>
-<text x="812.0" y="541.0" fill="#f0f6fc" font-size="15" text-anchor="middle" font-weight="600">pen</text>
-<text x="812.0" y="561.0" fill="#9198a1" font-size="13" text-anchor="middle">starts the session,</text>
-<text x="812.0" y="581.0" fill="#9198a1" font-size="13" text-anchor="middle">keeps watch over the proxy,</text>
-<text x="812.0" y="601.0" fill="#9198a1" font-size="13" text-anchor="middle">checks the project at the end</text>
-<circle cx="1044" cy="300.0" r="44" fill="#0d1117" stroke="#3d444d"/>
-<text x="1044" y="305.0" fill="#f0f6fc" font-size="14" text-anchor="middle">Internet</text>
-<line x1="168" y1="144" x2="168" y2="546" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
-<line x1="568.0" y1="144" x2="568.0" y2="262" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
-<line x1="568.0" y1="336" x2="568.0" y2="546" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
-<line x1="792.0" y1="144" x2="792.0" y2="262" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
-<line x1="892" y1="300.0" x2="998" y2="300.0" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
-<line x1="344.0" y1="336" x2="344.0" y2="546" stroke="#656c76" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
-<line x1="812.0" y1="508" x2="812.0" y2="358" stroke="#656c76" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
-<rect x="125.0" y="173.0" width="86" height="22" fill="#151b23"/>
-<text x="168" y="188.0" fill="#9198a1" font-size="12" text-anchor="middle">read-write</text>
-<rect x="546.0" y="173.0" width="44" height="22" fill="#151b23"/>
-<text x="568.0" y="188.0" fill="#9198a1" font-size="12" text-anchor="middle">.git</text>
-<rect x="745.5" y="173.0" width="93" height="22" fill="#151b23"/>
-<text x="792.0" y="188.0" fill="#9198a1" font-size="12" text-anchor="middle">HTTP, HTTPS</text>
+<rect x="16" y="16" width="684" height="368" rx="12" fill="#151b23" stroke="#3d444d"/>
+<text x="32" y="42" fill="#9198a1" font-size="12" text-anchor="start" font-weight="600" letter-spacing="0.08em">DOCKER, PER SESSION</text>
+<rect x="40" y="64" width="636" height="84" rx="8" fill="#0d1117" stroke="#3d444d"/>
+<text x="358.0" y="90.0" fill="#f0f6fc" font-size="17" text-anchor="middle" font-weight="600">agent container</text>
+<text x="358.0" y="111.0" fill="#9198a1" font-size="15" text-anchor="middle">your project at the same path,</text>
+<text x="358.0" y="132.0" fill="#9198a1" font-size="15" text-anchor="middle">the repo's sandbox home as ~</text>
+<rect x="156" y="220" width="520" height="140" rx="12" fill="#0f1f35" stroke="#1f6feb"/>
+<text x="172" y="246" fill="#9198a1" font-size="12" text-anchor="start" font-weight="600" letter-spacing="0.08em">PEN'S PROXY</text>
+<rect x="172" y="260" width="152" height="84" rx="8" fill="#0d1117" stroke="#1f6feb"/>
+<text x="248.0" y="286.0" fill="#f0f6fc" font-size="17" text-anchor="middle" font-weight="600">watcher</text>
+<text x="248.0" y="307.0" fill="#9198a1" font-size="15" text-anchor="middle">moves aside</text>
+<text x="248.0" y="328.0" fill="#9198a1" font-size="15" text-anchor="middle">new repos</text>
+<rect x="340" y="260" width="152" height="84" rx="8" fill="#0d1117" stroke="#1f6feb"/>
+<text x="416.0" y="286.0" fill="#f0f6fc" font-size="17" text-anchor="middle" font-weight="600">git filter</text>
+<text x="416.0" y="307.0" fill="#9198a1" font-size="15" text-anchor="middle">refuses</text>
+<text x="416.0" y="328.0" fill="#9198a1" font-size="15" text-anchor="middle">hazardous writes</text>
+<rect x="508" y="260" width="152" height="84" rx="8" fill="#0d1117" stroke="#1f6feb"/>
+<text x="584.0" y="286.0" fill="#f0f6fc" font-size="17" text-anchor="middle" font-weight="600">egress</text>
+<text x="584.0" y="307.0" fill="#9198a1" font-size="15" text-anchor="middle">allowed</text>
+<text x="584.0" y="328.0" fill="#9198a1" font-size="15" text-anchor="middle">domains only</text>
+<rect x="16" y="448" width="684" height="180" rx="12" fill="#151b23" stroke="#3d444d"/>
+<text x="32" y="474" fill="#9198a1" font-size="12" text-anchor="start" font-weight="600" letter-spacing="0.08em">HOST</text>
+<rect x="40" y="496" width="468" height="108" rx="12" fill="#0d1117" stroke="#3d444d"/>
+<text x="56" y="522" fill="#9198a1" font-size="12" text-anchor="start" font-weight="600" letter-spacing="0.08em">PROJECT</text>
+<rect x="56" y="536" width="268" height="52" rx="8" fill="#0d1117" stroke="#3d444d"/>
+<text x="190.0" y="567.0" fill="#f0f6fc" font-size="16" text-anchor="middle">working tree</text>
+<rect x="340" y="536" width="152" height="52" rx="8" fill="#0d1117" stroke="#3d444d"/>
+<text x="416.0" y="567.0" fill="#f0f6fc" font-size="16" text-anchor="middle">.git</text>
+<rect x="524" y="496" width="152" height="108" rx="8" fill="#0d1117" stroke="#3d444d"/>
+<text x="600.0" y="523.5" fill="#f0f6fc" font-size="17" text-anchor="middle" font-weight="600">pen</text>
+<text x="600.0" y="544.5" fill="#9198a1" font-size="15" text-anchor="middle">starts the session,</text>
+<text x="600.0" y="565.5" fill="#9198a1" font-size="15" text-anchor="middle">watches the proxy,</text>
+<text x="600.0" y="586.5" fill="#9198a1" font-size="15" text-anchor="middle">checks at the end</text>
+<circle cx="770" cy="302.0" r="38" fill="#0d1117" stroke="#3d444d"/>
+<text x="770" y="307.0" fill="#f0f6fc" font-size="15" text-anchor="middle">Internet</text>
+<line x1="132" y1="148" x2="132" y2="534" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="416.0" y1="148" x2="416.0" y2="258" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="416.0" y1="344" x2="416.0" y2="534" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="584.0" y1="148" x2="584.0" y2="258" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="660" y1="302.0" x2="730" y2="302.0" stroke="#656c76" stroke-width="1.5" marker-end="url(#arrow)"/>
+<line x1="248.0" y1="344" x2="248.0" y2="534" stroke="#656c76" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
+<line x1="600.0" y1="496" x2="600.0" y2="362" stroke="#656c76" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)"/>
+<rect x="84.0" y="173.0" width="96" height="22" fill="#151b23"/>
+<text x="132" y="189.0" fill="#9198a1" font-size="14" text-anchor="middle">read-write</text>
+<rect x="392.0" y="173.0" width="48" height="22" fill="#151b23"/>
+<text x="416.0" y="189.0" fill="#9198a1" font-size="14" text-anchor="middle">.git</text>
+<rect x="532.0" y="173.0" width="104" height="22" fill="#151b23"/>
+<text x="584.0" y="189.0" fill="#9198a1" font-size="14" text-anchor="middle">HTTP, HTTPS</text>
 </svg>
