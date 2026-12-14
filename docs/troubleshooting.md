@@ -137,7 +137,7 @@ Each checkout runs one `--docker` session at a time. Open another shell in the r
 
 ### Pen was killed, or its terminal or pane closed
 
-Run `pen true` in the project. It finishes the cleanup the killed Pen didn't, and its Git check (for a session without `--docker`, the move of repos the agent made in the working tree): do that before any host Git, then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
+Run `pen true` in the project before any host Git. It finishes the cleanup the killed Pen didn't, including the session's end check. Then look for `….pen-quarantine` files in the project and its Git directory, since Pen doesn't repeat quarantine notices. If shells are still attached to the session, exit them first: the last one to exit ends the session. See [how the session ends](sessions.md#how-the-session-ends).
 
 ### Pen printed "git wasn't checked: don't run git here"
 
@@ -149,7 +149,7 @@ Run it exactly as printed, on one line. Running parts of it separately could let
 
 ### `….pen-quarantine` files appeared
 
-At a `--docker` session's end, Pen moved aside files that could make host Git run code, such as a changed `.git/config`, a nested repo or a new `config.worktree`. The proxy also moves aside a `.git` an agent makes in any session, as `.git.pen-quarantine-…`, and renames the `HEAD` of a directory laid out as a bare repo, and every session's end moves aside a repo in the working tree it didn't start with, as `….pen-quarantine`. Read them before deciding whether to put anything back. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
+Pen moved aside something that could make host Git run code. The proxy moves aside a `.git` an agent makes in any session, as `.git.pen-quarantine-…`, and renames the `HEAD` of a directory laid out as a bare repo. Every session's end moves aside a repo in the working tree it didn't start with, and a `--docker` session's end also moves aside hazards in `.git`, such as a changed `.git/config`, a nested repo or a new `config.worktree`. The warnings name each one and say how to put it back. Read them before you do. See [protected files and quarantine](git-safety.md#protected-files-and-quarantine).
 
 ### Sessions show `(paused)` in `pen ps`
 
@@ -163,7 +163,9 @@ The session's Pen exited without ending it: it was killed, or the session's end 
 
 ### `pen sign` or `pen clean` refuses
 
-Both wait for sessions to end. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo, including sessions kept open by attached shells. A session in another project that serves the repo, in a folder of clones that holds it or of linked worktrees that holds one of its worktrees, also blocks them: `pen clean` refuses while one serves any of the repo's dirs, and `pen sign` while one serves the checkout it runs in (`pen worktree remove` of a served worktree refuses too). They refuse for such a session whose Pen was killed too, until a Pen command in its project ends it. A `--docker` session kept open for its protected copies, because its project folder is gone or was replaced, makes `pen clean` refuse in a project it holds or serves as well, until you end it with `rm -r` of its directory, as its advice says. Exit those still running, and end each of the others as its line in the refusal says: for one whose Pen was killed, which `pen ps` marks `(pen exited)`, that's `pen true` in its project, or `pen clean --stale` where its directory is gone.
+Both wait for sessions to end, including sessions kept open by attached shells. `pen sign` refuses while a session runs in its own checkout or a folder holding it, and `pen clean` while one runs anywhere in the repo. A session in another project that serves the repo, from a folder of clones that holds it or of linked worktrees that holds one of its worktrees, blocks them too, as it does `pen worktree remove` of a served worktree. They still refuse once such a session's Pen was killed, until a Pen command in its project ends it.
+
+The refusal lists each session with how to end it. Exit those still running. For one marked `(pen exited)` in `pen ps`, run `pen true` in its project, or `pen clean --stale` if its directory is gone. A `--docker` session kept open for its protected copies, because its project folder is gone or was replaced, ends only once you remove its directory with `rm -r`, as its advice says.
 
 ### A session won't start because of a repo it would serve
 
