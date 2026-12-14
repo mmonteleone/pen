@@ -1,6 +1,6 @@
 # Network
 
-Outbound HTTPS to port 443 and plain HTTP to port 80 go through a proxy that allows only listed domains. Other outbound protocols are blocked. The defaults cover common developer services including GitHub, npm and PyPI, and each agent and tool you select adds the domains it needs. Run `pen allow --defaults` to see the built-in list.
+Outbound HTTP and HTTPS traffic goes through a proxy that allows only listed domains. Other outbound protocols are blocked. The defaults cover common developer services including GitHub, npm, and PyPI, and each agent and tool you select adds the domains it needs. Run `pen allow --defaults` to see the built-in list.
 
 If a download or API call fails, run these commands on the host from the same project directory:
 
@@ -11,19 +11,19 @@ pen allow .example.com          # include subdomains
 pen allow example.com --global  # allow it in every project
 ```
 
-Then retry the request in the agent. `pen allow` saves the rule to the project's `.pen/config.toml`, creating it if needed, approves it for this checkout and updates the project's running sessions. With `--global`, it saves the rule in your user config and updates sessions in every project. If a live update fails, run the command again, even though the rule was saved. To remove a rule, edit the config file that contains it and restart the affected sessions.
+Then retry the request in the agent. `pen allow` saves the rule to the project's `.pen/config.toml`, creating it if needed, approves it for this checkout, and updates the project's running sessions. With `--global`, it saves the rule in your user config and updates sessions in every project. If a live update fails, run the command again, even though the rule was saved. To remove a rule, edit the config file that contains it and restart the affected sessions.
 
 Allowed destinations can receive uploads. See [network and credential limits](limitations.md#network-and-credentials).
 
 ## What a block looks like
 
-The proxy refuses a blocked request with `403 Forbidden`. The response names the host and why it was refused. For a host refused only because no rule allows it, it also gives the `pen allow <host>` command to run on the host, unless `pen allow` doesn't accept the name, such as `localhost` or one with an underscore. Other refusals, including a name that resolves to a private address in [open egress](#open-egress), get no such line. HTTPS clients usually show only the status, such as curl's `CONNECT tunnel failed, response 403`. An allowed destination the proxy can't reach gets `503 Service Unavailable`.
+The proxy refuses a blocked request with `403 Forbidden`, naming the host and the reason. When no rule allows the host, the response also gives the `pen allow <host>` command to run on the host. HTTPS clients usually show only the status, such as curl's `CONNECT tunnel failed, response 403`. An allowed destination the proxy can't reach gets `503 Service Unavailable`.
 
-When a session ends, Pen lists the hosts its proxy blocked, with a `pen allow` line for each name no rule allows (and that `pen allow` accepts). That includes a name whose request went to another port, though allowing it lets through only ports 443 and 80. A request to another port for a host already allowed isn't listed. Names appear in lowercase without a trailing dot, and IP addresses as the agent wrote them, so `2354212868` and `0x8c.0x52.0x70.0x04` appear separately from `140.82.112.4`. The proxy records its decisions in the session's directory under `~/.local/state/pen/<key>/sessions/`, which Pen keeps for 7 days after the session ends, and `pen allow` reads them from there.
+When a session ends, Pen lists the hosts its proxy blocked, with a `pen allow` line for each that no rule allows. The proxy only carries ports 443 and 80, so allowing a host won't help a request to another port. IP addresses are listed as the agent wrote them. Pen keeps each session's record of blocks for 7 days, which is where `pen allow` reads them.
 
 ## If the proxy stops
 
-Each session has its own proxy container, so an agent that stops it takes down only its own session's network. If the proxy stops, as after a crash or a `kill` or `kill -9` from inside the sandbox, Docker or the session's Pen restarts it with the session's current rules. Pen [pauses the agent](sessions.md#when-pen-pauses-the-agent) meanwhile, and ends the session after the third such stop. If the session's Pen was killed, Docker restarts only a proxy that exits with an error. One stopped cleanly, or with `docker stop` or `docker kill`, stays down, and the session has no network until you end it and start another. `pen allow` and `pen deny` say so when they find a session's proxy stopped.
+Each session has its own proxy, so an agent that stops it takes down only its own session's network. If the proxy crashes or is killed from inside the sandbox, Docker or the session's Pen restarts it with the session's current rules, and Pen [pauses the agent](sessions.md#when-pen-pauses-the-agent) meanwhile. If the session's Pen was killed, a proxy stopped cleanly or with `docker stop` stays down, and the session has no network until you end it and start another. `pen allow` and `pen deny` say so when they find it stopped.
 
 ## Denying domains
 
@@ -32,7 +32,7 @@ pen deny gist.github.com
 pen deny                        # list denied domains and where they came from
 ```
 
-Deny takes precedence over the defaults, tool domains, your own allow rules and `*`. An exact deny such as `gist.github.com` blocks that host even when `.github.com` is allowed. Use a leading dot to include subdomains, or `--global` to apply the rule across projects. Like `pen allow`, `pen deny` saves the rule and updates running sessions. Deny rules need no approval.
+Deny takes precedence over the defaults, tool domains, your own allow rules, and `*`. An exact deny such as `gist.github.com` blocks that host even when `.github.com` is allowed. Use a leading dot to include subdomains, or `--global` to apply the rule across projects. Like `pen allow`, `pen deny` saves the rule and updates running sessions. Deny rules need no approval.
 
 Rules match the hostname requested through the proxy, not what's sent over the connection. See [matching by name](limitations.md#matching-by-name).
 

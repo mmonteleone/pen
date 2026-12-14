@@ -19,7 +19,7 @@ The count runs host `git rev-list` when refs change, including after agent commi
 HERDR_AGENT=claude pen claude    # or codex, opencode, pi
 ```
 
-The hint lets herdr recognize the agent behind the foreground `pen` process. It may still show the agent as idle. We haven't checked detection of working, blocked and done states. Inspect it with `herdr agent get <pane>` and `herdr agent explain <pane>`.
+The hint lets herdr recognize the agent behind the foreground `pen` process. It may still show the agent as idle. We haven't checked detection of working, blocked, and done states. Inspect it with `herdr agent get <pane>` and `herdr agent explain <pane>`.
 
 `herdr agent start --kind claude` types `claude` into the shell, so the agent runs on the host, outside Pen. To route it through Pen, define a host shell function:
 
@@ -39,7 +39,7 @@ With [attached shells](sessions.md#attaching-to-a-running-session) in other pane
 
 ## Attach panes to a session
 
-Open more panes in a running session's sandbox with `pen attach`, from the project or with `--session <id>` from `pen ps` anywhere else. Each pane gets a shell beside the agent, with the same files, network and Docker daemon.
+Open more panes in a running session's sandbox with `pen attach`, from the project or with `--session <id>` from `pen ps` anywhere else. Each pane gets a shell beside the agent, with the same files, network, and Docker daemon.
 
 Splitting a pane that's running Pen opens the new pane in `~/.local/state/pen`, which isn't in any project, so `pen attach` there finds no session. Run `pen attach --session <id>`, or split with herdr's `--cwd` set to the project.
 
@@ -53,4 +53,4 @@ Closing an attached pane sends `pen attach` a hangup, which it passes on to the 
 
 ## Keep herdr's socket out of the sandbox
 
-herdr's API can run host commands. Pen doesn't pass `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH` or `SSH_AUTH_SOCK` into the sandbox, and our test session had no `HERDR_*` variables or `~/.config/herdr`. Don't add these variables to `[env]` or put herdr's config directory inside the mounted project. herdr's agent integrations aren't needed for state tracking, so leave them out of the [home seed](configuration.md#agent-config-the-home-seed).
+herdr's API can run host commands. Pen doesn't pass `HERDR_SOCKET_PATH`, `HERDR_BIN_PATH`, or `SSH_AUTH_SOCK` into the sandbox, and our test session had no `HERDR_*` variables or `~/.config/herdr`. Don't add these variables to `[env]` or put herdr's config directory inside the mounted project. herdr's agent integrations aren't needed for state tracking, so leave them out of the [home seed](configuration.md#agent-config-the-home-seed).

@@ -1,11 +1,11 @@
 # Tools and agents
 
-Every session includes Node LTS, npm, Python, pip, uv, Git and C build tools. Pen installs agents and other toolchains on request and reuses the image across projects that select the same tools.
+Every session includes Node LTS, npm, Python, pip, uv, Git, and C build tools. Pen installs agents and other toolchains on request and reuses the image across projects that select the same tools.
 
 - [Adding tools](#adding-tools)
 - [Agents](#agents)
 - [Node and Python](#node-and-python)
-- Toolchain notes: [.NET](#net), [Go](#go), [Rust](#rust), [Java](#java) and [CodeGraph](#codegraph)
+- Toolchain notes: [.NET](#net), [Go](#go), [Rust](#rust), [Java](#java), and [CodeGraph](#codegraph)
 
 ## Adding tools
 
@@ -21,14 +21,14 @@ Use `name` for the default version or `name:version` to choose one. To use the s
 tools = ["go", "rust"]
 ```
 
-User config, project config and repeatable `--tool` flags add together. Tools requested by a project's `.pen/config.toml` need [approval](configuration.md#approving-project-settings).
+User config, project config, and repeatable `--tool` flags add together. Tools requested by a project's `.pen/config.toml` need [approval](configuration.md#approving-project-settings).
 
 | Tool | Version format | Multiple versions together |
 |---|---|---|
 | `dotnet` | SDK major, `6` through `11` | Yes |
 | `go` | Major and minor, such as `1.27` | No |
 | `rust` | `stable`, a supported minor such as `1.85`, or a patch the recipe lists | Yes |
-| `java` | JDK major, `8`, `11`, `17`, `21` or `25` | Yes |
+| `java` | JDK major, `8`, `11`, `17`, `21`, or `25` | Yes |
 | `codegraph` | Major version `1` | No |
 
 Versions are literal, so `go:1.27` works and `go:1.27.0` is refused. Run `pen tools` for the defaults in your build. The [recipes](../tools/) define the accepted versions and the domains each tool adds to the allowlist.
@@ -54,7 +54,7 @@ pen --tool claude                    # open a shell with Claude installed
 
 You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](reference.md#upgrading-and-cleaning-up) to refresh it.
 
-For login, API keys and shared agent settings, see [configuration](configuration.md#logins-and-api-keys).
+For login, API keys, and shared agent settings, see [configuration](configuration.md#logins-and-api-keys).
 
 OpenCode and Pi can reach Anthropic and OpenAI by default. Use `pen allow` for another provider's API domain.
 
@@ -81,9 +81,9 @@ To reach an ASP.NET Core dev server from the host, see [dev servers](sessions.md
 
 The tool follows the [Ubuntu .NET SDK image's defaults](https://github.com/dotnet/dotnet-docker/tree/main/src/sdk), including an optional `app` user and group with UID/GID `1654`, home `/home/app`, shell `/bin/sh`, and a locked password. Like the SDK image, the tools image defaults to `root`. A project Dockerfile can use `USER app` or `USER $APP_UID` for build steps, then switch back to `USER root` for Pen's entrypoint.
 
-Pen sessions use the host's UID/GID and `/home/agent` as their home. When the host UID is `1654`, Pen reuses `app` with that home, `/bin/bash` and the host's primary GID. SDK 10 and later also expose `dnx` on `PATH`.
+Pen sessions use the host's UID/GID and `/home/agent` as their home. When the host UID is `1654`, Pen reuses `app` with that home, `/bin/bash`, and the host's primary GID. SDK 10 and later also expose `dnx` on `PATH`.
 
-Pen keeps telemetry disabled and omits `DOTNET_VERSION`, `ASPNET_VERSION` and `DOTNET_SDK_VERSION`, since multiple SDK versions can coexist.
+Pen keeps telemetry disabled and omits `DOTNET_VERSION`, `ASPNET_VERSION`, and `DOTNET_SDK_VERSION`, since multiple SDK versions can coexist.
 
 The tool sets these environment variables:
 
@@ -112,7 +112,7 @@ If a module needs a newer Go, Go downloads that toolchain through the module pro
 
 ## Rust
 
-Toolchains install through rustup in `/usr/local/rustup`, with clippy, rustfmt and Ubuntu's `build-essential` for linking and build scripts. The default toolchain is `stable` if selected, otherwise the newest installed version.
+Toolchains install through rustup in `/usr/local/rustup`, with clippy, rustfmt, and Ubuntu's `build-essential` for linking and build scripts. The default toolchain is `stable` if selected, otherwise the newest installed version.
 
 Use `--tool` or config to include any toolchain requested by `rust-toolchain.toml` in the image. Rust can't install another toolchain during a session.
 

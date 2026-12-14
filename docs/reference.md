@@ -1,6 +1,6 @@
 # Reference
 
-Commands, options and output conventions, plus upgrading and cleaning up. Run `pen --help` or `pen <subcommand> --help` for the same details in the terminal.
+Commands, options, and output conventions, plus upgrading and cleaning up. Run `pen --help` or `pen <subcommand> --help` for the same details in the terminal.
 
 - [Commands](#commands) and [options](#options)
 - [Output](#output)
@@ -13,12 +13,12 @@ Commands, options and output conventions, plus upgrading and cleaning up. Run `p
 | `pen [options] [command…]` | Open a shell or run a program in the sandbox |
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](sessions.md#attaching-to-a-running-session) |
-| `pen ps`, `pen ls`, `pen list` | List sessions across projects with their ports, tools and egress mode, marking those paused, those with attached shells and those whose Pen has exited, and warn of any whose end check is pending |
+| `pen ps`, `pen ls`, `pen list` | List sessions across projects with their ports, tools, and egress mode, marking those paused, those with attached shells, and those whose Pen has exited, and warn of any whose end check is pending |
 | `pen home` | Print the path of this repo's [sandbox home](configuration.md#sandbox-home) on the host and warn about Git repos in it |
 | `pen worktree list`, `pen worktree ls` | List this repo's main checkout and [worktrees](sessions.md#worktrees), with each one's branch and whether a session runs there |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | Create a linked [worktree](sessions.md#worktrees), pausing the repo's `--docker` sessions for the Git calls |
 | `pen worktree remove <path> [--force]`, `pen worktree rm` | Remove a linked [worktree](sessions.md#worktrees) and its Docker-in-Docker volume and approvals, pausing the repo's `--docker` sessions for the Git call |
-| `pen tools` | List available tools, agents and their default versions |
+| `pen tools` | List available tools, agents, and their default versions |
 | `pen init` | Create a project config from a template and detected settings |
 | `pen allow` | List domains blocked in the last seven days that are still restricted |
 | `pen allow --defaults` | List the built-in allowed domains |
@@ -27,7 +27,7 @@ Commands, options and output conventions, plus upgrading and cleaning up. Run `p
 | `pen deny <domain…> [--global]` | Save and apply deny rules |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | Sign unpushed commits with your host key |
-| `pen upgrade [--no-cache]` | Rebuild the base, agent and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
+| `pen upgrade [--no-cache]` | Rebuild the base, agent, and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
 | `pen clean [--stale]` | Reset this sandbox or clear stale state across projects |
 
 ## Options
@@ -46,15 +46,15 @@ Write short options separately, as in `pen -d -p 5173 claude`.
 
 ## Output
 
-Pen writes data to stdout: tables, listings, paths and help. The exception is the listing `pen clean --stale` shows before it asks to remove anything, which goes to stderr with the prompt. Errors, warnings, notes, hints and prompts go to stderr. When there's nothing to list, Pen says so on stderr and leaves stdout empty, so scripts can read stdout alone.
+Pen writes data to stdout: tables, listings, paths, and help. The exception is the listing `pen clean --stale` shows before it asks to remove anything, which goes to stderr with the prompt. Errors, warnings, notes, hints, and prompts go to stderr. When there's nothing to list, Pen says so on stderr and leaves stdout empty, so scripts can read stdout alone.
 
 Messages on stderr start with `pen:`. `pen: error:` means the command didn't do what you asked. `pen: warning:` means it did, but there's a risk you should know about. Other `pen:` lines are notes. Lines indented under a message give its details, and an indented line starting with `hint:` suggests what to run next.
 
-`pen ps` and `pen worktree list` print tables that start with an uppercase header row. On a terminal they align their columns with spaces. When their output goes to a file or another program they separate fields with tabs instead, so each line splits cleanly. Either way they escape control characters in paths, branches and commands. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
+`pen ps` and `pen worktree list` print tables that start with an uppercase header row. On a terminal they align their columns with spaces. When their output goes to a file or another program they separate fields with tabs instead, so each line splits cleanly. Either way they escape control characters in paths, branches, and commands. Pass `--no-header` to either command to leave out the header row. Nothing else changes.
 
-Pen exits 0 when the command did what you asked, 2 for a usage error and 1 for other failures. `pen clean --stale` warns about each project it skips and exits 1 if it skipped any. A session exits with its command's exit status, and `pen attach` with its command's.
+Pen exits 0 when the command did what you asked, 2 for a usage error, and 1 for other failures. `pen clean --stale` warns about each project it skips and exits 1 if it skipped any. A session exits with its command's exit status, and `pen attach` with its command's.
 
-Headings (table headers, listing titles and help sections) are in capitals. On a terminal, Pen also colors them and message labels. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
+Headings (table headers, listing titles, and help sections) are in capitals. On a terminal, Pen also colors them and message labels. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
 
 ## Upgrading and cleaning up
 
@@ -71,7 +71,7 @@ Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_hom
 
 ### Update agents and tools
 
-Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker image. It also pulls the proxy image this Pen uses if Docker doesn't have it. It rebuilds the tools and agents from your config and from the current project's approved tools and Dockerfile. Other combinations rebuild on their next use. Agents set to `latest` refresh, and exact pins stay pinned. Use `pen upgrade --no-cache` to bypass the build cache. Logins, config and the Pen CLI version stay as they were.
+Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker image. It also pulls the proxy image this Pen uses if Docker doesn't have it. It rebuilds the tools and agents from your config and from the current project's approved tools and Dockerfile. Other combinations rebuild on their next use. Agents set to `latest` refresh, and exact pins stay pinned. Use `pen upgrade --no-cache` to bypass the build cache. Logins, config, and the Pen CLI version stay as they were.
 
 ### Clean up
 
@@ -80,10 +80,10 @@ Run `pen upgrade` to rebuild the base image and pull a newer Docker-in-Docker im
 | Command | Removes |
 |---|---|
 | `pen clean` | This repo's [sandbox home](configuration.md#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
-| `pen clean --stale` | Sandbox homes, volumes, approvals, logs and project images left by moved or deleted projects, plus tool images built on an older base |
+| `pen clean --stale` | Sandbox homes, volumes, approvals, logs, and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
-`pen clean` keeps project files, personal config, project approvals, blocked-domain logs and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo, or while a session of another project that holds or serves the repo hasn't ended, even once that session's Pen was killed.
+`pen clean` keeps project files, personal config, project approvals, blocked-domain logs, and the shared NuGet cache. It applies across worktrees and refuses to run while a session or `pen sign` is active in the repo, or while a session of another project that holds or serves the repo hasn't ended, even once that session's Pen was killed.
 
 Before running `pen clean --stale`, mount any external drives that hold projects, since a missing mount looks like a deleted project. Pen lists state it can't identify so you can review it manually.
 
