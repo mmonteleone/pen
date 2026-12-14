@@ -11,7 +11,7 @@ If you use `--docker`, remove the sidebar's ahead/behind count in `~/.config/her
 rows = [["state_icon", "workspace"], ["branch"]]
 ```
 
-The count runs host `git rev-list` when refs change, including after agent commits. That's fine beside sessions without `--docker`, whose proxy keeps the agent from writing anything host Git would run, but while a `--docker` session runs in the repo [`.git` is untrusted](limitations.md#git-during-and-after-a-session). With these rows, no Git ran in our tests. You can keep the branch name because herdr reads it directly from `.git`.
+The count runs `git rev-list` on the host whenever refs change, including after an agent commits. [Keep host Git out of the repo during `--docker` sessions](limitations.md#git-during-and-after-a-session). The branch row reads `.git` directly. With these rows, herdr ran no Git commands in our tests.
 
 ## Start an agent
 
@@ -29,25 +29,27 @@ claude() { HERDR_AGENT=claude command pen claude "$@"; }
 
 Without the hint, herdr times out while the session keeps running.
 
-## Exit the agent before closing its pane
-
-**Exit the agent before closing its pane or stopping herdr.** herdr sends a hangup, then kills `pen` about a second later. Pen may not finish ending the session in that second: session files and the proxy can remain, along with a repo the agent made in the project that the session's end would have moved aside. The warnings disappear with the pane, but `pen ps` lists the session marked `(pen exited)`, with how to end it.
-
-If this happens, run `pen true` in the project before any host Git to finish cleanup. Look for `….pen-quarantine` files in the project, and after a `--docker` session in the Git directory too, because Pen doesn't repeat quarantine notices.
-
-With [attached shells](sessions.md#attaching-to-a-running-session) in other panes, closing the session's pane stops only the agent, and herdr then kills its Pen. The attached shells keep running, and `pen true` leaves the session alone until they exit. Exit the last one with `exit` rather than closing its pane: it then ends the session and shows the warnings in its pane. Closing that last pane cuts its teardown short too, so run `pen true` and look for quarantine files as above.
-
 ## Attach panes to a session
 
-Open more panes in a running session's sandbox with `pen attach`, from the project or with `--session <id>` from `pen ps` anywhere else. Each pane gets a shell beside the agent, with the same files, network, and Docker daemon.
+Run [`pen attach`](sessions.md#attaching-to-a-running-session) from the project in a new pane. You'll share the agent's files, network rules, and any Docker-in-Docker daemon.
 
-Splitting a pane that's running Pen opens the new pane in `~/.local/state/pen`, which isn't in any project, so `pen attach` there finds no session. Run `pen attach --session <id>`, or split with herdr's `--cwd` set to the project.
+When you split a pane running Pen, herdr opens the new pane in `~/.local/state/pen`, outside the project. Use `pen ps` to find the session ID, then run `pen attach --session <id>`. You can also set herdr's `--cwd` to the project when splitting.
 
-Closing an attached pane sends `pen attach` a hangup, which it passes on to the shell, then kills it about a second later. A shell or command that ignores the hangup keeps running in the session, and holds the session open after its agent exits. Exit attached shells before closing their panes.
+Exit attached shells before closing their panes. When you close a pane, herdr sends `pen attach` a hangup and kills it about a second later. Pen forwards the hangup to the shell. A command that ignores it can keep the session open after the agent exits.
+
+## Exit the agent before closing its pane
+
+When you close the agent pane or stop herdr, it sends a hangup and kills `pen` about a second later. That can interrupt cleanup and hide warnings. Exit the agent and attached shells normally so you can read them.
+
+If you already closed the pane, check `pen ps` for `(pen exited)`. The proxy may still be running, and the project may contain repos the agent created.
+
+1. Exit any remaining attached shells with `exit`. The last one runs cleanup and displays warnings in its pane. Closing that pane can interrupt cleanup again.
+2. Run `pen true` in the project before using host Git. It finishes any remaining cleanup once all shells have exited.
+3. Look for `….pen-quarantine` files in the project and, after a `--docker` session, in its Git directory too. Pen doesn't repeat quarantine notices.
 
 ## Other notes
 
-- Multiple panes work, including one per worktree. Use [`pen worktree add` and `pen worktree remove`](worktrees.md) to manage them while sessions run. herdr's own worktree actions run plain host Git, which is fine beside sessions without `--docker`: while a `--docker` session runs in the repo, use Pen's commands, which pause it.
+- You can run one pane per worktree. During `--docker` sessions, use [Pen's worktree commands](worktrees.md) because herdr's worktree actions run host Git directly.
 - Detaching (`ctrl+b q`) or closing the attached terminal leaves sessions running. Reattaching finds them again.
 - A stopped agent can leave bracketed-paste mode on and garble what herdr types next. Run `reset` in that pane.
 

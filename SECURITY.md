@@ -1,6 +1,6 @@
 # Security
 
-If you find a way around Pen's sandbox, please report it privately through the repository's **Security → Report a vulnerability** page on GitHub. Please don't open a public issue or pull request for it.
+If you find a way around Pen's sandbox, use the [private vulnerability report form](https://github.com/mmonteleone/pen/security/advisories/new). Please don't open a public issue or pull request for it.
 
 ## What to include
 
@@ -10,18 +10,20 @@ This is a personal project, and replies may take a few days. Until the first rel
 
 ## What to report
 
-Ways an agent in a `pen` session, or a repo opened with `pen`, can:
+Report sandbox failures involving either an agent or a project opened with Pen.
 
-- reach host files outside the project and the mounts Pen documents
-- reach the network other than through the proxy and the allowlist
-- make host Git run its code in a way the session-end check misses or doesn't warn about
-- get `.pen/` settings (domains, tools, Docker, a Dockerfile, another owner's token) used without your approval
-- read credentials it wasn't given, such as another owner's GitHub token or your signing key
+- Access to host files outside the project and documented mounts
+- Outbound traffic that bypasses the proxy or allowlist
+- Code execution through host Git despite Pen's Git protections
+- Use of domains, tools, Docker, a Dockerfile, or another owner's token without required approval
+- Access to credentials the agent wasn't given, such as another owner's GitHub token or your signing key
 
-Bugs in `pen`'s own host-side handling, such as unsafe file operations, races, or prompts that show something other than what gets approved, count too.
+Please also report bugs in the host CLI, including unsafe file operations, race conditions, or a mismatch between what an approval prompt shows and what Pen allows.
 
 ## Known limits and upstream bugs
 
-- The [documented limitations](docs/limitations.md) include uploads to allowed domains, host Git during a session, the case-insensitive `.git/CONFIG` gap, agent-written sandbox homes and shared caches, and Docker-in-Docker's privileged daemon. Please report anything that makes these worse than documented.
-- Container escapes through bugs in Docker, the kernel, or the container runtime. Report those upstream. Please report Pen settings that make an escape easier here too.
-- What an agent does with the permissions you gave it, such as pushing with a write-capable token.
+The [documented limitations](docs/limitations.md) cover uploads to allowed domains, host Git during a session, file hiding on case-insensitive filesystems, agent-written sandbox homes, shared caches, and Docker-in-Docker. Please report anything that makes these risks worse than documented.
+
+Report container escapes caused by Docker, kernel, or runtime bugs upstream. If Pen's settings contribute to the problem, report that here too.
+
+An agent can use the permissions you give it. For example, a write-capable token may let it push. See [GitHub token setup](docs/configuration.md#github) for narrower permissions.

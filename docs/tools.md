@@ -1,6 +1,6 @@
 # Tools and agents
 
-Every session includes Node LTS, npm, Python, pip, uv, Git, and C build tools. Pen installs agents and other toolchains on request and reuses the image across projects that select the same tools.
+Every session includes Node LTS, npm, Python, pip, uv, Git, and C build tools. Choose an agent and any extra toolchains you need. Pen builds the image once for that combination and reuses it across projects.
 
 - [Adding tools](#adding-tools)
 - [Agents](#agents)
@@ -11,7 +11,7 @@ Every session includes Node LTS, npm, Python, pip, uv, Git, and C build tools. P
 
 ```sh
 pen tools                                   # list agents, tools and default versions
-pen --tool go claude                        # add Go for this session
+pen --tool go:1.27 claude                   # use the latest Go 1.27 patch release
 pen --tool dotnet:8 --tool dotnet:10 codex  # pick versions
 ```
 
@@ -21,7 +21,7 @@ Use `name` for the default version or `name:version` to choose one. To use the s
 tools = ["go", "rust"]
 ```
 
-User config, project config, and repeatable `--tool` flags add together. Tools requested by a project's `.pen/config.toml` need [approval](configuration.md#approving-project-settings).
+Pen combines both config files with every `--tool` flag. It adds each tool's domains to the [session allowlist](network.md). When a project requests a new tool or version, Pen shows you those domains as part of the [approval request](configuration.md#approving-project-settings).
 
 | Tool | Version format | Multiple versions together |
 |---|---|---|
@@ -44,7 +44,7 @@ For software that isn't available as a tool, use a [project Dockerfile](configur
 | OpenCode | `pen opencode` |
 | Pi | `pen pi` |
 
-Pen installs the agent named by your command, so `pen claude` brings Claude Code with it. Use `--tool` to pin a version or to install an agent you'll call through another program:
+Pen installs the agent you name on the command line. Use `--tool` to pin a version, open a shell with the agent installed, or call it through another program.
 
 ```sh
 pen --tool claude:2.1.300 claude
@@ -54,7 +54,7 @@ pen --tool claude                    # open a shell with Claude installed
 
 You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](reference.md#upgrading-and-cleaning-up) to refresh it.
 
-For login, API keys, and shared agent settings, see [configuration](configuration.md#logins-and-api-keys).
+Log in once per repo or [configure an API key](configuration.md#logins-and-api-keys). Use the [home seed](home-seed.md) to share settings.
 
 OpenCode and Pi can reach Anthropic and OpenAI by default. Use `pen allow` for another provider's API domain.
 
@@ -70,9 +70,9 @@ For a different system Node or Python, use a [project Dockerfile](configuration.
 
 SDKs install in `/usr/share/dotnet`, with the newest release of each selected major version. The default is .NET 11. PowerShell (`pwsh`) is included at a version pinned by Pen.
 
-NuGet packages are cached across repos, so a package downloaded in one sandbox can be reused in another. The cache lives at `~/.cache/pen/nuget/packages` on the host, separate from your host's own NuGet cache. Inside each sandbox it appears at your host's `NUGET_PACKAGES` path, keeping paths in `obj/project.assets.json` usable on the host. Run a restore on the host if its cache lacks the packages. Keep host tools out of Pen's cache. See [shared cache boundaries](limitations.md#shared-caches).
+Sandboxes share a NuGet package cache (`~/.cache/pen/nuget/packages` on the host) and lock directory (`NUGET_SCRATCH`), even without the .NET tool. Keep host tools out of [this shared cache](limitations.md#shared-caches) because any sandbox can change its contents.
 
-The package cache is mounted even without the .NET tool. Sandboxes also share NuGet's lock directory (`NUGET_SCRATCH`), so concurrent restores coordinate.
+Inside the sandbox, Pen mounts the cache at the path your host uses for `NUGET_PACKAGES`. This keeps paths in `obj/project.assets.json` usable on the host. Run a host restore if your own cache lacks the packages.
 
 To reach an ASP.NET Core dev server from the host, see [dev servers](sessions.md#dev-servers).
 
@@ -106,7 +106,9 @@ The tool sets these environment variables:
 
 Go installs in `/usr/local/go` from the official tarball, with the newest patch release of the selected version. Ubuntu's `gcc` and `libc6-dev` are included, so cgo and `go test -race` work.
 
-If a module needs a newer Go, Go downloads that toolchain through the module proxy into the sandbox home. The proxy redirects toolchains and large modules to `storage.googleapis.com`, so the Go tool allows that domain, which includes every bucket on it.
+Pen allows access to Go's module proxy and checksum database. If a module requires a newer Go version, Go downloads the toolchain through the module proxy and caches it in the sandbox home.
+
+The module proxy redirects toolchain and large module downloads to `storage.googleapis.com`. Selecting Go allows access to every bucket on that domain. See [network and credential limits](limitations.md#network-and-credentials).
 
 `go install` puts commands in `~/go/bin`, which isn't on `PATH`. Run them by path or add that directory to `PATH` in your shell config.
 
@@ -122,7 +124,7 @@ Cargo's cache and installed commands go to `~/.cargo` in the sandbox home. Run i
 
 Ubuntu's headless JDKs install in `/usr/lib/jvm`. `java` and `javac` use the newest installed version. Maven and Gradle aren't installed, so use the project's wrappers (`mvnw`, `gradlew`).
 
-Java ignores `HTTPS_PROXY`, so Pen configures each JDK to use `proxy:3128` and sets `MAVEN_OPTS` so Maven uses those settings. Dockerfile build steps have no proxy: a step that downloads with Java needs `JAVA_TOOL_OPTIONS="-Dhttp.proxyHost= -Dhttps.proxyHost="` to connect directly.
+Java ignores `HTTPS_PROXY`. Pen configures each JDK to use `proxy:3128` and sets `MAVEN_OPTS` for Maven. Dockerfile builds run outside the proxy, so a step that downloads with Java needs `JAVA_TOOL_OPTIONS="-Dhttp.proxyHost= -Dhttps.proxyHost="` to connect directly.
 
 ## CodeGraph
 

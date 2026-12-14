@@ -1,8 +1,8 @@
 # Home seed
 
-Use `~/.config/pen/home/` for instructions, skills, MCP settings, and shell config you want in every repo's sandbox. It saves configuring each agent separately without sharing your whole host home directory.
+The home seed is a directory of settings you share across repos. Put instructions, skills, MCP settings, and shell config in `~/.config/pen/home/`. Pen copies them into each repo's [sandbox home](configuration.md#sandbox-home) at startup. Edits inside the sandbox leave the originals alone.
 
-Pen copies settings from the seed into each repo's [sandbox home](configuration.md#sandbox-home), where the agent keeps its logins, transcripts, history, and caches.
+**Include only files you want every sandbox to read.** Broad directories such as `~/.claude` or `~/.config` can contain credentials, IDE lock tokens, and settings that expose host services.
 
 ## Add shared settings
 
@@ -21,7 +21,7 @@ Pen creates a starter seed on first run. Its `.gitconfig` uses your host's globa
 
 The [settings table](configuration.md#agent-config-the-home-seed) lists each agent's instruction and MCP paths. MCP servers run inside the sandbox, so use Linux paths and install the programs they need there. See the [CodeGraph example](tools.md#codegraph), or add software with a [project Dockerfile](configuration.md#extra-software-with-a-dockerfile).
 
-Log in [inside the sandbox](configuration.md#logins-and-api-keys), or supply tokens through `[env]` in your user config.
+Log in [inside the sandbox](configuration.md#logins-and-api-keys) once per repo. If you supply a token through `[env]` in your user config, every project receives it.
 
 ## Link skills and settings
 
@@ -32,11 +32,9 @@ mkdir -p ~/.config/pen/home/.claude
 ln -s ~/agent-skills ~/.config/pen/home/.claude/skills
 ```
 
-Before starting, Pen copies the seed on the host and follows permitted links. It mounts that copy read-only, then copies the settings into the sandbox home from inside the container. The agent can't edit the originals. The seed directory itself can also be a symlink.
+Pen follows permitted links when it makes a temporary copy of the seed on the host. The container reads that copy through a read-only mount. The seed directory itself can also be a symlink.
 
-Keep link targets outside projects and other directories sandboxes write. Pen refuses links into known project and worktree directories, sandbox homes, `~/.local/state/pen`, `~/.cache/pen`, and `~/.config/pen` outside the seed. It also refuses links that pass through a symlink in one of those writable directories. These rules apply inside linked directories too: otherwise an agent could plant a link to your SSH keys and have Pen copy them into a later session.
-
-Don't copy or link broad directories such as `~/.claude` or `~/.config`: they may hold credentials, IDE lock tokens, or settings that expose host services. Include only the instructions, skills, and settings you intend every sandbox to receive.
+Keep link targets outside projects and other directories sandboxes write. Pen refuses links into known project and worktree directories, sandbox homes, `~/.local/state/pen`, `~/.cache/pen`, and `~/.config/pen` outside the seed. It also refuses links that pass through a symlink in one of those writable directories. Pen checks links inside linked directories too. This prevents an agent from planting a link to your SSH keys for Pen to copy into a later session.
 
 ## What gets copied
 
@@ -58,7 +56,7 @@ Pen uses Claude Code's directory naming rule: each UTF-16 code unit other than a
 
 ## Warnings and limits
 
-If Pen can't copy part of the seed, it usually warns, skips that item, and starts the session with what it could copy. It stops copying after 256 MB or 20,000 files and directories. Check the startup warnings if settings are missing.
+If settings are missing, check the startup warnings. Pen usually skips an item it can't copy and continues. It stops copying after 256 MB or 20,000 files and directories.
 
 The session won't start if Pen can't create its copy of the seed, for example on a full disk. It also needs to record the directories used by the link checks. An unreadable record or a lock held for ten seconds stops startup.
 

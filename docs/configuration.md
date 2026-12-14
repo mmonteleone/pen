@@ -1,16 +1,11 @@
 # Configuration
 
-Pen needs no configuration to start. Add it when you want tokens, shared agent settings, toolchains, or network rules to persist, or to share a project's setup through Git.
+Run `pen init` to create a `.pen/config.toml` you can share with your team. Keep personal defaults in `~/.config/pen/config.toml`. Both files are optional.
 
-- [Where settings live](#where-settings-live)
-- [Logins and API keys](#logins-and-api-keys)
-- [GitHub](#github)
-- [Agent config (the home seed)](#agent-config-the-home-seed)
-- [Sandbox home](#sandbox-home)
-- [Project settings](#project-settings): [`pen init`](#starting-with-pen-init), [approvals](#approving-project-settings), [Dockerfile](#extra-software-with-a-dockerfile)
-- [Hiding files from the agent](#hiding-files-from-the-agent)
-
-For network rules, see [network](network.md). For toolchains, see [tools and agents](tools.md).
+- [Log in or supply API keys](#logins-and-api-keys) · [Access private GitHub repos](#github)
+- [Share agent settings](#agent-config-the-home-seed) · [Find a repo's sandbox home](#sandbox-home)
+- [Configure a project](#project-settings) · [Review approvals](#approving-project-settings) · [Add a Dockerfile](#extra-software-with-a-dockerfile)
+- [Hide or replace files](#hiding-files-from-the-agent) · [Set network rules](network.md) · [Choose tools](tools.md)
 
 ## Where settings live
 
@@ -25,9 +20,9 @@ For network rules, see [network](network.md). For toolchains, see [tools and age
 
 Pen creates `~/.config/pen/` on first run and `~/.cache/pen/` on the first session. On macOS it excludes the cache from Time Machine. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
 
-The `allow`, `deny`, `tools`, and `hide` lists add together across files. Edits take effect at the next session. To change network rules in running sessions, use `pen allow` and `pen deny`.
+Pen combines the `allow`, `deny`, `tools`, and `hide` lists from both files. Deny rules take precedence, even for domains added by a toolchain. File edits apply to new sessions. To update running sessions, use [`pen allow` and `pen deny`](network.md).
 
-Keep frequently used tools and shared agent settings in user config. Use `.pen/` for the setup a project needs. For example:
+For example, this project adds Go, allows a documentation site, forwards a dev server port, and hides local secrets.
 
 ```toml
 # .pen/config.toml
@@ -36,8 +31,6 @@ allow = ["docs.example.com"]
 ports = [5173]
 hide = [".env", "secrets/"]
 ```
-
-Run [`pen init`](#starting-with-pen-init) for a commented starting point.
 
 ## Logins and API keys
 
@@ -92,13 +85,13 @@ You can link individual skills or settings directories into the seed. Pen copies
 
 ## Sandbox home
 
-Inside the sandbox, `~` is `/home/agent`. On the host it's `~/.local/state/pen/<key>/home/`, one per repo, where `<key>` is `pen-<directory name>-<hash>`. A repo's linked worktrees and concurrent sessions share it. It holds agent logins, transcripts, memory, shell history, and caches such as Go modules and `~/.cargo`, and it stays until `pen clean` removes it.
+Run `pen home` in the repo to find its sandbox home on the host. Inside the sandbox, it's `/home/agent`. Linked worktrees and concurrent sessions share logins, transcripts, memory, shell history, and caches such as Go modules and `~/.cargo`. They survive image rebuilds until you run [`pen clean`](reference.md#clean-up).
 
-Run `pen home` in the repo to find the directory on the host, even if your config has errors. The command doesn't create or change the home. If it doesn't exist yet, Pen prints the path with a note that the first session will create it. Scripts can capture the path from stdout, with notes and warnings sent separately to stderr.
+`pen home` prints the full path to `~/.local/state/pen/<key>/home/`, where `<key>` is `pen-<directory name>-<hash>`. It works even if your config has errors or the first session hasn't created the directory yet. The command leaves the directory untouched and sends notes and warnings to stderr so scripts can read the path from stdout.
+
+You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs, and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. Use the [home seed](#agent-config-the-home-seed) to change settings across repos.
 
 To run a program named `home` in the sandbox, use `pen run home`.
-
-You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs, and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. To put your own settings in, use the [home seed](#agent-config-the-home-seed) rather than editing the home.
 
 ## Project settings
 
@@ -111,7 +104,7 @@ Commit `.pen/config.toml` to share tools, network rules, and other project setti
 - tools for .NET, Go, Rust, and Java, from files such as `global.json`, `go.mod`, `Cargo.toml`, `pom.xml`, and `build.gradle`
 - hide rules for files such as `.env`, private keys, and `secrets/`, while leaving examples such as `.env.example` visible
 
-Each filled-in line has a comment saying what it was found from. Every other setting, including Docker and replacements, is there as a comment. Review the file before committing it. The tools it adds need [approval](#approving-project-settings) like any other change to `.pen/`.
+Comments identify the files behind each suggestion and show how to enable other settings, including Docker and replacements. Check the suggestions before committing. You'll still need to approve any new tools.
 
 ### Approving project settings
 
@@ -133,7 +126,7 @@ pen trust --yes     # approve all pending requests without prompting
 
 Approvals are stored per checkout. Before asking, Pen reuses matching approvals from one other checkout of the same repo and prints `approved in <path>: …`. A new worktree with the same setup can start without another prompt. Pen asks about any remaining requests and never combines approvals from multiple checkouts.
 
-`pen trust --list` reports only what still needs approval and changes nothing. It describes reusable approvals on stderr, so stdout can be empty. Without a terminal, a session or `pen trust` proceeds only when existing or reusable approvals cover every request. In scripts, review the requests with `--list` before approving them with `--yes`.
+`pen trust --list` reports only what still needs approval and changes nothing. It describes reusable approvals on stderr, so stdout can be empty. Without a terminal, sessions and plain `pen trust` require existing or reusable approvals for every request. In scripts, review the requests with `pen trust --list` before approving them with `pen trust --yes`.
 
 `pen init` creates no approvals. `pen allow <domain>` without `--global` saves and approves the rule for that checkout.
 
@@ -169,6 +162,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends postgresql-clie
 
 ## Hiding files from the agent
 
+**Check the [limits of file hiding](limitations.md#hidden-and-replaced-files) before relying on it.** Pen matches files at startup. Git history stays readable, alternate spellings can expose a file on case-insensitive filesystems, and `--docker` containers can bypass these mounts.
+
 Use `hide` in user or project config to show empty, read-only files or directories in the sandbox. Use `replace` in project config to show a read-only copy of a different file instead. Neither changes the files on the host.
 
 ```toml
@@ -177,7 +172,9 @@ hide = [".env", "secrets/", "**/*.pem"]
 replace = { ".env" = ".pen/agent.env" }
 ```
 
-This hides files named `.env`, directories named `secrets`, and PEM files at any depth. The project-root `.env` shows the contents of `.pen/agent.env` instead. Create that file yourself with safe values, and make sure the target already exists. A replacement wins over a hide rule for the same file, but a file inside a hidden directory can't be replaced.
+Create `.pen/agent.env` with test values and make sure the root `.env` already exists. The agent sees the test values there because `replace` takes precedence over `hide` for the same file.
+
+The other `.env` files, directories named `secrets`, and PEM files appear empty at any depth. You can't replace a file inside a hidden directory.
 
 Hide patterns match paths like this:
 
@@ -186,7 +183,7 @@ Hide patterns match paths like this:
 - `*` and `?` match within a path segment, and `**` as its own segment spans directories.
 - Matching ignores case.
 
-Pen reports what it hid or replaced when the session starts. These mounts have [filesystem limits and gaps](limitations.md#hidden-and-replaced-files), and Docker-in-Docker can bypass them.
+Pen reports what it hid or replaced when the session starts.
 
 <details>
 <summary>Detailed pattern and replacement rules</summary>
