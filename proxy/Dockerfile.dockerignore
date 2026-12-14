@@ -1,0 +1,11 @@
+# The proxy image builds from the repo root: send only what proxy/Dockerfile uses.
+*
+!.editorconfig
+!cli/global.json
+!cli/Pen.Proxy/
+!cli/Pen.Shared/
+!proxy/start.sh
+!proxy/pen-mount.c
+**/bin
+**/obj
+**/.DS_Store
