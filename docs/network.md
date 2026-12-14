@@ -1,29 +1,34 @@
 # Network
 
-Outbound HTTP and HTTPS traffic goes through a proxy that allows only listed domains. Other outbound protocols are blocked. The defaults cover common developer services including GitHub, npm, and PyPI, and each agent and tool you select adds the domains it needs. Run `pen allow --defaults` to see the built-in list.
+Use `pen allow` and `pen deny` on the host to change network access while the agent works. By default, a rule applies to the current checkout. Add `--global` to apply it across projects.
 
-If a download or API call fails, run these commands on the host from the same project directory:
+Pen's proxy allows HTTPS on port 443 and plain HTTP on port 80 to listed domains. It blocks other outbound protocols. Run `pen allow --defaults` to see the built-in list, which includes GitHub, npm, and PyPI. Pen adds the domains listed for each [agent and toolchain](tools.md) you select.
+
+**Allowed destinations can receive uploads.** The proxy checks the requested hostname. It doesn't inspect the contents of an HTTPS connection. See [network and credential limits](limitations.md#network-and-credentials).
+
+## Allow a blocked request
+
+If a download or API call fails, run `pen allow` on the host from the same checkout. Review the blocked names and choose the narrowest rule that covers the request.
 
 ```sh
-pen allow                       # show domains blocked in the last 7 days
+pen allow                       # show recent blocks that still apply
 pen allow example.com           # allow one hostname
 pen allow .example.com          # include subdomains
 pen allow example.com --global  # allow it in every project
 ```
 
-Then retry the request in the agent. `pen allow` saves the rule to the project's `.pen/config.toml`, creating it if needed, approves it for this checkout, and updates the project's running sessions. With `--global`, it saves the rule in your user config and updates sessions in every project. If a live update fails, run the command again, even though the rule was saved. To remove a rule, edit the config file that contains it and restart the affected sessions.
+Retry the request in the sandbox without restarting the session. Pen saves the rule in `.pen/config.toml`, creating the file if needed, and approves it for this checkout. Global rules go in `~/.config/pen/config.toml`.
 
-Allowed destinations can receive uploads. See [network and credential limits](limitations.md#network-and-credentials).
+If a live update fails, **run the command again**. `pen ps` can show the saved policy before the proxy applies it. To remove a rule, edit the config file that contains it and restart affected sessions.
 
 ## What a block looks like
 
-The proxy refuses a blocked request with `403 Forbidden`, naming the host and the reason. When no rule allows the host, the response also gives the `pen allow <host>` command to run on the host. HTTPS clients usually show only the status, such as curl's `CONNECT tunnel failed, response 403`. An allowed destination the proxy can't reach gets `503 Service Unavailable`.
+| Response | What to check |
+|---|---|
+| `403 Forbidden` from the proxy or `CONNECT tunnel failed, response 403` | The proxy blocked the request. Check `pen allow` and `pen deny`. HTTPS clients often omit the reason. |
+| `503 Service Unavailable` from the proxy | The destination was allowed but the proxy couldn't reach it. |
 
-When a session ends, Pen lists the hosts its proxy blocked, with a `pen allow` line for each that no rule allows. The proxy only carries ports 443 and 80, so allowing a host won't help a request to another port. IP addresses are listed as the agent wrote them. Pen keeps each session's record of blocks for 7 days, which is where `pen allow` reads them.
-
-## If the proxy stops
-
-Each session has its own proxy, so an agent that stops it takes down only its own session's network. If the proxy crashes or is killed from inside the sandbox, Docker or the session's Pen restarts it with the session's current rules, and Pen [pauses the agent](sessions.md#when-pen-pauses-the-agent) meanwhile. If the session's Pen was killed, a proxy stopped cleanly or with `docker stop` stays down, and the session has no network until you end it and start another. `pen allow` and `pen deny` say so when they find it stopped.
+The proxy's refusal names the host and reason. If no rule allows the host, it suggests a `pen allow` command. Pen also prints blocked hosts at session end and keeps each session's records for seven days. IP addresses appear as the agent wrote them. Allowing a hostname won't open additional ports.
 
 ## Denying domains
 
@@ -32,9 +37,11 @@ pen deny gist.github.com
 pen deny                        # list denied domains and where they came from
 ```
 
-Deny takes precedence over the defaults, tool domains, your own allow rules, and `*`. An exact deny such as `gist.github.com` blocks that host even when `.github.com` is allowed. Use a leading dot to include subdomains, or `--global` to apply the rule across projects. Like `pen allow`, `pen deny` saves the rule and updates running sessions. Deny rules need no approval.
+**Deny rules take precedence** over built-in domains, agent and toolchain domains, your own allow rules, and `*`. For example, denying `gist.github.com` blocks that host even if you allow `.github.com`. Use a leading dot to block subdomains too.
 
-Rules match the hostname requested through the proxy, not what's sent over the connection. See [matching by name](limitations.md#matching-by-name).
+`pen deny` saves the rule and updates running sessions without asking for approval. To lift the block, remove the deny rule from the config file that contains it and restart affected sessions. The host still needs an allow rule.
+
+An existing connection can stay open after you deny a host. See [matching by name](limitations.md#matching-by-name).
 
 ## Open egress
 
@@ -51,3 +58,9 @@ Open egress still blocks:
 - anything in `deny`
 
 A domain allowed by name can still resolve to a private address. A project asking for `*` needs approval unless your user config already allows `*`. Pen warns at startup and shows `open` under EGRESS in `pen ps`. [Read the limits of open egress](limitations.md#open-egress).
+
+## If the proxy stops
+
+If `pen allow` or `pen deny` reports a stopped proxy, end that session and start another to restore network access. Other sessions have their own proxies.
+
+Normally, Pen [pauses the agent](sessions.md#when-pen-pauses-the-agent) while Docker or Pen restarts a crashed proxy with the current rules. If the host `pen` process has died, a proxy that exits cleanly or stops via `docker stop` stays down.

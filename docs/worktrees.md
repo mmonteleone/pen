@@ -1,8 +1,8 @@
 # Worktrees
 
-Use a linked Git worktree for each parallel task so agents edit separate checkouts. You can create, list, and remove worktrees from the host while agents run. Pen reads Git's files to list them, and pauses `--docker` sessions when adding or removing one. These commands also work when your user or project config has errors.
+Use linked worktrees when two agents need to edit the same files on different branches. Each agent gets its own checkout. Both share Git history, refs, and the repo's sandbox home.
 
-From your repo's main checkout:
+From the main checkout of `myrepo`, create a sibling worktree and start an agent there.
 
 ```sh
 pen worktree add ../myrepo-feature -b feature
@@ -10,39 +10,32 @@ cd ../myrepo-feature
 pen claude
 ```
 
-In another host terminal, run `pen worktree list` to see the checkouts and their sessions, or create another worktree. When the feature worktree's session has ended and you've saved any work you need:
+Run `pen worktree list` in another host terminal in the repo to see which checkouts have active sessions.
+
+When you're done, exit the agent and any attached shells. Save anything you need, **including ignored files**. From the feature worktree, return to the main checkout and remove the worktree.
 
 ```sh
 cd ../myrepo
 pen worktree remove ../myrepo-feature
 ```
 
-Removal keeps the branch, but deletes the checkout, including ignored files, and its Docker-in-Docker data. While a `--docker` session runs in the repo, wait for it to end before other host Git commands, including merging or pushing. IDE Git integrations and Git-aware shell prompts need to wait too. `pen sign` waits for the sessions in its own checkout to end.
+The branch stays. Pen deletes the checkout, its Docker-in-Docker data, and its project approvals.
 
-- [Why Pen has worktree commands](#why-pen-has-worktree-commands)
-- [What worktrees share](#what-worktrees-share)
-- [Sessions in a linked worktree](#sessions-in-a-linked-worktree)
-- [Create a worktree](#create-a-worktree)
-- [List worktrees](#list-worktrees)
-- [Remove a worktree](#remove-a-worktree)
-- [Pausing and recovery](#pausing-and-recovery)
+[Create](#create-a-worktree) · [List](#list-worktrees) · [Remove](#remove-a-worktree) · [Pausing and recovery](#pausing-and-recovery)
 
 ## Why Pen has worktree commands
 
-A linked worktree is plain Git. `git worktree add` and `remove` work fine between sessions, and while only sessions without `--docker` run: Pen's proxy keeps config, hooks, and new worktrees' entries read-only to their agents, so host Git there runs nothing an agent wrote. Pen has its own commands because those two Git commands are unsafe while a `--docker` session runs, and because Pen keeps per-checkout data that Git doesn't know about.
+Use `pen worktree` while agents run, even if your user or project config has errors. The commands manage ordinary Git worktrees.
 
-**Git trusts files an agent can write.** Containers in a `--docker` session's daemon can write `.git` past Pen's proxy, so config, hooks, filter drivers, and `core.fsmonitor` can all be agent-controlled. Running host Git there can execute them with your privileges. This is why Pen asks you to keep host Git out of the repo while `--docker` sessions run. See [what Pen protects](limitations.md#git-during-and-after-a-session).
+| Command | What Pen adds |
+|---|---|
+| `list` | Shows session state and reads Git files directly, so it works during `--docker` sessions |
+| `add` | Checks the destination and checks out files with hooks, filters, submodules, and fetching disabled |
+| `remove` | Verifies the exact worktree path before deletion and cleans up the checkout's Docker volume and approvals |
 
-Worktrees are the exception because you need to create and remove them while agents work. To make that safe, `pen worktree add` and `remove` do what plain Git can't:
+Plain `git worktree` commands work when no `--docker` session is running in the repo. Plain removal leaves Pen's data behind.
 
-- **Pause `--docker` sessions.** Pen pauses every `--docker` session in the repo, with its daemon, for the Git call, so nothing can change the files between Pen's checks and Git's use of them. Other sessions keep running.
-- **Check first.** While it has `--docker` sessions paused, Pen compares protected files with each one's saved copies and scans for known hazards, such as unexpected nested repos and files that could make Git or a shell prompt run code. It refuses if anything changed or couldn't be checked.
-- **Disable code execution.** Pen's Git calls run with hooks, filters, and submodules off, and with no fetching.
-- **Validate removal targets.** Git can pick a worktree by suffix match and then follow symlinks in the entry while deleting. Pen requires the entry to name the worktree exactly, and refuses targets that contain another checkout, the Git directory, or a directory a sandbox writes.
-
-Pen also manages what Git doesn't track. Each checkout has its own Docker-in-Docker data and project approvals, which `pen worktree remove` cleans up and plain `git worktree remove` leaves behind. `pen worktree list` adds each worktree's session state (`running`, `idle`) to what Git would show.
-
-`pen worktree list` never runs Git. It reads Git's files directly, treating what it finds as untrusted, so it's safe at any time and works when your config has errors. Other host Git commands, including `git worktree list`, need every `--docker` session in the repo to end first. See [Git precautions and recovery](git-safety.md#while-pen-manages-worktrees) for the checks in detail.
+**During a `--docker` session, keep host Git out of every checkout**, including IDE integrations and Git-aware prompts. Containers can change Git config and hooks. `pen worktree add` and `remove` pause those sessions, compare protected files with saved copies, and [check for hazards](git-safety.md#while-pen-manages-worktrees) before calling Git. Other sessions continue running.
 
 ## What worktrees share
 
@@ -57,13 +50,15 @@ Pen also manages what Git doesn't track. Each checkout has its own Docker-in-Doc
 | Local `pen allow` and `pen deny` updates | That checkout's sessions, or all projects with `--global` |
 | Docker-in-Docker daemon, images, and volumes | Separate per checkout, with one `--docker` session at a time in each |
 
-Worktrees keep edits apart, but shared Git data and the sandbox home let agents affect each other's state. Worktrees of bare repos are unsupported. Always use the same path to start Pen in a repo. [Path aliases can produce separate session records](git-safety.md#while-a-session-runs).
+Worktrees of bare repos are unsupported. Always use the same path to start Pen in a repo. [Path aliases can produce separate session records](git-safety.md#while-a-session-runs).
 
 ## Sessions in a linked worktree
 
-Pen's proxy serves the repo's `.git` to a session in a linked worktree as it does a main checkout's. The agent can commit, branch, tag, rebase, stash, and bisect, changing what all worktrees share and its own worktree's state. The repo's config and hooks, the main checkout's state, and other worktrees' entries are read-only to it, and so is the worktree's `.git` file. It can't add, move, remove, or prune worktrees: run those on the host.
+In a linked worktree, the agent can commit, branch, tag, rebase, stash, and bisect. Check where a branch points before you use it on the host.
 
-A worktree you add on the host during a session in another checkout is read-only to that session's agent until its next session. For a folder of worktrees of several repos, see [linked worktrees of repos outside the project](sessions.md#linked-worktrees-of-repos-outside-the-project).
+The Git filter keeps config and hooks inside the Git directory read-only, along with the main checkout's state, other worktrees' entries, and the current worktree's `.git` file. Add, move, remove, or prune worktrees on the host.
+
+If you add a worktree on the host, agents already running in other checkouts have read-only access to its Git entry. For a workspace spanning several repos, see [linked worktrees of repos outside the project](sessions.md#linked-worktrees-of-repos-outside-the-project).
 
 ## Create a worktree
 
@@ -100,9 +95,9 @@ This works from the main checkout or any worktree. It never runs Git, so you can
 | `prunable` | The directory is gone. Use `pen worktree remove <path>` to remove its entry |
 | `unreadable` | Pen can't read the entry and shows the entry's own path |
 
-The branch field shows `(detached)` for a detached checkout or `(unknown)` if Pen can't read `HEAD`. An `idle` worktree may still have an abandoned session left by a killed Pen, which `pen ps` lists marked `(pen exited)`, with how to end it. If a Pen was killed there, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
+The branch column shows `(detached)` for a detached checkout and `(unknown)` if Pen can't read `HEAD`. An agent can move a branch, so verify the commit before using it.
 
-An agent can't make or change worktree entries, but it can move branches, so treat the branches shown as untrusted.
+An `idle` worktree can still have an abandoned session. If `pen ps` shows `(pen exited)`, run `pen true` in that worktree to [finish recovery](git-safety.md#at-session-end) before using host Git.
 
 <details>
 <summary>Output limits and scripting</summary>
@@ -142,6 +137,8 @@ If you remove the worktree your shell is in, Pen reminds you to `cd` out. Other 
 
 ## Pausing and recovery
 
-While Pen adds or removes a worktree, every `--docker` session in the repo is paused, including containers inside its Docker-in-Docker. Agents resume where they were, though network connections can time out. Sessions without `--docker` run on throughout. Pen refuses if a `--docker` session is starting or ending, or Docker can't pause it, and while a `--docker` session in another project serves the repo, such as one in a folder of clones holding it, which Pen can't pause. A `--docker` session starting in such a folder waits for the worktree command to finish. Rootless Docker needs cgroup v2 for pausing. If pausing isn't available, exit the `--docker` sessions first.
+Pausing includes the Docker-in-Docker daemon and its containers. Agents resume where they left off, though network connections can time out. Rootless Docker needs cgroup v2 for pausing.
 
-If Pen exits while sessions are paused, `pen ps` marks them `(paused)`. The next session, `pen sign`, `pen clean`, `pen allow`, or `pen deny` in the repo unpauses them. Don't remove session records by hand: a `--docker` session's may hold the protected files needed for recovery. See [the checks in detail](git-safety.md#while-pen-manages-worktrees).
+If a `--docker` session is starting or ending, wait and retry. End the session first if Docker can't pause it or if it belongs to another project that includes this repo, such as a parent folder of clones. A new `--docker` session in that folder waits for the worktree command to finish.
+
+If Pen exits while sessions are paused, `pen ps` marks them `(paused)`. Run `pen true` in the repo to resume them. Starting a session or running `pen sign`, `pen clean`, `pen allow`, or `pen deny` also resumes them. Keep the session records because they may hold the only good copies of protected files. See [the checks in detail](git-safety.md#while-pen-manages-worktrees).

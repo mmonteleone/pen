@@ -4,97 +4,68 @@
 
 [![CI status on main](https://github.com/mmonteleone/pen/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mmonteleone/pen/actions/workflows/ci.yml)
 
-Run coding agents in a container that can access only your project, the tools they need, and the network destinations you allow. Agents run with permission prompts off, so they can install dependencies, run tests, and commit autonomously. Your keys and any other in-project secrets you choose to hide stay out of reach.
+Pen lets you run coding agents in a container alongside your usual development tools. The agent works on **your live checkout** with permission prompts off. Pen limits outbound traffic and protects Git config and hooks.
+
+Pen gives you the isolation to let an agent work independently without giving up the immediacy of working alongside it in your own development environment.
 
 ```sh
 cd ~/myproject
-pen claude
+pen claude     # or pen codex, pen opencode, pen pi
 ```
 
-Pen builds the image, installs the agent, and starts the container and its egress and file proxy, with no Dockerfile or project config needed. Your workflow stays the same.
+Pen builds the image, installs the agent, and sets up the mounts and proxy. You don't need a Dockerfile or project config.
 
-## What you get
+[Get started](#getting-started) · [Working with Pen](#working-with-pen) · [Everyday commands](#everyday-commands) · [Configuration](#configuration) · [Limitations](#when-to-take-extra-care)
 
-- **An agent on your live checkout.** Run [Claude Code, Codex, OpenCode, or Pi](docs/tools.md#agents) on your project, mounted read-write at its usual path. Your editor, dev server, and tests on the host see changes as they happen.
-- **Control over outbound traffic.** Common developer services are allowed by default. `pen allow` shows what was blocked, and new rules reach running sessions without a restart.
-- **Control over project secrets.** [Hide files or directories, or substitute safe copies](docs/configuration.md#hiding-files-from-the-agent), such as an `.env` with placeholder values. Your host keeps the real files.
-- **Git without your host keys.** Agents commit, branch, and rebase, while changes to Git config, hooks, and anything else that could coerce host Git to execute code are refused. Add a scoped GitHub token for private repos and `gh`, then `pen sign` and push from the host.
-- **Development tools.** Node, Python, Git, and C build tools are included. Add .NET, Go, Rust, or Java with `--tool`, or anything else with a project `Dockerfile`.
-- **Parallel work.** [`pen attach`](docs/sessions.md#attaching-to-a-running-session) opens another shell in a running session. [Worktree commands](docs/worktrees.md) give each task its own checkout, even while agents run.
+## Why use Pen?
 
-### Also included
+If the container has its own checkout, your host editor and dev server see a different copy of the code. A plain read-write mount gives you live edits, but it also lets the agent rewrite `.git/config` or install a hook. Even a background `git status` from your IDE could then run the agent's code on your machine.
 
-- [Logins that persist](docs/configuration.md#sandbox-home) per repo, through rebuilds and across worktrees
-- [One set of agent settings](docs/home-seed.md) (instructions, skills, MCP servers) for every sandbox
-- [Shareable project setup](#configuration) in `.pen/config.toml`
-- [Deny rules and open egress](docs/network.md) for when the allowlist is too loose or too tight
-- [Dev server ports](docs/sessions.md#dev-servers) forwarded to the host's localhost
-- [Docker-in-Docker](docs/sessions.md#docker-in-docker) for Testcontainers, Compose, and image builds
-- Proxy settings handled for Java, Maven, the Docker client, and GitHub SSH remotes
-- Every session at a glance across projects, with `pen ps`
-- [Upgrades and cleanup](docs/reference.md#upgrading-and-cleaning-up) with `pen upgrade` and `pen clean --stale`
-- One session across a workspace of [cloned repos](docs/sessions.md#repos-cloned-inside-the-project) or [linked worktrees](docs/sessions.md#linked-worktrees-of-repos-outside-the-project), each repo's `.git` guarded
-- [Script-friendly output](docs/reference.md#output): data on stdout, messages on stderr, tabs when piped
+**Pen mounts the working tree directly and puts a proxy in front of `.git` and the network.** Your tools see the same files at the same paths. The agent can branch, commit, and rebase while you use Git on the host (except during [Docker-in-Docker sessions](#when-to-take-extra-care)).
 
-## How it works
+### How it works
 
-<img src="./docs/assets/how-it-works-light.svg#gh-light-mode-only" alt="Diagram: per session, Docker runs the agent container and Pen's proxy. The agent reads and writes the project's working tree directly, reaches .git through the proxy's git filter, which refuses hazardous writes, and reaches the internet through the proxy's egress, which allows listed domains only. The proxy's watcher moves aside new repos in the working tree, and pen on the host keeps watch over the proxy."><img src="./docs/assets/how-it-works-dark.svg#gh-dark-mode-only" alt="Diagram: per session, Docker runs the agent container and Pen's proxy. The agent reads and writes the project's working tree directly, reaches .git through the proxy's git filter, which refuses hazardous writes, and reaches the internet through the proxy's egress, which allows listed domains only. The proxy's watcher moves aside new repos in the working tree, and pen on the host keeps watch over the proxy.">
+<img src="./docs/assets/how-it-works-light.svg#gh-light-mode-only" alt="The agent writes directly to the checkout. The proxy filters Git writes and outbound requests, watches for new repos, and reports its status to Pen on the host."><img src="./docs/assets/how-it-works-dark.svg#gh-dark-mode-only" alt="The agent writes directly to the checkout. The proxy filters Git writes and outbound requests, watches for new repos, and reports its status to Pen on the host.">
 
-The agent container gets no host home directory, SSH agent, or host Docker socket: only the project, its own sandbox home, a shared package cache, and the tokens and environment variables you configure. Each session gets its own containers, plus a Docker daemon of its own with `--docker`, while images are built once and shared.
+**Git.** [The proxy](docs/sessions.md#pens-proxy) filters writes to Git directories and blocks changes to config and hooks. It also watches for new repos and moves them aside, even if you cloned them on the host. Pen pauses the agent if the proxy falls behind and checks the working tree again at exit.
 
-[Pen's proxy](docs/sessions.md#pens-proxy) stands between the agent and two things it could otherwise misuse: the network and your repo's `.git`. The working tree is mounted directly, so builds and editors run at full speed, but each `.git` reaches the agent through the proxy's git filter. Git works as usual there, while the filter refuses the writes that would make Git on your host run the agent's code, such as config, hooks, or a `rebase --exec`. The proxy's watcher covers the other route, a new repo made elsewhere in the project, and moves it aside within moments.
+**Network.** A container can normally reach the open internet. Pen's proxy allows outbound HTTP and HTTPS only to domains on the session's allowlist. GitHub, npm, and PyPI are included by default. Pen automatically adds the domains listed for each agent and toolchain you select.
 
-Those protections hold only while the proxy runs, so Pen keeps watch. It checks the proxy about once a second, pauses the agent whenever the proxy is starting, catching up, or restarting, and ends the session if the proxy keeps stopping. When the session ends, Pen checks the working tree for anything the proxy missed.
+You can [allow or deny domains](docs/network.md) per project or across all projects. If a build needs another registry, run `pen allow` on the host to see what was blocked, then `pen allow <domain>` to grant access. Retry the build without restarting the session.
 
-### Compared with a plain container
+Pen enforces these rules outside the agent. They apply to package installers, tests, and interactive shells too. You can switch between [Claude Code, Codex, OpenCode, and Pi](docs/tools.md#agents) without setting up a different sandbox for each one.
 
-Running an agent with `docker run` or a dev container is a good start. Pen can help:
+## Working with Pen
 
-- **Network.** A container usually gets the open internet. Pen allows only the domains you choose, shows what it blocked, and updates the rules live.
-- **Git.** A mounted repo lets the agent rewrite `.git/config` and hooks, or plant a new repo anywhere in the project, and host Git, your IDE, or a Git-aware shell prompt then runs its code with your privileges. In a plain container, the only safe course is to keep host Git away until you've inspected `.git` by hand. Pen's proxy refuses those writes as they happen and moves new repos aside, and Pen pauses the agent whenever the proxy isn't ready, so you can keep using Git on the host while the agent works.
-- **Credentials.** Mounting `~/.claude`, `~/.ssh`, or the Docker socket hands the agent your host logins or your host's Docker. Pen gives each repo its own home and, when asked, its own Docker daemon.
-- **Paths and ownership.** The project keeps its host path and the agent runs as your user, so paths in build output and lock files match the host, and nothing ends up owned by root.
-- **Images.** There's no per-project Dockerfile to maintain. Pen builds images from the agent and tools you name, and shares them across projects.
+Pen runs the agent as your user with a separate home for each repo. Your host home directory, SSH agent, and Docker socket stay outside the sandbox.
 
-## Know the tradeoffs
+Node, Python, Git, and C build tools come with every session. For example, `pen --tool go:1.27 claude` builds an image with Claude Code and the latest Go 1.27 patch release. Pen configures access to Go's module proxy and checksum database automatically and reuses the image across projects with the same tools.
 
-Pen limits what an agent can access. It doesn't stop the agent from damaging what it _can_ touch, and it _isn't_ a VM.
-
-- **The project is writable.** An agent can delete files, uncommitted work, and un-pushed commits. Keep backups and push as needed.
-- **Allowed domains can receive uploads.** The allowlist limits where traffic goes, not what's sent. Tokens you give the agent keep their usual permissions.
-- **Docker-in-Docker weakens the sandbox.** `--docker` gives the agent a privileged daemon whose containers can get past the Git and file-hiding protections. Keep host Git, IDE Git integrations, and Git-aware shell prompts out of the repo until every `--docker` session ends, then read Pen's warnings.
-- **Review agent-written files before host tools run them.** Build scripts, editor tasks, and (of course) agent-written code, can run on your host.
-
-[Limitations](docs/limitations.md) covers each of these in detail.
+| Task | How Pen helps |
+|---|---|
+| [Choose a toolchain](docs/tools.md#adding-tools) | Run `pen tools` to see the default versions of Go, .NET, Rust, and Java. Use `--tool` for one session or save versions in [project config](#configuration). |
+| [Keep logins and settings](docs/home-seed.md) | Log in once per repo, even across rebuilds and worktrees. Share instructions, skills, and MCP settings across projects. |
+| [Update network access](docs/network.md) | Block a domain with `pen deny <domain>`, even if a tool added it. Use `--global` to apply the rule across projects. |
+| [Hide or replace files](docs/configuration.md#hiding-files-from-the-agent) | Give the agent an `.env` with test values while your host keeps the real file. Check the [filesystem limits](docs/limitations.md#hidden-and-replaced-files). |
+| [Run tests beside the agent](docs/sessions.md#attaching-to-a-running-session) | `pen attach` opens a shell in the running container with the same installed tools and dependencies. |
+| [Run agents in parallel](docs/worktrees.md) | Give each task its own checkout and branch. `pen worktree list` shows which checkouts have active sessions. |
+| [Preview a dev server](docs/sessions.md#dev-servers) | Forward a port to localhost and open the sandbox's dev server in your browser. |
+| [Run Testcontainers or Compose](docs/sessions.md#docker-in-docker) | `--docker` starts a dedicated privileged daemon. [Keep host Git out of the repo](#when-to-take-extra-care) while it runs. |
+| [Sign commits](docs/sessions.md#commit-signing) | After review, use `pen sign` to sign the agent's commits without giving it your signing key. |
 
 ## Getting started
 
-### Requirements
+You'll need macOS or Linux and Docker with Compose v2.
 
-- macOS or Linux
-- Docker with Compose
+- **macOS** — Pen is tested with OrbStack and Docker Desktop. To build from source, install the [.NET 11 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) and Xcode command-line tools (`xcode-select --install`).
+- **Linux** — Use Linux 5.6 or later with FUSE, glibc 2.34 or later, and rootful or rootless Docker. The installer builds in Docker.
 
-On macOS, Pen is tested with [OrbStack](https://orbstack.dev) and [Docker Desktop](https://www.docker.com/products/docker-desktop/).
+See [platform requirements](docs/sessions.md#platforms) for Docker VMs, rootless Docker, and filesystem support.
 
-On Linux, Pen is tested with Linux 5.6 and later. The binary needs FUSE, glibc 2.34 or later, and works with rootful or rootless Docker.
-
-### Install from a package
+### Install from source
 
 > [!NOTE]
-> Homebrew packages are not yet available, but are coming soon.
-
-_With [Homebrew](https://brew.sh) on macOS or Linux:_
-
-```sh
-brew install mmonteleone/tap/pen
-```
-
-Alternatively, download a package from [releases](https://github.com/mmonteleone/pen/releases).
-
-### Or build from source
-
-- On macOS, you'll need the [.NET 11.0 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/11.0) and Xcode command-line tools (`xcode-select --install`).
-- On Linux, the installer builds in a container, so you don't need an SDK.
+> Homebrew packages are coming soon.
 
 ```sh
 git clone https://github.com/mmonteleone/pen.git
@@ -102,34 +73,36 @@ cd pen
 cli/install.sh
 ```
 
-This builds `pen` for your machine and installs it to `~/.local/bin/`, so make sure that's in your `PATH`.
+The installer writes `~/.local/bin/pen`. Make sure `~/.local/bin` is on your `PATH`, then run `pen --version`. For prebuilt binaries, see [Releases](https://github.com/mmonteleone/pen/releases). Homebrew packages aren't available yet.
 
 ### Start a session
 
-Start an agent from the root of your project or repo:
+**Save your work and check for secrets first.** The agent can delete files and unpushed commits or upload anything it reads to an allowed destination.
+
+From your project root, choose an agent. The first run can take a few minutes while Pen builds the image. Later sessions reuse it.
 
 ```sh
 cd ~/myproject
-pen claude
+pen claude     # or pen codex, pen opencode, pen pi
 ```
 
-The first session builds the image and installs the agent, which can take a few minutes. Later sessions reuse them. Log in inside the sandbox when prompted. You log in once per repo, and the login survives rebuilds.
+Log in inside the sandbox when prompted. For Codex, you can run `pen codex login --device-auth` first. For private repos, use a [scoped GitHub token](docs/configuration.md#github). The agent gets all the permissions you grant it.
 
-For private repositories, add a [read-only GitHub token](docs/configuration.md#github) to your user config.
+Ask the agent to run the test suite and explain any failures. To investigate alongside it, open a second terminal in the same checkout.
 
-If a download or API call fails, run `pen allow` in another terminal in the same directory to see what was blocked, then `pen allow <domain>` to let it through. The rule is saved in `.pen/config.toml` for later sessions.
+```sh
+pen ps         # see what's running
+pen attach     # open a shell in the agent's container
+```
 
-When you're done, exit the agent. Then:
+If a download fails, [check for blocked hosts](docs/network.md#allow-a-blocked-request) from the project directory on the host. Type `exit` to leave an attached shell first.
 
-1. Read Pen's warnings about blocked domains and Git.
-2. Review the changes on the host.
-3. Optionally [`pen sign`](docs/sessions.md#commit-signing) the agent's commits once other sessions in the repo and its worktrees have ended, then push.
+Exit the agent and any attached shells, then read Pen's warnings. Review the changes before running project code on the host.
 
 ## Everyday commands
 
 ```sh
 # Start a session
-pen claude                # Claude Code; also codex, opencode or pi
 pen --tool go claude      # with an extra toolchain
 pen --port 5173 claude    # with a dev server port forwarded
 pen                       # a shell instead of an agent
@@ -138,13 +111,13 @@ pen run npm ci            # one command, then exit
 # While it runs, from another terminal in the same directory
 pen allow                 # see what the proxy blocked
 pen allow example.com     # let a domain through
-pen attach                # open another shell in the session
-pen ps                    # list sessions across projects
 
-# Work on another task in parallel
+# Give a second agent its own checkout
 pen worktree add ../myproject-feature -b feature
+cd ../myproject-feature
+pen codex
 
-# After the session
+# After reviewing commits and ending all sessions in the repo
 pen sign                  # sign the agent's commits before pushing
 ```
 
@@ -154,55 +127,47 @@ See [all commands](docs/reference.md#commands) for worktree listing and removal,
 
 ## Configuration
 
-Use `.pen/config.toml` to save a project's toolchains, network rules, forwarded ports, and [other settings](docs/configuration.md) for later sessions. For a Go API with a Vite front end:
+Run `pen init` to generate a commented `.pen/config.toml` with suggested tools and file-hiding rules. Review the result before committing it. For example, a Go project with a Vite front end might use these settings.
 
 ```toml
-tools = ["go"]                # Node and Python come with every session
-
-# Domains beyond Pen's defaults and the ones tools add
-allow = [
-  "api.stripe.com",           # integration tests use Stripe's test mode
-  ".sentry.io",               # a leading dot includes subdomains
-]
-deny = ["gist.github.com"]    # deny wins over every allow
-
-ports = [5173, 8080]          # Vite and the API, at localhost on the host
-
-hide = [
-  ".env",                     # every .env, at any depth
-  "secrets/",
-  "**/*.pem",
-]
-replace = { ".env" = ".pen/agent.env" }   # the root .env shows placeholder values instead
+tools = ["go"]                # Node and Python are already installed
+ports = [5173, 8080]          # forward to localhost on the host
+allow = ["api.stripe.com"]
+deny = ["gist.github.com"]    # overrides allow rules
+hide = [".env", "secrets/", "**/*.pem"]
+replace = { ".env" = ".pen/agent.env" }  # or even provide the agent its own .env
 ```
 
-`pen init` writes a commented starting file, with tools and hide rules filled in from what it finds in the project. Review it before committing. Pen asks you to approve new domains and tools from `.pen/` before a session uses them, since a clone or an agent could have written them.
+Pen asks before using [project settings that expand access](docs/configuration.md#approving-project-settings), including new tools and allowed domains. Keep personal tokens and defaults in `~/.config/pen/config.toml`. Put shared agent instructions and skills in [`~/.config/pen/home/`](docs/home-seed.md).
 
-Keep personal tokens, shared agent settings, and hide rules for every project in [`~/.config/pen/`](docs/configuration.md) instead.
+## When to take extra care
+
+- **Host tools can run edited files.** Review scripts, editor tasks, and hooks in the working tree, including ignored files. A dev server with hot reload can execute changes immediately. Avoid running Git in newly created repos while the watcher catches up.
+- **Docker-in-Docker can bypass Git protections and file hiding.** Keep host Git, IDE Git integrations, and Git-aware prompts out of the repo and all its worktrees until the last `--docker` session ends. Read Pen's warnings before using Git again.
+- **Hidden files can still be in Git history.** On [case-insensitive filesystems](docs/limitations.md#hidden-and-replaced-files), another spelling of a filename can also expose the original.
+
+See [limitations](docs/limitations.md) for the remaining risks, including shared caches and agent-written settings.
 
 ## Documentation
 
-Using Pen:
+**Using Pen**
 
-- [Sessions](docs/sessions.md): running agents, attaching, the Git workflow, nested repos, ports, Docker-in-Docker, and Pen's proxy
-- [Network](docs/network.md): allowing and denying domains, and open egress
-- [Configuration](docs/configuration.md): logins, GitHub tokens, agent settings, project settings, and hiding files
-- [Tools and agents](docs/tools.md): versions, agent settings, and toolchain notes
-- [Worktrees](docs/worktrees.md): parallel sessions, shared state, and worktree cleanup
-- [Home seed](docs/home-seed.md): shared instructions, MCP settings, skills, and shell config
-- [Running in herdr](docs/herdr.md): terminal multiplexer setup and session cleanup
+- [Sessions](docs/sessions.md)
+- [Worktrees](docs/worktrees.md)
+- [Running Pen in herdr](docs/herdr.md)
+- [Command reference](docs/reference.md)
 
-Looking something up:
+**Setup**
 
-- [Reference](docs/reference.md): commands, options, output, upgrading, and cleaning up
-- [Troubleshooting](docs/troubleshooting.md): common problems and their fixes
+- [Configuration](docs/configuration.md)
+- [Tools and agents](docs/tools.md)
+- [Home seed](docs/home-seed.md)
+- [Network](docs/network.md)
 
-Safety:
+**Safety and recovery**
 
-- [Limitations](docs/limitations.md): what the sandbox protects and where you still need care
-- [Git precautions and recovery](docs/git-safety.md): checks, quarantine notices, and recovery failures
-- [Security](SECURITY.md): reporting vulnerabilities
+- [Limitations](docs/limitations.md)
+- [Troubleshooting](docs/troubleshooting.md)
+- [Git precautions and recovery](docs/git-safety.md)
 
-Working on Pen: [Contributing](CONTRIBUTING.md) covers building, testing, and adding tools.
-
-[MIT License](LICENSE) · [Code of conduct](CODE_OF_CONDUCT.md)
+[Contributing](CONTRIBUTING.md) · [Report a vulnerability](SECURITY.md) · [MIT License](LICENSE) · [Code of conduct](CODE_OF_CONDUCT.md)
