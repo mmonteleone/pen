@@ -11,10 +11,10 @@ h1, p, fieldset { margin: 0; }
 h1 {
   display: flex;
   align-items: center;
-  gap: 14px;
-  font-size: 38px;
+  gap: 24px;
+  font-size: 44px;
 }
-h1 img { display: block; width: 58px; }
+h1 img { display: block; width: 130px; }
 a {
   color: inherit;
   font-size: 16px;
@@ -28,7 +28,7 @@ main {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  padding-block: clamp(60px, 12vh, 150px);
+  padding-block: clamp(48px, 9vh, 116px) clamp(60px, 12vh, 150px);
 }
 p:first-child {
   font-size: clamp(28px, 3.6vw, 48px);
@@ -59,7 +59,7 @@ label:focus-within { outline: 1px dashed currentColor; outline-offset: 6px; }
 code {
   font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
   margin: 24px 0 38px;
-  font-size: min(10.6vw, 138px);
+  font-size: min(9.8vw, 126px);
   white-space: pre;
 }
 code span { color: #777; }
