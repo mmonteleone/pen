@@ -33,7 +33,9 @@ internal sealed record AttachInvocation(string? SessionId, IReadOnlyList<string>
 /// </param>
 /// <param name="NoNotify">Whether --no-notify was given: no bell or desktop notification when a request waits.
 /// </param>
-internal sealed record WatchInvocation(bool All, bool NoAsk, bool NoNotify) : CliInvocation;
+/// <param name="Verbose">Whether --verbose was given: a line for every request allowed too, not only those refused,
+/// unreachable or held.</param>
+internal sealed record WatchInvocation(bool All, bool NoAsk, bool NoNotify, bool Verbose) : CliInvocation;
 
 /// <summary>pen allow &lt;domain…&gt;: adds domains to allow and applies them to running sessions.</summary>
 /// <param name="Domains">The domains, lowercased and without duplicates; never empty.</param>

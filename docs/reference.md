@@ -23,7 +23,7 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen allow <domain…> [--global]` | Save and apply allow rules |
 | `pen deny` | List denied domains and affected allow rules |
 | `pen deny <domain…> [--global]` | Save and apply deny rules |
-| `pen watch [--all] [--no-ask] [--no-notify]` | [Approve blocked requests](network.md#decide-while-the-agent-waits) as they happen, and show each request the proxy decides |
+| `pen watch [--all] [--no-ask] [--no-notify] [--verbose]` | [Approve blocked requests](network.md#decide-while-the-agent-waits) as they happen, and show each request the proxy refuses, can't reach or held |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | [Sign unpushed commits](sessions.md#commit-signing) with your host key |
 | `pen upgrade [--no-cache]` | Rebuild the base, agent, and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
@@ -42,6 +42,7 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `--all` | | Watch every project's running sessions with `watch` |
 | `--no-ask` | | Only show decisions with `watch`, without asking |
 | `--no-notify` | | Don't ring the bell or notify when `watch` asks |
+| `--verbose` | | Also show each request a rule lets through with `watch` |
 | `--yes` | `-y` | Approve all pending `trust` requests without prompting |
 | `--no-header` | | Omit the header from `ps` or `worktree list` |
 | `--session <id>` | | Choose a session for `attach` by its `pen ps` ID |

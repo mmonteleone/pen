@@ -27,6 +27,12 @@ internal static class WatchLines
         return line;
     }
 
+    /// <summary>Whether pen watch shows <paramref name="decided"/> without --verbose: every request but one a rule let
+    /// through without holding it.</summary>
+    public static bool IsWorthShowing(EgressDecided decided) =>
+        decided.Decision != EgressOutcome.Allowed || decided.HeldMilliseconds > 0
+        || decided.Reason == EgressReason.AllowedOnce;
+
     /// <summary>Formats a request held for an answer, as one line for stdout, when pen watch only shows.</summary>
     public static string FormatHeld(string session, EgressAsked asked) =>
         $"{FormatTime(asked.Time)}  {session}  {Out.Field(asked.Method)} " +

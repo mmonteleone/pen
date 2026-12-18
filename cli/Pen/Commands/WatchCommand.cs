@@ -80,6 +80,10 @@ internal sealed class WatchCommand(
     private InputLines? _input;
     private bool _asking;
 
+    /// <summary>Whether every decision gets a line (--verbose), not only those <see cref="WatchLines.IsWorthShowing"/>
+    /// picks.</summary>
+    private bool _verbose;
+
     /// <summary>Whether an ask shown rings the bell and sends a desktop notification: only while asking, without
     /// --no-notify.</summary>
     private bool _notify;
@@ -118,10 +122,13 @@ internal sealed class WatchCommand(
         _target = ResolveTarget(invocation.All);
         _asking = !invocation.NoAsk && answers.IsTerminal;
         _notify = _asking && !invocation.NoNotify;
+        _verbose = invocation.Verbose;
         if (!invocation.NoAsk && !answers.IsTerminal)
         {
             Out.Note("stdin isn't a terminal, so pen watch only shows: requests no rule allows are refused at once");
         }
+        if (!_verbose)
+            Out.Note("requests a rule lets through aren't shown: pen watch --verbose shows them");
         using var input = _asking ? InputLines.Start(answers.Input, clock) : null;
         _input = input;
         try
@@ -340,6 +347,9 @@ internal sealed class WatchCommand(
         switch (body)
         {
             case EgressDecided decided:
+                // Routine allows would bury an ask on screen and its choices.
+                if (!_verbose && !WatchLines.IsWorthShowing(decided))
+                    break;
                 Out.WriteStdout(WatchLines.FormatDecision(watched.Label, decided) + "\n");
                 _scrolled = true;
                 break;

@@ -17,10 +17,10 @@ public class WatchCommandTests
     private const string Asking = ": requests no rule allows wait for an answer";
 
     /// <summary>pen watch, asking and notifying, of the start directory's sessions.</summary>
-    private static readonly WatchInvocation Here = new(All: false, NoAsk: false, NoNotify: false);
+    private static readonly WatchInvocation Here = new(All: false, NoAsk: false, NoNotify: false, Verbose: false);
 
     /// <summary>pen watch --all, asking and notifying.</summary>
-    private static readonly WatchInvocation Everywhere = new(All: true, NoAsk: false, NoNotify: false);
+    private static readonly WatchInvocation Everywhere = new(All: true, NoAsk: false, NoNotify: false, Verbose: false);
 
     /// <summary>A running session of <paramref name="project"/> whose proxy has started, unless it hasn't.</summary>
     private static (SessionDir Session, FileLock Lock) Running(TempDir t, HostEnv host, Project project,
@@ -98,14 +98,16 @@ public class WatchCommandTests
     }
 
     [Theory]
-    [InlineData(new string[] { "watch" }, false, false, false)]
-    [InlineData(new string[] { "watch", "--all" }, true, false, false)]
-    [InlineData(new string[] { "watch", "--no-ask" }, false, true, false)]
-    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true, false)]
-    [InlineData(new string[] { "watch", "--no-notify" }, false, false, true)]
-    [InlineData(new string[] { "watch", "--all", "--no-notify", "--no-ask" }, true, true, true)]
-    public void ItsCommandLine_TakesAllNoAskAndNoNotify(string[] args, bool all, bool noAsk, bool noNotify) =>
-        Assert.Equal(new WatchInvocation(all, noAsk, noNotify),
+    [InlineData(new string[] { "watch" }, false, false, false, false)]
+    [InlineData(new string[] { "watch", "--all" }, true, false, false, false)]
+    [InlineData(new string[] { "watch", "--no-ask" }, false, true, false, false)]
+    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true, false, false)]
+    [InlineData(new string[] { "watch", "--no-notify" }, false, false, true, false)]
+    [InlineData(new string[] { "watch", "--verbose" }, false, false, false, true)]
+    [InlineData(new string[] { "watch", "--all", "--no-notify", "--no-ask", "--verbose" }, true, true, true, true)]
+    public void ItsCommandLine_TakesAllNoAskNoNotifyAndVerbose(
+        string[] args, bool all, bool noAsk, bool noNotify, bool verbose) =>
+        Assert.Equal(new WatchInvocation(all, noAsk, noNotify, verbose),
             CommandParser.Parse(args, () => null, RecipeCatalog.Embedded));
 
     [Fact]
@@ -125,7 +127,8 @@ public class WatchCommandTests
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         var hostile = "evil\u001b[2J.example\npen: error: fake";
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: false), terminal);
+        using var watching = new Watching(
+            host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: false, Verbose: true), terminal);
         watching.WaitForErr($"watching the session {s.Id} in ");
 
         var now = DateTimeOffset.UtcNow;
@@ -154,6 +157,49 @@ public class WatchCommandTests
         Assert.DoesNotContain(Received(t, s), line => line.Contains("\"type\":\"ask\"", StringComparison.Ordinal));
         Assert.Equal(!terminal, watching.Stderr.Contains("stdin isn't a terminal", StringComparison.Ordinal));
         Assert.DoesNotContain(Asking, watching.Stderr);
+        Assert.DoesNotContain("--verbose", watching.Stderr);
+    }
+
+    [Fact]
+    public void WithoutVerbose_ARequestARuleLetThrough_GetsNoLine_ButEveryOtherDecisionDoes()
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        using var watching = new Watching(
+            host, project.Dir, new(All: false, NoAsk: true, NoNotify: false, Verbose: false), terminal: true);
+        watching.WaitForErr($"watching the session {s.Id} in ");
+
+        var now = DateTimeOffset.UtcNow;
+        EgressDecided Decided(string host, EgressOutcome outcome, EgressReason reason, long held = 0) =>
+            new(now, "172.18.0.3", "CONNECT", host, 443, outcome, reason, held);
+        Emit(t, s,
+            Decided("named.example", EgressOutcome.Allowed, EgressReason.NamedAllow),
+            Decided("open.example", EgressOutcome.Allowed, EgressReason.OpenEgress),
+            Decided("refused.example", EgressOutcome.Refused, EgressReason.NotAllowed),
+            Decided("denied.example", EgressOutcome.Refused, EgressReason.Denied),
+            Decided("down.example", EgressOutcome.Unreachable, EgressReason.ConnectFailed),
+            Decided("once.example", EgressOutcome.Allowed, EgressReason.AllowedOnce, held: 2_000),
+            Decided("granted.example", EgressOutcome.Allowed, EgressReason.NamedAllow, held: 3_000),
+            Decided("last.example", EgressOutcome.Refused, EgressReason.IpLiteral));
+        watching.WaitForOut("last.example:443");
+        Assert.Equal(0, watching.Stop());
+
+        var lines = watching.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(6, lines.Length);
+        Assert.DoesNotContain("named.example", watching.Stdout);
+        Assert.DoesNotContain("open.example", watching.Stdout);
+        Assert.EndsWith("  CONNECT refused.example:443  refused (not-allowed)", lines[0]);
+        Assert.EndsWith("  CONNECT denied.example:443  refused (denied)", lines[1]);
+        Assert.EndsWith("  CONNECT down.example:443  unreachable (connect-failed)", lines[2]);
+        Assert.EndsWith("  CONNECT once.example:443  allowed (allowed-once), held 2.0 s", lines[3]);
+        Assert.EndsWith("  CONNECT granted.example:443  allowed (named-allow), held 3.0 s", lines[4]);
+        Assert.EndsWith("  CONNECT last.example:443  refused (ip-literal)", lines[5]);
+        Assert.Contains(
+            "pen: requests a rule lets through aren't shown: pen watch --verbose shows them", watching.Stderr);
     }
 
     [Theory]
@@ -494,7 +540,8 @@ public class WatchCommandTests
         try
         {
             using var watching = new Watching(
-                host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: noNotify), stdinIsTerminal);
+                host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: noNotify, Verbose: true),
+                stdinIsTerminal);
             watching.WaitForErr($"watching the session {s.Id} in ");
 
             Emit(t, s, Asked(1, "held.example"),
@@ -920,8 +967,15 @@ public class WatchCommandTests
         Assert.DoesNotContain(Reminder, watching.Stderr);
 
         var now = DateTimeOffset.UtcNow;
+        // Requests a rule let through get no line without --verbose, so they don't scroll the ask away.
         Emit(t, s, Enumerable.Range(1, 3).Select(ProxyEvent (n) => new EgressDecided(now, "172.18.0.3", "CONNECT",
-            $"site{n}.example", 443, EgressOutcome.Allowed, EgressReason.NamedAllow)).ToArray());
+            $"allowed{n}.example", 443, EgressOutcome.Allowed, EgressReason.NamedAllow)).ToArray());
+        Thread.Sleep(300);
+        Assert.DoesNotContain("allowed", watching.Stdout);
+        Assert.DoesNotContain(Reminder, watching.Stderr);
+
+        Emit(t, s, Enumerable.Range(1, 3).Select(ProxyEvent (n) => new EgressDecided(now, "172.18.0.3", "CONNECT",
+            $"site{n}.example", 443, EgressOutcome.Refused, EgressReason.Denied)).ToArray());
         watching.WaitForOut("site3.example:443");
         watching.WaitForErr($"pen: ask: CONNECT {Out.Field(hostile)}:443 in the session {s.Id} {Reminder}");
         Thread.Sleep(300);
