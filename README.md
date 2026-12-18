@@ -47,6 +47,7 @@ Node, Python, Git, and C build tools come with every session. For example, `pen 
 | [Keep logins and settings](docs/home-seed.md) | Log in once per repo, even across rebuilds and worktrees. Share instructions, skills, and MCP settings across projects. |
 | [Update network access](docs/network.md) | Block a domain with `pen deny <domain>`, even if a tool added it. Use `--global` to apply the rule across projects. |
 | [Hide or replace files](docs/configuration.md#hiding-files-from-the-agent) | Give the agent an `.env` with test values while your host keeps the real file. Check the [filesystem limits](docs/limitations.md#hidden-and-replaced-files). |
+| [Protect files host tools run](docs/configuration.md#protecting-files-host-tools-act-on) | Make `.vscode/`, `.mcp.json`, `.envrc`, and similar files read-only in the sandbox, so the agent can't edit what your tools run. Check the [limits](docs/limitations.md#protected-files). |
 | [Run tests beside the agent](docs/sessions.md#attaching-to-a-running-session) | `pen attach` opens a shell in the running container with the same installed tools and dependencies. |
 | [Run agents in parallel](docs/worktrees.md) | Give each task its own checkout and branch. `pen worktree list` shows which checkouts have active sessions. |
 | [Preview a dev server](docs/sessions.md#dev-servers) | Forward a port to localhost and open the sandbox's dev server in your browser. |
@@ -127,7 +128,7 @@ See [all commands](docs/reference.md#commands) for worktree listing and removal,
 
 ## Configuration
 
-Run `pen init` to generate a commented `.pen/config.toml` with suggested tools and file-hiding rules. Review the result before committing it. For example, a Go project with a Vite front end might use these settings.
+Run `pen init` to generate a commented `.pen/config.toml` with suggested tools, file-hiding rules, and protected paths. Review the result before committing it. For example, a Go project with a Vite front end might use these settings.
 
 ```toml
 tools = ["go"]                # Node and Python are already installed
@@ -142,8 +143,8 @@ Pen asks before using [project settings that expand access](docs/configuration.m
 
 ## When to take extra care
 
-- **Host tools can run edited files.** Review scripts, editor tasks, and hooks in the working tree, including ignored files. A dev server with hot reload can execute changes immediately. Avoid running Git in newly created repos while the watcher catches up.
-- **Docker-in-Docker can bypass Git protections and file hiding.** Keep host Git, IDE Git integrations, and Git-aware prompts out of the repo and all its worktrees until the last `--docker` session ends. Read Pen's warnings before using Git again.
+- **Host tools can run edited files.** Review scripts, editor tasks, and hooks in the working tree, including ignored files. [Protect](docs/configuration.md#protecting-files-host-tools-act-on) the ones you can name. A dev server with hot reload can execute changes immediately. Avoid running Git in newly created repos while the watcher catches up.
+- **Docker-in-Docker can bypass Git protections, file hiding, and protected paths.** Keep host Git, IDE Git integrations, and Git-aware prompts out of the repo and all its worktrees until the last `--docker` session ends. Read Pen's warnings before using Git again.
 - **Hidden files can still be in Git history.** On [case-insensitive filesystems](docs/limitations.md#hidden-and-replaced-files), another spelling of a filename can also expose the original.
 
 See [limitations](docs/limitations.md) for the remaining risks, including shared caches and agent-written settings.

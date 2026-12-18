@@ -54,7 +54,7 @@ The Git filter also blocks alternate spellings such as `.git/CONFIG` on case-ins
 
 ## At session end
 
-Read the warnings before using host Git. Pen checks the working tree after every session. With `--docker` it also [checks Git directories](#the-docker-in-docker-git-check).
+Read the warnings before using host Git. Pen checks the working tree after every session. With `--docker` it also [checks Git directories](#the-docker-in-docker-git-check). It also reports on [protected files](configuration.md#what-the-session-end-reports) that were created, replaced, or changed.
 
 ### Repos left in the working tree
 

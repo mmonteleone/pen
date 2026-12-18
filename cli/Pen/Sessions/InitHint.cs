@@ -9,7 +9,7 @@ internal static class InitHint
     public const string MarkerName = "init-hint";
 
     public const string Message =
-        "no .pen/config.toml here: pen init writes one with this project's tools and hidden files";
+        "no .pen/config.toml here: pen init writes one with this project's tools, hidden files and protected paths";
 
     private const UnixFileMode File600 = UnixFileMode.UserRead | UnixFileMode.UserWrite;
 

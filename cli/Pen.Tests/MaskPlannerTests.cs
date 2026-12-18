@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text;
 using Pen.Configuration;
 using Pen.Masking;
+using Pen.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Tests;
 
@@ -1562,6 +1564,32 @@ public class MaskPlannerTests
         Run("mkfifo", Path.Combine(t.Path, "fifo"));
 
         Assert.Equal(message, Refused(() => Protect(t.Path, entry)).Message);
+    }
+
+    [Fact]
+    public void AProtectedPathLongerThanTheProxyTakes_IsRefused_NamingTheEntry_AndOneAtTheLimitIsNot()
+    {
+        var atLimit = new string('d', ProxyConfigFile.MaxProtectedPathLength);
+
+        MaskPlanner.RefuseIfTooLong("a.json", atLimit);
+        var refused = Assert.Throws<PenException>(() => MaskPlanner.RefuseIfTooLong("a.json", atLimit + "d"));
+
+        Assert.Equal(
+            "protect: \"a.json\" is too long: with the project's path in front it can be at most " +
+                $"{ProxyConfigFile.MaxProtectedPathLength} characters",
+            refused.Message);
+    }
+
+    [Fact]
+    public void AnEntryWhoseProjectPathMakesItTooLong_IsRefused_BeforeAnythingIsMade()
+    {
+        using var t = new TempDir();
+        var dir = Path.Combine(t.Path, string.Join('/', Enumerable.Repeat(new string('d', 200), 20)));
+
+        var refused = Refused(() => Protect(dir, "new/deep/"));
+
+        Assert.StartsWith("protect: \"new/deep/\" is too long", refused.Message);
+        Assert.False(Directory.Exists(dir));
     }
 
     [Theory]

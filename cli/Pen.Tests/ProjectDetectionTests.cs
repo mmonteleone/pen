@@ -38,6 +38,7 @@ public class ProjectDetectionTests
     {
         Assert.Empty(ProjectDetection.None.Tools);
         Assert.Empty(ProjectDetection.None.Hide);
+        Assert.Empty(ProjectDetection.None.Protect);
         Assert.Empty(ProjectDetection.None.DockerFiles);
         Assert.Empty(ProjectDetection.None.ReplaceHints);
         Assert.False(ProjectDetection.None.HasNode);
@@ -706,6 +707,83 @@ public class ProjectDetectionTests
         using var t = new TempDir();
         Write(t, "secrets");
         Assert.Empty(Detect(t).Hide);
+    }
+
+    // ---- protect ----
+
+    private static string[] Protected(ProjectDetection detection) =>
+        detection.Protect.Select(candidate => candidate.Entry).ToArray();
+
+    [Fact]
+    public void Protect_TurnsOnTheCandidatesThatExist_InTheCandidateFilesOrder()
+    {
+        using var t = new TempDir();
+        Write(t, ".envrc");
+        Write(t, ".claude/settings.json");
+        Write(t, ".claude/settings.local.json");
+        Write(t, ".vscode/tasks.json");
+        Write(t, ".mcp.json");
+        Write(t, "README.md");
+
+        var detection = Detect(t);
+
+        Assert.Equal([".vscode/", ".mcp.json", ".claude/settings.json", ".envrc"], Protected(detection));
+        Assert.All(detection.Protect, candidate => Assert.NotEmpty(candidate.Reason));
+    }
+
+    [Fact]
+    public void Protect_NeedsTheKindTheEntrySays()
+    {
+        using var t = new TempDir();
+        Write(t, ".vscode");
+        t.Sub(".envrc");
+        t.Sub(".claude");
+        Write(t, "opencode.json/inner");
+        Assert.Empty(Detect(t).Protect);
+    }
+
+    [Fact]
+    public void Protect_SkipsAFileEntryThatIsAFifo()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        using var t = new TempDir();
+        Write(t, ".lfsconfig");
+        var fifo = Process.RunAndCaptureText(
+            new ProcessStartInfo("mkfifo", Path.Combine(t.Path, ".envrc"))
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            });
+        Assert.True(fifo.ExitStatus.ExitCode == 0, fifo.StandardError);
+
+        Assert.Equal([".lfsconfig"], Protected(Detect(t)));
+    }
+
+    [Fact]
+    public void Protect_OnlyMatchesAtTheProjectRoot_AndNeverThroughASymlink()
+    {
+        using var t = new TempDir();
+        var outside = t.Sub("outside");
+        File.WriteAllText(Path.Combine(outside, "settings.json"), "");
+        File.WriteAllText(Path.Combine(outside, "real"), "");
+        var project = t.Sub("project");
+        Write(t, "project/web/.envrc");
+        Write(t, "project/web/.vscode/tasks.json");
+        File.CreateSymbolicLink(Path.Combine(project, ".mcp.json"), Path.Combine(outside, "real"));
+        Directory.CreateSymbolicLink(Path.Combine(project, ".claude"), outside);
+        Directory.CreateSymbolicLink(Path.Combine(project, ".vscode"), outside);
+
+        Assert.Empty(ProjectDetection.Detect(project, RecipeCatalog.Embedded).Protect);
+    }
+
+    [Fact]
+    public void Protect_IgnoresADirTheWalkSkips()
+    {
+        using var t = new TempDir();
+        Write(t, "node_modules/.envrc");
+        Write(t, ".lfsconfig");
+        Assert.Equal([".lfsconfig"], Protected(Detect(t)));
     }
 
     // ---- hints ----

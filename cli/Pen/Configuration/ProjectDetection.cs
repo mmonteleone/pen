@@ -9,7 +9,9 @@ using Tomlyn.Model;
 
 namespace Pen.Configuration;
 
-/// <summary>What a read-only look at a project's files suggests for its config: tools, hide patterns, hints.</summary>
+/// <summary>
+/// What a read-only look at a project's files suggests for its config: tools, hide patterns, protected paths, hints.
+/// </summary>
 /// <remarks>
 /// It's advisory: anything it can't read is skipped, and repo content never makes it throw. The walk lists
 /// directories up to three levels below the project dir (so a/b/c/go.mod counts), at most <see cref="MaxEntries"/>
@@ -41,6 +43,12 @@ internal sealed partial record ProjectDetection
     /// (*.pem, *.key, *.p12, *.pfx, in that order), then secrets/; within each, ordinally.
     /// </summary>
     public IReadOnlyList<DetectedPattern> Hide { get; init; } = [];
+
+    /// <summary>
+    /// The protect candidates (<see cref="ProtectCandidate"/>) found in the project as a real file or directory of
+    /// the kind their entry says, in the candidate file's order.
+    /// </summary>
+    public IReadOnlyList<ProtectCandidate> Protect { get; init; } = [];
 
     /// <summary>The Dockerfile, compose.yaml and docker-compose.yml files found, by project-relative path.</summary>
     public IReadOnlyList<string> DockerFiles { get; init; } = [];
@@ -117,6 +125,10 @@ internal sealed partial record ProjectDetection
         /// <summary>Tools found, with what they were found from.</summary>
         private readonly Dictionary<ToolSpec, ToolFinding> _tools = [];
 
+        /// <summary>The protect candidates, by path, and the ones found.</summary>
+        private readonly IReadOnlyList<ProtectCandidate> _protectCandidates = ProtectCandidate.Load();
+        private readonly HashSet<ProtectCandidate> _protectFound = [];
+
         private readonly SortedSet<string> _dockerFiles = new(StringComparer.Ordinal);
         private readonly List<ReplaceHint> _replaceHints = [];
         private bool _hasNode;
@@ -136,6 +148,7 @@ internal sealed partial record ProjectDetection
             {
                 Tools = BuildTools(),
                 Hide = BuildHide(),
+                Protect = [.. _protectCandidates.Where(_protectFound.Contains)],
                 DockerFiles = [.. _dockerFiles],
                 ReplaceHints = [.. _replaceHints.OrderBy(hint => hint.Target, StringComparer.Ordinal)],
                 HasNode = _hasNode,
@@ -205,7 +218,27 @@ internal sealed partial record ProjectDetection
         {
             if (name.Equals("secrets", StringComparison.OrdinalIgnoreCase))
                 AddHide("secrets/", dir);
+            VisitProtectPath(dir, isDirectory: true);
         }
+
+        /// <summary>Records a protect candidate that a real file or directory is at, by its exact path.</summary>
+        /// <remarks>
+        /// Not a symlink, which protect refuses, and not under a symlinked directory, which the walk doesn't enter. A
+        /// file is a regular one: protect refuses a FIFO, socket or device, which would stop the session.
+        /// </remarks>
+        private void VisitProtectPath(FoundFile found, bool isDirectory)
+        {
+            foreach (var candidate in _protectCandidates)
+            {
+                if (candidate.IsDirectory == isDirectory && candidate.Path == found.Relative
+                    && (isDirectory || IsRegularFile(found.Path)))
+                {
+                    _protectFound.Add(candidate);
+                }
+            }
+        }
+
+        private static bool IsRegularFile(string path) => Native.Stat(path, follow: false) is { IsRegularFile: true };
 
         /// <summary>Records what a file's name says.</summary>
         /// <remarks>
@@ -220,6 +253,7 @@ internal sealed partial record ProjectDetection
             VisitHideName(name, file);
             if (entry.IsLink)
                 return;
+            VisitProtectPath(file, isDirectory: false);
             switch (name)
             {
                 case "global.json":

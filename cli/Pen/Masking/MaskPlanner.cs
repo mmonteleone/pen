@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using Pen.Configuration;
 using Pen.GitProtection;
 using Pen.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Masking;
 
@@ -1068,8 +1069,9 @@ internal sealed class MaskPlanner
     /// <returns>What it names.</returns>
     /// <exception cref="PenException">
     /// A symlink is on its way or at it; something on its way, or at it, can't be looked at; a directory entry names a
-    /// file; it's neither a regular file nor a directory; it changed while it was looked up; or it's in .git or .pen,
-    /// or is, is in or holds the common git dir.
+    /// file; it's neither a regular file nor a directory; it changed while it was looked up; its path with the
+    /// project's in front is longer than <see cref="ProxyConfigFile.MaxProtectedPathLength"/>; or it's in .git or
+    /// .pen, or is, is in or holds the common git dir.
     /// </exception>
     /// <remarks>
     /// Where a directory on the way isn't one, a file entry is taken as missing: the agent could make it one.
@@ -1077,6 +1079,7 @@ internal sealed class MaskPlanner
     private ProtectTarget FindProtectTarget(ProtectEntry entry)
     {
         var text = Out.Field(entry.Text);
+        RefuseIfTooLong(text, Path.Join(_projectDir, entry.Path));
         var segments = entry.Path.Split('/');
         var path = _projectDir;
         var found = 0;
@@ -1123,6 +1126,7 @@ internal sealed class MaskPlanner
         var real = Native.RealPath(path) is { } resolved && Depth(resolved) == Depth(_projectDir) + found
             ? Path.Join([resolved, .. segments[found..]])
             : throw new PenException($"protect: \"{text}\" changed while pen looked at it");
+        RefuseIfTooLong(text, real);
         if (!IsHideable(real))
         {
             throw new PenException($"protect: \"{text}\" names {Format(real)}, which is, is in or holds the " +
@@ -1130,6 +1134,20 @@ internal sealed class MaskPlanner
         }
 
         return new(entry, real, status, [.. parents.Select((parent, index) => ToSeenDir(real, index, parent))]);
+    }
+
+    /// <summary>
+    /// Refuses a protected path longer than pen-proxy takes, which would make it refuse the whole session's config.
+    /// </summary>
+    /// <param name="text">The entry as written, already escaped.</param>
+    /// <param name="path">The entry's path with the project dir's in front.</param>
+    internal static void RefuseIfTooLong(string text, string path)
+    {
+        if (path.Length > ProxyConfigFile.MaxProtectedPathLength)
+        {
+            throw new PenException($"protect: \"{text}\" is too long: with the project's path in front it can be at " +
+                $"most {ProxyConfigFile.MaxProtectedPathLength} characters");
+        }
     }
 
     /// <summary>

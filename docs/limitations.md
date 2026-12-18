@@ -5,10 +5,10 @@ Pen limits an agent's access to your machine and network. It doesn't make the ag
 ## Before you start
 
 - **Keep backups.** The checkout is mounted read-write. An agent can delete files, uncommitted work, and unpushed commits.
-- **Check which sessions are running.** You can generally use host Git during ordinary sessions. With [Docker-in-Docker](#docker-in-docker-and-the-git-protections), containers can bypass Git protections and file hiding. Keep host Git, IDE integrations, and Git-aware prompts out of the repo and all worktrees until every `--docker` session ends.
+- **Check which sessions are running.** You can generally use host Git during ordinary sessions. With [Docker-in-Docker](#docker-in-docker-and-the-git-protections), containers can bypass Git protections, file hiding, and protected paths. Keep host Git, IDE integrations, and Git-aware prompts out of the repo and all worktrees until every `--docker` session ends.
 - **Give the sandbox only the credentials it needs.** Tokens and logins retain their usual permissions. Allowed domains can receive uploads.
 - **Use file hiding with care.** It has filesystem gaps and doesn't remove secrets from Git history.
-- **Review changes before using host tools.** Build scripts, agent settings, and editor config can run commands with your host credentials. Include ignored files in that review.
+- **Review changes before using host tools.** Build scripts, agent settings, and editor config can run commands with your host credentials. Include ignored files in that review. [`protect`](configuration.md#protecting-files-host-tools-act-on) makes the common ones read-only in the sandbox.
 - **Treat the sandbox home as untrusted.** It's a host directory the agent writes. Keep host Git, IDEs, and Git-aware shell prompts out of it.
 
 See [configuration](configuration.md) for the settings mentioned here. The boundaries below apply even when a session finishes without warnings.
@@ -20,6 +20,7 @@ See [configuration](configuration.md) for the settings mentioned here. The bound
 - [Shared caches](#shared-caches)
 - [Network and credentials](#network-and-credentials)
 - [Hidden and replaced files](#hidden-and-replaced-files)
+- [Protected files](#protected-files)
 - [Docker-in-Docker](#docker-in-docker-and-the-git-protections)
 - [Attached shells](#attached-shells)
 - [Terminal output](#terminal-output)
@@ -80,7 +81,7 @@ The proxy's container is limited to 1 GiB of memory, which is far more than it t
 
 ## Project files host tools act on
 
-The agent can edit project files that your host tools later act on. Pen doesn't check or protect these. Review build scripts, `package.json` scripts, and `.envrc`, along with:
+The agent can edit project files that your host tools later act on. Pen protects none of them unless you list them in [`protect`](configuration.md#protecting-files-host-tools-act-on), which makes them read-only in the sandbox, and `pen init` suggests the common ones below. See the [limits of protecting files](#protected-files). Pen can't protect what the agent has to write: review build scripts, `package.json` scripts, and tests, along with these, protected or not:
 
 - **Claude settings:** `.claude/settings.json` and `.claude/settings.local.json` can set hooks, `env`, and helpers such as `apiKeyHelper`. Host Claude Code uses them once you've trusted the folder or a parent. `claude -p` and the SDK use them without asking, even in an untrusted folder.
 - **MCP servers:** `.mcp.json` names commands to run. Claude Code asks before connecting, but a trusted project's settings can approve them and skip the question. `claude -p` and the SDK connect without asking.
@@ -88,7 +89,7 @@ The agent can edit project files that your host tools later act on. Pen doesn't 
 - **Git LFS:** `.lfsconfig` can redirect uploads and downloads to an agent-chosen server, unless your Git config overrides it. A host push can upload LFS objects there and ask your credential helper for that server's credentials. An `ssh://` URL uses your SSH client.
 - **Submodules:** `.gitmodules` controls URLs and paths used by host `git submodule` commands. Review its changes before running them.
 
-Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools' project settings deserve the same review. Include ignored files such as `.claude/settings.local.json`: `git diff` won't show them.
+Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools' project settings deserve the same review. Include ignored files such as `.claude/settings.local.json`: `git diff` won't show them. `pen init` doesn't suggest protecting that file, since Claude Code writes it itself when you choose "don't ask again".
 
 <details>
 <summary>Settings Git LFS reads from .lfsconfig</summary>
@@ -150,7 +151,7 @@ The fix is in 23.0.11 and later 23.0 releases, 25.0.5 and later 25.0 releases, a
 
 - **Git history stays visible.** The agent can read earlier versions of tracked files. Running `git commit -a` in the sandbox can commit the empty file or its replacement.
 - **Docker-in-Docker can undo the mounts.** Pen warns at startup if you combine file hiding with `--docker`.
-- **Only existing paths match.** Files created later stay visible. Replacements contain a copy of the source as it was at startup. Pen refuses to start with more than 1,000 hidden files, hidden directories, and replacements combined. An agent can create enough matching files to prevent future sessions from starting.
+- **Only existing paths match.** Files created later stay visible. Replacements contain a copy of the source as it was at startup. Pen refuses to start with more than 1,000 hidden files, hidden directories, replacements, and [protected](#protected-files) mounts combined. An agent can create enough matching files to prevent future sessions from starting.
 
 ### When another path exposes the same file
 
@@ -168,11 +169,22 @@ Even case-sensitive APFS volumes accept alternate Unicode spellings (precomposed
 
 Avoid changing the project tree while Pen starts. Pen checks hidden and replaced paths again just before writing the session files and refuses to start if a path changed. If you or another agent remove a path after that check, Docker may create an empty file or directory in its place. Renaming a parent directory can leave a hidden file visible.
 
+## Protected files
+
+[`protect`](configuration.md#protecting-files-host-tools-act-on) mounts paths read-only in the sandbox. It only covers the paths you name, as they are when the session starts. It doesn't cover files the agent has to write, such as build scripts and `.claude/settings.local.json`.
+
+- **A missing file can be created.** A mount can't cover a file that doesn't exist, so the agent can create a missing protected file. Pen warns at startup, and the session's end reports a file it created. Create the file, even empty, to protect it. A missing directory is created empty and protected.
+- **Another spelling can get past a file's mount.** On macOS and other case-insensitive filesystems, `.ENVRC` can write the real `.envrc` despite its mount, and so can another Unicode spelling of a non-ASCII name. Pen warns at startup, and the end reports a protected file that changed. Protect its directory to block it. A hard link is another way in: Pen warns about extra links to a protected file.
+- **Directories above a nested path stay put.** To keep the agent from renaming `.claude/` away and recreating `.claude/settings.json`, Pen binds each directory above a nested protected path over itself. The agent can't rename or remove those directories in the session. Renames and hard links across them fail with a cross-device error, and `mv` copies and deletes instead. A path at the top of the project needs no such directory.
+- **A path the host replaces is unprotected for a moment.** An editor's atomic save, `git pull`, or a branch switch can replace or remove a protected path, which drops its mount. Pen protects it again about a second later, but whatever the agent opens there meanwhile stays writable to it until the session ends. The session's end lists such paths. On macOS, the agent may instead keep seeing the old file.
+- **Docker-in-Docker doesn't get the mounts.** With `--docker`, containers the agent starts in Docker-in-Docker don't get these mounts and can change protected paths. Pen warns at startup.
+- **Pen reports changes; it doesn't undo them.** It doesn't restore a protected file or move one aside, since your own editor replaces files the same way. Review what the end lists before your tools use it.
+
 ## Docker-in-Docker and the Git protections
 
 **Keep host Git out of the project, nested clones, and all worktrees of affected repos until every `--docker` session ends.** A container can change hooks or settings before the final check. Use `pen worktree add` and `remove` for worktree changes. They pause Docker-in-Docker sessions and [check the repo first](git-safety.md#while-pen-manages-worktrees).
 
-The agent controls a privileged daemon. Containers that use ordinary recursive binds see [filtered Git directories](sessions.md#docker-in-docker) through the daemon's proxy, `proxy-dind`. Other containers can bypass the filter and [file hiding](#hidden-and-replaced-files).
+The agent controls a privileged daemon. Containers that use ordinary recursive binds see [filtered Git directories](sessions.md#docker-in-docker) through the daemon's proxy, `proxy-dind`. Other containers can bypass the filter, [file hiding](#hidden-and-replaced-files), and [protected paths](#protected-files).
 
 - **A non-recursive bind** (`--mount type=bind,src=$PWD,dst=/src,bind-recursive=disabled`), or a `local` volume of type `none` with the `bind` option, reaches the real `.git` of the project and its clones and submodules, with no privileges. It also reaches `.pen/` past Pen's read-only mount.
 - **A privileged container** (`--privileged --pid=host` and `nsenter`) can undo any mount in the daemon or in proxy-dind, including those that keep the repos of linked worktrees outside the project read-only.

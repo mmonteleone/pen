@@ -116,7 +116,7 @@ Run the suite on the host as well, especially for changes to networking, ports, 
 | `compose.yaml` | Agent, proxy, and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
 | `proxy/` | The default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
-| `templates/` | Initial user config and agent home seed |
+| `templates/` | Initial user and project config, the paths `pen init` suggests protecting (`project/protect.txt`), and the agent home seed |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
 | `docs/` | User guides and references, linked from the README |

@@ -1,7 +1,7 @@
 # Pen user config (TOML: https://toml.io). Settings here apply to every
-# project. A project's .pen/config.toml takes allow, deny, tools, hide, [replace],
-# github_owner, docker and ports (no tokens or env, since it's usually committed);
-# its allow, deny, tools and hide add to these.
+# project. A project's .pen/config.toml takes allow, deny, tools, hide, protect,
+# [replace], github_owner, docker and ports (no tokens or env, since it's usually
+# committed); its allow, deny, tools, hide and protect add to these.
 # Changes apply to the next session. Keep this file private (mode 600): it
 # holds secrets.
 # Docs: https://github.com/mmonteleone/pen
@@ -36,6 +36,16 @@ allow = [
 # Not enforced with --docker.
 
 # hide = [".env", "secrets/", "**/*.pem"]
+
+# --- Protected files -----------------------------------------------------------
+# Files and directories the agent can read but not change, in every project: the ones
+# your own tools run or load without asking (editor tasks, MCP server lists, .envrc).
+# A trailing / marks a directory, which is protected even if it doesn't exist yet.
+# A file is protected only if it exists when the session starts. Literal paths, no
+# wildcards. A project's protect adds to these. With --docker, containers the agent
+# starts can still change them.
+
+# protect = [".envrc", ".vscode/", ".mcp.json"]
 
 # --- GitHub (read-only) --------------------------------------------------------
 # One fine-grained, read-only PAT per owner (your account or an org):

@@ -1,0 +1,12 @@
+# Paths pen init suggests for protect: files and directories that tools on your machine act on without asking.
+# One per line, the path then why it matters. A trailing / marks a directory. Adding a tool is one line here.
+# Keep each path valid for protect (literal, relative to the project) and each reason to one short line.
+.vscode/                VS Code runs the tasks in it, some when the folder opens
+.idea/                  JetBrains IDEs run the run configurations kept in it
+.mcp.json               Claude Code starts the MCP servers it names
+.claude/settings.json   Claude Code runs the hooks and helpers it sets
+.envrc                  direnv runs it when you enter the directory
+.codex/                 Codex reads its settings and hooks from here
+opencode.json           OpenCode reads its settings and MCP servers from here
+.opencode/              OpenCode loads its agents, commands and plugins from here
+.lfsconfig              Git LFS sends uploads and downloads to the server it names

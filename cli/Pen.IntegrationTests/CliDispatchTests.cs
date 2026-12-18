@@ -85,12 +85,14 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.True(star.IsUsageError("pen: error: \"*\" would block everything"), star.Describe()));
     }
 
-    [Fact(DisplayName = "pen init writes .pen/config.toml with the go tool and .env hidden, and says so")]
+    [Fact(DisplayName = "pen init writes .pen/config.toml with the tools, hide and protect it finds, and says so")]
     public void InitWritesTheDetectedSettings()
     {
         var project = fixture.CreateProject();
         File.WriteAllText(Path.Combine(project.Dir, "go.mod"), "module example.com/integration\n");
         File.WriteAllText(Path.Combine(project.Dir, ".env"), "SECRET=integration\n");
+        File.WriteAllText(Path.Combine(project.Dir, ".envrc"), "use flake\n");
+        Directory.CreateDirectory(Path.Combine(project.Dir, ".vscode"));
         var cli = Cli.WithWorkingDirectory(project.Dir);
 
         var first = cli.Run("init");
@@ -102,9 +104,12 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
             () => Assert.True(
                 first.ExitCode == 0 && first.HasLineStartingWith("pen: created .pen/config.toml")
                     && first.HasLineStartingWith("  tools: go (go.mod)")
-                    && first.HasLineStartingWith("  hide: .env (found .env)"),
+                    && first.HasLineStartingWith("  hide: .env (found .env)")
+                    && first.HasLineStartingWith("  protect: .vscode/, .envrc"),
                 first.Describe()),
-            () => Assert.Equal(["tools = [\"go\"]", "hide = [", "\".env\",", "]"], active),
+            () => Assert.Equal(
+                ["tools = [\"go\"]", "hide = [", "\".env\",", "]", "protect = [", "\".vscode/\",", "\".envrc\",", "]"],
+                active),
             () => Assert.True(
                 second.ExitCode == 1 && second.Output.Contains(
                     ".pen/config.toml already exists: edit it", StringComparison.Ordinal),

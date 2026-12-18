@@ -11,7 +11,7 @@ public class ProjectTemplateTests
     private const string Display = ".pen/config.toml";
 
     private static readonly string[] ProjectKeys =
-        ["tools", "allow", "deny", "hide", "replace", "ports", "docker", "github_owner"];
+        ["tools", "allow", "deny", "hide", "replace", "protect", "ports", "docker", "github_owner"];
 
     private static ProjectConfiguration Parse(string text) => ConfigParser.ParseProject(text, Display, RecipeCatalog.Embedded);
 
@@ -40,6 +40,7 @@ public class ProjectTemplateTests
             new DetectedPattern("/it's here/*.p12", []),
             new DetectedPattern("secrets/", ["secrets"]),
         ],
+        Protect = [new ProtectCandidate(".vscode/", "VS Code runs it"), new ProtectCandidate(".envrc", "direnv runs it")],
         DockerFiles = ["Dockerfile", "compose.yaml", "a/Dockerfile", "b/Dockerfile", "c/Dockerfile"],
         ReplaceHints =
         [
@@ -61,6 +62,7 @@ public class ProjectTemplateTests
         var config = Parse(text);
         Assert.Empty(config.Tools);
         Assert.Empty(config.Hide);
+        Assert.Empty(config.Protect);
         Assert.Empty(config.Allow);
         Assert.Empty(config.Replacements);
     }
@@ -78,13 +80,15 @@ public class ProjectTemplateTests
     {
         var text = ProjectTemplate.Render(ProjectDetection.None);
         var keys = string.Join("|", ProjectKeys);
-        var uncommented = Regex.Replace(text, $"(?m)^# (({keys}) = )", "$1");
+        // A list that opens on its own line is a commented block of its own (the protect candidates).
+        var uncommented = Regex.Replace(text, $"(?m)^# (({keys}) = (?!\\[$))", "$1");
         var config = Parse(uncommented);
         Assert.Equal(ProjectKeys.Length, ActiveLines(uncommented).Length);
         Assert.NotEmpty(config.Tools);
         Assert.NotEmpty(config.Allow);
         Assert.NotEmpty(config.Deny);
         Assert.NotEmpty(config.Hide);
+        Assert.NotEmpty(config.Protect);
         Assert.Single(config.Replacements);
         Assert.NotEmpty(config.Ports);
         Assert.True(config.Docker);
@@ -114,7 +118,7 @@ public class ProjectTemplateTests
     }
 
     [Fact]
-    public void Full_TurnsOnToolsAndHide_AndNothingElse()
+    public void Full_TurnsOnToolsHideAndProtect_AndNothingElse()
     {
         var text = ProjectTemplate.Render(Full());
         Assert.DoesNotContain("{{", text);
@@ -123,6 +127,7 @@ public class ProjectTemplateTests
         Assert.Equal(
             [".env", ".env.local", "/we\"ird #dir/*.pem", "/clés/*.key", "/it's here/*.p12", "secrets/"],
             config.Hide.Select(pattern => pattern.Text));
+        Assert.Equal([".vscode/", ".envrc"], config.Protect.Select(entry => entry.Text));
         Assert.Empty(config.Allow);
         Assert.Empty(config.Deny);
         Assert.Empty(config.Replacements);
@@ -133,8 +138,67 @@ public class ProjectTemplateTests
         var active = ActiveLines(text);
         Assert.Equal("tools = [\"dotnet:10\", \"go\", \"java\", \"rust\"]", active[0]);
         Assert.Equal("hide = [", active[1]);
+        Assert.Equal("]", active[8]);
+        Assert.Equal("protect = [", active[9]);
         Assert.Equal("]", active[^1]);
-        Assert.Equal(9, active.Length);
+        Assert.Equal(13, active.Length);
+    }
+
+    [Fact]
+    public void None_ListsEveryProtectCandidate_AsACommentedList_AndNothingIsTurnedOn()
+    {
+        var text = ProjectTemplate.Render(ProjectDetection.None);
+        var candidates = ProtectCandidate.Load();
+        Assert.Contains("\n# Common; uncomment the ones your tools use:\n# protect = [\n", text);
+        Assert.DoesNotContain("# Found in this project, with why each is protected", text);
+        foreach (var candidate in candidates)
+            Assert.Contains($"\n#   \"{candidate.Entry}\", # {candidate.Reason}\n", text);
+        Assert.Contains("\n#   \"" + candidates[^1].Entry + "\", # " + candidates[^1].Reason + "\n# ]\n", text);
+        Assert.Contains("# Not listed: .claude/settings.local.json", text);
+        Assert.Empty(Parse(text).Protect);
+    }
+
+    [Fact]
+    public void None_UncommentingTheProtectList_IsValidConfig_WithEveryCandidate()
+    {
+        var lines = ProjectTemplate.Render(ProjectDetection.None).Split('\n');
+        var start = Array.FindIndex(lines, line => line == "# protect = [");
+        var end = Array.FindIndex(lines, start, line => line == "# ]");
+        var uncommented = lines.Select((line, index) =>
+            index >= start && index <= end ? line[2..] : line);
+
+        var config = Parse(string.Join('\n', uncommented));
+
+        Assert.Equal(ProtectCandidate.Load().Select(candidate => candidate.Entry),
+            config.Protect.Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public void Protect_TurnsOnWhatWasFound_WithItsReason_AndListsTheRestCommented()
+    {
+        var found = ProtectCandidate.Load().Where(candidate => candidate.Entry is ".vscode/" or ".envrc").ToList();
+        var text = ProjectTemplate.Render(new ProjectDetection { Protect = found });
+        var config = Parse(text);
+
+        Assert.Equal([".vscode/", ".envrc"], config.Protect.Select(entry => entry.Text));
+        Assert.Equal([true, false], config.Protect.Select(entry => entry.IsDirectory));
+        Assert.Equal(
+            ["protect = [", $"  \".vscode/\", # {found[0].Reason}", $"  \".envrc\", # {found[1].Reason}", "]"],
+            ActiveLines(text));
+        var others = text[text.IndexOf("# Also common", StringComparison.Ordinal)..];
+        Assert.DoesNotContain(".vscode/", others);
+        Assert.DoesNotContain(".envrc", others);
+        Assert.Contains("\"opencode.json\"", others);
+        Assert.Contains("# Also common; copy the ones your tools use into protect:", text);
+    }
+
+    [Fact]
+    public void Protect_WithEveryCandidateFound_ListsNoOthers()
+    {
+        var text = ProjectTemplate.Render(new ProjectDetection { Protect = ProtectCandidate.Load() });
+        Assert.Equal(ProtectCandidate.Load().Select(candidate => candidate.Entry),
+            Parse(text).Protect.Select(entry => entry.Text));
+        Assert.DoesNotContain("# Also common", text);
     }
 
     [Fact]

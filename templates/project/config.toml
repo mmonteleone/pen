@@ -56,6 +56,21 @@
 # replace = { ".env" = ".pen/agent.env" }
 {{replace-note}}
 
+# --- Protected files ---------------------------------------------------------------
+# Files and directories the agent can read but not change, for the ones your own tools
+# run or load without asking: editor tasks, MCP server lists, .envrc. A write fails
+# with a read-only error. A trailing / marks a directory, which is protected even if it
+# doesn't exist yet; protecting directories is the surest choice. A file is protected
+# only if it exists when the session starts: the agent can create one that doesn't, and
+# on macOS write one through another spelling of its name, and the end of the session
+# reports both. Literal paths, no wildcards. They add to your user config's protect. No
+# approval needed. With --docker, containers the agent starts can still change them.
+# Not listed: .claude/settings.local.json, which Claude Code writes itself when you
+# choose "don't ask again", and protecting it makes that fail.
+
+# protect = [".envrc", ".vscode/"]
+{{protect}}
+
 # --- Dev servers -------------------------------------------------------------------
 # Ports forwarded from the host's 127.0.0.1 into the sandbox in every session, with
 # the same number on both sides (have the server listen on 0.0.0.0). A port already
