@@ -889,7 +889,8 @@ public class MaskSessionTests
         using var t = new TempDir();
         var (project, plan) = PlanProtecting(t);
         var envrc = Path.Combine(project, ".envrc");
-        File.Delete(envrc);
+        // Moved rather than deleted, so the file written below can't get its inode back.
+        File.Move(envrc, Path.Combine(t.Path, "old-envrc"));
 
         Assert.Equal("not starting: .envrc, which this session protects, is gone: the project changed while the " +
             "session was being prepared, so run pen again", Refusal(plan));

@@ -1584,7 +1584,8 @@ public class MaskPlannerTests
     public void AnEntryWhoseProjectPathMakesItTooLong_IsRefused_BeforeAnythingIsMade()
     {
         using var t = new TempDir();
-        var dir = Path.Combine(t.Path, string.Join('/', Enumerable.Repeat(new string('d', 200), 20)));
+        // Over the limit before the entry is added, however short the temp dir's path is.
+        var dir = Path.Combine(t.Path, string.Join('/', Enumerable.Repeat(new string('d', 200), 21)));
 
         var refused = Refused(() => Protect(dir, "new/deep/"));
 
@@ -1666,8 +1667,13 @@ public class MaskPlannerTests
         Write(t.Path, ".claude/settings.json");
         Write(t.Path, ".claude/deep/x");
 
-        var plan = Protect(t.Path, ".claude/settings.json", ".claude/deep/x", ".claude/missing.json", ".claude/new/",
-            ".claude/", ".claude/deep/", ".CLAUDE/other/");
+        string[] entries = [".claude/settings.json", ".claude/deep/x", ".claude/missing.json", ".claude/new/",
+            ".claude/", ".claude/deep/"];
+        // Where the file system folds case, another spelling is in the protected directory too.
+        if (File.Exists(Path.Combine(t.Path, ".CLAUDE", "settings.json")))
+            entries = [.. entries, ".CLAUDE/other/"];
+
+        var plan = Protect(t.Path, entries);
 
         Assert.Equal([".claude"], ProtectedDirs(plan));
         Assert.Empty(ProtectedFiles(plan));
