@@ -244,6 +244,20 @@ public class GitFilterHandoffTests
     public void WithoutTheGitFilterThereIsNoTarget() =>
         Assert.Null(GitFilterHandoff.ReadTarget(new ProxyOptions { Features = ["egress"] }, "1"));
 
+    [Fact]
+    public void ProtectedPathsHaveATargetWithoutTheGitFilter()
+    {
+        var options = new ProxyOptions
+        {
+            Features = ["egress"],
+            Protect = new() { Paths = [new() { Path = "/w/p/.envrc" }] },
+        };
+
+        Assert.Equal(1, GitFilterHandoff.ReadTarget(options, "1"));
+        var error = Assert.Throws<ProxyConfigurationException>(() => GitFilterHandoff.ReadTarget(options, null));
+        Assert.Contains("Protect:Paths needs PEN_PROXY_TARGET", error.Message, StringComparison.Ordinal);
+    }
+
     private static ProxyOptions Filtering(params string[] roots) =>
         new()
         {

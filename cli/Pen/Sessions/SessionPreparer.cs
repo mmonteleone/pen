@@ -122,12 +122,16 @@ internal sealed class SessionPreparer(
         // A docker session's containers in dind could forge an entry in a common dir past the git filter.
         if (!docker)
             files = files with { HostWorktrees = worktrees.HostWorktreeDirs };
-        // A hide or [replace] that can't be used stops the session here, before anything is made for it.
+        // A hide, [replace] or protect that can't be used stops the session here, before anything is made for it but
+        // the placeholders of protected directories that are missing.
         var masks = new MaskPlanner(Project.Dir, Project.CommonGitDir, [.. mounts.Select(mount => mount.Path)],
             [.. context.User.Hide, .. context.ProjectConfig.Hide],
             context.ProjectConfig.Replacements,
             servedPaths: files.ServedInTree)
-            .Plan();
+        {
+            Protect = ProtectEntry.Merge(context.User.Protect, context.ProjectConfig.Protect),
+        }.Plan();
+        ProxyFileWiring.ThrowIfProtectTooLong(masks.ToProtectSettings());
         // A docker session's end check takes as the submodules' own only the module repos listed. The open docker
         // sessions are found just before the module scan: no other session's agent can make a module repo.
         var modules = docker && Project.IsRepo

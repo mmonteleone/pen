@@ -29,6 +29,18 @@ internal sealed class MountTable
         return new(entries);
     }
 
+    /// <summary>Finds the mount with the ID <paramref name="id"/>.</summary>
+    /// <returns>The mount, or null when the table doesn't list it.</returns>
+    public Entry? Find(int id)
+    {
+        foreach (var entry in _entries)
+        {
+            if (entry.Id == id)
+                return entry;
+        }
+        return null;
+    }
+
     /// <summary>Finds the mount on top at <paramref name="path"/>: the one there that a lookup of the path reaches.
     /// </summary>
     /// <param name="path">An absolute path in normal form.</param>
@@ -120,8 +132,14 @@ internal sealed class MountTable
         {
             return null;
         }
-        return new(id, parent, fields[2], Unescape(fields[4]), Unescape(fields[separator + 1]));
+        return new(id, parent, fields[2], Unescape(fields[4]), Unescape(fields[separator + 1]),
+            IsReadOnly(fields[5]));
     }
+
+    /// <summary>Tells whether a mount's own options, the line's sixth field, make it read-only: they start with "ro"
+    /// or "rw".</summary>
+    private static bool IsReadOnly(string options) =>
+        options == "ro" || options.StartsWith("ro,", StringComparison.Ordinal);
 
     /// <summary>Undoes the kernel's escaping of a field: a space, tab, newline or backslash as a backslash and three
     /// octal digits.</summary>
@@ -162,5 +180,8 @@ internal sealed class MountTable
     /// <param name="Device">Its file system's device, major:minor.</param>
     /// <param name="MountPoint">Where it's mounted, relative to the process's root.</param>
     /// <param name="FileSystemType">Its file system's type, with any subtype: fuse.pen-git-filter.</param>
-    public sealed record Entry(int Id, int ParentId, string Device, string MountPoint, string FileSystemType);
+    /// <param name="ReadOnly">Whether the mount itself is read-only (its own options, not its file system's).
+    /// </param>
+    public sealed record Entry(
+        int Id, int ParentId, string Device, string MountPoint, string FileSystemType, bool ReadOnly = false);
 }

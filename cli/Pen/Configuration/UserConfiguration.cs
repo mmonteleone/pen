@@ -12,7 +12,7 @@ namespace Pen.Configuration;
 internal sealed class UserConfiguration
 {
     /// <summary>The settings of a missing or empty file.</summary>
-    public static UserConfiguration Empty { get; } = new([], [], [], [], [], []);
+    public static UserConfiguration Empty { get; } = new([], [], [], [], [], [], []);
 
     /// <summary>Creates the settings, taking its own copies of the collections.</summary>
     public UserConfiguration(
@@ -20,6 +20,7 @@ internal sealed class UserConfiguration
         IEnumerable<string> deny,
         IEnumerable<ToolSpec> tools,
         IEnumerable<HidePattern> hide,
+        IEnumerable<ProtectEntry> protect,
         IEnumerable<KeyValuePair<string, string>> gitHubTokens,
         IEnumerable<KeyValuePair<string, string>> env)
     {
@@ -27,6 +28,7 @@ internal sealed class UserConfiguration
         Deny = [.. deny];
         Tools = [.. tools];
         Hide = [.. hide];
+        Protect = [.. protect];
         GitHubTokens = new Dictionary<string, string>(gitHubTokens, StringComparer.Ordinal).AsReadOnly();
         Env = [.. env];
     }
@@ -39,6 +41,8 @@ internal sealed class UserConfiguration
     public IReadOnlyList<ToolSpec> Tools { get; }
     /// <summary>Gets hide = [patterns]: what the sandbox sees as empty, in file order.</summary>
     public IReadOnlyList<HidePattern> Hide { get; }
+    /// <summary>Gets protect = [paths]: what the sandbox sees read-only, in file order without duplicates.</summary>
+    public IReadOnlyList<ProtectEntry> Protect { get; }
     /// <summary>Gets the [github] tokens, keyed by lowercased owner and compared ordinally.</summary>
     public IReadOnlyDictionary<string, string> GitHubTokens { get; }
     /// <summary>Gets the [env] values for the agent service, in file order.</summary>

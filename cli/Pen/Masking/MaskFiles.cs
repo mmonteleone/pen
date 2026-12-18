@@ -6,7 +6,8 @@ namespace Pen.Masking;
 /// <remarks>
 /// The files live in the session's own directory (700, deleted with the session's files), so file sharing reaches
 /// them as it does proxy.json. None is writable, and every mount is read-only, so the agent can't change what it
-/// sees there, and host files are never touched.
+/// sees there, and host files are never touched. What a session protects isn't mounted by Docker but by the proxy's
+/// start.sh (<see cref="MaskPlan.ToProtectSettings"/>).
 /// </remarks>
 internal static class MaskFiles
 {
@@ -34,16 +35,17 @@ internal static class MaskFiles
     /// </summary>
     /// <returns>
     /// One read-only mount per hidden file, hidden directory and replacement, in that order; none, and nothing
-    /// written, for an empty plan.
+    /// written, for a plan that hides and replaces nothing.
     /// </returns>
     /// <remarks>
     /// <paramref name="dir"/> gets <see cref="EmptyFile"/> (0444, no content), <see cref="EmptyDir"/> (0555) and a
     /// copy of each replacement's bytes, with its mode, named by <see cref="ReplacementPrefix"/> and its place in
-    /// [replace].
+    /// [replace]. A hidden or replaced file in a protected directory keeps its mount: pen-mount binds the directory
+    /// over itself recursively, carrying the mounts inside it along.
     /// </remarks>
     public static IReadOnlyList<Mount> Write(string dir, MaskPlan plan)
     {
-        if (plan.IsEmpty)
+        if (plan.HiddenFiles.Count + plan.HiddenDirs.Count + plan.Replacements.Count == 0)
             return [];
         // Created new: what's in it is only ever what's written here. Only another of the user's processes could have
         // put something there (the session dir is 700), and CreateDirectory wouldn't fail on it, so it's thrown as a
@@ -60,7 +62,7 @@ internal static class MaskFiles
         // CreateDirectory's mode is narrowed by the umask; this one's mode is set as is.
         File.SetUnixFileMode(emptyDir, Mode555);
 
-        var mounts = new List<Mount>(plan.MountCount);
+        var mounts = new List<Mount>(plan.HiddenFiles.Count + plan.HiddenDirs.Count + plan.Replacements.Count);
         foreach (var file in plan.HiddenFiles)
             mounts.Add(new(file.Path, ReadOnly: true, Source: empty));
         foreach (var hidden in plan.HiddenDirs)

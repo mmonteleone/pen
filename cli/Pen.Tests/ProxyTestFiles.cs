@@ -47,6 +47,15 @@ internal static class ProxyTestFiles
             new ControlReply.Event(new GitMovedAside(DateTimeOffset.UnixEpoch, tree, path, movedTo, directoryMoved)),
             ControlJson.Default.ControlReply);
 
+    /// <summary>Makes an event log line of a protected path whose protection the proxy found lost.</summary>
+    /// <param name="tree">The project dir.</param>
+    /// <param name="path">The path, relative to the project dir.</param>
+    /// <param name="reason">What the proxy found there.</param>
+    public static string ProtectLost(string tree, string path, ProtectLoss reason) =>
+        JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new Shared.Control.ProtectLost(DateTimeOffset.UnixEpoch, tree, path, reason)),
+            ControlJson.Default.ControlReply);
+
     /// <summary>Makes an event log line of a .git the watcher couldn't move aside.</summary>
     /// <param name="tree">The tree it watched.</param>
     /// <param name="path">Where the .git is, relative to the tree.</param>

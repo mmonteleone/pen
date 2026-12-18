@@ -12,7 +12,8 @@ namespace Pen.Configuration;
 internal sealed class ProjectConfiguration
 {
     /// <summary>The settings of a missing or empty file.</summary>
-    public static ProjectConfiguration Empty { get; } = new([], [], [], [], [], gitHubOwner: null, docker: null, []);
+    public static ProjectConfiguration Empty { get; } =
+        new([], [], [], [], [], [], gitHubOwner: null, docker: null, []);
 
     /// <summary>Creates the settings, taking its own copies of the collections.</summary>
     public ProjectConfiguration(
@@ -20,6 +21,7 @@ internal sealed class ProjectConfiguration
         IEnumerable<string> deny,
         IEnumerable<ToolSpec> tools,
         IEnumerable<HidePattern> hide,
+        IEnumerable<ProtectEntry> protect,
         IEnumerable<FileReplacement> replacements,
         string? gitHubOwner,
         bool? docker,
@@ -29,6 +31,7 @@ internal sealed class ProjectConfiguration
         Deny = [.. deny];
         Tools = [.. tools];
         Hide = [.. hide];
+        Protect = [.. protect];
         Replacements = [.. replacements];
         GitHubOwner = gitHubOwner;
         Docker = docker;
@@ -43,6 +46,8 @@ internal sealed class ProjectConfiguration
     public IReadOnlyList<ToolSpec> Tools { get; }
     /// <summary>Gets hide = [patterns]: what the sandbox sees as empty, in file order.</summary>
     public IReadOnlyList<HidePattern> Hide { get; }
+    /// <summary>Gets protect = [paths]: what the sandbox sees read-only, in file order without duplicates.</summary>
+    public IReadOnlyList<ProtectEntry> Protect { get; }
     /// <summary>
     /// Gets the [replace] entries, in file order. The sandbox sees a copy of each source over its target.
     /// </summary>

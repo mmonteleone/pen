@@ -11,6 +11,7 @@ namespace Pen.Shared.Control;
 [JsonDerivedType(typeof(GitChangeRefused), "git-change-refused")]
 [JsonDerivedType(typeof(GitMovedAside), "git-moved-aside")]
 [JsonDerivedType(typeof(GitNotMovedAside), "git-not-moved-aside")]
+[JsonDerivedType(typeof(ProtectLost), "protect-lost")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -94,3 +95,18 @@ internal sealed record GitMovedAside(
 /// </param>
 /// <param name="Reason">Why, worded to follow the path.</param>
 internal sealed record GitNotMovedAside(DateTimeOffset Time, string Tree, string Path, string Reason) : ProxyEvent;
+
+/// <summary>
+/// A path the session protects lost its protection while the agent ran: the mount on it, or on a directory above it
+/// bound over itself, isn't on top there any more in the agent's mount namespace (the host replaced, removed or renamed
+/// it, or a directory above it). pen-proxy has it protected again once something pen-mount protects is there, but a
+/// file or directory the agent opened in the meantime stays writable to it, so the session's end lists the path.
+/// A loss while pen-proxy was restarting is published by its next run. Published once for each path in a session, or
+/// in each run of pen-proxy where it couldn't keep its record of what earlier runs published.
+/// </summary>
+/// <param name="Time">When pen-proxy found it lost.</param>
+/// <param name="Tree">The project dir, as the proxy container sees it.</param>
+/// <param name="Path">The protected path, relative to <paramref name="Tree"/>, with '/' between names, as proxy.json
+/// gives it; a directory's without a trailing '/'.</param>
+/// <param name="Reason">What pen-proxy found at the path then.</param>
+internal sealed record ProtectLost(DateTimeOffset Time, string Tree, string Path, ProtectLoss Reason) : ProxyEvent;

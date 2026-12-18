@@ -1,4 +1,6 @@
 using Pen.Proxy.Platform;
+using Pen.Proxy.Protection;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.GitFilter;
 
@@ -10,7 +12,7 @@ namespace Pen.Proxy.GitFilter;
 /// <remarks>The target is gone only once each of its threads is: its main thread may exit (a zombie with no namespaces
 /// to show) while another runs on in the same mount namespace.</remarks>
 internal sealed class ProcessMountTarget(int pid, int initialBufferSize = ProcessMountTarget.InitialBufferSize)
-    : IMountTarget
+    : IProtectTarget
 {
     /// <summary>The size of the buffer the mount table is first read into, which doubles while a table fills it: a
     /// session's table takes about 200 bytes a mount, and an export three or four mounts.</summary>
@@ -64,6 +66,10 @@ internal sealed class ProcessMountTarget(int pid, int initialBufferSize = Proces
             length += read;
         }
     }
+
+    /// <remarks>Through <c>/proc/&lt;pid&gt;/root</c>, which pen-proxy may open as the target's user while the target
+    /// holds no capability pen-proxy lacks and is dumpable, as start.sh's pen-mount needs too.</remarks>
+    public ProtectMountIdentity? IdentifyMountAt(string path) => Native.IdentifyMountAt(pid, path);
 
     /// <summary>Tells whether the thread at <paramref name="task"/>, a <c>/proc/&lt;pid&gt;/task/&lt;tid&gt;</c>
     /// directory, has ended or is ending.</summary>

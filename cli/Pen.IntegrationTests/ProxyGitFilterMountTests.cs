@@ -6,6 +6,7 @@ namespace Pen.IntegrationTests;
 /// <summary>Pen's proxy image mounting the git filter into another container's mount namespace and serving it: the
 /// descriptors start.sh opens and pen-mount mounts, one for each export, handed to pen-proxy as the host user with no
 /// privileges; a crashed pen-proxy brought back by Docker and mounting every export again while the target runs on;
+/// the paths a session protects, which pen-mount binds over themselves, read-only where protected, before any export;
 /// and the mounts it refuses.</summary>
 /// <remarks>
 /// Each test makes its own target, as a session's agent would be: a container running a readable busybox (so, like
@@ -730,6 +731,445 @@ public sealed class ProxyGitFilterMountTests
     }
 
     /// <summary>Checks a move in the target failed as a mount point's does.</summary>
+    [Fact(DisplayName = "start.sh protects each path before the exports: bound over itself, read-only where " +
+        "protected, keeping a file hidden in it hidden and the checkout in it served")]
+    public void ProtectsEachPathBeforeTheExports()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var vscode = Path.GetDirectoryName(scene.AddFile(".vscode/tasks.json", "{}"))!;
+        var hidden = scene.AddFile(".vscode/.env", "TOKEN=host-only");
+        var conf = scene.AddFile("tools/conf.json", "{}");
+        var tools = Path.GetDirectoryName(conf)!;
+        var lib = scene.AddCheckout("tools/lib");
+        var empty = Path.Combine(scene.Root, "empty");
+        File.WriteAllText(empty, "");
+        scene.StartAgent(
+            scene.Project, [scene.GitDir, lib], mounts: [$"type=bind,source={empty},target={hidden},readonly"]);
+        scene.StartProxy(
+            [(scene.GitDir, "GitDir"), (lib, "WorkingTree")],
+            protect: [(tools, "SelfBind"), (envrc, "ReadOnly"), (vscode, "ReadOnly"), (conf, "ReadOnly")]);
+        scene.WaitUntilReady();
+
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        var made = new[]
+        {
+            $"pen-mount: bound {tools} over itself in the target", $"pen-mount: protected {envrc} in the target",
+            $"pen-mount: protected {vscode} in the target", $"pen-mount: protected {conf} in the target",
+        }.Select(line => logs.IndexOf(line, StringComparison.Ordinal)).ToList();
+        Assert.True(made.All(at => at >= 0), logs);
+        Assert.True(made.SequenceEqual(made.Order()), $"not made in proxy.json's order:\n{logs}");
+        Assert.Equal(2, scene.FilterMounts().Count);
+        foreach (var (path, options) in new[]
+            { (tools, " rw,"), (envrc, " ro,"), (vscode, " ro,"), (conf, " ro,") })
+        {
+            var mount = Assert.Single(scene.MountsAt(path));
+            Assert.Contains(options, mount, StringComparison.Ordinal);
+        }
+
+        foreach (var command in new[]
+            { $"echo x >> {envrc}", $"touch {vscode}/new.json", $"echo x >> {conf}", $"mkdir {vscode}/sub" })
+        {
+            var refused = scene.InAgent(command);
+            Assert.True(
+                refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
+                $"\"{command}\" wasn't refused as read-only; {refused.Describe()}");
+        }
+        AssertBusy(scene.InAgent($"mv {tools} {scene.Project}/tools2"));
+        AssertBusy(scene.InAgent($"mv {envrc} {scene.Project}/envrc2"));
+        scene.InAgent($"echo x > {tools}/other && mv {tools}/other {tools}/other2").RequireSuccess();
+        Assert.Equal("", scene.InAgent($"cat {hidden}").RequireSuccess().CapturedStdout);
+        var read = scene.InAgent($"cat {envrc} {lib}/README && stat -f -c %t {lib}");
+        Assert.Equal(["export SECRET=host", "tools/lib", FuseType], read.RequireSuccess().StdoutLines);
+        Assert.Equal("export SECRET=host\n", File.ReadAllText(envrc));
+    }
+
+    [Fact(DisplayName = "a killed pen-proxy comes back and leaves each protection as it was, neither stacked nor " +
+        "undone")]
+    public void ARestartLeavesTheProtections()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var settings = scene.AddFile(".claude/settings.json", "{}");
+        var claude = Path.GetDirectoryName(settings)!;
+        scene.StartAgent(scene.Project);
+        scene.StartProxy(protect: [(claude, "SelfBind"), (envrc, "ReadOnly"), (settings, "ReadOnly")], restart: true);
+        scene.WaitUntilReady();
+        var before = new[] { claude, envrc, settings }.Select(path => Assert.Single(scene.MountsAt(path))).ToList();
+
+        scene.KillProxy(scene.ProxyPid()).RequireSuccess();
+        var restarted = Polling.WaitUntil(() => scene.RestartCount() > 0, ProxyContainers.StartTimeout);
+        Assert.True(restarted, $"Docker didn't restart the proxy; {Docker.Run("logs", scene.Proxy).Output}");
+        scene.WaitUntilReady();
+
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains(
+            $"pen-mount: {claude} is bound over itself in the target already", logs, StringComparison.Ordinal);
+        Assert.Contains($"pen-mount: {envrc} is protected in the target already", logs, StringComparison.Ordinal);
+        Assert.Contains($"pen-mount: {settings} is protected in the target already", logs, StringComparison.Ordinal);
+        var after = new[] { claude, envrc, settings }.Select(path => Assert.Single(scene.MountsAt(path))).ToList();
+        Assert.Equal(before, after);
+        Assert.True(scene.InAgent($"echo x >> {settings}").ExitCode != 0);
+        AssertBusy(scene.InAgent($"mv {claude} {scene.Project}/claude2"));
+    }
+
+    /// <summary>
+    /// pen-mount refuses a protected path with a symlink on its way, and start.sh goes on without it: pen-proxy reports
+    /// it unprotected. At a session's start, the entrypoint refuses to run the agent until every path is protected.
+    /// </summary>
+    [Theory(DisplayName = "start.sh goes on past a protected path with a symlink on its way, protecting nothing " +
+        "there, and pen-proxy reports it unprotected")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void GoesOnPastAProtectedPathWithASymlinkOnItsWay(bool gitFilter)
+    {
+        using var scene = new Scene();
+        // What the planner saw as a directory, swapped for a symlink to one outside the project before the start.
+        var elsewhere = Directory.CreateDirectory(Path.Combine(scene.Root, "elsewhere")).FullName;
+        File.WriteAllText(Path.Combine(elsewhere, "settings.json"), "{}\n");
+        var claude = Path.Combine(scene.Project, ".claude");
+        var settings = $"{claude}/settings.json";
+        File.CreateSymbolicLink(claude, elsewhere);
+        scene.StartAgent(scene.Project, failClosed: gitFilter ? null : []);
+        scene.StartProxy(protect: [(claude, "SelfBind"), (settings, "ReadOnly")], gitFilter: gitFilter);
+
+        var status = scene.WaitUntilReady();
+
+        Assert.Contains(
+            $"not protected: {claude} (not something pen-mount protects), {settings} (not something pen-mount " +
+                "protects)",
+            status, StringComparison.Ordinal);
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains(
+            $"pen-mount: {claude} has a symlink on its way, or is one, in pen-proxy's container; refusing to protect " +
+                "it",
+            logs, StringComparison.Ordinal);
+        Assert.Contains($"not protecting {claude}: what's there now is something pen-mount won't protect", logs,
+            StringComparison.Ordinal);
+        Assert.Empty(scene.MountsAt(claude));
+        Assert.Empty(scene.MountsAt(settings));
+        Assert.Equal(gitFilter ? 1 : 0, scene.FilterMounts().Count);
+    }
+
+    /// <summary>pen-mount --protect notes what it did on stdout, leaving stderr to failures and refusals, which pen
+    /// keeps the last lines of when a session's start fails.</summary>
+    [Fact(DisplayName = "pen-mount --protect says on its output what it protects and what's protected already, " +
+        "writing no error")]
+    public void TheHelperSaysWhatItProtectsOnItsOutput()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        scene.StartAgent(scene.Project, failClosed: []);
+
+        var bound = RunHelper(scene, $"--protect read-only 1 {envrc}");
+        var again = RunHelper(scene, $"--protect read-only 1 {envrc}");
+
+        Assert.True(
+            bound is { ExitCode: 0, Stderr: "" } && bound.Stdout == $"pen-mount: protected {envrc} in the target\n",
+            bound.Describe());
+        Assert.True(
+            again is { ExitCode: 0, Stderr: "" }
+                && again.Stdout == $"pen-mount: {envrc} is protected in the target already\n",
+            again.Describe());
+        Assert.Contains(" ro,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// pen-mount binds a read-only protected path over itself, then makes the bind read-only. One stopped in between
+    /// (the agent can kill it where it shares the agent's user, as in rootless Docker) leaves a writable bind at the
+    /// path, which the next run finishes rather than take for the path's protection.
+    /// </summary>
+    [Fact(DisplayName = "pen-mount --protect makes a writable bind left at a read-only path read-only")]
+    public void TheHelperFinishesAWritableBindLeftAtAReadOnlyPath()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        scene.StartAgent(scene.Project, failClosed: []);
+        // The bind of the file over itself in the target that pen-mount makes before it makes it read-only.
+        Docker.Run(
+            "run", "--rm", "--privileged", "--pid", $"container:{scene.Agent}", "--network", "none",
+            "--entrypoint", "/bin/busybox", ProxyContainers.Image,
+            "nsenter", "-t", "1", "-m", "/bin/busybox", "mount", "--bind", envrc, envrc).RequireSuccess();
+        Assert.Contains(" rw,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
+
+        var finished = RunHelper(scene, $"--protect read-only 1 {envrc}");
+
+        Assert.True(
+            finished is { ExitCode: 0, Stderr: "" } && finished.Stdout == $"pen-mount: protected {envrc} in the " +
+                "target, finishing the bind an earlier run left writable\n",
+            finished.Describe());
+        Assert.Contains(" ro,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
+        var refused = scene.InAgent($"echo agent >> {envrc}");
+        Assert.True(refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
+            $"the file wasn't read-only; {refused.Describe()}");
+        Assert.Equal("export SECRET=host\n", File.ReadAllText(envrc));
+    }
+
+    [Theory(DisplayName = "pen-mount --protect refuses a path that isn't what pen-proxy's container has there, or " +
+        "whose directory could be renamed, with its own status")]
+    [InlineData("swapped")]
+    [InlineData("unbound")]
+    public void TheHelperRefusesToProtectWhatItCantPin(string shape)
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var settings = scene.AddFile(".claude/settings.json", "{}");
+        var other = Path.Combine(scene.Root, "other");
+        File.WriteAllText(other, "other\n");
+        // swapped: the target has another file at .envrc than pen-proxy's container has.
+        scene.StartAgent(
+            scene.Project, mounts: shape == "swapped" ? [$"type=bind,source={other},target={envrc}"] : null);
+        var path = shape == "swapped" ? envrc : settings;
+
+        var refused = RunHelper(scene, $"--protect read-only 1 {path}");
+
+        Assert.True(refused.ExitCode == 4, refused.Describe());
+        var expected = shape == "swapped"
+            ? $"pen-mount: {envrc} in the target isn't what pen-proxy's container has at that path"
+            : $"pen-mount: {Path.GetDirectoryName(settings)}, which holds {settings}, isn't where a file system is " +
+                "mounted in the target, so it could be renamed";
+        Assert.True(refused.Stderr.Contains(expected, StringComparison.Ordinal), refused.Describe());
+        Assert.True(scene.InAgent($"echo x >> {path}").ExitCode == 0, "the path was made read-only");
+    }
+
+    [Fact(DisplayName = "without the git filter, start.sh protects each path there, skipping one that's gone")]
+    public void ProtectsWithoutTheGitFilter()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var gone = Path.Combine(scene.Project, ".mcp.json");
+        scene.StartAgent(scene.Project, failClosed: []);
+        scene.StartProxy(protect: [(envrc, "ReadOnly"), (gone, "ReadOnly")], gitFilter: false);
+        scene.WaitUntilReady();
+
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains($"pen-mount: protected {envrc} in the target", logs, StringComparison.Ordinal);
+        Assert.Contains(
+            $"pen-mount: {gone} isn't there in pen-proxy's container; not protecting it",
+            logs, StringComparison.Ordinal);
+        Assert.Contains(" ro,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
+        Assert.True(scene.InAgent($"echo x >> {envrc}").ExitCode != 0);
+        Assert.Empty(scene.FilterMounts());
+    }
+
+    /// <summary>
+    /// A protected file replaced while the session runs, by a rename over it (an editor's save) or by an unlink and a
+    /// new file (a checkout), loses the target's mount on it: Linux detaches the mounts on a file that's gone, in every
+    /// mount namespace. pen-proxy finds it, fails, and start.sh protects the new file.
+    /// </summary>
+    /// <remarks>
+    /// From the proxy's container, the change is made in the kernel the target runs in, on the file system its mount is
+    /// on, as a Linux host's is. A VM's file sharing (OrbStack, Docker Desktop) takes a change made on its host to the
+    /// VM only at a lookup, and may keep the target's mount over the old file meanwhile, so the host's own change is
+    /// tried on Linux alone.
+    /// </remarks>
+    [Theory(DisplayName = "a protected file replaced while the target runs is protected again")]
+    [InlineData("rename", "proxy", false)]
+    [InlineData("unlink", "proxy", true)]
+    [InlineData("rename", "host", true)]
+    [InlineData("unlink", "host", false)]
+    public void AProtectedFileReplacedIsProtectedAgain(string how, string where, bool gitFilter)
+    {
+        Assert.SkipWhen(where == "host" && !OperatingSystem.IsLinux(),
+            "a VM's file sharing may keep the target's mount over the file its host replaced");
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var vscode = Path.GetDirectoryName(scene.AddFile(".vscode/tasks.json", "{}"))!;
+        scene.StartAgent(scene.Project, failClosed: gitFilter ? null : []);
+        scene.StartProxy(protect: [(vscode, "ReadOnly"), (envrc, "ReadOnly")], restart: true, gitFilter: gitFilter);
+        scene.WaitUntilReady();
+        var restarts = scene.RestartCount();
+
+        const string Text = "export SECRET=new";
+        if (where == "proxy")
+        {
+            scene.InProxy(how == "rename"
+                ? $"echo '{Text}' > {envrc}.new && /bin/busybox mv -f {envrc}.new {envrc}"
+                : $"/bin/busybox rm -f {envrc} && echo '{Text}' > {envrc}").RequireSuccess();
+        }
+        else if (how == "rename")
+        {
+            File.WriteAllText(envrc + ".new", Text + "\n");
+            File.Move(envrc + ".new", envrc, overwrite: true);
+        }
+        else
+        {
+            File.Delete(envrc);
+            File.WriteAllText(envrc, Text + "\n");
+        }
+
+        scene.WaitUntilProtected(restarts, envrc, Text);
+        Assert.Contains(
+            $"lost the mount protecting {envrc} while its target runs", Docker.Run("logs", scene.Proxy).Output,
+            StringComparison.Ordinal);
+        var refused = scene.InAgent($"echo agent >> {envrc}");
+        Assert.True(refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
+            $"the replaced file wasn't read-only; {refused.Describe()}");
+        Assert.Equal(Text + "\n", File.ReadAllText(envrc));
+        AssertBusy(scene.InAgent($"mv {envrc} {envrc}2"));
+        Assert.True(scene.InAgent($"touch {vscode}/new.json").ExitCode != 0, "the directory beside it isn't protected");
+        Assert.Equal(gitFilter ? 1 : 0, scene.FilterMounts().Count);
+    }
+
+    /// <summary>
+    /// A directory bound over itself that's renamed away while the session runs takes the target's binds, its own and
+    /// the protected file's in it, along to the new path, leaving nothing at the old one. pen-proxy finds them gone
+    /// from their paths, reports the loss and waits, without failing, while nothing is there; once a directory and the
+    /// file are back, it fails, and start.sh binds and protects them.
+    /// </summary>
+    [Theory(DisplayName = "a directory bound over itself and renamed away is bound and protected again once it's back")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ADirectoryBoundOverItselfRenamedAwayIsBoundAgainOnceItsBack(bool gitFilter)
+    {
+        using var scene = new Scene();
+        var settings = scene.AddFile(".claude/settings.json", "{}");
+        var claude = Path.GetDirectoryName(settings)!;
+        scene.StartAgent(scene.Project, failClosed: gitFilter ? null : []);
+        scene.StartProxy(protect: [(claude, "SelfBind"), (settings, "ReadOnly")], restart: true, gitFilter: gitFilter);
+        scene.WaitUntilReady();
+        var (restarts, pid) = (scene.RestartCount(), scene.ProxyPid());
+
+        scene.InProxy($"/bin/busybox mv {claude} {claude}-old").RequireSuccess();
+        var reported = Polling.WaitUntil(
+            () => Docker.Run("logs", scene.Proxy).Output.Contains(
+                $"lost the mount protecting {claude} while its target runs", StringComparison.Ordinal),
+            ProxyContainers.StartTimeout);
+        Assert.True(reported, $"pen-proxy didn't report the loss; {Docker.Run("logs", scene.Proxy).Output}");
+        Assert.Contains($"not protected: {claude}, {settings}", scene.WaitUntilReady(), StringComparison.Ordinal);
+        // Three looks of pen-proxy's.
+        Thread.Sleep(TimeSpan.FromSeconds(3.5));
+        Assert.True(scene.RestartCount() == restarts && scene.ProxyPid() == pid,
+            $"pen-proxy was restarted with nothing to protect; {Docker.Run("logs", scene.Proxy).Output}");
+
+        scene.InProxy($"/bin/busybox mkdir {claude} && echo '{{\"hooks\": {{}}}}' > {settings}").RequireSuccess();
+
+        scene.WaitUntilProtected(restarts, settings, "{\"hooks\": {}}");
+        Assert.Contains(" rw,", scene.MountsAt(claude)[^1], StringComparison.Ordinal);
+        Assert.True(scene.InAgent($"echo agent >> {settings}").ExitCode != 0, "the file back wasn't read-only");
+        AssertBusy(scene.InAgent($"mv {claude} {claude}2"));
+        Assert.Equal("{\"hooks\": {}}\n", File.ReadAllText(settings));
+    }
+
+    /// <summary>
+    /// A protected file the host replaces while pen-proxy isn't running (from the last look of one run to start.sh's
+    /// protecting it for the next) is protected again by start.sh, or by a pen-mount the agent stopped before pen-proxy
+    /// started; either way, the next run finds its mount isn't the one the last run recorded, and records and publishes
+    /// the loss, since the agent could have opened the file meanwhile.
+    /// </summary>
+    [Theory(DisplayName = "a protected file replaced while pen-proxy is down is protected again and recorded and " +
+        "published by its next run")]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AProtectedFileReplacedWhilePenProxyIsDownIsPublished(bool protectedBeforeItStarts)
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var vscode = Path.GetDirectoryName(scene.AddFile(".vscode/tasks.json", "{}"))!;
+        scene.StartAgent(scene.Project, failClosed: []);
+        scene.StartProxy(protect: [(vscode, "ReadOnly"), (envrc, "ReadOnly")], gitFilter: false);
+        scene.WaitUntilReady();
+        Assert.Equal(
+            [(".vscode", "protected", null), (".envrc", "protected", null)], ReadRecord(scene));
+
+        Docker.Run("kill", scene.Proxy).RequireSuccess();
+        Assert.True(ProxyContainers.WaitForExit(scene.Proxy), "the proxy is still running");
+        // In the kernel the target runs in, as the host's own change would be on Linux.
+        const string Text = "export SECRET=new";
+        scene.InProject($"echo '{Text}' > {envrc}.new && /bin/busybox mv -f {envrc}.new {envrc}").RequireSuccess();
+        Assert.Empty(scene.MountsAt(envrc));
+        if (protectedBeforeItStarts)
+            RunHelper(scene, $"--protect read-only 1 {envrc}").RequireSuccess();
+        Docker.Run("start", scene.Proxy).RequireSuccess();
+        scene.WaitUntilReady();
+
+        Assert.Equal(
+            [(".vscode", "protected", null), (".envrc", "protected", "replaced")], ReadRecord(scene));
+        var logs = Docker.Run("logs", scene.Proxy).Output;
+        Assert.Contains(
+            $"lost the mount protecting {envrc} while no run of pen-proxy watched it: start.sh protected it again",
+            logs, StringComparison.Ordinal);
+        Assert.Contains($"pen-mount: {vscode} is protected in the target already", logs, StringComparison.Ordinal);
+        if (protectedBeforeItStarts)
+            Assert.Contains($"pen-mount: {envrc} is protected in the target already", logs, StringComparison.Ordinal);
+        var lost = WaitForProtectLost(scene);
+        Assert.True(
+            lost is [var only] && only.Contains("\"path\":\".envrc\"", StringComparison.Ordinal)
+                && only.Contains("\"reason\":\"replaced\"", StringComparison.Ordinal),
+            string.Join('\n', lost));
+        Assert.Contains(" ro,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
+        var refused = scene.InAgent($"echo agent >> {envrc}");
+        Assert.True(refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
+            $"the replaced file wasn't read-only; {refused.Describe()}");
+        Assert.Equal(Text + "\n", File.ReadAllText(envrc));
+    }
+
+    /// <summary>
+    /// Where the file system folds names, the agent looking up another spelling of a protected directory can rename
+    /// the kernel's entry for it, so the target's mount table lists its mount under that spelling. That's still the
+    /// path's mount, which pen-proxy tells by its ID and the file it's on, so it isn't taken for lost.
+    /// </summary>
+    [Fact(DisplayName = "another spelling of a protected path, looked up, doesn't make pen-proxy protect it again")]
+    public void AnotherSpellingLookedUpIsntTakenForALostMount()
+    {
+        using var scene = new Scene();
+        var envrc = scene.AddFile(".envrc", "export SECRET=host");
+        var vscode = Path.GetDirectoryName(scene.AddFile(".vscode/tasks.json", "{}"))!;
+        var upper = Path.Combine(scene.Project, ".VSCODE");
+        Assert.SkipUnless(Directory.Exists(upper), "this file system tells names apart");
+        scene.StartAgent(scene.Project, failClosed: []);
+        scene.StartProxy(protect: [(vscode, "ReadOnly"), (envrc, "ReadOnly")], restart: true, gitFilter: false);
+        scene.WaitUntilReady();
+        var (restarts, pid) = (scene.RestartCount(), scene.ProxyPid());
+
+        scene.InAgent($"ls {upper} > /dev/null && cat {upper}/tasks.json {scene.Project}/.ENVRC > /dev/null")
+            .RequireSuccess();
+        // Three looks of pen-proxy's.
+        Thread.Sleep(TimeSpan.FromSeconds(3.5));
+
+        Assert.True(scene.RestartCount() == restarts && scene.ProxyPid() == pid,
+            $"pen-proxy was restarted; {Docker.Run("logs", scene.Proxy).Output}");
+        var refused = scene.InAgent($"touch {upper}/new.json");
+        Assert.True(refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
+            refused.Describe());
+        scene.WaitUntilReady();
+    }
+
+    /// <summary>Runs pen-mount with <paramref name="arguments"/> in a container of its own, as start.sh runs it:
+    /// the proxy's capabilities, in the target's PID namespace, the project bound at its path.</summary>
+    private static CommandResult RunHelper(Scene scene, string arguments) =>
+        Docker.Run(
+        [
+            "run", "--rm", .. ProxyContainers.Capabilities, "--cap-add=SYS_ADMIN", "--cap-add=SYS_CHROOT",
+            "--security-opt", "apparmor=unconfined", "--pid", $"container:{scene.Agent}", "--network", "none",
+            "--mount", $"type=bind,source={scene.Project},target={scene.Project}",
+            "--entrypoint", "/bin/busybox", ProxyContainers.Image, "sh", "-c", $"/usr/local/bin/pen-mount {arguments}",
+        ]);
+
+    /// <summary>Reads pen-proxy's record of protect's mounts from the events dir: each path in the project, its
+    /// state, and how it lost its protection, if it did, in proxy.json's order.</summary>
+    private static List<(string Path, string State, string? Lost)> ReadRecord(Scene scene)
+    {
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(scene.Events, "protect-record")));
+        return [.. record.RootElement.GetProperty("paths").EnumerateArray().Select(entry => (
+            entry.GetProperty("path").GetString()!, entry.GetProperty("state").GetString()!,
+            entry.GetProperty("lost").GetString()))];
+    }
+
+    /// <summary>Waits for the event log, which pen-proxy's writer flushes on its own time, to hold a
+    /// <c>protect-lost</c> event, and gives a moment more for any after it.</summary>
+    /// <returns>The log's <c>protect-lost</c> lines.</returns>
+    private static List<string> WaitForProtectLost(Scene scene)
+    {
+        var log = Path.Combine(scene.Events, "events.jsonl");
+        List<string> Read() => File.Exists(log)
+            ? [.. File.ReadAllLines(log).Where(line => line.Contains("\"protect-lost\"", StringComparison.Ordinal))]
+            : [];
+        Polling.WaitUntil(() => Read().Count > 0, TimeSpan.FromSeconds(10));
+        Thread.Sleep(TimeSpan.FromSeconds(1));
+        return Read();
+    }
+
     private static void AssertBusy(CommandResult moved) =>
         Assert.True(
             moved.ExitCode != 0 && moved.Output.Contains("busy", StringComparison.OrdinalIgnoreCase),
@@ -752,6 +1192,12 @@ public sealed class ProxyGitFilterMountTests
     /// <summary>A scratch project, and the target and proxy containers a test runs over it.</summary>
     private sealed class Scene : IDisposable
     {
+        /// <summary>Where the proxy's container has <see cref="Events"/>.</summary>
+        private const string EventsInProxy = "/var/log/pen-proxy";
+
+        private static readonly JsonSerializerOptions IgnoreNulls =
+            new() { DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull };
+
         /// <summary>The busybox applets the target's shell scripts use, linked to its readable busybox.</summary>
         private static readonly string[] Applets =
             ["sh", "cat", "echo", "grep", "kill", "ls", "mkdir", "mv", "stat", "touch", "sleep"];
@@ -765,6 +1211,7 @@ public sealed class ProxyGitFilterMountTests
             GitDir = Path.Combine(Project, ".git");
             Directory.CreateDirectory(Path.Combine(GitDir, "hooks"));
             Bin = Directory.CreateDirectory(Path.Combine(Root, "bin")).FullName;
+            Events = Directory.CreateDirectory(Path.Combine(Root, "events")).FullName;
             CopyBusybox();
         }
 
@@ -775,6 +1222,10 @@ public sealed class ProxyGitFilterMountTests
         public string GitDir { get; }
 
         public string Bin { get; }
+
+        /// <summary>Gets the proxy's events dir, bound at <see cref="EventsInProxy"/> as a session's is, where its
+        /// event log and its record of protect's mounts are kept when it protects paths.</summary>
+        public string Events { get; }
 
         public string Agent { get; } = ProxyContainers.CreateName("agent");
 
@@ -789,6 +1240,16 @@ public sealed class ProxyGitFilterMountTests
             return checkout;
         }
 
+        /// <summary>Writes a file in the project, making the directories on its way.</summary>
+        /// <returns>Its path.</returns>
+        public string AddFile(string relative, string text)
+        {
+            var path = Path.Combine(Project, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            File.WriteAllText(path, text + "\n");
+            return path;
+        }
+
         /// <summary>Starts the target with <paramref name="tree"/> at the project's path, and an empty read-only tmpfs,
         /// as a session's agent has, over each of <paramref name="failClosed"/>, or else over its <c>.git</c> when
         /// that's a directory; and an empty read-write tmpfs over each of <c>writable</c>. The target runs as
@@ -796,7 +1257,7 @@ public sealed class ProxyGitFilterMountTests
         /// mounts in <c>closed</c>, if given, in place of those, and has a read-only
         /// root file system with <c>readOnlyRoot</c>. With <c>holdsCapability</c> it starts as root with CHOWN, which
         /// the proxy's container lacks, as a session's agent does, and drops to its user and every capability once
-        /// <c>/tmp/drop</c> exists.</summary>
+        /// <c>/tmp/drop</c> exists. It also gets each of <c>mounts</c>, a --mount, after those.</summary>
         public void StartAgent(
             string tree,
             IReadOnlyList<string>? failClosed = null,
@@ -805,7 +1266,8 @@ public sealed class ProxyGitFilterMountTests
             bool ownTmp = true,
             IReadOnlyList<string>? closed = null,
             bool readOnlyRoot = false,
-            bool holdsCapability = false)
+            bool holdsCapability = false,
+            IReadOnlyList<string>? mounts = null)
         {
             var git = Path.Combine(tree, ".git");
             closed ??= failClosed
@@ -824,6 +1286,7 @@ public sealed class ProxyGitFilterMountTests
                 "--mount", $"type=bind,source={tree},target={Project}",
                 .. closed.SelectMany(path => new[] { "--mount", EmptyTmpfs(path) + ",readonly" }),
                 .. (writable ?? []).SelectMany(path => new[] { "--mount", EmptyTmpfs(path) }),
+                .. (mounts ?? []).SelectMany(mount => new[] { "--mount", mount }),
                 "--entrypoint", "/agent/busybox", ProxyContainers.Image,
                 .. holdsCapability ? new[] { "sh", "-c", DropScript(user ?? User) } : ["sleep", "3600"],
             ]);
@@ -843,19 +1306,28 @@ public sealed class ProxyGitFilterMountTests
         /// <summary>Starts the proxy over the target, with the git filter and the control channel, serving
         /// <paramref name="exports"/> (the git dir unless given), each a root and its kind, those in
         /// <paramref name="pinned"/> pinned. Its container also binds each of <c>binds</c>, a host directory,
-        /// read-write at its target.</summary>
+        /// read-write at its target. Each of <c>protect</c>, a path and its kind (<c>SelfBind</c> or
+        /// <c>ReadOnly</c>), is protected, as a session's are; without <c>gitFilter</c>, nothing is served.</summary>
         public void StartProxy(
             IReadOnlyList<(string Root, string Kind)>? exports = null,
             bool restart = false,
             IReadOnlyList<string>? device = null,
             IReadOnlyList<string>? pinned = null,
             IReadOnlyList<(string Source, string Target)>? binds = null,
-            IReadOnlyList<string>? readOnly = null)
+            IReadOnlyList<string>? readOnly = null,
+            IReadOnlyList<(string Path, string Kind)>? protect = null,
+            bool gitFilter = true)
         {
+            string[] features = gitFilter ? ["control", "git-filter"] : ["control"];
             var config = JsonSerializer.Serialize(new
             {
-                Features = new[] { "control", "git-filter" },
-                GitFilter = new
+                Features = features,
+                Events = protect is null ? null : new { Directory = EventsInProxy },
+                Watcher = protect is null ? null : new { Tree = Project },
+                Protect = protect is null
+                    ? null
+                    : new { Paths = protect.Select(path => new { path.Path, path.Kind }).ToArray() },
+                GitFilter = !gitFilter ? null : new
                 {
                     Exports = (exports ?? [(GitDir, "GitDir")])
                         .Select(export => new
@@ -868,10 +1340,10 @@ public sealed class ProxyGitFilterMountTests
                     // As pen sets it: OrbStack's file sharing records no birth time.
                     RequireBirthTime = !OperatingSystem.IsMacOS(),
                 },
-            });
+            }, IgnoreNulls);
             var (uid, gid) = (User.Split(':')[0], User.Split(':')[1]);
             ProxyContainers.Start(
-                Proxy, User, "control,git-filter", config,
+                Proxy, User, string.Join(',', features), config,
                 [
                     .. ProxyContainers.Capabilities, "--cap-add=SYS_ADMIN", "--cap-add=SYS_CHROOT",
                     .. device ?? ["--device", "/dev/fuse"],
@@ -880,6 +1352,7 @@ public sealed class ProxyGitFilterMountTests
                     "--restart", restart ? "on-failure" : "no",
                     "--tmpfs", $"/run/pen-proxy:mode=0700,uid={uid},gid={gid}",
                     "--mount", $"type=bind,source={Project},target={Project}",
+                    "--mount", $"type=bind,source={Events},target={EventsInProxy}",
                     .. (binds ?? []).SelectMany(bind => new[]
                         { "--mount", $"type=bind,source={bind.Source},target={bind.Target}" }),
                     "-e", "PEN_PROXY_TARGET=1",
@@ -956,6 +1429,23 @@ public sealed class ProxyGitFilterMountTests
             WaitUntilReady();
         }
 
+        /// <summary>Waits for Docker to have restarted the proxy since <paramref name="restarts"/>, for a read-only
+        /// mount to be on top at <paramref name="path"/> in the target, where the target reads
+        /// <paramref name="text"/>, and for pen-proxy to be ready.</summary>
+        public void WaitUntilProtected(int restarts, string path, string text)
+        {
+            var protectedAgain = Polling.WaitUntil(
+                () => RestartCount() > restarts
+                    && MountsAt(path) is [.., var top] && top.Contains(" ro,", StringComparison.Ordinal)
+                    && InAgent($"cat {path}").Stdout.Contains(text, StringComparison.Ordinal),
+                ProxyContainers.StartTimeout);
+            Assert.True(
+                protectedAgain,
+                $"{path} wasn't protected again; restarts {RestartCount()}; the target's mounts:\n" +
+                $"{InAgent("cat /proc/self/mountinfo").Stdout}\n{Docker.Run("logs", Proxy).Output}");
+            WaitUntilReady();
+        }
+
         /// <summary>Waits for the proxy to exit, and checks its exit code.</summary>
         /// <returns>Its logs.</returns>
         public string WaitForExit(int exitCode)
@@ -968,12 +1458,21 @@ public sealed class ProxyGitFilterMountTests
             return logs;
         }
 
+        /// <summary>Runs a busybox shell script in a container of its own with the project bound at its path, as the
+        /// proxy's user, calling each applet through /bin/busybox: a change the host makes, in the kernel the target
+        /// runs in.</summary>
+        public CommandResult InProject(string script) =>
+            Docker.Run(
+                "run", "--rm", "-u", User, "--network", "none",
+                "--mount", $"type=bind,source={Project},target={Project}",
+                "--entrypoint", "/bin/busybox", ProxyContainers.Image, "sh", "-c", script);
+
         /// <summary>Runs a busybox shell script in the target, as its user.</summary>
         public CommandResult InAgent(string script) => Docker.Run("exec", Agent, "sh", "-c", script);
 
         /// <summary>Runs a busybox shell script in the proxy's container, as the proxy's user, calling each applet
         /// through /bin/busybox, which has no applet links there.</summary>
-        private CommandResult InProxy(string script) =>
+        public CommandResult InProxy(string script) =>
             Docker.Run("exec", "-u", User, Proxy, "/bin/busybox", "sh", "-c", script);
 
         /// <summary>Lists the target's filter mounts, from its mount table.</summary>
@@ -982,6 +1481,14 @@ public sealed class ProxyGitFilterMountTests
             var table = InAgent("cat /proc/self/mountinfo").RequireSuccess();
             return [.. table.StdoutLines.Where(
                 line => line.Contains(" - fuse.pen-git-filter ", StringComparison.Ordinal))];
+        }
+
+        /// <summary>Lists the target's mounts at <paramref name="path"/>, from its mount table, the top one last.
+        /// </summary>
+        public IReadOnlyList<string> MountsAt(string path)
+        {
+            var table = InAgent("cat /proc/self/mountinfo").RequireSuccess();
+            return [.. table.StdoutLines.Where(line => line.Split(' ') is { Length: > 4 } fields && fields[4] == path)];
         }
 
         /// <summary>Finds pen-proxy's PID in the target's PID namespace, which the proxy shares.</summary>

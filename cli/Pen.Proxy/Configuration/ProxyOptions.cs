@@ -32,6 +32,10 @@ internal sealed class ProxyOptions
     [ValidateObjectMembers]
     public GitFilterOptions GitFilter { get; set; } = new();
 
+    /// <summary>Gets or sets what start.sh protects in the target's mount namespace.</summary>
+    /// <remarks>Its settings have no data annotations: <c>ProxyOptionsLoader</c> checks them all.</remarks>
+    public ProtectOptions Protect { get; set; } = new();
+
     /// <summary>Gets or sets the working-tree watcher's settings.</summary>
     [ValidateObjectMembers]
     public WatcherOptions Watcher { get; set; } = new();

@@ -15,11 +15,7 @@ internal sealed class MountCheck(IReadOnlyList<string> roots)
 {
     private readonly Dictionary<string, string> _devices = new(StringComparer.Ordinal);
 
-    /// <summary>The bytes of the last table that passed, in the first <see cref="_passedLength"/> bytes.</summary>
-    private byte[] _passed = [];
-
-    /// <summary>How many bytes of <see cref="_passed"/> are the table; -1 while none has passed.</summary>
-    private int _passedLength = -1;
+    private readonly PassedTable _passed = new();
 
     /// <summary>Gets how many tables were parsed.</summary>
     internal int Parsed { get; private set; }
@@ -29,18 +25,15 @@ internal sealed class MountCheck(IReadOnlyList<string> roots)
     /// <returns>The root, or null when each has its own.</returns>
     public string? FindMoved(ReadOnlySpan<byte> table)
     {
-        if (_passedLength >= 0 && table.SequenceEqual(_passed.AsSpan(0, _passedLength)))
+        if (_passed.Matches(table))
             return null;
 
-        _passedLength = -1;
+        _passed.Forget();
         Parsed++;
         if (FindMoved(MountTable.Parse(Encoding.UTF8.GetString(table))) is { } moved)
             return moved;
 
-        if (_passed.Length < table.Length)
-            _passed = new byte[table.Length];
-        table.CopyTo(_passed);
-        _passedLength = table.Length;
+        _passed.Remember(table);
         return null;
     }
 

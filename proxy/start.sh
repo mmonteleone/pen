@@ -1,17 +1,18 @@
 # The proxy container's entrypoint, run by busybox sh as root: checks the
-# settings pen passes in the environment, mounts the git filter in the target's
-# mount namespace when it runs, drops every privilege to the host user, and
-# execs pen-proxy. Any missing or invalid setting stops it before pen-proxy
-# starts.
+# settings pen passes in the environment, makes the session's protected paths
+# read-only and mounts the git filter in the target's mount namespace when it
+# has them, drops every privilege to the host user, and execs pen-proxy. Any
+# missing or invalid setting stops it before pen-proxy starts.
 #
 #   PEN_PROXY_USER      the host user, uid:gid (decimal)
 #   PEN_PROXY_FEATURES  the features to run, comma-separated (may be empty)
-#   PEN_PROXY_TARGET    git-filter only: the PID, in the shared PID namespace,
-#                       of the init of the container whose mount namespace
-#                       gets the mounts (the agent's or dind's), which pen-proxy
-#                       watches; without PEN_PROXY_ANCHOR, also the process the
-#                       mounts are made through, which this waits to have no
-#                       capability the container lacks
+#   PEN_PROXY_TARGET    with anything to mount (protected paths or the git
+#                       filter): the PID, in the shared PID namespace, of the
+#                       init of the container whose mount namespace gets the
+#                       mounts (the agent's or dind's), which pen-proxy watches
+#                       with the git filter; without PEN_PROXY_ANCHOR, also the
+#                       process the mounts are made through, which this waits
+#                       to have no capability the container lacks
 #   PEN_PROXY_ANCHOR    git-filter in dind's PID namespace only: uid:gid of the
 #                       anchor, a process of that user with no capabilities that
 #                       dind's init keeps running in its mount namespace; dind's
@@ -19,8 +20,12 @@
 #                       through the anchor, which this waits for
 #
 # pen-proxy reads everything else from proxy.json (PEN_PROXY_CONFIG), and so
-# does this script, through `pen-proxy check`, for where to mount the git
-# filter: each export's root, which pen-proxy serves at the same path here.
+# does this script, through `pen-proxy check`, for what to mount: each path the
+# session protects, a directory to bind over itself after "self-bind:" or a
+# file or directory to make read-only after "protect:", which pen-mount
+# --protect binds in the target as it is at the same path here; then where to
+# mount the git filter: each export's root, which pen-proxy serves at the same
+# path here.
 # pen-proxy also gets PEN_PROXY_FUSE_FDS, a slot for each export in
 # proxy.json's order: the descriptor this script opened /dev/fuse on and
 # mounted it with, or "-" where pen-mount found no directory to mount over;
@@ -230,8 +235,21 @@ find_anchor() {
   [ -n "$anchor" ]
 }
 
-if [ -n "$git_filter" ]; then
-  [ -n "${PEN_PROXY_TARGET:-}" ] || fail "PEN_PROXY_TARGET isn't set, and git-filter needs it"
+# Before anything is mounted, pen-proxy checks proxy.json, with every privilege
+# already dropped, and gives the mount targets on its output, a line each (none
+# holds a control character): first each path the session protects, parents
+# first, after "self-bind:" or "protect:"; then each export's root, a read-only
+# one's after "read-only:" and a pinned one's after "pinned:". When it refuses,
+# its output is the log line saying why, passed on here.
+# shellcheck disable=SC2086 # $drop is split on purpose
+if ! targets=$(/bin/setpriv $drop -- /usr/local/bin/pen-proxy check); then
+  printf '%s\n' "$targets"
+  exit 1
+fi
+[ -z "$git_filter" ] || [ -n "$targets" ] || fail "pen-proxy check gave no export to mount"
+
+if [ -n "$targets" ]; then
+  [ -n "${PEN_PROXY_TARGET:-}" ] || fail "PEN_PROXY_TARGET isn't set, and the mounts need it"
   case $PEN_PROXY_TARGET in
     '' | *[!0-9]* | 0*) fail "PEN_PROXY_TARGET must be a PID" ;;
   esac
@@ -246,18 +264,6 @@ if [ -n "$git_filter" ]; then
       || fail "PEN_PROXY_ANCHOR must be uid:gid, both decimal IDs, the user not root"
     anchored=1
   fi
-
-  # Before anything is mounted, pen-proxy checks proxy.json, with every
-  # privilege already dropped, and gives the mount targets on its output: each
-  # export's root, a line each (none holds a control character), a read-only
-  # one's after "read-only:" and a pinned one's after "pinned:". When it
-  # refuses, its output is the log line saying why, passed on here.
-  # shellcheck disable=SC2086 # $drop is split on purpose
-  if ! targets=$(/bin/setpriv $drop -- /usr/local/bin/pen-proxy check); then
-    printf '%s\n' "$targets"
-    exit 1
-  fi
-  [ -n "$targets" ] || fail "pen-proxy check gave no export to mount"
 
   # pen-mount opens the target's mount namespace as the target's user, which
   # Linux allows only while the target has no capability this script lacks. A
@@ -274,7 +280,7 @@ if [ -n "$git_filter" ]; then
   if [ -n "$anchored" ]; then
     until find_anchor; do
       [ "$waited" -lt $((target_wait * 10)) ] \
-        || fail "no process of user $PEN_PROXY_ANCHOR with no capabilities runs in the mount namespace of process $PEN_PROXY_TARGET after $target_wait seconds, so the git filter can't be mounted there"
+        || fail "no process of user $PEN_PROXY_ANCHOR with no capabilities runs in the mount namespace of process $PEN_PROXY_TARGET after $target_wait seconds, so nothing can be mounted there"
       /bin/busybox sleep 0.1
       waited=$((waited + 1))
     done
@@ -282,12 +288,58 @@ if [ -n "$git_filter" ]; then
   else
     until target_settled "$PEN_PROXY_TARGET"; do
       [ "$waited" -lt $((target_wait * 10)) ] \
-        || fail "process $PEN_PROXY_TARGET still has capabilities this container lacks after $target_wait seconds, so the git filter can't be mounted in its mount namespace"
+        || fail "process $PEN_PROXY_TARGET still has capabilities this container lacks after $target_wait seconds, so nothing can be mounted in its mount namespace"
       /bin/busybox sleep 0.1
       waited=$((waited + 1))
     done
   fi
 
+  # The protected paths first, parents first: a directory bound over itself
+  # carries the mounts inside it along, so the git filter goes over what's
+  # inside it only afterwards. pen-mount --protect leaves a path that's already
+  # protected as asked (when pen-proxy restarts, this runs again), and makes
+  # read-only a bind of its own that a run stopped midway left writable. It
+  # says what it did on stdout, which is the container's, and why it fails on
+  # stderr. It exits 3, binding nothing, where nothing is at the path here
+  # (the host removed it), and 4 where it refuses what's there (a symlink,
+  # say): this goes on without that path, which pen-proxy reports as
+  # unprotected and looks at until it's something pen-mount protects, then
+  # fails so this runs again. Any other failure stops this script. pen-proxy
+  # tells for itself which mount protects each path, so a path the host
+  # replaced while it was down is found however this went. The entrypoint
+  # refuses to run the agent until every path is protected, so at the
+  # session's start a path left unprotected ends the session. dind gets none
+  # of them.
+  protect_path() {
+    [ -z "$anchored" ] || { IFS=$old_ifs; fail "pen-proxy check gave a path to protect in dind, which gets none"; }
+    case $2 in
+      /*) ;;
+      *) IFS=$old_ifs; fail "pen-proxy check gave a path to protect that isn't an absolute path" ;;
+    esac
+    status=0
+    /usr/local/bin/pen-mount --protect "$1" "$mount_target" "$2" || status=$?
+    case $status in
+      0 | 3 | 4) ;;
+      *) exit 1 ;;
+    esac
+  }
+  old_ifs=$IFS
+  IFS='
+'
+  for target in $targets; do
+    case $target in
+      self-bind:*) protect_path self-bind "${target#self-bind:}" ;;
+      protect:*) protect_path read-only "${target#protect:}" ;;
+      /* | read-only:* | pinned:*)
+        [ -n "$git_filter" ] || { IFS=$old_ifs; fail "pen-proxy check gave an export to mount without the git filter"; }
+        ;;
+      *) IFS=$old_ifs; fail "pen-proxy check gave a mount target it doesn't say what to do with" ;;
+    esac
+  done
+  IFS=$old_ifs
+fi
+
+if [ -n "$git_filter" ]; then
   # A missing /dev/fuse would make the opens below create a regular file.
   [ -c /dev/fuse ] || fail "/dev/fuse isn't a character device: the container needs the device /dev/fuse"
   # Each export gets a FUSE connection of its own, on the lowest descriptors
@@ -321,6 +373,9 @@ if [ -n "$git_filter" ]; then
   IFS='
 '
   for target in $targets; do
+    case $target in
+      self-bind:* | protect:*) continue ;;
+    esac
     read_only=
     pinned=
     case $target in

@@ -9,12 +9,13 @@ using Pen.Proxy.GitFilter;
 using Pen.Proxy.GitFilter.Fuse;
 using Pen.Proxy.Hosting;
 using Pen.Proxy.Platform;
+using Pen.Proxy.Protection;
 using Pen.Shared.Control;
 
 namespace Pen.Proxy;
 
 /// <summary>pen-proxy's entry point: the server; with <c>control</c>, the bridge to its control socket; or with
-/// <c>check</c>, the check start.sh runs before it mounts the git filter.</summary>
+/// <c>check</c>, the check start.sh runs before it mounts anything.</summary>
 /// <remarks>Program owns the process's console, environment and clock, and passes them to everything else.</remarks>
 internal static partial class Program
 {
@@ -69,7 +70,13 @@ internal static partial class Program
                 mounts = OpenMounts(options, descriptors);
                 builder = ProxyHost.CreateBuilder(configPath, options, ProxyFeatures.All, TimeProvider.System);
                 if (target is { } pid)
-                    builder.Services.AddSingleton<IMountTarget>(new ProcessMountTarget(pid));
+                {
+                    // Each its own: a target's table is valid only until its next read.
+                    if (options.Features.Contains(GitFilterFeature.FeatureName))
+                        builder.Services.AddSingleton<IMountTarget>(new ProcessMountTarget(pid));
+                    if (ProtectWatch.IsEnabled(options))
+                        builder.Services.AddSingleton<IProtectTarget>(new ProcessMountTarget(pid));
+                }
             }
             catch (ProxyConfigurationException ex)
             {
@@ -89,14 +96,14 @@ internal static partial class Program
         }
     }
 
-    /// <summary>Checks, before start.sh mounts the git filter, what the server would check at start: proxy.json, and
-    /// that the settings' descriptors fit under the limit the server will raise its own to; then gives start.sh the
-    /// mount targets, each export's root on a line of standard output
-    /// (<see cref="GitFilterHandoff.FormatMountTargets"/>).</summary>
+    /// <summary>Checks, before start.sh mounts anything, what the server would check at start: proxy.json, and that
+    /// the settings' descriptors fit under the limit the server will raise its own to; then gives start.sh the mount
+    /// targets on standard output, a line each: the paths it protects, then each export's root
+    /// (<see cref="MountTargets.Format"/>).</summary>
     /// <remarks>Whether each root is a directory pen-mount can mount over is pen-mount's to tell, as it mounts.
     /// </remarks>
     /// <remarks>start.sh runs it as the server's user, with every privilege dropped, so nothing is mounted for a
-    /// server that won't start, and nothing but proxy.json's exports.</remarks>
+    /// server that won't start, and nothing but proxy.json's protected paths and exports.</remarks>
     /// <returns>0, or 1 when something's wrong, which it logs as the server would.</returns>
     private static async Task<int> RunCheckAsync()
     {
@@ -113,7 +120,7 @@ internal static partial class Program
             _ = ProxyHost.SelectFeatures(configPath, options.Features, ProxyFeatures.All);
             if (OperatingSystem.IsLinux())
                 DescriptorBudget.Check(configPath, options, ReadHardOpenFileLimit());
-            await Console.Out.WriteAsync(GitFilterHandoff.FormatMountTargets(options));
+            await Console.Out.WriteAsync(MountTargets.Format(options));
             await Console.Out.FlushAsync();
             return 0;
         }
@@ -206,15 +213,21 @@ internal static partial class Program
     }
 
     /// <summary>Gives the status a failed host exits with: <see cref="ProxyExitCodes.Remount"/> when every failure
-    /// was a service that ended to have the exports mounted again, otherwise <see cref="ProxyExitCodes.Failed"/>.
+    /// was a service that ended to have the exports mounted again, <see cref="ProxyExitCodes.Reprotect"/> when each
+    /// was that or one that ended to have a path protected again, otherwise <see cref="ProxyExitCodes.Failed"/>.
     /// </summary>
+    /// <remarks>Both at once is a <see cref="ProxyExitCodes.Reprotect"/>, which pen counts sooner.</remarks>
     internal static int ExitCodeOf(Exception exception) => exception switch
     {
         ServiceEndedException ended => ended.ExitCode,
         AggregateException { InnerExceptions.Count: > 0 } aggregate =>
-            aggregate.InnerExceptions.All(inner => ExitCodeOf(inner) == ProxyExitCodes.Remount)
-                ? ProxyExitCodes.Remount
-                : ProxyExitCodes.Failed,
+            aggregate.InnerExceptions.Select(ExitCodeOf).ToList() switch
+            {
+                var codes when codes.All(code => code == ProxyExitCodes.Remount) => ProxyExitCodes.Remount,
+                var codes when codes.All(code => code is ProxyExitCodes.Remount or ProxyExitCodes.Reprotect) =>
+                    ProxyExitCodes.Reprotect,
+                _ => ProxyExitCodes.Failed,
+            },
         _ => ProxyExitCodes.Failed,
     };
 

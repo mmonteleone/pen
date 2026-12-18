@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Text.Json;
+using Pen.Egress;
 using Pen.GitProtection;
+using Pen.Masking;
 using Pen.Platform;
 using Pen.Projects;
 using Pen.Shared.Control;
@@ -224,6 +226,39 @@ internal sealed class SessionDir(string projectKey, string path)
         }
     }
 
+    /// <summary>Reads the proxy's record of the session's protected paths from its events dir
+    /// (<see cref="ProtectRecord"/>), the list of those that lost their protection while it ran.</summary>
+    /// <returns>The reading, which tells a record that's missing, can't be read or is damaged from one that lists no
+    /// loss.</returns>
+    /// <remarks>The file is opened only if it's a regular file, never through a link, and read only if it's no
+    /// larger than a record can be.</remarks>
+    public ProtectRecordReading ReadProtectRecord()
+    {
+        var path = System.IO.Path.Combine(EventsDir, ProtectRecord.FileName);
+        if (Native.Stat(path, follow: false, out var missing) is null && missing)
+            return ProtectRecordReading.Missing;
+        using var handle = Native.OpenRegularNoFollow(path);
+        if (handle is null)
+            return ProtectRecordReading.Unreadable;
+        try
+        {
+            // pen-proxy replaces the record through a rename, so the open file doesn't change while it's read.
+            var size = RandomAccess.GetLength(handle);
+            if (size > ProtectRecord.MaxBytes)
+                return new(ProtectRecordOutcome.Damaged, null);
+            var bytes = new byte[size];
+            var length = 0;
+            int read;
+            while (length < bytes.Length && (read = RandomAccess.Read(handle, bytes.AsSpan(length), length)) > 0)
+                length += read;
+            return ProtectRecordReading.Parse(bytes.AsSpan(0, length));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return ProtectRecordReading.Unreadable;
+        }
+    }
+
     /// <summary>
     /// Tells whether the proxy's event log has rotated, so the events at the start of the session may be gone: it keeps
     /// only <see cref="EventLogFiles.Current"/> and the file before it.
@@ -371,6 +406,24 @@ internal sealed class SessionDir(string projectKey, string path)
     /// Gets the path of the manifest, once the files in it have been put back and their copies deleted.
     /// </summary>
     public string RestoredManifest => GetPath("restored-manifest.json");
+
+    /// <summary>
+    /// Gets the path of the list of the files the session protects (<see cref="MaskPlan.ProtectedFiles"/> and
+    /// <see cref="MaskPlan.MissingProtectedFiles"/>), each as it was at the start, for its end to report a change.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Each is NUL-terminated: "missing " and the path for one that didn't exist; or "file ", then its device, inode,
+    /// birth time (nanoseconds since the Unix epoch, or "-" where the file system gives none) and content
+    /// (<see cref="ProtectedFileState.Content"/>), each followed by a space, then the path. Each path is relative to
+    /// the project dir.
+    /// </para>
+    /// <para>
+    /// A session that protects no file has none, as has one an older Pen started: neither gets a report. It goes
+    /// after compose.yaml when the session's files are deleted, so a retry of an open session's end reports the same.
+    /// </para>
+    /// </remarks>
+    public string ProtectedFilesRecord => GetPath("protected-files");
 
     /// <summary>
     /// Gets the path of the files mounted over what the session hides and replaces (<see cref="Masking.MaskFiles"/>).
@@ -559,6 +612,89 @@ internal sealed class SessionDir(string projectKey, string path)
         }
         return new(commonDirs, linkDirs);
     }
+
+    /// <summary>Writes the files the session protects, as they were at its start.</summary>
+    public void WriteProtectedFiles(IEnumerable<ProtectedFileRecord> files) =>
+        File.WriteAllText(ProtectedFilesRecord, string.Concat(files.Select(FormatProtectedFile)));
+
+    /// <summary>Formats one entry of <see cref="ProtectedFilesRecord"/>, NUL-terminated.</summary>
+    private static string FormatProtectedFile(ProtectedFileRecord file)
+    {
+        if (file.AtStart is not { } state)
+            return $"{MissingTag}{file.RelativePath}\0";
+        var birthTime = state.BirthTime?.ToString(CultureInfo.InvariantCulture) ?? "-";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{FileTag}{state.Device} {state.Inode} {birthTime} {state.Content} {file.RelativePath}\0");
+    }
+
+    /// <summary>Reads the files the session protected, as they were at its start.</summary>
+    /// <returns>
+    /// Each one, in the order written; or null for a session that recorded none, which gets no report. An entry that
+    /// can't be read is left out.
+    /// </returns>
+    public IReadOnlyList<ProtectedFileRecord>? ReadProtectedFiles()
+    {
+        if (!File.Exists(ProtectedFilesRecord))
+            return null;
+        List<ProtectedFileRecord> files = [];
+        foreach (var entry in File.ReadAllText(ProtectedFilesRecord).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (ParseProtectedFile(entry) is { } file)
+                files.Add(file);
+        }
+        return files;
+    }
+
+    /// <summary>Parses one entry of <see cref="ProtectedFilesRecord"/>, without its NUL.</summary>
+    /// <returns>The entry, or null if it can't be read.</returns>
+    internal static ProtectedFileRecord? ParseProtectedFile(string entry)
+    {
+        if (entry.StartsWith(MissingTag, StringComparison.Ordinal))
+            return entry.Length > MissingTag.Length ? new(entry[MissingTag.Length..], null) : null;
+        if (!entry.StartsWith(FileTag, StringComparison.Ordinal))
+            return null;
+        var parts = entry[FileTag.Length..].Split(' ', 5);
+        var invariant = CultureInfo.InvariantCulture;
+        long? birthTime = null;
+        if (parts.Length != 5 || parts[4].Length == 0
+            || !ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+            || !ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode)
+            || !IsProtectedContent(parts[3]))
+        {
+            return null;
+        }
+
+        if (parts[2] != "-")
+        {
+            if (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birth))
+                return null;
+            birthTime = birth;
+        }
+        return new(parts[4], new(device, inode, birthTime, parts[3]));
+    }
+
+    /// <summary>Tells whether <paramref name="content"/> is a <see cref="ProtectedFileState.Content"/>.</summary>
+    private static bool IsProtectedContent(string content)
+    {
+        const string Hashed = "sha256:";
+        if (content.StartsWith(Hashed, StringComparison.Ordinal))
+        {
+            var hex = content.AsSpan(Hashed.Length);
+            return hex.Length == 64 && !hex.ContainsAnyExcept("0123456789abcdef");
+        }
+
+        const string Sized = "size:";
+        var parts = content.StartsWith(Sized, StringComparison.Ordinal) ? content[Sized.Length..].Split(':') : [];
+        return parts.Length == 2
+            && long.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out _)
+            && long.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out _);
+    }
+
+    /// <summary>What starts a missing file's entry in <see cref="ProtectedFilesRecord"/>.</summary>
+    private const string MissingTag = "missing ";
+
+    /// <summary>What starts an existing file's entry in <see cref="ProtectedFilesRecord"/>.</summary>
+    private const string FileTag = "file ";
 
     /// <summary>What starts a common dir's entry in <see cref="HostWorktreeDirsFile"/>.</summary>
     private const string CommonDirTag = "common ";

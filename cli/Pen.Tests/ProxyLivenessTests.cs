@@ -664,6 +664,73 @@ public class ProxyLivenessTests
             scene.Stderr, StringComparison.Ordinal);
     }
 
+    /// <summary>The agent can have the proxy protect a path again (through another spelling of a protected file on a
+    /// host that folds names, or by making a protected path that was gone), so in any session those restarts count
+    /// once there have been more than the session's share.</summary>
+    [Fact]
+    public void RestartsToProtectAPathAgainCountOnceTheyExceedTheSessionsShare_InAnySession()
+    {
+        using var scene = new Scene(timing: Timing with { FreeRemounts = 2 });
+        for (var stop = 1; stop <= 3; stop++)
+        {
+            scene.Gone(true);
+            Assert.True(scene.Liveness.Check());
+            scene.Gone(false);
+            scene.Status(Ready);
+            scene.RanAgain(ProxyExitCodes.Reprotect);
+            Assert.True(scene.Liveness.Check());
+            if (stop < 3)
+                Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("ready again after it stopped, and pen ends the session if that happens 2 more times",
+            scene.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AProtectedPathTheProxyLostPausesTheAgent_SayingSoOnceItLastsPastQuietFor()
+    {
+        using var scene = new Scene(timing: Timing with { FreeRemounts = 1 });
+        scene.Behind("protect", "unhealthy", "lost /work/.mcp.json");
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("paused", scene.StatusOf(Agent));
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(scene.Liveness.Check());
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+        Assert.Equal("running", scene.StatusOf(Agent));
+        scene.Behind("protect", "unhealthy", "to protect /work/.envrc");
+        Assert.True(scene.Liveness.Check());
+        scene.Status(Ready);
+        Assert.True(scene.Liveness.Check());
+
+        Assert.StartsWith("pen: paused the agent until the session's proxy is ready again: /work/.mcp.json, which " +
+            "you protect, was replaced, removed or moved, and the proxy is protecting it again\n" +
+            "pen: the agent carries on: the session's proxy is ready again\n", scene.Stderr, StringComparison.Ordinal);
+        Assert.Contains("ready again after it stopped, and pen ends the session if that happens 2 more times",
+            scene.Stderr, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AProxyRestartingToProtectAPathAgainSaysSo_AndDoesntCountWithinTheSessionsShare()
+    {
+        using var scene = new Scene();
+        scene.Gone(true);
+        scene.Containers(agent: "running", proxy: "restarting", proxyExit: ProxyExitCodes.Reprotect);
+        Assert.True(scene.Liveness.Check());
+        scene.Clock.Advance(TimeSpan.FromSeconds(3));
+        Assert.True(scene.Liveness.Check());
+        scene.Gone(false);
+        scene.RanAgain(ProxyExitCodes.Remount, ProxyExitCodes.Reprotect);
+
+        Assert.True(scene.Liveness.Check());
+
+        Assert.Contains("pen: paused the agent until the session's proxy is ready again: a path you protect was " +
+            "replaced, removed or moved, or is back, and the proxy restarted to protect it again", scene.Stderr,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("after it stopped", scene.Stderr, StringComparison.Ordinal);
+    }
+
     [Fact]
     public void ADockerSessionsProxyDindNotReadyPausesTheAgentAndDind_AndTheyStayPausedWhileEitherProxyIsntReady()
     {
@@ -1968,6 +2035,11 @@ public class ProxyLivenessTests
 
         Assert.Equal(ProxyLiveness.ProblemKind.Remount, problem.Kind);
         Assert.DoesNotContain("\u001b", problem.Text, StringComparison.Ordinal);
+        Assert.True(ProxyLiveness.Diagnose([new("protect", "unhealthy", "lost /work/.e\u001bnvrc")]) is
+            { Kind: ProxyLiveness.ProblemKind.Remount, Reprotect: true } protect
+            && !protect.Text.Contains('\u001b', StringComparison.Ordinal));
+        Assert.Equal(ProxyLiveness.ProblemKind.Other,
+            ProxyLiveness.Diagnose([new("protect", "unhealthy", "can't read its target's mounts")]).Kind);
         Assert.Equal(ProxyLiveness.ProblemKind.Unwatched, ProxyLiveness.Diagnose(
             [new("watcher", "unhealthy", WatcherDetails.PartlyWatched), new("host", "starting")]).Kind);
         Assert.Equal(ProxyLiveness.ProblemKind.Other,

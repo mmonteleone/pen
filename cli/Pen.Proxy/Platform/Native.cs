@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
+using Pen.Shared.Control;
 
 namespace Pen.Proxy.Platform;
 
@@ -41,6 +42,11 @@ internal static partial class Native
     // later) falls back to fstatat, without a birth time, on a kernel without it.
     private const int AT_FDCWD = -100, AT_EMPTY_PATH = 0x1000;
     private const uint STATX_BASIC_STATS = 0x7FF, STATX_BTIME = 0x800;
+
+    // A mount's ID (Linux 5.8), the one the mount table lists, and its ID that's never reused (Linux 6.8); either is
+    // given at stx_mnt_id.
+    private const uint STATX_TYPE = 0x1, STATX_INO = 0x100, STATX_MNT_ID = 0x1000, STATX_MNT_ID_UNIQUE = 0x4000;
+    private const int StatxMountIdAt = 144;
 
     [LibraryImport(Libc, EntryPoint = "renameat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
     private static partial int RenameatNative(SafeHandle fromDirectory, string fromName, SafeHandle toDirectory,
@@ -527,9 +533,6 @@ internal static partial class Native
         if (!TryTerminate(name, out var terminated))
             return false;
         Span<byte> buffer = stackalloc byte[StatBufferBytes];
-        FileStat stat;
-        int mode;
-        long links;
         if (OperatingSystem.IsLinux())
         {
             if (StatxBytesNative(
@@ -537,23 +540,49 @@ internal static partial class Native
             {
                 return false;
             }
-            stat = FileStatInStatx(buffer);
-            // stx_nlink and stx_mode's places in struct statx.
-            links = BitConverter.ToUInt32(buffer[16..]);
-            mode = BitConverter.ToUInt16(buffer[28..]);
+            entry = EntryStatInStatx(buffer);
+            return true;
         }
-        else
-        {
-            if (FstatatBytesNative(directory, terminated, buffer, AT_SYMLINK_NOFOLLOW) != 0)
-                return false;
-            stat = FileStatIn(buffer);
-            // st_mode and st_nlink's places in a macOS struct stat (FileStatIn, LinkCount).
-            var modeAt = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 ? 4 : 8;
-            mode = BitConverter.ToUInt16(buffer[modeAt..]);
-            links = BitConverter.ToUInt16(buffer[(modeAt + 2)..]);
-        }
-        entry = new EntryStat(stat, TypeOf(mode), links);
+        if (FstatatBytesNative(directory, terminated, buffer, AT_SYMLINK_NOFOLLOW) != 0)
+            return false;
+        entry = EntryStatIn(buffer);
         return true;
+    }
+
+    /// <summary>Stats what is at <paramref name="path"/>, without following a symlink there.</summary>
+    /// <param name="path">The path.</param>
+    /// <param name="entry">What stat reports.</param>
+    /// <returns>False if nothing is there or it can't be stat'ed.</returns>
+    /// <exception cref="PlatformNotSupportedException">The platform's <c>stat</c> layout isn't known.</exception>
+    public static bool TryStatEntry(string path, out EntryStat entry)
+    {
+        entry = default;
+        Span<byte> buffer = stackalloc byte[StatBufferBytes];
+        if (OperatingSystem.IsLinux())
+        {
+            if (StatxNative(AT_FDCWD, path, AT_SYMLINK_NOFOLLOW, STATX_BASIC_STATS | STATX_BTIME, buffer) != 0)
+                return false;
+            entry = EntryStatInStatx(buffer);
+            return true;
+        }
+        if (LstatNative(path, buffer) != 0)
+            return false;
+        entry = EntryStatIn(buffer);
+        return true;
+    }
+
+    /// <summary>Reads an <see cref="EntryStat"/> from a struct statx.</summary>
+    private static EntryStat EntryStatInStatx(ReadOnlySpan<byte> buffer) =>
+        // stx_nlink and stx_mode's places in struct statx.
+        new(FileStatInStatx(buffer), TypeOf(BitConverter.ToUInt16(buffer[28..])), BitConverter.ToUInt32(buffer[16..]));
+
+    /// <summary>Reads an <see cref="EntryStat"/> from a macOS struct stat.</summary>
+    private static EntryStat EntryStatIn(ReadOnlySpan<byte> buffer)
+    {
+        // st_mode and st_nlink's places in a macOS struct stat (FileStatIn, LinkCount).
+        var modeAt = RuntimeInformation.ProcessArchitecture is Architecture.Arm64 ? 4 : 8;
+        return new(FileStatIn(buffer), TypeOf(BitConverter.ToUInt16(buffer[modeAt..])),
+            BitConverter.ToUInt16(buffer[(modeAt + 2)..]));
     }
 
     /// <summary>Gets the kind of file a <c>st_mode</c> names.</summary>
@@ -870,6 +899,83 @@ internal static partial class Native
     {
         Span<byte> buffer = stackalloc byte[256];
         return ReadLinkNative(path, buffer, (nuint)buffer.Length) >= 0 ? 0 : Marshal.GetLastPInvokeError();
+    }
+
+    /// <summary>Identifies the mount on top at <paramref name="path"/> in the mount namespace of process
+    /// <paramref name="pid"/>, and the file or directory at its root, as a lookup of the path from that process's root
+    /// reaches them, never following a symlink (Linux only).</summary>
+    /// <param name="pid">The process, in this PID namespace: its root is opened through <c>/proc/&lt;pid&gt;/root</c>,
+    /// which Linux allows only where this process may read it as a tracer would (the same user, no capability this
+    /// one lacks, and dumpable).</param>
+    /// <param name="path">An absolute path in normal form.</param>
+    /// <returns>The mount, or null where the path can't be reached that way, ends in a symlink, or the kernel can't
+    /// say which mount it's on (STATX_MNT_ID, Linux 5.8).</returns>
+    /// <exception cref="TooManyOpenFilesException">The process is out of descriptors.</exception>
+    public static ProtectMountIdentity? IdentifyMountAt(int pid, string path)
+    {
+        if (!OperatingSystem.IsLinux())
+            return null;
+        var fd = OpenNative($"/proc/{pid.ToString(CultureInfo.InvariantCulture)}/root",
+            O_PATH | O_DIRECTORY | O_CLOEXEC);
+        if (fd < 0)
+            return FailedOpen();
+        var current = new SafeFileHandle(fd, ownsHandle: true);
+        try
+        {
+            // A name at a time, each looked up from the descriptor of the directory before it, so each lookup
+            // crosses the mounts there in that namespace, and none follows a symlink: O_NOFOLLOW with O_PATH opens
+            // the symlink itself, which O_DIRECTORY refuses on the way and the type check below at the end.
+            var names = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            for (var i = 0; i < names.Length; i++)
+            {
+                if (!TryTerminate(System.Text.Encoding.UTF8.GetBytes(names[i]), out var name))
+                    return null;
+                var flags = O_PATH | O_NOFOLLOW | O_CLOEXEC | (i < names.Length - 1 ? O_DIRECTORY : 0);
+                var next = OpenatNative(current, name, flags);
+                if (next < 0)
+                    return FailedOpen();
+                current.Dispose();
+                current = new SafeFileHandle(next, ownsHandle: true);
+            }
+
+            Span<byte> buffer = stackalloc byte[StatBufferBytes];
+            if (FstatxNative(current, "", AT_EMPTY_PATH, STATX_TYPE | STATX_INO | STATX_BTIME | STATX_MNT_ID, buffer)
+                    != 0
+                || (BitConverter.ToUInt32(buffer) & STATX_MNT_ID) == 0)
+            {
+                return null;
+            }
+            var entry = EntryStatInStatx(buffer);
+            if (entry.Type is FileHandleType.SymbolicLink)
+                return null;
+            var id = (long)BitConverter.ToUInt64(buffer[StatxMountIdAt..]);
+            var device = string.Create(CultureInfo.InvariantCulture,
+                $"{BitConverter.ToUInt32(buffer[136..])}:{BitConverter.ToUInt32(buffer[140..])}");
+            var birth = (BitConverter.ToUInt32(buffer) & STATX_BTIME) != 0
+                ? string.Create(CultureInfo.InvariantCulture,
+                    $"{BitConverter.ToInt64(buffer[80..])}.{BitConverter.ToUInt32(buffer[88..]):D9}")
+                : null;
+            // Asked apart: given STATX_MNT_ID_UNIQUE, the kernel puts the unique ID where the other would be.
+            ulong? unique = null;
+            if (FstatxNative(current, "", AT_EMPTY_PATH, STATX_MNT_ID_UNIQUE, buffer) == 0
+                && (BitConverter.ToUInt32(buffer) & STATX_MNT_ID_UNIQUE) != 0)
+            {
+                unique = BitConverter.ToUInt64(buffer[StatxMountIdAt..]);
+            }
+            return new(unique, id, device, entry.Stat.File.Inode, birth);
+        }
+        finally
+        {
+            current.Dispose();
+        }
+
+        static ProtectMountIdentity? FailedOpen()
+        {
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno is EMFILE or ENFILE)
+                throw new TooManyOpenFilesException($"open failed: errno {errno}");
+            return null;
+        }
     }
 
     /// <summary>Tells whether the directory at <paramref name="path"/> has Linux's casefold flag, under which the

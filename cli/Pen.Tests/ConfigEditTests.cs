@@ -10,6 +10,7 @@ public class ConfigEditTests
         deny = ["d.io"]
         tools = ["go"]
         hide = [".env", "secrets/"]
+        protect = [".envrc", ".vscode/"]
 
         [github]
         acme = "t"
@@ -24,6 +25,7 @@ public class ConfigEditTests
         deny = ["d.io"]
         tools = ["go"]
         hide = [".env", "secrets/"]
+        protect = [".envrc", ".vscode/"]
         github_owner = "acme"
         docker = true
         ports = [3000]
@@ -54,6 +56,10 @@ public class ConfigEditTests
         ("Tools", ConfigKind.Project, ProjectBase.Replace("tools = [\"go\"]", "tools = [\"rust\"]")),
         ("Hide", ConfigKind.User, UserBase.Replace("\"secrets/\"]", "\"keys/\"]")),
         ("Hide", ConfigKind.Project, ProjectBase.Replace("[\".env\", \"secrets/\"]", "[\"secrets/\", \".env\"]")),
+        ("Protect", ConfigKind.User, UserBase.Replace("\".vscode/\"]", "\".idea/\"]")),
+        ("Protect", ConfigKind.User, UserBase.Replace("\".vscode/\"]", "\".vscode\"]")),
+        ("Protect", ConfigKind.Project,
+            ProjectBase.Replace("[\".envrc\", \".vscode/\"]", "[\".vscode/\", \".envrc\"]")),
         ("Replacements", ConfigKind.Project, ProjectBase.Replace("\"fixtures/d.txt\"", "\"fixtures/e.txt\"")),
         ("Replacements", ConfigKind.Project, ProjectBase.Replace("\"c.txt\"", "\"e.txt\"")),
     ];

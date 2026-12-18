@@ -1088,6 +1088,29 @@ internal static partial class Native
         return fd < 0 ? null : new SafeFileHandle(fd, ownsHandle: true);
     }
 
+    [LibraryImport(Libc, EntryPoint = "mkdirat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MkdirAtNative(SafeHandle dir, string path, uint mode);
+
+    /// <summary>
+    /// Makes the directory <paramref name="name"/> in the directory open as <paramref name="directory"/>, with
+    /// mkdirat(2), with <paramref name="mode"/> narrowed by the umask.
+    /// </summary>
+    /// <returns>
+    /// True once made; false, making nothing, if something already has the name (a symlink included).
+    /// </returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="IOException">Anything else stopped it.</exception>
+    /// <remarks>mkdirat never follows a symlink at <paramref name="name"/>: it fails with EEXIST there.</remarks>
+    public static bool MakeDirectoryIn(SafeHandle directory, string name, UnixFileMode mode)
+    {
+        if (MkdirAtNative(directory, name, (uint)mode) == 0)
+            return true;
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == EEXIST)
+            return false;
+        throw ErrnoException(name, errno, "can't be made");
+    }
+
     /// <summary>
     /// Sets the permission bits of the directory at <paramref name="name"/> in the directory open as
     /// <paramref name="directory"/> to <paramref name="mode"/>, never through a symlink there, while it's the one

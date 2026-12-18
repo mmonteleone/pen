@@ -139,6 +139,50 @@ public class EventLogReadingTests
         Assert.DoesNotContain(warning.Details, line => line.StartsWith("  mv -n '/p/big2", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// The protected paths the proxy found lost are read from both files, each path and reason once in first-found
+    /// order, as the proxy wrote them; other lines are skipped.
+    /// </summary>
+    [Fact]
+    public void FindProtectLost_ListsEachPathAndReasonOnce_InTheLogsOrder()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        ProxyTestFiles.WriteEventFile(s, EventLogFiles.Previous,
+            ProxyTestFiles.ProtectLost("/p", ".envrc", ProtectLoss.Replaced),
+            ProxyTestFiles.Moved("/p", "a/.git", "a/.git.pen-quarantine"));
+        ProxyTestFiles.WriteEvents(s,
+            "not an event",
+            ProxyTestFiles.ProtectLost("/p", ".vscode", ProtectLoss.Removed),
+            ProxyTestFiles.ProtectLost("/p", ".envrc", ProtectLoss.Replaced),
+            ProxyTestFiles.ProtectLost("/p", "evil\u001b[2J\n", ProtectLoss.Unprotectable),
+            ProxyTestFiles.ProtectLost("/p", ".vscode", ProtectLoss.Unprotectable),
+            ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", EgressReason.NotAllowed));
+
+        Assert.Equal(
+            [
+                new LostProtection("/p", ".envrc", ProtectLoss.Replaced),
+                new LostProtection("/p", ".vscode", ProtectLoss.Removed),
+                new LostProtection("/p", "evil\u001b[2J\n", ProtectLoss.Unprotectable),
+                new LostProtection("/p", ".vscode", ProtectLoss.Unprotectable),
+            ],
+            ProxyEvents.FindProtectLost(s.ReadEventLines()));
+        Assert.Empty(ProxyEvents.FindProtectLost(
+            [ProxyTestFiles.Event("2026-11-01T10:00:00Z", "blocked.example", EgressReason.NotAllowed)]));
+    }
+
+    /// <summary>The event's line is as the proxy writes it, its reason by name.</summary>
+    [Fact]
+    public void AProtectLostLine_NamesItsKindAndReason()
+    {
+        var line = ProxyTestFiles.ProtectLost("/p", ".claude/settings.json", ProtectLoss.Unprotectable);
+
+        Assert.Equal(
+            """{"type":"event","event":{"kind":"protect-lost","time":"1970-01-01T00:00:00+00:00","tree":"/p",""" +
+            "\"path\":\".claude/settings.json\",\"reason\":\"unprotectable\"}}",
+            line);
+    }
+
     [Fact]
     public void ASessionWithoutAnEventLogHasNoLines()
     {
