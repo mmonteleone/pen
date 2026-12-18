@@ -23,6 +23,7 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen allow <domain…> [--global]` | Save and apply allow rules |
 | `pen deny` | List denied domains and affected allow rules |
 | `pen deny <domain…> [--global]` | Save and apply deny rules |
+| `pen watch [--all] [--no-ask]` | Show each request as the proxy decides it, and [answer blocked ones](network.md#decide-while-the-agent-waits) while the agent waits |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | [Sign unpushed commits](sessions.md#commit-signing) with your host key |
 | `pen upgrade [--no-cache]` | Rebuild the base, agent, and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
@@ -38,6 +39,8 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `--port <port>` | `-p` | Forward a port to localhost for the session. Repeat for more ports |
 | `--tool <name[:version]>` | `-t` | Add a tool or agent for the session. Repeat for more tools |
 | `--global` | `-g` | Apply `allow` or `deny` across projects |
+| `--all` | | Watch every project's running sessions with `watch` |
+| `--no-ask` | | Only show decisions with `watch`, holding no request |
 | `--yes` | `-y` | Approve all pending `trust` requests without prompting |
 | `--no-header` | | Omit the header from `ps` or `worktree list` |
 | `--session <id>` | | Choose a session for `attach` by its `pen ps` ID |

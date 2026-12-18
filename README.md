@@ -111,6 +111,7 @@ pen run npm ci            # one command, then exit
 # While it runs, from another terminal in the same directory
 pen allow                 # see what the proxy blocked
 pen allow example.com     # let a domain through
+pen watch                 # answer blocked requests while the agent waits
 
 # Give a second agent its own checkout
 pen worktree add ../myproject-feature -b feature

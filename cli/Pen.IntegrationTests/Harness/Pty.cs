@@ -5,7 +5,7 @@ namespace Pen.IntegrationTests.Harness;
 /// <summary>Runs pen on a fresh pseudo-terminal through tests/pty-run.py, typing and hanging up on cue.</summary>
 internal sealed class Pty
 {
-    private readonly List<(string Pattern, string Bytes)> _sends = [];
+    private readonly List<(string Pattern, string Bytes, TimeSpan After)> _sends = [];
 
     /// <summary>Gets the regex after which the terminal is closed (SIGHUP to its foreground group), if any.</summary>
     public string? HangupOn { get; init; }
@@ -16,6 +16,10 @@ internal sealed class Pty
     /// <summary>Gets the file pty-run.py writes pen's PID to once it has started, if any, to signal pen
     /// alone.</summary>
     public string? PidFile { get; init; }
+
+    /// <summary>Gets the file the terminal's output is appended to as it comes, if any, to wait for it while pen
+    /// runs.</summary>
+    public string? LogFile { get; init; }
 
     /// <summary>
     /// Gets whether pen runs as a job of an interactive bash, as typed at a prompt, rather than as the terminal's
@@ -40,9 +44,16 @@ internal sealed class Pty
     /// <param name="pattern">A Python regex for the output so far.</param>
     /// <param name="bytes">The bytes, with Python escapes such as \x03 for Ctrl-C.</param>
     /// <returns>This pty.</returns>
-    public Pty SendOn(string pattern, string bytes)
+    public Pty SendOn(string pattern, string bytes) => SendOn(pattern, bytes, TimeSpan.Zero);
+
+    /// <summary>Writes bytes to the terminal a while after the output first matches, in the order added.</summary>
+    /// <param name="pattern">A Python regex for the output so far.</param>
+    /// <param name="bytes">The bytes, with Python escapes such as \x03 for Ctrl-C.</param>
+    /// <param name="after">How long after the output first matches they're written.</param>
+    /// <returns>This pty.</returns>
+    public Pty SendOn(string pattern, string bytes, TimeSpan after)
     {
-        _sends.Add((pattern, bytes));
+        _sends.Add((pattern, bytes, after));
         return this;
     }
 
@@ -53,12 +64,24 @@ internal sealed class Pty
     public PtyResult Run(PenCli pen, params string[] args)
     {
         List<string> options = [Path.Combine(IntegrationEnvironment.RepoRoot, "tests", "pty-run.py")];
-        foreach (var (pattern, bytes) in _sends)
-            options.AddRange(["--send-on", pattern, bytes]);
+        foreach (var (pattern, bytes, after) in _sends)
+        {
+            if (after > TimeSpan.Zero)
+            {
+                options.AddRange(["--send-after", pattern,
+                    after.TotalSeconds.ToString(CultureInfo.InvariantCulture), bytes]);
+            }
+            else
+            {
+                options.AddRange(["--send-on", pattern, bytes]);
+            }
+        }
         if (HangupOn != null)
             options.AddRange(["--hangup-on", HangupOn]);
         if (PidFile != null)
             options.AddRange(["--pid-file", PidFile]);
+        if (LogFile != null)
+            options.AddRange(["--log", LogFile]);
         if (TimeoutSeconds is { } seconds)
             options.AddRange(["--timeout", seconds.ToString(CultureInfo.InvariantCulture)]);
         var limit = TimeSpan.FromSeconds((TimeoutSeconds ?? 120) * 2 + 30);

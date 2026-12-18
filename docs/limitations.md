@@ -127,6 +127,27 @@ Use [read-only GitHub tokens](configuration.md#github) scoped to the repos you n
 
 The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It doesn't intercept TLS or inspect the traffic inside a connection. An agent can open a `CONNECT` tunnel to an allowed name, then send a different TLS SNI, or a different HTTP `Host` inside the tunnel. A plain-HTTP request goes out with its `Host` set to the name the proxy matched. A shared CDN or load balancer may still answer. Existing connections can also remain usable. [`deny`](network.md#denying-domains) blocks requests for a name, not every way of reaching the service.
 
+### Held requests
+
+While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. Some clients give up sooner:
+
+| Client | Waits for the proxy |
+|---|---|
+| curl, Git over HTTPS, Node `fetch`, npm | About 300 seconds or longer, so the hold ends first |
+| Go (`go get`, `go mod download`) | 60 seconds |
+| pip | 15 seconds per try, retrying 5 times |
+| uv | 10 seconds per try, retrying 3 times |
+
+Other clients, including Cargo and the agents themselves, weren't measured. A retry is a new connection that joins the request already waiting for the same host and port. If you answer after the client has given up, `s`, `p`, `g`, and `d` still save their rule, so the agent's next try is decided by it. `o` has nothing left to let through.
+
+Held requests are refused when the proxy restarts or stops. `pen watch` says the requests it showed have ended and watches the session again once its proxy answers.
+
+At most 32 hosts and 128 connections wait at once in each session. Past either limit, a request no rule allows is refused at once. An agent can fill these limits with requests for names it makes up. Each name in a request is the agent's choice, so read it in full before you allow it.
+
+While `pen watch` saves a rule, it doesn't read new requests. If another `pen allow` or `pen deny` is updating the same session, the save waits for it, and requests waiting behind it can time out.
+
+A proxy started by an older Pen can't hold requests. `pen watch` only shows that session's decisions.
+
 ### Open egress
 
 Use `pen allow '*'` only if you're comfortable letting the agent upload data to any public host. A deny rule still blocks the listed name, but other names for the same service can work, including mirrors and CDN domains.

@@ -21,6 +21,45 @@ Retry the request in the sandbox without restarting the session. Pen saves the r
 
 If a live update fails, **run the command again**. `pen ps` can show the saved policy before the proxy applies it. To remove a rule, edit the config file that contains it and restart affected sessions.
 
+## Decide while the agent waits
+
+Run `pen watch` on the host to see each request as the proxy decides it and to answer blocked requests before the agent gives up. Run it from the checkout whose sessions you want to watch, or add `--all` to watch every running session in every project from any directory. Sessions that start later are picked up.
+
+```sh
+pen watch          # this checkout's sessions
+pen watch --all    # every project's sessions
+pen watch --no-ask # only show decisions
+```
+
+Each line shows the time, the session, the method, the host and port, and whether the request went through and why.
+
+While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** instead of refusing it, for up to 45 seconds. Without a `pen watch` asking, those requests are refused at once, as before. Only requests that an allow rule could fix are held. Denied hosts, raw IP addresses, other ports, and malformed requests are still refused at once. For a name no rule can name, such as a single-label host, only `o` and Enter are offered.
+
+`pen watch` shows one held request at a time, oldest first, with its session and how many more are waiting. Type a letter and press Enter:
+
+| Answer | Effect | How long it lasts |
+|---|---|---|
+| `o` | Let the held request through, changing no rule | The requests waiting for this host and port. The client's next connection is asked about again |
+| `s` | Allow the exact host in the asking session | Until that session ends |
+| `p` | Add the host to `allow` in the asking session's `.pen/config.toml` and approve it | Saved. Applies to that checkout's running and future sessions |
+| `g` | Add the host to `allow` in `~/.config/pen/config.toml` | Saved. Applies to every project's sessions |
+| `d` | Deny the exact host in the asking session | Until that session ends |
+| Enter | Refuse the request | The requests waiting for this host and port |
+
+`p` always writes the config of the checkout the asking session started in, not the directory where you ran `pen watch`. Session answers (`s` and `d`) name one exact host, never subdomains. Use `pen allow .example.com` to widen a rule.
+
+**Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows the full name the proxy matches, with internationalized names left in their `xn--` form.
+
+An answer always applies to the request on screen. If that request ends first, because nobody answered in time, another rule decided it, or the session ended, it stays on screen until your next line. `s`, `p`, `g`, and `d` still save their rule where it can apply, so the agent's next try is decided by it. `pen watch` says which still apply. An empty line moves on. `pen watch` drops a line typed before a request appeared or within a second after, and asks you to answer again.
+
+Any rule that takes effect also decides held requests. `pen allow` in another terminal lets matching held requests through, and `pen deny` refuses them at once. **Deny rules still win**, including over `s`.
+
+Quitting `pen watch` with Ctrl-C refuses the requests held, unless another `pen watch` still asks about that session. With `--no-ask`, or when stdin isn't a terminal, `pen watch` only shows decisions and this `pen watch` holds nothing. If two `pen watch` processes ask about the same session, the first answer decides.
+
+Session answers are listed by `pen allow` and `pen deny` with no arguments, under the session they apply to. They're part of the session's policy, so they survive a restart of its proxy, and later `pen allow` or `pen deny` commands keep them. They end with the session. Some clients stop waiting sooner than 45 seconds. See [held requests](limitations.md#held-requests).
+
+To run a program named `watch` in the sandbox, use `pen run watch`.
+
 ## What a block looks like
 
 | Response | What to check |
