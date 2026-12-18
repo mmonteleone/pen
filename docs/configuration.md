@@ -208,7 +208,7 @@ Some project files run code on your machine without asking: editor tasks, MCP se
 protect = [".vscode/", ".mcp.json", ".envrc", ".claude/settings.json"]
 ```
 
-- **A trailing `/` marks a directory.** Everything in it is read-only: the agent can't change, create, rename, or remove anything there. A directory is protected whether or not it exists. If it doesn't, Pen creates an empty one and leaves it in place (Git ignores empty directories).
+- **A trailing `/` marks a directory.** Everything in it is read-only: the agent can't create, rename, or remove anything there, or change what's there through the directory. A file with another hard link elsewhere in the project can still be changed through that link ([limitations](limitations.md#protected-files)). A directory is protected whether or not it exists. If it doesn't, Pen creates an empty one and leaves it in place (Git ignores empty directories).
 - **Without it, an existing path is protected as what it is,** and a missing one is taken as a file. Pen refuses to start if an entry ending in `/` names a file.
 - **Files are protected only if they exist.** Pen warns at startup about a protected file that doesn't, and the agent can create it. Create the file, even empty, to protect it.
 - **Prefer directories.** On macOS, another spelling of a file's name (`.ENVRC` for `.envrc`) can get past its mount, while a directory's mount holds. Protect `.vscode/` rather than `.vscode/tasks.json` where you can. A file such as `.claude/settings.json` has to be protected as a file, since Claude Code writes other files in `.claude/`.

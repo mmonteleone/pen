@@ -4,9 +4,8 @@ using Pen.Shared.Control;
 
 namespace Pen.Tests;
 
-/// <summary>Reading the proxy's record of a session's protected paths from its events dir: the paths that lost their
-/// protection, with how, and a record that's missing, can't be read or is damaged told apart from one that lists no
-/// loss.</summary>
+/// <summary>Reading the proxy's record of a session's protected paths from its events dir, with a record that's
+/// missing, can't be read or is damaged told apart from one that's read.</summary>
 public class ProtectRecordReadingTests
 {
     private static readonly ProtectMountIdentity Mount = new(1041, 41, "0:40", 7, "1.000000000");
@@ -32,7 +31,7 @@ public class ProtectRecordReadingTests
     private static string RecordPath(SessionDir session) => Path.Combine(session.EventsDir, ProtectRecord.FileName);
 
     [Fact]
-    public void ListsEachLostPathWithHow_InTheRecordsOrder()
+    public void AValidRecord_IsRead_WithItsPathsInOrder()
     {
         using var t = new TempDir();
         var s = NewSession(t);
@@ -43,26 +42,6 @@ public class ProtectRecordReadingTests
         Assert.Equal(ProtectRecordOutcome.Read, reading.Outcome);
         Assert.Equal(Record.RunStarted, reading.Record!.RunStarted);
         Assert.Equal(Record.Paths, reading.Record.Paths);
-        Assert.Equal(
-            [
-                new LostProtection("/p", ".claude/settings.json", ProtectLoss.Unverified),
-                new LostProtection("/p", ".envrc", ProtectLoss.Removed),
-                new LostProtection("/p", "evil\u001b[2J\n", ProtectLoss.Replaced),
-            ],
-            reading.Lost);
-    }
-
-    [Fact]
-    public void ARecordWithNoLoss_IsReadAsNoneLost()
-    {
-        using var t = new TempDir();
-        var s = NewSession(t);
-        File.WriteAllBytes(RecordPath(s), (Record with { Paths = [Record.Paths[0], Record.Paths[3]] }).Format());
-
-        var reading = s.ReadProtectRecord();
-
-        Assert.Equal(ProtectRecordOutcome.Read, reading.Outcome);
-        Assert.Empty(reading.Lost);
     }
 
     [Fact]
@@ -74,7 +53,6 @@ public class ProtectRecordReadingTests
 
         Assert.Equal(ProtectRecordOutcome.Missing, reading.Outcome);
         Assert.Null(reading.Record);
-        Assert.Empty(reading.Lost);
         // Nor is a session without an events dir.
         Assert.Equal(
             ProtectRecordOutcome.Missing,
@@ -98,7 +76,6 @@ public class ProtectRecordReadingTests
         var reading = s.ReadProtectRecord();
 
         Assert.Equal(ProtectRecordOutcome.Unreadable, reading.Outcome);
-        Assert.Empty(reading.Lost);
     }
 
     [Theory]
@@ -120,7 +97,6 @@ public class ProtectRecordReadingTests
         var reading = s.ReadProtectRecord();
 
         Assert.Equal(ProtectRecordOutcome.Damaged, reading.Outcome);
-        Assert.Empty(reading.Lost);
     }
 
     [Fact]

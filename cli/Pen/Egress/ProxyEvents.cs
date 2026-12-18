@@ -3,8 +3,7 @@ using Pen.Shared.Control;
 
 namespace Pen.Egress;
 
-/// <summary>Reads what a session's proxy refused, what its watcher moved aside, and which protected paths lost their
-/// protection, from its event log.</summary>
+/// <summary>Reads what a session's proxy refused and what its watcher moved aside from its event log.</summary>
 /// <remarks>
 /// Each line is a <see cref="ControlReply"/> as pen-proxy writes it (<see cref="EventLogFiles"/>). Hosts and paths are
 /// the agent's, so whoever prints them escapes them.
@@ -66,25 +65,6 @@ internal static class ProxyEvents
         }
         kept.Reverse();
         return kept;
-    }
-
-    /// <summary>Finds the protected paths whose protection the proxy found lost in <paramref name="lines"/>.</summary>
-    /// <returns>Each path and reason once, in first-found order.</returns>
-    /// <remarks>The proxy reports a path once in a session, but once in each of its runs where it couldn't keep its
-    /// record across a restart, so a path may be reported again, for the same reason or another.</remarks>
-    public static IReadOnlyList<LostProtection> FindProtectLost(IEnumerable<string> lines)
-    {
-        List<LostProtection> found = [];
-        HashSet<LostProtection> seen = [];
-        foreach (var line in lines)
-        {
-            if (Parse(line) is not ControlReply.Event { Body: ProtectLost lost })
-                continue;
-            LostProtection protection = new(lost.Tree, lost.Path, lost.Reason);
-            if (seen.Add(protection))
-                found.Add(protection);
-        }
-        return found;
     }
 
     /// <summary>Parses <paramref name="line"/> as an event of a refusal the policy made.</summary>

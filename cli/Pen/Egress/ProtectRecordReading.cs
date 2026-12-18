@@ -18,13 +18,6 @@ internal sealed record ProtectRecordReading(ProtectRecordOutcome Outcome, Protec
     /// <summary>Gets the reading of something that can't be read as a record.</summary>
     public static ProtectRecordReading Unreadable { get; } = new(ProtectRecordOutcome.Unreadable, null);
 
-    /// <summary>Gets the protected paths the record says lost their protection, with how, in its order; none where
-    /// it couldn't be read, which <see cref="Outcome"/> tells apart from none lost.</summary>
-    public IReadOnlyList<LostProtection> Lost =>
-        Record is { } record
-            ? [.. record.FindLost().Select(lost => new LostProtection(record.Tree, lost.Path, lost.Reason))]
-            : [];
-
     /// <summary>Reads a record's bytes.</summary>
     /// <param name="bytes">The bytes.</param>
     /// <returns>The reading: <see cref="ProtectRecordOutcome.Read"/>, or <see cref="ProtectRecordOutcome.Damaged"/>
