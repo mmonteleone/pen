@@ -470,12 +470,11 @@ internal sealed class WatchCommand(
         _waiting.Remove(ask);
         if (ask != _shown)
             return;
-        var choices = DescribeChoicesToSave(ask);
-        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id}: " +
-            WatchLines.DescribeEnd(outcome),
-            hint: choices.Length > 0
-                ? $"{choices} still saves a rule for the agent's next try, and an empty line moves on"
-                : "an empty line moves on");
+        var keys = ListChoicesToSave(ask);
+        Out.Ask(WatchLines.FormatRequest(ask.Asked), [WatchLines.DescribeEnd(outcome)],
+            hint: keys.Count > 0
+                ? $"[{string.Join('/', keys)}] still saves a rule for the next try; ⏎ moves on"
+                : "⏎ moves on");
     }
 
     /// <summary>Ends the asks whose end never came (their event lost) once they're well past their deadline, as the
@@ -515,8 +514,8 @@ internal sealed class WatchCommand(
         _scrolled = false;
         if (_shown is not { } ask)
             return;
-        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id} " +
-            $"{(ask.HasEnded ? "has ended" : "is waiting")}: {DescribeAnswers(ask)}");
+        Out.Ask($"{(ask.HasEnded ? "ended" : "waiting")}: {WatchLines.FormatRequest(ask.Asked)} " +
+            $"[{string.Join('/', ListKeys(ask))}]");
     }
 
     /// <summary>Counts the open asks waiting behind the one on screen.</summary>
@@ -528,14 +527,12 @@ internal sealed class WatchCommand(
     {
         var asked = ask.Asked;
         var more = CountWaiting();
-        var headline = $"{WatchLines.FormatTime(asked.Time)}  {WatchLines.FormatRequest(asked)} from the session " +
-            $"{ask.Session.Session.Id} in {ask.Session.Where}, {DescribeTimeLeft(ask)}" +
+        // The host once, on a line of its own, and every other line short, so a narrow terminal wraps none of them.
+        var headline = $"{WatchLines.FormatTime(asked.Time)}  {WatchLines.FormatRequest(asked)}";
+        var from = $"from the session {ask.Session.Session.Id} in {ask.Session.Where}, {DescribeTimeLeft(ask)}" +
             (more > 0 ? $", {more} more waiting" : "");
-        var projectConfig = ask.Session.ProjectDir is { } dir
-            ? Out.Field(host.Display(Path.Combine(dir, ".pen", ConfigLoader.FileName)))
-            : null;
-        Out.Ask(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
-            projectConfig, host.Display(host.UserConfigPath)));
+        Out.Ask(headline, [from, .. WatchLines.FormatChoices(EgressGrants.IsGrantable(asked.Host),
+            hasProject: ask.Session.ProjectDir is not null, host.Display(host.UserConfigPath))]);
         Notify(ask);
     }
 
@@ -682,15 +679,37 @@ internal sealed class WatchCommand(
             : "answer o, or an empty line to refuse";
     }
 
+    /// <summary>Lists the keys that answer <paramref name="ask"/>, for the reminder: o while it's open, those
+    /// <see cref="DescribeChoicesToSave"/> names, then ⏎.</summary>
+    private static List<string> ListKeys(WatchedAsk ask)
+    {
+        List<string> keys = ask.HasEnded ? [] : ["o"];
+        keys.AddRange(ListChoicesToSave(ask));
+        keys.Add("⏎");
+        return keys;
+    }
+
     /// <summary>Lists the answers that would still save a rule for <paramref name="ask"/>, as "s, p, g or d": those
     /// its host, its session and how it ended leave.</summary>
     /// <remarks>Once a policy has denied it, no allow is offered: a deny wins over every allow.</remarks>
     /// <returns>The list; empty when no rule can name its host or none would change anything.</returns>
     private static string DescribeChoicesToSave(WatchedAsk ask)
     {
-        if (!EgressGrants.IsGrantable(ask.Asked.Host))
-            return "";
+        var letters = ListChoicesToSave(ask);
+        return letters.Count switch
+        {
+            0 => "",
+            1 => letters[0],
+            _ => $"{string.Join(", ", letters[..^1])} or {letters[^1]}",
+        };
+    }
+
+    /// <summary>Lists the letters <see cref="DescribeChoicesToSave"/> names, in order.</summary>
+    private static List<string> ListChoicesToSave(WatchedAsk ask)
+    {
         List<string> letters = [];
+        if (!EgressGrants.IsGrantable(ask.Asked.Host))
+            return letters;
         var denied = ask.Outcome == AskOutcome.Denied;
         if (!ask.SessionEnded && ask.Outcome != AskOutcome.Allowed && !denied)
             letters.Add("s");
@@ -700,12 +719,7 @@ internal sealed class WatchCommand(
             letters.Add("g");
         if (!ask.SessionEnded && !denied)
             letters.Add("d");
-        return letters.Count switch
-        {
-            0 => "",
-            1 => letters[0],
-            _ => $"{string.Join(", ", letters[..^1])} or {letters[^1]}",
-        };
+        return letters;
     }
 
     /// <summary>Reads an answer: o, s, p, g, d or an empty line, among those <paramref name="ask"/> offers.</summary>
