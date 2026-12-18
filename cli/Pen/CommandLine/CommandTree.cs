@@ -141,7 +141,7 @@ internal sealed class CommandTree
         Deny.Validators.Add(result => ValidateGlobal(result, "deny", DenyGlobal, DenyDomains));
 
         Watch = AddCommand("watch",
-            "show this directory's sessions' requests as they're decided, and answer those waiting", WatchDetails);
+            "approve blocked requests as they happen", WatchDetails);
         WatchAll = AddFlag(Watch, "--all", null, "watch every project's running sessions, from any directory");
         WatchNoAsk = AddFlag(Watch, "--no-ask", null,
             "only show, never asking: requests no rule allows are refused at once, as without pen watch");
@@ -838,15 +838,11 @@ internal sealed class CommandTree
     private const string WatchDetails = """
         pen watch [--all] [--no-ask] [--no-notify]
 
-        Shows each request the proxy of a running session decides, as it decides it:
-        the time, the session, the method, host and port, and whether it went through
-        and why. By default it watches the sessions started in this directory (the main
-        checkout and each linked worktree are separate); --all watches every project's,
-        from any directory. Sessions that start later are picked up.
-
-        While pen watch runs on a terminal, a request no rule allows waits for your
-        answer instead of being refused at once, for up to 45 s. pen watch shows one at
-        a time, oldest first, with its session, and what each answer does:
+        Approves blocked requests on demand. While pen watch runs on a terminal, a
+        request no rule allows waits up to 45 s for your answer instead of being
+        refused, so the agent doesn't fail first. pen watch shows one at a time, rings
+        the terminal's bell and sends a desktop notification (--no-notify turns both
+        off). Type a letter and press Enter:
 
           o  let this request through, changing nothing
           s  allow the host in this session until it ends
@@ -855,18 +851,13 @@ internal sealed class CommandTree
           d  deny the host in this session until it ends
           ⏎  (an empty line) refuse this request
 
-        Nobody answering in time, or quitting pen watch, refuses it, as does a host
-        any deny covers. The agent chooses the names it asks for, so read each in full
-        before you allow it. An answer is always for the request on screen: one that
-        ends stays there until your next line, which still saves its rule (s, p, g or
-        d) or, empty, moves on, and a line typed before or within a second of a
-        request appearing is dropped. With --no-ask, or when stdin isn't a terminal,
-        pen watch only shows, and requests no rule allows are refused at once. Ctrl-C
-        ends it.
+        The agent chooses the names it asks for, so read each in full before you allow
+        it. Nobody answering in time, or quitting pen watch, refuses the request.
 
-        When it shows a request waiting, pen watch rings the terminal's bell and sends
-        a desktop notification (OSC 9 to iTerm2, OSC 777 to other terminals), at most
-        once every 5 s, naming only the session's project. --no-notify turns both off.
+        pen watch also shows every request the proxy decides: the time, the session,
+        the method, host and port, and whether it went through and why. It watches the
+        sessions started in this directory, including later ones; --all watches every
+        project's. With --no-ask, or when stdin isn't a terminal, it only shows.
 
         """;
 

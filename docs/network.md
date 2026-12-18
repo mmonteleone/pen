@@ -23,12 +23,12 @@ If a live update fails, **run the command again**. `pen ps` can show the saved p
 
 ## Decide while the agent waits
 
-Run `pen watch` on the host to see each request as the proxy decides it, and to answer blocked ones before the agent gives up. It covers sessions started in the current checkout, including ones that start later.
+Run `pen watch` on the host to approve blocked requests on demand. The proxy holds each one while you decide, so the agent doesn't fail first. `pen watch` also shows every request the proxy decides. It covers sessions started in the current checkout, including ones that start later.
 
 ```sh
 pen watch             # this checkout's sessions
 pen watch --all       # every project's sessions, from any directory
-pen watch --no-ask    # only show decisions
+pen watch --no-ask    # only show decisions, never ask
 pen watch --no-notify # no bell or desktop notification
 ```
 
