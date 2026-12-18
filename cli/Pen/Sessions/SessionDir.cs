@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using Pen.Egress;
 using Pen.GitProtection;
 using Pen.Platform;
 using Pen.Projects;
@@ -403,6 +404,14 @@ internal sealed class SessionDir(string projectKey, string path)
     /// </remarks>
     public string ToolDomainsFile => GetPath("tool-domains");
 
+    /// <summary>Gets the path of the hosts the session alone allows or denies, as pen watch's answers granted them
+    /// (<see cref="EgressGrants"/>).</summary>
+    /// <remarks>
+    /// In the session dir itself, which no container mounts, so only Pen writes it; the proxy sees the grants only in
+    /// the policy of its proxy.json. Rewriting the session's policy keeps them, and they end with the session.
+    /// </remarks>
+    public string EgressGrantsFile => GetPath("egress-grants");
+
     /// <summary>
     /// Gets the path of the marker of a docker session, whose compose calls all pass --profile docker.
     /// </summary>
@@ -644,6 +653,36 @@ internal sealed class SessionDir(string projectKey, string path)
     /// <summary>Reads the domains the session's tools brought.</summary>
     /// <returns>The domains; none for a session started by a Pen that didn't record them.</returns>
     public string[] ReadToolDomains() => File.Exists(ToolDomainsFile) ? File.ReadAllLines(ToolDomainsFile) : [];
+
+    /// <summary>Reads the hosts the session alone allows or denies.</summary>
+    /// <returns>The grants, each list without an entry that isn't one exact host name
+    /// (<see cref="EgressGrants.IsGrantable"/>); none when the file is missing, unreadable or damaged.</returns>
+    public EgressGrants ReadEgressGrants()
+    {
+        try
+        {
+            if (!File.Exists(EgressGrantsFile))
+                return EgressGrants.None;
+            return JsonSerializer.Deserialize(File.ReadAllBytes(EgressGrantsFile),
+                EgressGrantsJson.Default.EgressGrants)?.Validated() ?? EgressGrants.None;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException
+            or NotSupportedException)
+        {
+            return EgressGrants.None;
+        }
+    }
+
+    /// <summary>Writes the hosts the session alone allows or denies, replacing the file whole through a rename.
+    /// </summary>
+    public void WriteEgressGrants(EgressGrants grants)
+    {
+        var temporary = EgressGrantsFile + ".tmp";
+        File.Delete(temporary);
+        File.WriteAllBytes(temporary,
+            JsonSerializer.SerializeToUtf8Bytes(grants, EgressGrantsJson.Default.EgressGrants));
+        File.Move(temporary, EgressGrantsFile, overwrite: true);
+    }
 
     /// <summary>Reads whether the session started in a repo, and its common git dir.</summary>
     /// <returns>

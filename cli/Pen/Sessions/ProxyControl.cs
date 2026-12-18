@@ -231,7 +231,8 @@ internal sealed class ProxyControl(
         }
     }
 
-    /// <summary>Subscribes to the proxy's events, on a connection of their own.</summary>
+    /// <summary>Subscribes to the proxy's events, on a connection of their own, which takes requests too (asks and
+    /// answers) with this client's deadline for each reply.</summary>
     /// <returns>The stream; the caller disposes it.</returns>
     /// <exception cref="PenException">The proxy didn't answer in time, or couldn't be reached.</exception>
     public ProxyEventStream Subscribe()
@@ -244,7 +245,7 @@ internal sealed class ProxyControl(
                 try
                 {
                     Ask<ControlReply.Subscribed>(bridge, new ControlRequest.Subscribe());
-                    return new ProxyEventStream(bridge, timing.Grace);
+                    return new ProxyEventStream(bridge, timing.Exchange, timing.Grace, clock);
                 }
                 catch
                 {
@@ -452,7 +453,9 @@ internal sealed class ProxyControl(
         return reply as TReply ?? throw Unexpected(reply);
     }
 
-    private static void Send(ProcLink bridge, ControlRequest request)
+    /// <summary>Writes <paramref name="request"/> to <paramref name="bridge"/> as one line.</summary>
+    /// <exception cref="PenException">It's over <see cref="ControlProtocol.MaxLineBytes"/>.</exception>
+    internal static void Send(ProcLink bridge, ControlRequest request)
     {
         var line = JsonSerializer.SerializeToUtf8Bytes(request, ControlJson.Default.ControlRequest);
         if (line.Length > ControlProtocol.MaxLineBytes)

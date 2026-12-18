@@ -17,7 +17,8 @@ namespace Pen.Egress;
 /// selected for the session starting, the configured tools approved now, or the domains a running session recorded
 /// when it started. The allow lists merge the defaults, the user's allow, the project's allow as
 /// <see cref="TrustGate.SelectAllowedDomains"/> takes it and those tool domains; the deny list merges the user's and
-/// the project's deny, all of it, since deny needs no approval.
+/// the project's deny, all of it, since deny needs no approval. A running session's own grants
+/// (<see cref="EgressGrants"/>) join both; a session starting has none.
 /// </remarks>
 internal static class EgressPolicyResolver
 {
@@ -35,7 +36,7 @@ internal static class EgressPolicyResolver
         var toolDomains = ToolSpec.ListDomains(sessionTools, catalog);
         // The same project domains pen allow applies live: what the gate let through, never on the user's "*" alone.
         var projectAllow = TrustGate.SelectAllowedDomains(context.User, context.ProjectConfig, trust);
-        return Merge(context.User, context.ProjectConfig, projectAllow, toolDomains);
+        return Merge(context.User, context.ProjectConfig, projectAllow, toolDomains, EgressGrants.None);
     }
 
     /// <summary>Resolves what a session started now would be allowed and denied, for pen allow's listing.</summary>
@@ -50,7 +51,7 @@ internal static class EgressPolicyResolver
         var toolDomains = ToolSpec.ListDomains(
             context.User.Tools.Concat(store.SelectApprovedTools(context.ProjectConfig.Tools, catalog)),
             catalog);
-        return Merge(context.User, context.ProjectConfig, approved, toolDomains);
+        return Merge(context.User, context.ProjectConfig, approved, toolDomains, EgressGrants.None);
     }
 
     /// <summary>
@@ -59,14 +60,33 @@ internal static class EgressPolicyResolver
     /// </summary>
     /// <remarks>
     /// The tools' domains are the ones it started with (tool-domains), so a tools entry added to either config file
-    /// since adds nothing.
+    /// since adds nothing. The hosts the session alone allows join the allow sources, and those it denies the deny
+    /// list (<see cref="SessionDir.ReadEgressGrants"/>), so deny still beats every allow, the session's own included.
     /// </remarks>
     /// <exception cref="PenException">A config file can't be read or parsed.</exception>
     public static EgressPolicy ForRunningSession(
         HostEnv host,
         SessionDir session,
         string projectDir,
-        RecipeCatalog catalog)
+        RecipeCatalog catalog) =>
+        ForRunningSession(host, session, projectDir, catalog, session.ReadEgressGrants());
+
+    /// <summary>
+    /// Resolves what <paramref name="session"/>, started in <paramref name="projectDir"/>, gets with
+    /// <paramref name="grants"/> as its own allows and denies, reading the config files.
+    /// </summary>
+    /// <param name="host">The host user's environment.</param>
+    /// <param name="session">The session, whose tool domains count.</param>
+    /// <param name="projectDir">The directory it started in, whose .pen/ counts.</param>
+    /// <param name="catalog">The recipes the config files' tools come from.</param>
+    /// <param name="grants">The session's own allows and denies, each an exact host name.</param>
+    /// <exception cref="PenException">A config file can't be read or parsed.</exception>
+    internal static EgressPolicy ForRunningSession(
+        HostEnv host,
+        SessionDir session,
+        string projectDir,
+        RecipeCatalog catalog,
+        EgressGrants grants)
     {
         var user = ConfigLoader.LoadUser(host.ConfigDir, host.Display(host.ConfigDir), catalog);
         var projectConfig = ConfigLoader.LoadProject(Path.Combine(projectDir, ".pen"),
@@ -75,7 +95,7 @@ internal static class EgressPolicyResolver
             TrustStore.Load(host.GetRuntimeDir(session.ProjectKey), projectDir));
         // The file is plain text a bad line can sit in; one that isn't a domain is left out, not fatal.
         string[] toolDomains = [.. session.ReadToolDomains().Where(EgressDomains.IsValidDomain)];
-        return Merge(user, projectConfig, approved, toolDomains);
+        return Merge(user, projectConfig, approved, toolDomains, grants.Validated());
     }
 
     /// <summary>Merges the allow sources and the deny lists.</summary>
@@ -83,15 +103,18 @@ internal static class EgressPolicyResolver
     /// <param name="projectConfig">The project's config.</param>
     /// <param name="projectAllow">The project's allow entries a session may take.</param>
     /// <param name="toolDomains">The tools' domains, from the entry point's own source.</param>
+    /// <param name="grants">A running session's own allows and denies, validated; none for the others.</param>
     private static EgressPolicy Merge(
         UserConfiguration user,
         ProjectConfiguration projectConfig,
         IReadOnlyList<string> projectAllow,
-        IReadOnlyList<string> toolDomains)
+        IReadOnlyList<string> toolDomains,
+        EgressGrants grants)
     {
         IEnumerable<string>[] sources = [Allowlist.ParseList(Embedded.ReadText("proxy/allowlist.txt")), user.Allow,
-            projectAllow, toolDomains];
-        return FromSources(sources, Allowlist.MergeDeny(user, projectConfig), toolDomains);
+            projectAllow, toolDomains, grants.Allow];
+        var deny = EgressDomains.Merge(Allowlist.MergeDeny(user, projectConfig), grants.Deny);
+        return FromSources(sources, deny, toolDomains);
     }
 
     /// <summary>Merges <paramref name="allowSources"/> into a policy with the merged <paramref name="deny"/>.</summary>

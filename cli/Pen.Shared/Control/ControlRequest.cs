@@ -39,8 +39,10 @@ internal abstract record ControlRequest
     /// connection asks, the proxy holds a request no rule allows instead of refusing it, publishing
     /// <see cref="EgressAsked"/>; once the last one closes, every hold is refused. Right after
     /// <see cref="ControlReply.Asking"/> comes an <see cref="EgressAsked"/> for each ask open by then, and none of
-    /// those again later on this connection; one this connection's subscription carried before
-    /// <see cref="ControlReply.Asking"/> may come twice, so ids tell asks apart.</remarks>
+    /// those again later on this connection. That list is authoritative: the asks open on the connection are exactly
+    /// those it lists and those whose <see cref="EgressAsked"/> comes later. One the subscription carried before
+    /// <see cref="ControlReply.Asking"/> that the list leaves out has ended, and its <see cref="EgressAskEnded"/> may
+    /// never come on this connection, so a client takes asks only from the list on.</remarks>
     public sealed record Ask : ControlRequest;
 
     /// <summary>Decides an open ask, answered by <see cref="ControlReply.Answered"/>, or by

@@ -140,6 +140,12 @@ internal sealed class CommandTree
             "project, and apply them to all running sessions");
         Deny.Validators.Add(result => ValidateGlobal(result, "deny", DenyGlobal, DenyDomains));
 
+        Watch = AddCommand("watch",
+            "show this directory's sessions' requests as they're decided, and answer those waiting", WatchDetails);
+        WatchAll = AddFlag(Watch, "--all", null, "watch every project's running sessions, from any directory");
+        WatchNoAsk = AddFlag(Watch, "--no-ask", null,
+            "only show, never asking: requests no rule allows are refused at once, as without pen watch");
+
         Init = AddCommand("init", "write a starting .pen/config.toml for this project", InitDetails);
 
         Trust = AddCommand("trust", "review and approve what this project's .pen/ asks for", TrustDetails);
@@ -284,6 +290,13 @@ internal sealed class CommandTree
     public Argument<string[]> DenyDomains { get; }
 
     public Option<bool> DenyGlobal { get; }
+
+    /// <summary>Gets pen watch: showing running sessions' egress decisions and answering held requests.</summary>
+    public SclCommand Watch { get; }
+
+    public Option<bool> WatchAll { get; }
+
+    public Option<bool> WatchNoAsk { get; }
 
     public SclCommand Init { get; }
 
@@ -815,6 +828,37 @@ internal sealed class CommandTree
         the defaults, either config.toml, agents' and tools' domains, and '*'. A leading
         dot (.example.com) also denies subdomains; gist.github.com denies one host under
         an allowed .github.com.
+
+        """;
+
+    private const string WatchDetails = """
+        pen watch [--all] [--no-ask]
+
+        Shows each request the proxy of a running session decides, as it decides it:
+        the time, the session, the method, host and port, and whether it went through
+        and why. By default it watches the sessions started in this directory (the main
+        checkout and each linked worktree are separate); --all watches every project's,
+        from any directory. Sessions that start later are picked up.
+
+        While pen watch runs on a terminal, a request no rule allows waits for your
+        answer instead of being refused at once, for up to 45 s. pen watch shows one at
+        a time, oldest first, with its session, and what each answer does:
+
+          o  let this request through, changing nothing
+          s  allow the host in this session until it ends
+          p  add the host to allow in the session's .pen/config.toml and approve it
+          g  add the host to allow in ~/.config/pen/config.toml
+          d  deny the host in this session until it ends
+          ⏎  (an empty line) refuse this request
+
+        Nobody answering in time, or quitting pen watch, refuses it, as does a host
+        any deny covers. The agent chooses the names it asks for, so read each in full
+        before you allow it. An answer is always for the request on screen: one that
+        ends stays there until your next line, which still saves its rule (s, p, g or
+        d) or, empty, moves on, and a line typed before or within a second of a
+        request appearing is dropped. With --no-ask, or when stdin isn't a terminal,
+        pen watch only shows, and requests no rule allows are refused at once. Ctrl-C
+        ends it.
 
         """;
 

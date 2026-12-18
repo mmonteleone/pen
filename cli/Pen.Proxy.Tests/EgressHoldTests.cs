@@ -439,7 +439,7 @@ public sealed class EgressHoldTests : EgressProxyHarness
         Assert.False(answered);
         Assert.Equal(
             new EgressRuling(EgressRoute.Refuse, EgressReason.Denied),
-            await hold.WaitAsync(CancellationToken.None, CancellationToken.None));
+            await hold.WaitAsync(CancellationToken.None, CancellationToken.None).WaitAsync(Patience, Cancellation));
         Assert.Equal(new PolicyApplied(1), await NextEventAsync());
         Assert.Equal(new EgressAskEnded(asked.Id, _time.GetUtcNow(), AskOutcome.Denied), await NextEventAsync());
         Assert.Equal(0, asks.Held);
@@ -459,8 +459,12 @@ public sealed class EgressHoldTests : EgressProxyHarness
         Asks.StopAll();
 
         var refused = new EgressRuling(EgressRoute.Refuse, EgressReason.NotAllowed);
-        Assert.Equal(refused, await pypi.WaitAsync(CancellationToken.None, CancellationToken.None));
-        Assert.Equal(refused, await other.WaitAsync(CancellationToken.None, CancellationToken.None));
+        Assert.Equal(
+            refused,
+            await pypi.WaitAsync(CancellationToken.None, CancellationToken.None).WaitAsync(Patience, Cancellation));
+        Assert.Equal(
+            refused,
+            await other.WaitAsync(CancellationToken.None, CancellationToken.None).WaitAsync(Patience, Cancellation));
         Assert.Equal(AskOutcome.Stopping, (await NextEventAsync<EgressAskEnded>()).Outcome);
         Assert.Equal(AskOutcome.Stopping, (await NextEventAsync<EgressAskEnded>()).Outcome);
         Assert.Equal(0, Asks.Held);

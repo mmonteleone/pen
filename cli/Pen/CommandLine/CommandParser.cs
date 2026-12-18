@@ -254,6 +254,8 @@ internal static class CommandParser
                 ? new DenyDomainsInvocation([.. domains], result.GetValue(tree.DenyGlobal))
                 : new ListDeniedInvocation();
         }
+        if (parsed == tree.Watch)
+            return new WatchInvocation(result.GetValue(tree.WatchAll), result.GetValue(tree.WatchNoAsk));
         if (parsed == tree.Trust)
             return new TrustInvocation(ReadTrustMode(tree, result));
         if (parsed == tree.Clean)

@@ -825,4 +825,56 @@ public class ProxyControlTests
         Assert.Equal(new ProxyStreamRead.Ended("pen-proxy closed the stream"), stream.Read(TimeSpan.FromSeconds(10)));
         Assert.IsType<ProxyStreamRead.Ended>(stream.Read(TimeSpan.FromSeconds(10)));
     }
+
+    [Fact]
+    public void Subscribe_ReadsEachRequestsReplyAmongTheEvents_PairedWithTheRequest()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"subscribed"}'
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            echo '{"type":"event","event":{"kind":"policy-applied","revision":3}}'
+            echo '{"type":"asking"}'
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            echo '{"type":"error","code":"ask-ended","message":"no"}'
+            while IFS= read -r line; do :; done
+            """));
+        using var control = Connect(t);
+        using var stream = control.Subscribe();
+
+        stream.Send(new ControlRequest.Ask());
+        Assert.Equal(new ProxyStreamRead.Event(new PolicyApplied(3)), stream.Read(TimeSpan.FromSeconds(10)));
+        Assert.Equal(
+            new ProxyStreamRead.Reply(new ControlRequest.Ask(), new ControlReply.Asking()),
+            stream.Read(TimeSpan.FromSeconds(10)));
+        var answer = new ControlRequest.Answer(4, AskVerdict.Once);
+        stream.Send(answer);
+        var reply = Assert.IsType<ProxyStreamRead.Reply>(stream.Read(TimeSpan.FromSeconds(10)));
+        Assert.Equal(answer, reply.Request);
+        Assert.Equal(ControlErrors.AskEnded, Assert.IsType<ControlReply.Error>(reply.Body).Code);
+        Assert.Equal(["""{"type":"ask"}""", """{"type":"answer","id":4,"verdict":"once"}"""], Received(t, 1)[2..]);
+    }
+
+    [Fact]
+    public void Subscribe_EndsTheStream_WhenARequestGoesUnansweredPastTheExchangeTimeout()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"subscribed"}'
+            while IFS= read -r line; do :; done
+            """));
+        using var control = Connect(t, Quick with { Exchange = TimeSpan.FromMilliseconds(300) });
+        using var stream = control.Subscribe();
+
+        stream.Send(new ControlRequest.Ask());
+        var started = Stopwatch.StartNew();
+        var read = stream.Read(TimeSpan.FromSeconds(10));
+        while (read is ProxyStreamRead.Idle && started.Elapsed < TimeSpan.FromSeconds(10))
+            read = stream.Read(TimeSpan.FromSeconds(10));
+
+        Assert.IsType<ProxyStreamRead.Ended>(read);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), $"it waited {started.Elapsed}");
+    }
 }

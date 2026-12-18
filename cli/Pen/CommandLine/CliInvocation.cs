@@ -26,6 +26,13 @@ internal sealed record RunInvocation(
 /// <param name="Command">The command to run, exactly as given; empty for a shell.</param>
 internal sealed record AttachInvocation(string? SessionId, IReadOnlyList<string> Command) : CliInvocation;
 
+/// <summary>pen watch: shows running sessions' egress decisions as they're made, and asks about held requests.
+/// </summary>
+/// <param name="All">Whether --all was given: every project's running sessions, not only this directory's.</param>
+/// <param name="NoAsk">Whether --no-ask was given: only show, never asking, so no proxy holds a request for it.
+/// </param>
+internal sealed record WatchInvocation(bool All, bool NoAsk) : CliInvocation;
+
 /// <summary>pen allow &lt;domain…&gt;: adds domains to allow and applies them to running sessions.</summary>
 /// <param name="Domains">The domains, lowercased and without duplicates; never empty.</param>
 /// <param name="Global">Whether --global was given: the user's config.toml instead of the project's.</param>
