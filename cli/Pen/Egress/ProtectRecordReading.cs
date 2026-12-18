@@ -6,7 +6,8 @@ namespace Pen.Egress;
 /// (<see cref="ProtectRecord"/>): the protected paths that lost their protection, and how.</summary>
 /// <param name="Outcome">How reading it went: only <see cref="ProtectRecordOutcome.Read"/> says which paths were lost,
 /// and so that none were where it lists none.</param>
-/// <param name="Record">The record, with <see cref="ProtectRecordOutcome.Read"/>; otherwise null.</param>
+/// <param name="Record">The record, with <see cref="ProtectRecordOutcome.Read"/>, and with
+/// <see cref="ProtectRecordOutcome.Incomplete"/> where it could be read; otherwise null.</param>
 /// <remarks>Its paths come from pen-proxy, which takes them from proxy.json, not from the agent; whoever prints them
 /// escapes them all the same, as the end's other paths.</remarks>
 internal sealed record ProtectRecordReading(ProtectRecordOutcome Outcome, ProtectRecord? Record)

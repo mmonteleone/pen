@@ -36,6 +36,7 @@ public class SessionEndTests
     [InlineData("served-worktrees")]
     [InlineData("trusted-roots")]
     [InlineData("docker")]
+    [InlineData("proxy-last-start")]
     public void Delete_RemovesComposeYamlBeforeTheRecordsAnOpenSessionHas(string record)
     {
         using var t = new TempDir();

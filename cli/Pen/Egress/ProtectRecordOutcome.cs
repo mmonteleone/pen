@@ -16,4 +16,9 @@ internal enum ProtectRecordOutcome
 
     /// <summary>It was read but isn't a record pen-proxy writes.</summary>
     Damaged,
+
+    /// <summary>pen-proxy found a loss it couldn't write into it
+    /// (<see cref="Shared.Control.ProtectRecord.IncompleteMarkerName"/>), so it may lack one; what it lists, where it
+    /// could be read, is lost all the same.</summary>
+    Incomplete,
 }

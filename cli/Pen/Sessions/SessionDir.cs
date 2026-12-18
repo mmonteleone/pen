@@ -166,6 +166,32 @@ internal sealed class SessionDir(string projectKey, string path)
         }
     }
 
+    /// <summary>Tells whether the session's proxy.json names a path for start.sh to make read-only
+    /// (<see cref="ProxyConfigFile.ProtectSettings"/>), so its proxy keeps a <see cref="ProtectRecord"/>.</summary>
+    /// <returns>Whether it does: false where it names none, as one an older Pen wrote, or can't be read.</returns>
+    /// <remarks>Read apart from <see cref="ReadProxyConfig"/>, whose strict reading refuses the proxy.json of a
+    /// project outside a repo, which pen writes with no git dir for the watcher.</remarks>
+    public bool ReadProtectsPaths()
+    {
+        try
+        {
+            using var config = JsonDocument.Parse(File.ReadAllBytes(ProxyConfigPath));
+            return config.RootElement.ValueKind is JsonValueKind.Object
+                && config.RootElement.TryGetProperty("Protect", out var protect)
+                && protect.ValueKind is JsonValueKind.Object
+                && protect.TryGetProperty("Paths", out var paths)
+                && paths.ValueKind is JsonValueKind.Array
+                && paths.EnumerateArray().Any(path => path.ValueKind is JsonValueKind.Object
+                    && path.TryGetProperty("Kind", out var kind)
+                    && kind.ValueKind is JsonValueKind.String
+                    && kind.GetString() == ProxyConfigFile.ReadOnlyKind);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>Writes the session's proxy.json, replacing it whole through a rename.</summary>
     /// <remarks>
     /// The proxy reads it only when it starts, so one restarting meanwhile reads the old file or the new one, never
@@ -228,11 +254,25 @@ internal sealed class SessionDir(string projectKey, string path)
 
     /// <summary>Reads the proxy's record of the session's protected paths from its events dir
     /// (<see cref="ProtectRecord"/>), the list of those that lost their protection while it ran.</summary>
-    /// <returns>The reading, which tells a record that's missing, can't be read or is damaged from one that lists no
-    /// loss.</returns>
+    /// <returns>The reading, which tells a record that's missing, can't be read, is damaged or may lack a loss from one
+    /// that lists no loss.</returns>
     /// <remarks>The file is opened only if it's a regular file, never through a link, and read only if it's no
-    /// larger than a record can be.</remarks>
+    /// larger than a record can be. Anything at <see cref="ProtectRecord.IncompleteMarkerName"/>, or a name there that
+    /// can't be looked at, makes it <see cref="ProtectRecordOutcome.Incomplete"/>.</remarks>
     public ProtectRecordReading ReadProtectRecord()
+    {
+        var reading = ReadProtectRecordFile();
+        var marker = System.IO.Path.Combine(EventsDir, ProtectRecord.IncompleteMarkerName);
+        if (reading.Outcome is ProtectRecordOutcome.Read or ProtectRecordOutcome.Missing
+            && !(Native.Stat(marker, follow: false, out var unmarked) is null && unmarked))
+        {
+            return new(ProtectRecordOutcome.Incomplete, reading.Record);
+        }
+        return reading;
+    }
+
+    /// <summary>Reads <see cref="ProtectRecord.FileName"/> alone, for <see cref="ReadProtectRecord"/>.</summary>
+    private ProtectRecordReading ReadProtectRecordFile()
     {
         var path = System.IO.Path.Combine(EventsDir, ProtectRecord.FileName);
         if (Native.Stat(path, follow: false, out var missing) is null && missing)
@@ -408,22 +448,65 @@ internal sealed class SessionDir(string projectKey, string path)
     public string RestoredManifest => GetPath("restored-manifest.json");
 
     /// <summary>
-    /// Gets the path of the list of the files the session protects (<see cref="MaskPlan.ProtectedFiles"/> and
-    /// <see cref="MaskPlan.MissingProtectedFiles"/>), each as it was at the start, for its end to report a change.
+    /// Gets the path of the list of the paths the session protects (<see cref="MaskPlan.ProtectedDirs"/>,
+    /// <see cref="MaskPlan.ProtectedFiles"/> and <see cref="MaskPlan.MissingProtectedFiles"/>), each as it was at the
+    /// start, for its end to report what became of it (<see cref="ProtectedPathsAtStart"/>).
     /// </summary>
     /// <remarks>
     /// <para>
-    /// Each is NUL-terminated: "missing " and the path for one that didn't exist; or "file ", then its device, inode,
-    /// birth time (nanoseconds since the Unix epoch, or "-" where the file system gives none) and content
+    /// Each is NUL-terminated: "dir ", then a directory's device, inode and birth time (nanoseconds since the Unix
+    /// epoch, or "-" where the file system gives none), each followed by a space, then the path; "missing " and the
+    /// path for a file that didn't exist; or "file ", then its device, inode, birth time and content
     /// (<see cref="ProtectedFileState.Content"/>), each followed by a space, then the path. Each path is relative to
     /// the project dir.
     /// </para>
     /// <para>
-    /// A session that protects no file has none, as has one an older Pen started: neither gets a report. It goes
+    /// It lists every path proxy.json makes read-only, so a session whose proxy keeps a record of them always has
+    /// one. A session that protects nothing has none, as has one an older Pen started: neither gets a report. It goes
     /// after compose.yaml when the session's files are deleted, so a retry of an open session's end reports the same.
     /// </para>
     /// </remarks>
     public string ProtectedFilesRecord => GetPath("protected-files");
+
+    /// <summary>
+    /// Gets the path of when the session's proxy container last started, by Docker's clock (its State.StartedAt, as
+    /// docker inspect gives it), which the session's end reads once the agent's container is gone, before it removes
+    /// the proxy's: a <see cref="ProtectRecord"/> written before then wasn't written by the proxy's last run.
+    /// </summary>
+    /// <remarks>
+    /// Docker's restart of the proxy fails once the agent's container is gone (it shares its PID namespace), which
+    /// leaves StartedAt as it was, so the time read then is the last run's. It's written only for a session that
+    /// protects paths, and kept, like <see cref="ProtectedFilesRecord"/>, until after compose.yaml, so a retry of an
+    /// end that removed the proxy's container reads the same time.
+    /// </remarks>
+    public string ProxyLastStartFile => GetPath("proxy-last-start");
+
+    /// <summary>
+    /// Gets the path of the marker that an end of the session has reported what its protected paths went through
+    /// (<see cref="Masking.ProtectReport"/>), so an end that only checks again, after one that couldn't finish, reports
+    /// them only where the end before was stopped before it did.
+    /// </summary>
+    public string ProtectReportedMarker => GetPath("protect-reported");
+
+    /// <summary>Writes when the session's proxy container last started, as docker inspect gave it.</summary>
+    public void WriteProxyLastStart(string startedAt) => File.WriteAllText(ProxyLastStartFile, startedAt + "\n");
+
+    /// <summary>Reads when the session's proxy container last started (<see cref="ProxyLastStartFile"/>).</summary>
+    /// <returns>The time, in nanoseconds since the Unix epoch, or null where it wasn't recorded, can't be read or is
+    /// no time a container that ran has.</returns>
+    public long? ReadProxyLastStart()
+    {
+        string text;
+        try
+        {
+            text = File.ReadAllText(ProxyLastStartFile).Trim();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        return ProxyRunEvents.TryParseTime(text, out var nanoseconds) ? nanoseconds : null;
+    }
 
     /// <summary>
     /// Gets the path of the files mounted over what the session hides and replaces (<see cref="Masking.MaskFiles"/>).
@@ -613,9 +696,18 @@ internal sealed class SessionDir(string projectKey, string path)
         return new(commonDirs, linkDirs);
     }
 
-    /// <summary>Writes the files the session protects, as they were at its start.</summary>
-    public void WriteProtectedFiles(IEnumerable<ProtectedFileRecord> files) =>
-        File.WriteAllText(ProtectedFilesRecord, string.Concat(files.Select(FormatProtectedFile)));
+    /// <summary>Writes the paths the session protects, as they were at its start.</summary>
+    public void WriteProtectedPaths(ProtectedPathsAtStart paths) =>
+        File.WriteAllText(ProtectedFilesRecord, string.Concat(
+            paths.Dirs.Select(FormatProtectedDir).Concat(paths.Files.Select(FormatProtectedFile))));
+
+    /// <summary>Formats one directory's entry of <see cref="ProtectedFilesRecord"/>, NUL-terminated.</summary>
+    private static string FormatProtectedDir(ProtectedDirRecord dir)
+    {
+        var birthTime = dir.BirthTime?.ToString(CultureInfo.InvariantCulture) ?? "-";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{DirTag}{dir.Device} {dir.Inode} {birthTime} {dir.RelativePath}\0");
+    }
 
     /// <summary>Formats one entry of <see cref="ProtectedFilesRecord"/>, NUL-terminated.</summary>
     private static string FormatProtectedFile(ProtectedFileRecord file)
@@ -627,22 +719,49 @@ internal sealed class SessionDir(string projectKey, string path)
             $"{FileTag}{state.Device} {state.Inode} {birthTime} {state.Content} {file.RelativePath}\0");
     }
 
-    /// <summary>Reads the files the session protected, as they were at its start.</summary>
+    /// <summary>Reads the paths the session protected, as they were at its start.</summary>
     /// <returns>
-    /// Each one, in the order written; or null for a session that recorded none, which gets no report. An entry that
-    /// can't be read is left out.
+    /// Each file and each directory, in the order written; or null for a session that recorded none, which protected
+    /// nothing or was started by an older Pen. An entry that can't be read is left out.
     /// </returns>
-    public IReadOnlyList<ProtectedFileRecord>? ReadProtectedFiles()
+    public ProtectedPathsAtStart? ReadProtectedPaths()
     {
         if (!File.Exists(ProtectedFilesRecord))
             return null;
         List<ProtectedFileRecord> files = [];
+        List<ProtectedDirRecord> dirs = [];
         foreach (var entry in File.ReadAllText(ProtectedFilesRecord).Split('\0', StringSplitOptions.RemoveEmptyEntries))
         {
             if (ParseProtectedFile(entry) is { } file)
                 files.Add(file);
+            else if (ParseProtectedDir(entry) is { } dir)
+                dirs.Add(dir);
         }
-        return files;
+        return new(files, dirs);
+    }
+
+    /// <summary>Parses one directory's entry of <see cref="ProtectedFilesRecord"/>, without its NUL.</summary>
+    /// <returns>The entry, or null if it isn't one or can't be read.</returns>
+    internal static ProtectedDirRecord? ParseProtectedDir(string entry)
+    {
+        if (!entry.StartsWith(DirTag, StringComparison.Ordinal))
+            return null;
+        var parts = entry[DirTag.Length..].Split(' ', 4);
+        var invariant = CultureInfo.InvariantCulture;
+        if (parts.Length != 4 || parts[3].Length == 0
+            || !ulong.TryParse(parts[0], NumberStyles.None, invariant, out var device)
+            || !ulong.TryParse(parts[1], NumberStyles.None, invariant, out var inode))
+        {
+            return null;
+        }
+        long? birthTime = null;
+        if (parts[2] != "-")
+        {
+            if (!long.TryParse(parts[2], NumberStyles.AllowLeadingSign, invariant, out var birth))
+                return null;
+            birthTime = birth;
+        }
+        return new(parts[3], device, inode, birthTime);
     }
 
     /// <summary>Parses one entry of <see cref="ProtectedFilesRecord"/>, without its NUL.</summary>
@@ -695,6 +814,9 @@ internal sealed class SessionDir(string projectKey, string path)
 
     /// <summary>What starts an existing file's entry in <see cref="ProtectedFilesRecord"/>.</summary>
     private const string FileTag = "file ";
+
+    /// <summary>What starts a directory's entry in <see cref="ProtectedFilesRecord"/>.</summary>
+    private const string DirTag = "dir ";
 
     /// <summary>What starts a common dir's entry in <see cref="HostWorktreeDirsFile"/>.</summary>
     private const string CommonDirTag = "common ";

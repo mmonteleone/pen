@@ -1011,10 +1011,14 @@ public class MaskSessionTests
             new(".mcp.json", null),
             new("missing dir/x y", null),
         ];
+        ProtectedDirRecord[] dirs = [new(".vscode", 1, 3, -4), new("a b/c\nd", ulong.MaxValue, 0, null)];
 
-        session.WriteProtectedFiles(files);
+        session.WriteProtectedPaths(new(files, dirs));
 
-        Assert.Equal(files, session.ReadProtectedFiles());
+        var read = session.ReadProtectedPaths();
+        Assert.NotNull(read);
+        Assert.Equal(files, read.Files);
+        Assert.Equal(dirs, read.Dirs);
     }
 
     [Fact]
@@ -1023,11 +1027,11 @@ public class MaskSessionTests
         using var t = new TempDir();
         var session = NewSession(t);
 
-        Assert.Null(session.ReadProtectedFiles());
+        Assert.Null(session.ReadProtectedPaths());
 
-        session.WriteProtectedFiles([]);
+        session.WriteProtectedPaths(new([], []));
 
-        Assert.Equal([], session.ReadProtectedFiles());
+        Assert.Equal((0, 0), (session.ReadProtectedPaths()!.Files.Count, session.ReadProtectedPaths()!.Dirs.Count));
     }
 
     [Theory]
@@ -1043,6 +1047,11 @@ public class MaskSessionTests
     [InlineData("file 1 2 x size:1:1 .envrc")]
     [InlineData("file 1 2 - size:1:1 ")]
     [InlineData("file 1 2 - size:1:1")]
+    [InlineData("dir 1 2 - ")]
+    [InlineData("dir 1 2 -")]
+    [InlineData("dir x 2 - .vscode")]
+    [InlineData("dir 1 2 x .vscode")]
+    [InlineData("dirs 1 2 - .vscode")]
     public void AnEntryThatCantBeRead_IsLeftOut(string entry)
     {
         using var t = new TempDir();
@@ -1050,7 +1059,10 @@ public class MaskSessionTests
         File.WriteAllText(session.ProtectedFilesRecord, $"{entry}\0missing .envrc\0");
 
         Assert.Null(SessionDir.ParseProtectedFile(entry));
-        Assert.Equal([new ProtectedFileRecord(".envrc", null)], session.ReadProtectedFiles());
+        Assert.Null(SessionDir.ParseProtectedDir(entry));
+        var read = session.ReadProtectedPaths();
+        Assert.Equal([new ProtectedFileRecord(".envrc", null)], read!.Files);
+        Assert.Empty(read.Dirs);
     }
 
     [Fact]
@@ -1087,7 +1099,7 @@ public class MaskSessionTests
     {
         using var t = new TempDir();
         var session = OpenSessionWithMasks(t);
-        session.WriteProtectedFiles([new(".envrc", null)]);
+        session.WriteProtectedPaths(new([new(".envrc", null)], [new(".vscode", 1, 2, null)]));
 
         SessionFiles.Delete(session);
 

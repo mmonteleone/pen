@@ -1,3 +1,5 @@
+using System.Text.Json;
+
 namespace Pen.IntegrationTests;
 
 /// <summary>
@@ -21,12 +23,14 @@ public sealed class ProtectSessionTests(ProtectSessionTests.Fixture fixture)
         """;
 
     /// <summary>Shell functions that list the mounts at the protected paths (ID, mount point and options), find
-    /// pen-proxy's PID, and kill pen-proxy and wait for Docker to bring it back and the git filter to serve again,
-    /// succeeding only where the mounts at the protected paths are then just as they were.</summary>
+    /// pen-proxy's PID (the server's, not a control bridge's: pen's liveness check execs one in the proxy's container,
+    /// which shares the agent's PID namespace, whenever it connects again), and kill pen-proxy and wait for Docker to
+    /// bring it back and the git filter to serve again, succeeding only where the mounts at the protected paths are
+    /// then just as they were.</summary>
     private const string Restart = """
         protpaths=".envrc .vscode .claude .claude/settings.json tools tools/conf .idea libs libs/settings.json"
         protmounts() { awk -v p="$PWD" -v l="$protpaths" 'BEGIN { n = split(l, a, " "); for (i = 1; i <= n; i++) want[p "/" a[i]] = 1 } $5 in want { print $1, $5, $6 }' /proc/self/mountinfo; }
-        proxy_pid() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] && echo ${d#/proc/}; done; }
+        proxy_pid() { for d in /proc/[0-9]*; do [ "$(cat $d/comm 2>/dev/null)" = pen-proxy ] || continue; case "$(tr '\0' ' ' < $d/cmdline 2>/dev/null)" in *control*|*check*) ;; *) echo ${d#/proc/};; esac; done; }
         restartkeeps() {
           local before after old new i
           before=$(protmounts); old=$(proxy_pid)
@@ -174,6 +178,67 @@ public sealed class ProtectSessionTests(ProtectSessionTests.Fixture fixture)
     [Fact(DisplayName = "nothing is left running")]
     public void NothingIsLeftRunning() => Assert.Equal(0, fixture.ContainersAtEnd);
 
+    [Fact(DisplayName =
+        "the session's end names a protected file the host replaced during it, whose mount that took away")]
+    public void TheEndNamesALostFile() =>
+        IntegrationAssert.HasLine(
+            fixture.EndReport,
+            "pen: warning: .envrc, which you protect, was replaced on the host during the session, and the agent may have changed it until the session ended; review it");
+
+    [Fact(DisplayName = "...a protected file that was missing, which the agent created")]
+    public void TheEndNamesACreatedFile() =>
+        IntegrationAssert.HasLine(
+            fixture.EndReport,
+            "pen: warning: the session created .mcp.json, which you protect; review it before your tools use it");
+
+    // Named as changed on any kernel: one before Linux 6.8 leaves it unverified after the proxy's restart, which
+    // what the end found of it outranks.
+    [Fact(DisplayName = "...and a protected file changed in place on the host")]
+    public void TheEndNamesAChangedFile() =>
+        IntegrationAssert.HasLine(
+            fixture.EndReport,
+            "pen: warning: libs/settings.json, which you protect, changed during the session, and the agent can write it through another name for it (another spelling, or a hard link); review it, even if you changed it yourself");
+
+    // The host replaced it just before the agent's command ended, likely before the proxy's next look: the end finds
+    // another directory there whether the proxy's record has the loss or not. A look between the host's rename and
+    // its mkdir records it removed. Before Linux 6.8, where a restart leaves the record's other paths unverified,
+    // the end names it by what it found rather than as unverified.
+    [Fact(DisplayName =
+        "...and a protected directory the host replaced as the session ended, recorded by the proxy or not")]
+    public void TheEndNamesAReplacedDirectory()
+    {
+        string[] either =
+        [
+            "pen: warning: .vscode/, which you protect, was replaced during the session (on the host or through another spelling), and the agent may have changed it until the session ended; review it",
+            "pen: warning: .vscode/, which you protect, was replaced on the host during the session, and the agent may have changed it until the session ended; review it",
+            "pen: warning: .vscode/, which you protect, was removed or renamed on the host during the session, and the agent may have changed it, or what took its place, until the session ended; review it",
+        ];
+
+        Assert.True(fixture.EndReport.Session.OutputLines.Count(either.Contains) == 1,
+            fixture.EndReport.Session.Describe());
+    }
+
+    // Before Linux 6.8 the proxy's restart can't tell the mounts it finds from ones made again, and takes each as
+    // unverified; the end names those it found nothing else of as unconfirmed, and the rest by what it found.
+    [Fact(DisplayName = "...and nothing else, as its proxy's record is its last run's")]
+    public void TheEndSaysNothingElse() =>
+        Assert.True(
+            fixture.EndReport.Session.OutputLines
+                    .Count(line => line.Contains("; review ", StringComparison.Ordinal)
+                        && !line.StartsWith("pen: warning: couldn't confirm that ", StringComparison.Ordinal)) == 4
+                && !fixture.EndReport.Session.Output.Contains("couldn't tell", StringComparison.Ordinal),
+            fixture.EndReport.Session.Describe());
+
+    // Its proxy was killed and came back: before Linux 6.8 the next run can't tell the mounts it finds from ones made
+    // again, so it names each as unconfirmed.
+    [Fact(DisplayName =
+        "...where the session before reported nothing of what it protected, beyond what a kernel without unique mount IDs can't confirm")]
+    public void AnUntouchedSessionReportsNothing() =>
+        Assert.DoesNotContain(
+            fixture.Probes.Session.OutputLines,
+            line => line.Contains("; review ", StringComparison.Ordinal)
+                && !line.StartsWith("pen: warning: couldn't confirm that ", StringComparison.Ordinal));
+
     /// <summary>Makes a project with files host tools act on and a submodule beside one, protects them from user and
     /// project config, and runs a session that reads, writes, renames and removes them; then one that protects the
     /// submodule's parent and one with --docker.</summary>
@@ -206,6 +271,8 @@ public sealed class ProtectSessionTests(ProtectSessionTests.Fixture fixture)
 
         internal int ContainersAtEnd { get; private set; }
 
+        internal ProbeResult EndReport { get; private set; } = null!;
+
         private string[] ProtectedFiles =>
         [
             .. new[] { ".envrc", ".vscode/tasks.json", ".vscode/.env", ".claude/settings.json", "tools/conf/build.json",
@@ -235,6 +302,7 @@ public sealed class ProtectSessionTests(ProtectSessionTests.Fixture fixture)
             Overlap = Cli.Run("run", "sh", "-c", "echo 'agent ran'");
             WriteProjectFile(".pen/config.toml", ProjectConfig);
             DockerSession = Cli.Run("--docker", "run", "true");
+            RunEndReport();
             ContainersAtEnd = Docker.CountContainers(Key);
         }
 
@@ -302,6 +370,91 @@ public sealed class ProtectSessionTests(ProtectSessionTests.Fixture fixture)
             NoFoldingNote = HostFolds
                 ? "the host ignores case but the session doesn't: only the host's files could be checked"
                 : "skipped: this filesystem is case-sensitive, so .VSCODE isn't .vscode";
+        }
+
+        /// <summary>Runs a session in which the host replaces .envrc (in the kernel the agent runs in, as the host's
+        /// own change would be on Linux), which takes its mount away until the proxy protects it again, and appends
+        /// to libs/settings.json in place, and the agent creates .mcp.json once the proxy's next run has looked; and
+        /// the host replaces .vscode just before the agent's command ends, which the proxy's last run likely never
+        /// looks at.</summary>
+        private void RunEndReport()
+        {
+            var handshake = Path.Combine(Project.Dir, "handshake");
+            Directory.CreateDirectory(handshake);
+            // The agent counts in handshake/alive while it waits, so the host can tell it runs (pen pauses it while
+            // the proxy restarts).
+            var session = Track(Cli.Start("run", "sh", "-c",
+                "touch handshake/running; for i in $(seq 12000); do [ -e handshake/go ] && break; " +
+                "echo $i > handshake/alive; sleep 0.01; done; " +
+                "[ -e handshake/go ] && echo '{}' > .mcp.json && echo 'ok: created'"));
+            if (!Polling.WaitUntil(() => File.Exists(Path.Combine(handshake, "running")), TimeSpan.FromSeconds(120)))
+                throw new InvalidOperationException($"the agent's command didn't run: {session.OutputSoFar}");
+            var record = Path.Combine(IntegrationProject.FindLastSession(RuntimeDir), "events", "protect-record");
+            Polling.WaitUntil(() => File.Exists(record), TimeSpan.FromSeconds(30));
+            var started = ReadRecord(record).RunStarted;
+
+            File.AppendAllText(Path.Combine(Project.Dir, "libs/settings.json"), "{\"changed\": true}\n");
+            var envrc = Path.Combine(Project.Dir, ".envrc");
+            Docker.Run(
+                "run", "--rm", "-u", $"{IntegrationEnvironment.AgentUid}:{IntegrationEnvironment.AgentGid}",
+                "--network", "none", "--mount", $"type=bind,source={Project.Dir},target={Project.Dir}",
+                "--entrypoint", "/bin/busybox", ProxyContainers.Image, "sh", "-c",
+                $"echo 'export SECRET=new' > {envrc}.new && /bin/busybox mv -f {envrc}.new {envrc}").RequireSuccess();
+            // The run that found the loss recorded it and failed; Docker's restart protects .envrc again, and its run
+            // records what it found at its first look.
+            if (!Polling.WaitUntil(
+                    () => ReadRecord(record) is { Lost: "replaced" } now && now.RunStarted != started,
+                    TimeSpan.FromSeconds(60)))
+            {
+                throw new InvalidOperationException($"the proxy didn't record .envrc lost: {File.ReadAllText(record)}");
+            }
+            // Once the agent runs again, and the proxy with it, the host replaces .vscode, as a branch switch
+            // recreates it, and lets the agent go at once: its command ends within milliseconds, most likely before
+            // the proxy looks again, so the proxy's record most likely lacks the loss.
+            WaitForTheAgent(Path.Combine(handshake, "alive"));
+            var vscode = Path.Combine(Project.Dir, ".vscode");
+            Docker.Run(
+                "run", "--rm", "-u", $"{IntegrationEnvironment.AgentUid}:{IntegrationEnvironment.AgentGid}",
+                "--network", "none", "--mount", $"type=bind,source={Project.Dir},target={Project.Dir}",
+                "--entrypoint", "/bin/busybox", ProxyContainers.Image, "sh", "-c",
+                $"/bin/busybox mv {vscode} {vscode}.old && /bin/busybox mkdir {vscode} && " +
+                    $"/bin/busybox touch {Path.Combine(handshake, "go")}").RequireSuccess();
+            EndReport = new ProbeResult(session.WaitForExit());
+        }
+
+        /// <summary>Waits until the agent's count in <paramref name="alive"/> goes on, twice a second apart, so it
+        /// runs and isn't paused.</summary>
+        private static void WaitForTheAgent(string alive)
+        {
+            string? Read()
+            {
+                try
+                {
+                    return File.ReadAllText(alive).Trim() is { Length: > 0 } count ? count : null;
+                }
+                catch (IOException)
+                {
+                    return null;
+                }
+            }
+
+            for (var look = 0; look < 2; look++)
+            {
+                var before = Read();
+                if (!Polling.WaitUntil(() => Read() is { } now && now != before, TimeSpan.FromSeconds(60)))
+                    throw new InvalidOperationException("the agent's command didn't run on");
+                Thread.Sleep(TimeSpan.FromSeconds(1));
+            }
+        }
+
+        /// <summary>Reads when the run of pen-proxy that last wrote its record started, and how .envrc lost its
+        /// protection, if it did.</summary>
+        private static (string RunStarted, string? Lost) ReadRecord(string path)
+        {
+            using var record = JsonDocument.Parse(File.ReadAllBytes(path));
+            var envrc = record.RootElement.GetProperty("paths").EnumerateArray()
+                .Single(entry => entry.GetProperty("path").GetString() == ".envrc");
+            return (record.RootElement.GetProperty("runStarted").GetString()!, envrc.GetProperty("lost").GetString());
         }
 
         /// <summary>Adds libs/foo, a submodule, beside libs/settings.json.</summary>

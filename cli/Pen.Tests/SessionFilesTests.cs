@@ -138,9 +138,9 @@ public class SessionFilesTests
 
         Assert.Null(started.Error);
         var repo = Path.Combine(t.Path, "repo");
-        var records = File.ReadAllText(Path.Combine(seen, "protected-files"))
-            .Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Select(SessionDir.ParseProtectedFile).ToList();
+        var entries = File.ReadAllText(Path.Combine(seen, "protected-files"))
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        var records = entries.Select(SessionDir.ParseProtectedFile).OfType<ProtectedFileRecord>().ToList();
         var status = Native.Stat(Path.Combine(repo, "secret.env"), follow: false)!.Value;
         Assert.Equal(
         [
@@ -149,6 +149,11 @@ public class SessionFilesTests
                 "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("TOKEN=1\n"u8)))),
         ], records);
         Assert.True(Directory.Exists(Path.Combine(repo, "tools", ".idea")));
+        // The placeholder made for the missing directory, as it is on the host.
+        var idea = Native.Stat(Path.Combine(repo, "tools", ".idea"), follow: false)!.Value;
+        Assert.Equal(
+            [new ProtectedDirRecord("tools/.idea", idea.Device, idea.Inode, idea.BirthTime)],
+            entries.Select(SessionDir.ParseProtectedDir).OfType<ProtectedDirRecord>());
         var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
             .GetProperty("services").GetProperty("agent");
         var binds = agent.GetProperty("volumes").EnumerateArray()

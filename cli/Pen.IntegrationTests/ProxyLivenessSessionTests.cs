@@ -38,7 +38,7 @@ public sealed class ProxyLivenessSessionTests(
 
     [Fact(DisplayName = "...where pen-proxy exits non-zero, so Docker restarts it")]
     public void SigtermExitsNonZero() =>
-        Assert.True(hostile.ProxyLogs.Contains("asked to stop while the git filter's target runs",
+        Assert.True(hostile.ProxyLogs.Contains("asked to stop while its target, the agent's init, runs",
             StringComparison.Ordinal), hostile.Summary());
 
     [Fact(DisplayName = "each stop that counts says how many are left")]

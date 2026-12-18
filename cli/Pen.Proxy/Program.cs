@@ -183,17 +183,18 @@ internal static partial class Program
     }
 
     /// <summary>Runs <paramref name="host"/> until it stops.</summary>
-    /// <returns>0 after a requested stop, unless the git filter's target still runs; 1 when a service failed or
-    /// stopped on its own, or after a requested stop while the target runs, as only something in the sandbox can ask
-    /// for one then, so Docker starts pen-proxy again; and <see cref="ProxyExitCodes.Remount"/> when the git filter
-    /// ended to have its exports mounted again (<see cref="ProxyExitCodes"/>).</returns>
+    /// <returns>0 after a requested stop, unless the target of the git filter or of the watch on protect's mounts
+    /// still runs; 1 when a service failed or stopped on its own, or after a requested stop while the target runs, as
+    /// only something in the sandbox can ask for one then, so Docker starts pen-proxy again; and
+    /// <see cref="ProxyExitCodes.Remount"/> when the git filter ended to have its exports mounted again
+    /// (<see cref="ProxyExitCodes"/>).</returns>
     /// <remarks>A session's pen removes the agent's container before the proxy's, and pen-proxy can't outlive the
     /// target, whose PID namespace it shares, so at a session's end nothing asks a proxy whose target runs to stop.
     /// </remarks>
     internal static async Task<int> RunHostAsync(IHost host)
     {
-        // Taken now: running the host disposes it.
-        var target = host.Services.GetService<IMountTarget>();
+        // Taken now: running the host disposes it. Either is the agent's init, which start.sh mounted in.
+        var target = host.Services.GetService<IMountTarget>() ?? host.Services.GetService<IProtectTarget>();
         try
         {
             // The host stops on SIGTERM or SIGINT, giving services the configured deadline to drain.
@@ -368,8 +369,8 @@ internal static partial class Program
     private static partial void LogHugePagesNotDisabled(ILogger logger, string reason);
 
     [LoggerMessage(EventId = 5, Level = LogLevel.Warning,
-        Message = "pen-proxy was asked to stop while the git filter's target runs; it exits with status 1, so " +
-            "Docker starts it again")]
+        Message = "pen-proxy was asked to stop while its target, the agent's init, runs; it exits with status 1, " +
+            "so Docker starts it again")]
     private static partial void LogStoppedWhileTargetRuns(ILogger logger);
 
     [LoggerMessage(EventId = 4, Level = LogLevel.Critical, Message = "pen-proxy can't start: {Reason}")]

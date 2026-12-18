@@ -1071,6 +1071,9 @@ public sealed class ProxyGitFilterMountTests
         scene.WaitUntilReady();
         Assert.Equal(
             [(".vscode", "protected", null), (".envrc", "protected", null)], ReadRecord(scene));
+        // Before Linux 6.8 a mount has no ID that's never reused, so the next run can't tell the mount it finds at
+        // .vscode from one made again in its place, and takes it as possibly lost.
+        var vscodeLost = HasUniqueMountIds(scene) ? null : "unverified";
 
         Docker.Run("kill", scene.Proxy).RequireSuccess();
         Assert.True(ProxyContainers.WaitForExit(scene.Proxy), "the proxy is still running");
@@ -1084,7 +1087,7 @@ public sealed class ProxyGitFilterMountTests
         scene.WaitUntilReady();
 
         Assert.Equal(
-            [(".vscode", "protected", null), (".envrc", "protected", "replaced")], ReadRecord(scene));
+            [(".vscode", "protected", vscodeLost), (".envrc", "protected", "replaced")], ReadRecord(scene));
         var logs = Docker.Run("logs", scene.Proxy).Output;
         Assert.Contains(
             $"lost the mount protecting {envrc} while no run of pen-proxy watched it: start.sh protected it again",
@@ -1092,11 +1095,10 @@ public sealed class ProxyGitFilterMountTests
         Assert.Contains($"pen-mount: {vscode} is protected in the target already", logs, StringComparison.Ordinal);
         if (protectedBeforeItStarts)
             Assert.Contains($"pen-mount: {envrc} is protected in the target already", logs, StringComparison.Ordinal);
-        var lost = WaitForProtectLost(scene);
-        Assert.True(
-            lost is [var only] && only.Contains("\"path\":\".envrc\"", StringComparison.Ordinal)
-                && only.Contains("\"reason\":\"replaced\"", StringComparison.Ordinal),
-            string.Join('\n', lost));
+        // Each loss the record names, which pen-proxy wrote before it published any, is published once.
+        List<(string, string)> recorded = [.. ReadRecord(scene).Where(entry => entry.Lost is not null)
+            .Select(entry => (entry.Path, entry.Lost!))];
+        Assert.Equal(recorded, WaitForProtectLost(scene, recorded.Count));
         Assert.Contains(" ro,", Assert.Single(scene.MountsAt(envrc)), StringComparison.Ordinal);
         var refused = scene.InAgent($"echo agent >> {envrc}");
         Assert.True(refused.ExitCode != 0 && refused.Output.Contains("Read-only", StringComparison.Ordinal),
@@ -1156,17 +1158,39 @@ public sealed class ProxyGitFilterMountTests
             entry.GetProperty("lost").GetString()))];
     }
 
-    /// <summary>Waits for the event log, which pen-proxy's writer flushes on its own time, to hold a
-    /// <c>protect-lost</c> event, and gives a moment more for any after it.</summary>
-    /// <returns>The log's <c>protect-lost</c> lines.</returns>
-    private static List<string> WaitForProtectLost(Scene scene)
+    /// <summary>Tells whether pen-proxy's record gives the mount protecting the first path an ID that's never reused,
+    /// as Linux 6.8 and later do.</summary>
+    private static bool HasUniqueMountIds(Scene scene)
+    {
+        using var record = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(scene.Events, "protect-record")));
+        var mount = record.RootElement.GetProperty("paths")[0].GetProperty("mount");
+        return mount.ValueKind == JsonValueKind.Object
+            && mount.GetProperty("uniqueId").ValueKind == JsonValueKind.Number;
+    }
+
+    /// <summary>Waits for the event log, which pen-proxy's writer flushes on its own time, to hold
+    /// <paramref name="count"/> <c>protect-lost</c> events. pen-proxy publishes only what its record names, written
+    /// first, so a test that compares them with the record needs no wait for any after them.</summary>
+    /// <returns>The path and reason of each, in the log's order.</returns>
+    private static List<(string Path, string Reason)> WaitForProtectLost(Scene scene, int count)
     {
         var log = Path.Combine(scene.Events, "events.jsonl");
-        List<string> Read() => File.Exists(log)
-            ? [.. File.ReadAllLines(log).Where(line => line.Contains("\"protect-lost\"", StringComparison.Ordinal))]
-            : [];
-        Polling.WaitUntil(() => Read().Count > 0, TimeSpan.FromSeconds(10));
-        Thread.Sleep(TimeSpan.FromSeconds(1));
+        List<(string Path, string Reason)> Read()
+        {
+            if (!File.Exists(log))
+                return [];
+            List<(string Path, string Reason)> lost = [];
+            foreach (var line in File.ReadAllLines(log))
+            {
+                if (!line.Contains("\"protect-lost\"", StringComparison.Ordinal))
+                    continue;
+                using var parsed = JsonDocument.Parse(line);
+                var body = parsed.RootElement.GetProperty("event");
+                lost.Add((body.GetProperty("path").GetString()!, body.GetProperty("reason").GetString()!));
+            }
+            return lost;
+        }
+        Polling.WaitUntil(() => Read().Count >= count, TimeSpan.FromSeconds(10));
         return Read();
     }
 

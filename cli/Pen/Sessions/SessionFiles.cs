@@ -139,7 +139,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
                 || entry == session.StartedWithGit || entry == session.ModulesFile
                 || entry == session.ServedReposFile || entry == session.ServedWorktreesFile
                 || entry == session.HostWorktreeDirsFile || entry == session.TrustedRootsFile
-                || entry == session.ProtectedFilesRecord || entry == session.DockerMarker
+                || entry == session.ProtectedFilesRecord || entry == session.ProxyLastStartFile
+                || entry == session.DockerMarker
                 || entry == session.AttachGateFile || entry == session.AttachableMarker)
             {
                 continue;
@@ -155,7 +156,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         // compose.yaml marks the session open, so it goes last but for the lock, the gate and the marker that it
         // supports attaching, the docker marker, and the records of what it vouched for, the module repos it listed,
         // the repos it served, the directories it pinned and the files it protected: an open session always has those,
-        // so a retry of its end stops the same containers, keeps the same repos and gets the same check and report.
+        // so a retry of its end stops the same containers, keeps the same repos and gets the same check and report; and
+        // when its proxy last started, which an end that removed the proxy's container read first.
         File.Delete(session.ComposeFile);
         File.Delete(session.DockerMarker);
         File.Delete(session.RestoredManifest);
@@ -166,6 +168,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         File.Delete(session.HostWorktreeDirsFile);
         File.Delete(session.TrustedRootsFile);
         File.Delete(session.ProtectedFilesRecord);
+        File.Delete(session.ProxyLastStartFile);
         File.Delete(session.AttachableMarker);
         File.Delete(session.AttachGateFile);
         File.Delete(session.LockFile);
@@ -404,22 +407,50 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Records each file the session protects as it is now, for its end to report one that changed: which file it is
-    /// and what it holds, or that it's missing (<see cref="SessionDir.ProtectedFilesRecord"/>).
+    /// Records each path the session protects as it is now, for its end to report one that isn't what it was: which
+    /// directory each protected directory is (a placeholder made for it included), and which file each protected file
+    /// is and what it holds, or that it's missing (<see cref="SessionDir.ProtectedFilesRecord"/>).
     /// </summary>
-    /// <exception cref="PenException">A protected file isn't the one the plan found, or can't be read.</exception>
+    /// <exception cref="PenException">A protected path isn't the one the plan found, or can't be read.</exception>
     /// <remarks>
     /// Taken once the plan's paths have been looked at again (<see cref="MaskPlan.ThrowIfChanged()"/>), just before the
-    /// mounts are written. A session that protects no file writes none.
+    /// mounts are written. A session that protects nothing writes none.
     /// </remarks>
-    private void WriteProtectedFiles(SessionDir session, MaskPlan masks)
+    private void WriteProtectedPaths(SessionDir session, MaskPlan masks)
     {
-        if (masks.ProtectedFiles.Count + masks.MissingProtectedFiles.Count == 0)
+        if (masks.ProtectedDirs.Count + masks.ProtectedFiles.Count + masks.MissingProtectedFiles.Count == 0)
             return;
         var files = masks.ProtectedFiles.Select(file => new ProtectedFileRecord(file.RelativePath, ReadProtected(file)))
             .Concat(masks.MissingProtectedFiles.Select(missing => new ProtectedFileRecord(missing.RelativePath, null)))
             .OrderBy(file => file.RelativePath, StringComparer.Ordinal);
-        session.WriteProtectedFiles([.. files]);
+        var dirs = masks.ProtectedDirs.Select(ReadProtectedDir)
+            .OrderBy(dir => dir.RelativePath, StringComparer.Ordinal);
+        session.WriteProtectedPaths(new([.. files], [.. dirs]));
+    }
+
+    /// <summary>
+    /// Reads which directory a protected directory is, reached from the project dir through descriptors, never through
+    /// a symlink.
+    /// </summary>
+    /// <exception cref="PenException">It isn't the directory the plan found, or can't be looked at.</exception>
+    private ProtectedDirRecord ReadProtectedDir(MaskedPath dir)
+    {
+        FileStatus? status;
+        try
+        {
+            using var parent = Native.OpenParentBelow(null, project.Dir, dir.Path);
+            status = Native.StatIn(parent, Path.GetFileName(dir.Path));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"not starting: pen couldn't look at {Out.Field(dir.RelativePath)}/, which this " +
+                $"session protects: {Out.Field(exception.Message)}");
+        }
+
+        if (status is { IsDirectory: true } found && found.Device == dir.Device && found.Inode == dir.Inode)
+            return new(dir.RelativePath, found.Device, found.Inode, found.BirthTime);
+        throw new PenException($"not starting: {Out.Field(dir.RelativePath)}/, which this session protects, is " +
+            "another directory now: the project changed while the session was being prepared, so run pen again");
     }
 
     /// <summary>
@@ -505,7 +536,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         prepared.Files.Submodules.ThrowIfChanged();
         prepared.Files.Nested.ThrowIfChanged();
         prepared.Files.Worktrees.ThrowIfChanged();
-        WriteProtectedFiles(session, prepared.Masks);
+        WriteProtectedPaths(session, prepared.Masks);
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         var links = WriteWorktreeLinks(session, prepared.Files.Worktrees.LinkDirs);
         File.WriteAllText(session.OverrideFile,

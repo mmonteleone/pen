@@ -1,5 +1,6 @@
 using Pen.Egress;
 using Pen.GitProtection;
+using Pen.Masking;
 using Pen.Platform;
 using Pen.Shared.Egress;
 
@@ -48,14 +49,17 @@ internal static class SessionTeardown
     /// If that fails, the session's files are kept for a retry and this throws, before Git is checked. Then the Git
     /// check (a docker session's .git check, or any other's check of the working tree), then the repos the proxy's
     /// watcher moved aside, then the sandbox home's repo tripwire, then the stack, then the session's files except the
-    /// proxy's event log.</para>
+    /// proxy's event log. The report of the protected paths (<see cref="ReportProtected"/>) comes right after the Git
+    /// check.</para>
     /// <para>The caller holds the session's lock and releases it after. A check that can't finish doesn't stop
     /// any of this: it warns, and where it couldn't look somewhere, it keeps the session's files and marks the check
     /// pending (<see cref="SessionDir.EndCheckPendingMarker"/>), so the next pen command checks again and no session
     /// starts meanwhile (<see cref="CheckGit"/>, <see cref="CheckTree"/>). A full check still waiting for
     /// worktree-admin.lock after <see cref="SessionPause.LockWait"/> isn't run, and is pending too.</para>
     /// <para>An end that checks again, after one that couldn't finish, doesn't repeat the sandbox home's tripwire, the
-    /// repos the proxy moved aside or the blocked hosts.</para>
+    /// repos the proxy moved aside or the blocked hosts: the end before it, whose files stayed for the check alone,
+    /// said them. It reports the protected paths only where no end before it did
+    /// (<see cref="SessionDir.ProtectReportedMarker"/>): one killed after it marked its check pending didn't.</para>
     /// <para>Every end marks its check running (<see cref="SessionDir.EndCheckRunningMarker"/>) before anything else,
     /// so a session start in a project that check covers refuses from before the agent's container goes until the
     /// check is over. If removing the containers fails, the marker stays with the session for the next end, which
@@ -75,6 +79,9 @@ internal static class SessionTeardown
         RemoveWriters(session, fullCheck);
         // Now that the agent, dind and the proxies are gone, and before anything runs git.
         var check = fullCheck ? CheckGit(session, env, clock) : CheckTree(session, env);
+        // An end killed after it marked its check pending, before it reported them, leaves them to the next.
+        if (!rerun || !File.Exists(session.ProtectReportedMarker))
+            ReportProtected(session, env);
         if (!rerun)
         {
             ReportMovedAside(session);
@@ -103,19 +110,15 @@ internal static class SessionTeardown
         var containers = new List<string> { session.Container };
         if (session.IsDocker)
             containers.AddRange([session.DindContainer, session.ProxyDindContainer]);
-        containers.Add(session.ProxyContainer);
         var failures = new List<string>();
         foreach (var container in containers)
-        {
-            try
-            {
-                Docker.RemoveWriter(container);
-            }
-            catch (PenException error)
-            {
-                failures.Add(error.Message);
-            }
-        }
+            RemoveWriter(container, failures);
+        // While the agent's container may run, Docker may restart the proxy after any time read now.
+        if (failures.Count > 0)
+            ForgetProxyLastStart(session);
+        else if (File.Exists(session.ProtectedFilesRecord) || session.ReadProtectsPaths())
+            RecordProxyLastStart(session);
+        RemoveWriter(session.ProxyContainer, failures);
         if (failures.Count > 0)
         {
             throw new PenException(failures[0], details:
@@ -127,6 +130,107 @@ internal static class SessionTeardown
                     : $"session {session.Id} is retained for retry by the next pen command here",
             ]);
         }
+    }
+
+    /// <summary>Removes <paramref name="container"/>, adding why it couldn't to <paramref name="failures"/>.</summary>
+    private static void RemoveWriter(string container, List<string> failures)
+    {
+        try
+        {
+            Docker.RemoveWriter(container);
+        }
+        catch (PenException error)
+        {
+            failures.Add(error.Message);
+        }
+    }
+
+    /// <summary>
+    /// Records when the session's proxy container last started (<see cref="SessionDir.ProxyLastStartFile"/>), for the
+    /// report of the protected paths to tell a record its last run didn't write.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Read once the agent's container is gone, before the proxy's is removed: Docker's restart of a proxy whose PID
+    /// namespace went with the agent's container fails without changing its StartedAt, so the time is its last run's,
+    /// and nothing can start it again. A Pen killed during the session leaves the containers to the next pen command's
+    /// end of it, which reads it the same way.
+    /// </para>
+    /// <para>
+    /// A container that's gone already leaves what an earlier end of the session read before it removed it; one that
+    /// Docker can't say anything about leaves no time, so the report says it can't tell which paths were lost.
+    /// </para>
+    /// </remarks>
+    private static void RecordProxyLastStart(SessionDir session)
+    {
+        try
+        {
+            var inspected = Proc.Capture("docker",
+                ["inspect", "--type", "container", "--format", "{{.State.StartedAt}}", session.ProxyContainer]);
+            if (inspected.ExitStatus.ExitCode == 0)
+                session.WriteProxyLastStart(inspected.StandardOutput.Trim());
+        }
+        catch (Exception error) when (error is PenException or IOException or UnauthorizedAccessException)
+        {
+            // Unrecorded: the report can't tell which paths were lost.
+        }
+    }
+
+    /// <summary>
+    /// Deletes what an earlier end recorded of when the session's proxy last started, as this end couldn't remove the
+    /// agent's container (or dind's or proxy-dind's): one still there may run, and the proxy may run again in it, so
+    /// the next end can't take a record it doesn't read itself as its last run's, and the report says it can't tell.
+    /// </summary>
+    private static void ForgetProxyLastStart(SessionDir session)
+    {
+        try
+        {
+            File.Delete(session.ProxyLastStartFile);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    /// <summary>
+    /// Warns of what the session's protected paths went through that their mounts couldn't keep out
+    /// (<see cref="ProtectReport"/>): the paths that aren't what they were, the files made, and the paths that lost
+    /// their protection, or that which did can't be told; then marks them reported.
+    /// </summary>
+    /// <remarks>
+    /// It only reads, so it adds no pending state, and runs once a session's containers are gone, after its Git
+    /// check, which may have opened a project dir the agent shut. A session that protected nothing, as one an older
+    /// Pen started, gets none.
+    /// </remarks>
+    private static void ReportProtected(SessionDir session, Dictionary<string, string> env)
+    {
+        ProtectReport? report = null;
+        try
+        {
+            report = ProtectReport.Make(session, env.GetValueOrDefault("PROJECT_DIR"));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Out.Warning(GitCheckWording.ProtectNotReported(error));
+        }
+        if (report is { IsEmpty: false })
+        {
+            foreach (var warning in GitCheckWording.ProtectWarnings(report))
+                Out.Warning(warning);
+        }
+        MarkProtectReported(session);
+    }
+
+    /// <summary>Writes <see cref="SessionDir.ProtectReportedMarker"/>.</summary>
+    /// <remarks>One that can't be written leaves an end that only checks again to report them a second time.
+    /// </remarks>
+    private static void MarkProtectReported(SessionDir session)
+    {
+        try
+        {
+            File.WriteAllText(session.ProtectReportedMarker, "");
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     /// <summary>

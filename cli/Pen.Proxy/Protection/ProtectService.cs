@@ -45,7 +45,19 @@ namespace Pen.Proxy.Protection;
 /// (<see cref="ProtectMountCheck.TakeLostSince"/>); where the kernel can't tell a mount made again from the one that
 /// was there (no ID that's never reused, before Linux 6.8), each such path is taken as possibly lost
 /// (<see cref="ProtectLoss.Unverified"/>). The session's first run writes the record before its first look, so a run
-/// after one stopped before it looked doesn't take itself for the first.
+/// after one stopped before it looked doesn't take itself for the first; and since the entrypoint runs the agent only
+/// once start.sh has protected each path, it takes each path no mount protects at its first look as lost
+/// (<see cref="ProtectMountCheck.TakeUnprotectedAtFirstLook"/>).
+/// </para>
+/// <para>
+/// Where a write with a loss in it fails (the agent can fill the disk through the project), the record on disk lacks
+/// the loss, and the session may end before a write succeeds; so it leaves a signal that needs no data block on Linux
+/// file systems such as ext4 (<see cref="ProtectRecord.IncompleteMarkerName"/>, or the record truncated), which the
+/// session's end reads as not knowing which paths were lost, and which the next write of the record whole takes away.
+/// A run that finds the marker with no record takes itself for a restart with no record to go by, so it takes each
+/// path as lost, or as possibly lost where a mount protects it. Where neither signal can be left (on APFS, say, which
+/// copies metadata on write), the end still compares each protected path with what it was at the start, which names
+/// the paths replaced, removed or changed.
 /// </para>
 /// <para>
 /// The agent can bring a failure about (through another spelling of a protected file on a host that folds names, or by
@@ -82,6 +94,7 @@ internal sealed partial class ProtectService(
         var changed = false;
         var unreadable = false;
         var unwritable = false;
+        var markedIncomplete = false;
         while (true)
         {
             bool gone;
@@ -121,11 +134,16 @@ internal sealed partial class ProtectService(
                     if (!unwritable)
                         LogRecordUnwritable(logger, recordPath, writeFailure);
                     unwritable = true;
+                    // The session may end before a write succeeds, and the record on disk lacks the loss.
+                    if (!markedIncomplete && (unpublished.Count > 0 || lostNow.Count > 0))
+                        markedIncomplete = await MarkIncompleteAsync(recordPath);
                     Readiness.Report(Component, HealthState.Unhealthy, "can't write its record of protect's mounts");
                     await Task.Delay(protect.CheckInterval, time, stoppingToken);
                     continue;
                 }
                 unwritable = false;
+                markedIncomplete = false;
+                UnmarkIncomplete(recordPath);
             }
             // Published before pen-proxy fails for any of them: the event log's writer stops last, writing them.
             foreach (var (path, reason) in unpublished)
@@ -161,8 +179,12 @@ internal sealed partial class ProtectService(
     }
 
     /// <summary>Reads the record the run before this one in the session left.</summary>
-    /// <returns>Whether there's one, so this run is a restart; and the record, or null where there's none or it
-    /// can't be read as one for these paths.</returns>
+    /// <returns>Whether there's one, or the marker that one may lack a loss without one, so this run is a restart; and
+    /// the record, or null where there's none or it can't be read as one for these paths.</returns>
+    /// <remarks>The marker with no record is what the session's first run leaves where it never wrote the record and
+    /// couldn't write it with a loss in it either. A run that finds it takes each path as lost, or as possibly lost
+    /// where a mount protects it (<see cref="ProtectMountCheck.TakeLostSince"/>), rather than as the session's first
+    /// run would, whose first look can't tell a loss that start.sh has since protected again.</remarks>
     private async Task<(bool Restart, ProtectRecord? Record)> ReadRecordAsync(
         string path, ProtectMountCheck check, string tree)
     {
@@ -171,9 +193,14 @@ internal sealed partial class ProtectService(
         {
             bytes = await File.ReadAllBytesAsync(path, CancellationToken.None);
         }
-        catch (FileNotFoundException)
+        catch (FileNotFoundException) when (!IsMarkedIncomplete(path))
         {
             return (false, null);
+        }
+        catch (FileNotFoundException)
+        {
+            LogRecordMissing(logger, path);
+            return (true, null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -187,6 +214,27 @@ internal sealed partial class ProtectService(
         }
         LogRecordUnreadable(logger, path, "it isn't a record of the paths proxy.json protects");
         return (true, null);
+    }
+
+    /// <summary>Tells whether the marker that the record at <paramref name="recordPath"/> may lack a loss
+    /// (<see cref="ProtectRecord.IncompleteMarkerName"/>) is there, or may be: anything at its name, or a name there
+    /// that can't be looked at.</summary>
+    private static bool IsMarkedIncomplete(string recordPath)
+    {
+        var marker = Path.Combine(Path.GetDirectoryName(recordPath)!, ProtectRecord.IncompleteMarkerName);
+        try
+        {
+            File.GetAttributes(marker);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true;
+        }
     }
 
     /// <summary>Writes <paramref name="record"/> at <paramref name="path"/>, through a rename, so a run that reads it
@@ -204,6 +252,61 @@ internal sealed partial class ProtectService(
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return ex.Message;
+        }
+    }
+
+    /// <summary>Leaves the signal that the record on disk may lack a loss: the marker
+    /// (<see cref="ProtectRecord.IncompleteMarkerName"/>), an empty file, or where that can't be made, the record
+    /// truncated, which reads as damaged. On Linux file systems such as ext4 neither needs a data block, so a full
+    /// disk, which the agent can bring about through the project, stops neither; where one does (on APFS, say, which
+    /// copies metadata on write), the end's comparison of each protected path with what it was at the start is what
+    /// names the paths replaced, removed or changed.</summary>
+    /// <returns>Whether either was left, or there's no record to truncate, which reads as missing.</returns>
+    private async Task<bool> MarkIncompleteAsync(string recordPath)
+    {
+        var marker = Path.Combine(Path.GetDirectoryName(recordPath)!, ProtectRecord.IncompleteMarkerName);
+        string markerFailure;
+        try
+        {
+            await File.WriteAllBytesAsync(marker, [], CancellationToken.None);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            markerFailure = ex.Message;
+        }
+        try
+        {
+            await using (new FileStream(recordPath, FileMode.Truncate, FileAccess.Write))
+            {
+            }
+            LogRecordTruncated(logger, recordPath, markerFailure);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogIncompleteUnmarked(logger, recordPath, markerFailure, ex.Message);
+            return false;
+        }
+    }
+
+    /// <summary>Deletes <see cref="ProtectRecord.IncompleteMarkerName"/>, which this run or one before left, now that
+    /// the record is written whole: this run's first look took as lost each path whose mount changed since the record
+    /// on disk was written, the losses it lacked among them, or, where there was no record, each path.</summary>
+    /// <remarks>One that can't be deleted stays, and the session's end can't tell which paths were lost.</remarks>
+    private void UnmarkIncomplete(string recordPath)
+    {
+        try
+        {
+            File.Delete(Path.Combine(Path.GetDirectoryName(recordPath)!, ProtectRecord.IncompleteMarkerName));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            LogIncompleteMarkerKept(logger, recordPath, ex.Message);
         }
     }
 
@@ -239,6 +342,13 @@ internal sealed partial class ProtectService(
         {
             for (var i = 0; i < atStart.Count; i++)
                 LogUnprotected(logger, atStart[i].Path!, DescribeAtStart(check.States[i]));
+        }
+        // The entrypoint runs the agent only once start.sh has protected each path, so one no mount protects at the
+        // session's first look lost its protection after that, while the agent may have run.
+        if (first && !restart)
+        {
+            foreach (var (path, reason) in check.TakeUnprotectedAtFirstLook(unpublished))
+                LogLostBeforeFirstLook(logger, path, DescribeBetweenRuns(reason, protectedNow: false));
         }
         if (first && restart)
         {
@@ -337,6 +447,31 @@ internal sealed partial class ProtectService(
         Message = "can't read the record of protect's mounts the last run of pen-proxy left at {Path}, so each " +
             "path is taken as protected by a mount that may not be the one there now: {Reason}")]
     private static partial void LogRecordUnreadable(ILogger logger, string path, string reason);
+
+    [LoggerMessage(EventId = 122, Level = LogLevel.Warning,
+        Message = "found no record of protect's mounts at {Path}, but the mark that the last run of pen-proxy " +
+            "couldn't write it whole, so each path is taken as protected by a mount that may not be the one there now")]
+    private static partial void LogRecordMissing(ILogger logger, string path);
+
+    [LoggerMessage(EventId = 118, Level = LogLevel.Error,
+        Message = "lost the mount protecting {Path} before the session's first look: {Now}")]
+    private static partial void LogLostBeforeFirstLook(ILogger logger, string path, string now);
+
+    [LoggerMessage(EventId = 119, Level = LogLevel.Error,
+        Message = "can't mark the record of protect's mounts at {Path} incomplete, so the session's end may take it " +
+            "as whole: {MarkerFailure}; and can't truncate it: {TruncateFailure}")]
+    private static partial void LogIncompleteUnmarked(
+        ILogger logger, string path, string markerFailure, string truncateFailure);
+
+    [LoggerMessage(EventId = 120, Level = LogLevel.Warning,
+        Message = "truncated the record of protect's mounts at {Path}, which can't be written with a loss in it or " +
+            "marked incomplete, so the session's end can't tell which paths were lost: {MarkerFailure}")]
+    private static partial void LogRecordTruncated(ILogger logger, string path, string markerFailure);
+
+    [LoggerMessage(EventId = 121, Level = LogLevel.Warning,
+        Message = "can't delete the marker that the record of protect's mounts at {Path} is incomplete, so the " +
+            "session's end can't tell which paths were lost: {Reason}")]
+    private static partial void LogIncompleteMarkerKept(ILogger logger, string path, string reason);
 
     [LoggerMessage(EventId = 117, Level = LogLevel.Error,
         Message = "can't write the record of protect's mounts at {Path}; it's not ready, and tries again at each " +

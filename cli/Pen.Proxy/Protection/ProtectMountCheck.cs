@@ -184,6 +184,31 @@ internal sealed class ProtectMountCheck(IReadOnlyList<ProtectedPath> paths, IPro
         return lost;
     }
 
+    /// <summary>Takes each path made read-only that no mount protected at the session's first look as lost: the
+    /// entrypoint runs the agent only once start.sh has protected each, so its protection went after that.</summary>
+    /// <param name="named">Where to add each, with how, by what's at it now, as <see cref="MarkLost"/> does.</param>
+    /// <returns>The paths, with how.</returns>
+    /// <remarks>Only for the session's first run: a later one finds the paths the run before left unprotected
+    /// unprotected too, and its record says why (<see cref="TakeLostSince"/>). <c>Protect:Paths</c> names only paths
+    /// that were there when the session started, so a missing protected file, which nothing mounts, is never one.
+    /// </remarks>
+    public IReadOnlyList<(string Path, ProtectLoss Reason)> TakeUnprotectedAtFirstLook(
+        ICollection<(string Path, ProtectLoss Reason)> named)
+    {
+        if (_unprotected is null)
+            throw new InvalidOperationException("nothing is lost before the first look");
+        List<(string Path, ProtectLoss Reason)> lost = [];
+        for (var i = 0; i < paths.Count; i++)
+        {
+            if (_ids[i] >= 0 || paths[i].Kind is not ProtectedPathKind.ReadOnly)
+                continue;
+            var reason = LossOf(Classify(paths[i]));
+            lost.Add((paths[i].Path!, reason));
+            Name(i, reason, named);
+        }
+        return lost;
+    }
+
     /// <summary>Makes the record of what this run found, for the next run (<see cref="TakeLostSince"/>) and the
     /// session's end.</summary>
     /// <param name="tree">The project dir, which holds every protected path.</param>

@@ -1,7 +1,9 @@
 using System.Diagnostics;
 using Pen.Egress;
+using Pen.Masking;
 using Pen.Platform;
 using Pen.Sessions;
+using Pen.Shared.Control;
 
 namespace Pen.GitProtection;
 
@@ -220,6 +222,118 @@ internal static class GitCheckWording
                 "those it could, so git on this machine doesn't use them.";
         return new(headline, details);
     }
+
+    /// <summary>The most paths the end's report of protected paths names, a line each; the rest are counted.</summary>
+    internal const int MaxProtectedListed = 20;
+
+    /// <summary>
+    /// Words the end's report of the paths the session protected (<see cref="ProtectReport"/>), a warning each: the
+    /// paths that lost their protection, why it can't tell which did where it can't, then the protected paths that
+    /// aren't what they were, the files that were made, and those that couldn't be looked at, the first
+    /// <see cref="MaxProtectedListed"/> paths in all.
+    /// </summary>
+    /// <remarks>
+    /// No path is named twice. A path that plainly lost its protection (replaced, removed or unprotectable) is named
+    /// by its loss alone, whatever else the end found of it. A path whose loss is only unverified, as every path still
+    /// mounted is after a restart on a kernel without unique mount IDs, is named by what the end found of it instead,
+    /// where it's another file or directory, gone, changed or made, since that's known; and a path that couldn't be
+    /// looked at is named as such only where neither loss is listed. Paths are relative to the project dir and escaped,
+    /// as the end's other paths are, with a '/' after a directory's.
+    /// </remarks>
+    public static IReadOnlyList<string> ProtectWarnings(ProtectReport report)
+    {
+        var found = report.Paths
+            .Where(path => path.Change is not ProtectedPathChange.NotChecked)
+            .Select(path => path.RelativePath)
+            .ToHashSet(StringComparer.Ordinal);
+        var lost = report.Lost
+            .Where(path => path.Reason is not ProtectLoss.Unverified || !found.Contains(path.RelativePath))
+            .ToList();
+        var named = lost.Select(path => path.RelativePath).ToHashSet(StringComparer.Ordinal);
+        List<string> lines =
+        [
+            .. lost.Select(LostLine),
+            .. report.Paths.Where(path => !named.Contains(path.RelativePath)).Select(PathLine),
+        ];
+        List<string> warnings = [.. lines.Take(MaxProtectedListed)];
+        var more = lines.Count - warnings.Count;
+        if (more > 0)
+            warnings.Add($"… and {more} more path{(more == 1 ? "" : "s")} you protect to review");
+        if (report.Doubt is { } doubt)
+        {
+            var which = report.Lost.Count > 0 ? "whether other protected paths" : "which protected paths";
+            warnings.Add($"couldn't tell {which} lost their protection during the session: {DescribeDoubt(doubt)}, " +
+                "so the agent may have changed any of them; review what you protect");
+        }
+        if (report.PathsNotChecked is { } reason)
+            warnings.Add($"couldn't check the paths you protect for changes: {reason}; review them");
+        return warnings;
+    }
+
+    /// <summary>Warns that the end couldn't report on the protected paths, as the session's own records of them
+    /// couldn't be read.</summary>
+    public static string ProtectNotReported(Exception error)
+    {
+        var why = error is UnauthorizedAccessException denied
+            ? Out.DescribePermissionDenied(denied)
+            : Out.Field(error.Message);
+        return "couldn't tell what became of the paths you protect, as the session's records of them can't be " +
+            $"read: {why}; review what you protect";
+    }
+
+    /// <summary>Words the line for a protected path that lost its protection.</summary>
+    private static string LostLine(LostProtectedPath lost)
+    {
+        var path = Out.Field(lost.RelativePath) + (lost.IsDirectory ? "/" : "");
+        return lost.Reason switch
+        {
+            ProtectLoss.Removed => $"{path}, which you protect, was removed or renamed on the host during the " +
+                "session, and the agent may have changed it, or what took its place, until the session ended; " +
+                "review it",
+            ProtectLoss.Unprotectable => $"{path}, which you protect, became something Pen won't protect during the " +
+                "session (a symlink, say), so the agent may have changed it until the session ended; review it",
+            ProtectLoss.Unverified => $"couldn't confirm that {path}, which you protect, stayed protected while the " +
+                "session's proxy restarted, so the agent may have changed it; review it",
+            _ => $"{path}, which you protect, was replaced on the host during the session, and the agent may have " +
+                "changed it until the session ended; review it",
+        };
+    }
+
+    /// <summary>Words the line for a protected path that isn't what it was, a file that was made, or a path that
+    /// couldn't be looked at.</summary>
+    private static string PathLine(ProtectedPathFinding found)
+    {
+        var path = Out.Field(found.RelativePath) + (found.IsDirectory ? "/" : "");
+        return found.Change switch
+        {
+            ProtectedPathChange.Created =>
+                $"the session created {path}, which you protect; review it before your tools use it",
+            ProtectedPathChange.Replaced => $"{path}, which you protect, was replaced during the session (on the " +
+                "host or through another spelling), and the agent may have changed it until the session ended; " +
+                "review it",
+            ProtectedPathChange.Gone => $"{path}, which you protect, was removed or renamed during the session (on " +
+                "the host or through another spelling), and the agent may have changed it, or what took its place, " +
+                "until the session ended; review it",
+            ProtectedPathChange.Changed => $"{path}, which you protect, changed during the session, and the agent " +
+                "can write it through another name for it (another spelling, or a hard link); review it, even if you " +
+                "changed it yourself",
+            _ => $"couldn't check {path}, which you protect, for changes: {found.Reason}; review it",
+        };
+    }
+
+    /// <summary>Words why the end can't tell which protected paths lost their protection, to follow a colon.
+    /// </summary>
+    private static string DescribeDoubt(ProtectRecordDoubt doubt) => doubt switch
+    {
+        ProtectRecordDoubt.Missing => "the proxy left no record of them",
+        ProtectRecordDoubt.Unreadable => "the proxy's record of them can't be read",
+        ProtectRecordDoubt.Damaged => "the proxy's record of them is damaged",
+        ProtectRecordDoubt.Incomplete => "the proxy found a loss it couldn't record",
+        ProtectRecordDoubt.NeverLooked => "the proxy stopped before it first looked at them",
+        ProtectRecordDoubt.Stale => "the proxy restarted after it last recorded them, and stopped before it looked " +
+            "again",
+        _ => "pen couldn't read when the proxy last started",
+    };
 
     /// <summary>Joins a path the watcher reported to the tree it's relative to.</summary>
     private static string JoinTree(string tree, string path) => tree.TrimEnd('/') + "/" + path;
