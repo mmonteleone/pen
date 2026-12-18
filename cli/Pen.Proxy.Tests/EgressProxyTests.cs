@@ -556,7 +556,7 @@ public sealed class EgressProxyTests : EgressProxyHarness
     [Fact]
     public async Task RefusesConnectionsOverTheLimitAtOnce_AndServesAgainOnceOneCloses()
     {
-        await StartAsync(egress: """ "MaxConnections": 2, """);
+        await StartAsync(egress: """ "MaxConnections": 2, "Ask": { "MaxHeldConnections": 1 }, """);
         var first = await ConnectAsync();
         await ConnectAsync();
         await WaitForAcceptsAsync(2);

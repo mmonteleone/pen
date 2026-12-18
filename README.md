@@ -31,7 +31,7 @@ If the container has its own checkout, your host editor and dev server see a dif
 
 **Network.** A container can normally reach the open internet. Pen's proxy allows outbound HTTP and HTTPS only to domains on the session's allowlist. GitHub, npm, and PyPI are included by default. Pen automatically adds the domains listed for each agent and toolchain you select.
 
-You can [allow or deny domains](docs/network.md) per project or across all projects. If a build needs another registry, run `pen allow` on the host to see what was blocked, then `pen allow <domain>` to grant access. Retry the build without restarting the session.
+You can [allow or deny domains](docs/network.md) per project or across all projects. If a build needs another registry, run `pen allow` on the host to see what was blocked, then `pen allow <domain>` to grant access. Retry the build without restarting the session. Or run [`pen watch`](docs/network.md#decide-while-the-agent-waits) in another terminal to approve blocked requests on demand, while the agent waits.
 
 Pen enforces these rules outside the agent. They apply to package installers, tests, and interactive shells too. You can switch between [Claude Code, Codex, OpenCode, and Pi](docs/tools.md#agents) without setting up a different sandbox for each one.
 
@@ -112,6 +112,7 @@ pen run npm ci            # one command, then exit
 # While it runs, from another terminal in the same directory
 pen allow                 # see what the proxy blocked
 pen allow example.com     # let a domain through
+pen watch                 # approve blocked requests as they happen
 
 # Give a second agent its own checkout
 pen worktree add ../myproject-feature -b feature

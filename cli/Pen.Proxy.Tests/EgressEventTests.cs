@@ -27,6 +27,7 @@ public class EgressEventTests
     [Theory]
     [InlineData(nameof(EgressReason.NamedAllow), "named-allow")]
     [InlineData(nameof(EgressReason.OpenEgress), "open-egress")]
+    [InlineData(nameof(EgressReason.AllowedOnce), "allowed-once")]
     [InlineData(nameof(EgressReason.Port), "port")]
     [InlineData(nameof(EgressReason.IpLiteral), "ip-literal")]
     [InlineData(nameof(EgressReason.InvalidName), "invalid-name")]

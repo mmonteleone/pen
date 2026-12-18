@@ -120,4 +120,87 @@ public class EgressPolicyResolverTests
         Assert.Contains("github.com", policy.NamedAllow);
         Assert.DoesNotContain("*", policy.NamedAllow);
     }
+
+    private static SessionDir GrantedSession(TempDir t, HostEnv host, Project project)
+    {
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        return new SessionDir(project.Key,
+            t.Sub("home", ".local", "state", "pen", project.Key, "sessions", "12345678"));
+    }
+
+    [Fact]
+    public void RunningSession_TakesItsOwnGrants_AndAnyDenyBeatsItsAllow()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        File.WriteAllText(host.UserConfigPath, "deny = [\".config-denied.example\"]\n");
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var s = GrantedSession(t, host, project);
+        s.WriteEgressGrants(new(
+            ["granted.example", "api.config-denied.example", "both.example"],
+            ["both.example", "session-denied.example"]));
+
+        var policy = EgressPolicyResolver.ForRunningSession(host, s, project.Dir, RecipeCatalog.Embedded);
+        Assert.Contains("granted.example", policy.NamedAllow);
+        Assert.Equal(EgressDecision.AllowedByName, policy.Decide("granted.example"));
+        // Deny wins: the config's over the session's allow, and the session's own over its allow.
+        Assert.Equal(EgressDecision.Denied, policy.Decide("api.config-denied.example"));
+        Assert.Equal(EgressDecision.Denied, policy.Decide("both.example"));
+        Assert.Equal(EgressDecision.Denied, policy.Decide("session-denied.example"));
+        Assert.Equal([".config-denied.example", "both.example", "session-denied.example"], policy.Deny);
+    }
+
+    [Theory]
+    [InlineData("{")]
+    [InlineData("[]")]
+    [InlineData("{\"allow\":[\"a.example\"]}")]
+    [InlineData("{\"allow\":[\"a.example\"],\"deny\":[1]}")]
+    [InlineData("{\"allow\":[\"a.example\"],\"deny\":[],\"more\":[]}")]
+    [InlineData("{\"allow\":null,\"deny\":[]}")]
+    public void RunningSession_TakesNothingFromADamagedGrantsFile(string json)
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var s = GrantedSession(t, host, project);
+        File.WriteAllText(s.EgressGrantsFile, json);
+
+        Assert.Equal(EgressGrants.None, s.ReadEgressGrants());
+        var policy = EgressPolicyResolver.ForRunningSession(host, s, project.Dir, RecipeCatalog.Embedded);
+        Assert.DoesNotContain("a.example", policy.NamedAllow);
+    }
+
+    [Fact]
+    public void RunningSession_LeavesOutEachGrantThatIsntOneExactHost()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var s = GrantedSession(t, host, project);
+        File.WriteAllText(s.EgressGrantsFile,
+            "{\"allow\":[\"*\",\".wild.example\",\"Upper.example\",\"10.0.0.1\"," +
+            "\"evil\\n.example\",\"\",null,\"ok.example\"]," +
+            "\"deny\":[\".github.com\",\"*\",null,\"no-dot\"]}");
+
+        Assert.Equal(new EgressGrants(["ok.example"], []), s.ReadEgressGrants(), GrantsComparer.Instance);
+        var policy = EgressPolicyResolver.ForRunningSession(host, s, project.Dir, RecipeCatalog.Embedded);
+        Assert.False(policy.IsOpen);
+        Assert.Contains("ok.example", policy.NamedAllow);
+        Assert.DoesNotContain(".wild.example", policy.NamedAllow);
+        Assert.Empty(policy.Deny);
+    }
+
+    /// <summary>Compares grants by their lists' contents.</summary>
+    private sealed class GrantsComparer : IEqualityComparer<EgressGrants>
+    {
+        public static GrantsComparer Instance { get; } = new();
+
+        public bool Equals(EgressGrants? x, EgressGrants? y) =>
+            x is not null && y is not null && x.Allow.SequenceEqual(y.Allow) && x.Deny.SequenceEqual(y.Deny);
+
+        public int GetHashCode(EgressGrants obj) => obj.Allow.Count;
+    }
 }

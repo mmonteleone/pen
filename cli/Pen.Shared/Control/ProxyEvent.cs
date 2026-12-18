@@ -12,6 +12,8 @@ namespace Pen.Shared.Control;
 [JsonDerivedType(typeof(GitMovedAside), "git-moved-aside")]
 [JsonDerivedType(typeof(GitNotMovedAside), "git-not-moved-aside")]
 [JsonDerivedType(typeof(ProtectLost), "protect-lost")]
+[JsonDerivedType(typeof(EgressAsked), "egress-asked")]
+[JsonDerivedType(typeof(EgressAskEnded), "egress-ask-ended")]
 internal abstract record ProxyEvent;
 
 /// <summary>A new egress policy is in force.</summary>
@@ -31,6 +33,9 @@ internal sealed record PolicyApplied(long Revision) : ProxyEvent;
 /// <param name="Port">The port it asked for, or 0 when that isn't known.</param>
 /// <param name="Decision">Whether the request went through.</param>
 /// <param name="Reason">Why.</param>
+/// <param name="HeldMilliseconds">How long the request waited on an ask (<see cref="EgressAsked"/>) before it was
+/// decided, at least 1 when it waited at all. Written only when not zero, as <see cref="GitMovedAside"/>'s
+/// <c>DirectoryMoved</c> is.</param>
 internal sealed record EgressDecided(
     DateTimeOffset Time,
     string Client,
@@ -38,7 +43,30 @@ internal sealed record EgressDecided(
     string Host,
     int Port,
     EgressOutcome Decision,
-    EgressReason Reason) : ProxyEvent;
+    EgressReason Reason,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] long HeldMilliseconds = 0)
+    : ProxyEvent;
+
+/// <summary>The egress proxy holds requests for a host no rule allows, until an answer, a policy, the deadline or the
+/// last asker leaving decides them (<see cref="EgressAskEnded"/>). Requests for the same host and port share one ask.
+/// </summary>
+/// <param name="Id">The ask's id, unique within the proxy's run, for <see cref="ControlRequest.Answer"/>.</param>
+/// <param name="Time">When it opened.</param>
+/// <param name="Client">The first held request's client address.</param>
+/// <param name="Method">The first held request's method, as <see cref="EgressDecided"/> reports it.</param>
+/// <param name="Host">The normalized host name the requests ask for.</param>
+/// <param name="Port">The port they ask for.</param>
+/// <param name="Deadline">When the ask ends unanswered, refusing what it holds.</param>
+internal sealed record EgressAsked(
+    long Id, DateTimeOffset Time, string Client, string Method, string Host, int Port, DateTimeOffset Deadline)
+    : ProxyEvent;
+
+/// <summary>An ask has ended: what it held is decided, and each held request's <see cref="EgressDecided"/> follows.
+/// </summary>
+/// <param name="Id">The ask's id.</param>
+/// <param name="Time">When it ended.</param>
+/// <param name="Outcome">What ended it.</param>
+internal sealed record EgressAskEnded(long Id, DateTimeOffset Time, AskOutcome Outcome) : ProxyEvent;
 
 /// <summary>
 /// The git filter's patience ran out reading a file Git replaces by rename: the file still didn't look whole, or kept

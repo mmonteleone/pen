@@ -14,7 +14,7 @@ namespace Pen.Proxy.Egress;
 /// <summary>Listens for the agent's proxy connections and serves each on its own, up to the connection limit.
 /// </summary>
 /// <remarks>A connection over the limit gets a 503 at once and is closed, so a burst never queues. Stopping closes
-/// the listener, then every connection, and waits for them.</remarks>
+/// the listener, ends every ask, then closes every connection, and waits for them.</remarks>
 internal sealed partial class EgressListener(
     IOptions<ProxyOptions> options,
     EgressHandler handler,
@@ -56,6 +56,8 @@ internal sealed partial class EgressListener(
         finally
         {
             listener.Dispose();
+            // Held requests are refused at once, so none waits out its ask.
+            handler.Asks.StopAll();
             // Each ends once the stop cancels it.
             await Task.WhenAll(connections);
         }

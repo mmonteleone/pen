@@ -11,7 +11,8 @@ namespace Pen.Proxy.Egress;
 /// <remarks>
 /// The policy and its revision are one immutable snapshot, replaced whole: readers take <see cref="Current"/> once
 /// per decision and never lock. Replacements are serialized, so each is checked against the one before it and
-/// <see cref="PolicyApplied"/> events go out in revision order.
+/// <see cref="PolicyApplied"/> events go out in revision order, and so do the calls to <see cref="Replaced"/>'s
+/// handlers, made under the same lock once the replacement is in force.
 /// </remarks>
 internal sealed class PolicyHolder
 {
@@ -32,6 +33,10 @@ internal sealed class PolicyHolder
         _current = new(policy.CreatePolicy(), policy.Revision);
     }
 
+    /// <summary>Called with each replacement once it's in force, in revision order, while no other replacement can
+    /// begin: a handler must be quick and must never replace the policy itself.</summary>
+    public event Action<PolicySnapshot>? Replaced;
+
     /// <summary>Gets the policy in force, with its revision.</summary>
     public PolicySnapshot Current => Volatile.Read(ref _current);
 
@@ -50,6 +55,7 @@ internal sealed class PolicyHolder
             Volatile.Write(ref _current, replacement);
             _metrics.PolicyUpdates.Add(1);
             _events.Publish(new PolicyApplied(revision));
+            Replaced?.Invoke(replacement);
             return replacement;
         }
     }

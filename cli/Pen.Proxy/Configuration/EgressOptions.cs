@@ -1,10 +1,12 @@
 using System.ComponentModel.DataAnnotations;
+using Microsoft.Extensions.Options;
 using Pen.Shared.Control;
 
 namespace Pen.Proxy.Configuration;
 
 /// <summary>Where the egress proxy listens, and the limits it holds each client to.</summary>
-/// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the address and each timeout.</remarks>
+/// <remarks><c>ProxyOptionsLoader</c> checks what an attribute can't: the address, each timeout, and the held
+/// connections' limit against <see cref="MaxConnections"/>.</remarks>
 internal sealed class EgressOptions
 {
     /// <summary>The longest timeout allowed.</summary>
@@ -47,4 +49,8 @@ internal sealed class EgressOptions
 
     /// <summary>Gets or sets how long a tunnel may carry nothing in either direction before it's closed.</summary>
     public TimeSpan IdleTimeout { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>Gets or sets how requests no rule allows are held while someone can answer.</summary>
+    [ValidateObjectMembers]
+    public EgressAskOptions Ask { get; set; } = new();
 }

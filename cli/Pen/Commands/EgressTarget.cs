@@ -83,7 +83,22 @@ internal abstract record EgressTarget
     /// many took it.
     /// </summary>
     /// <returns>Each session's result, in order: one failing doesn't stop the rest.</returns>
-    public IReadOnlyList<AclUpdateResult> ApplyToRunningSessions(HostEnv host, SessionAclUpdater updater)
+    public IReadOnlyList<AclUpdateResult> ApplyToRunningSessions(HostEnv host, SessionAclUpdater updater) =>
+        ApplyToRunningSessions(host, updater, this is Global ? "" : " in this directory");
+
+    /// <summary>
+    /// Applies the config files to each running session a change here is for, as
+    /// <see cref="ApplyToRunningSessions(HostEnv, SessionAclUpdater)"/> does, saying they run
+    /// <paramref name="where"/>.
+    /// </summary>
+    /// <param name="host">The host user's environment.</param>
+    /// <param name="updater">What applies the config files to a session.</param>
+    /// <param name="where">Where the sessions run, as " in this directory", or empty for every project's.</param>
+    /// <returns>Each session's result, in order: one failing doesn't stop the rest.</returns>
+    public IReadOnlyList<AclUpdateResult> ApplyToRunningSessions(
+        HostEnv host,
+        SessionAclUpdater updater,
+        string where)
     {
         var results = new List<AclUpdateResult>();
         foreach (var session in FindRunningSessions(host))
@@ -92,7 +107,7 @@ internal abstract record EgressTarget
             EgressMessages.WriteUpdate(session, result);
             results.Add(result);
         }
-        EgressMessages.WriteApplied(results.Count(result => result is AclUpdateResult.Applied), this);
+        EgressMessages.WriteApplied(results.Count(result => result is AclUpdateResult.Applied), where);
         return results;
     }
 

@@ -13,6 +13,23 @@ internal enum MessageLevel
 
     /// <summary>Information only.</summary>
     Note,
+
+    /// <summary>A question the user answers with a line.</summary>
+    Ask,
+}
+
+/// <summary>Which escape sequence carries a desktop notification to the terminal.</summary>
+internal enum NotificationKind
+{
+    /// <summary>OSC 777 notify, with a title and a body: Ghostty, WezTerm, kitty, foot and some VTE-based
+    /// terminals.</summary>
+    Osc777,
+
+    /// <summary>OSC 9, with a body only: iTerm2, which ignores OSC 777.</summary>
+    Osc9,
+
+    /// <summary>None, only the bell: a dumb terminal (TERM=dumb) may show an escape sequence as text.</summary>
+    BellOnly,
 }
 
 /// <summary>Formats Pen's messages and headings, with or without color: pure, so tests need no terminal.</summary>
@@ -60,6 +77,9 @@ internal static class OutputStyle
                 break;
             case MessageLevel.Warning:
                 builder.Append(Paint("warning:", Yellow, color)).Append(' ');
+                break;
+            case MessageLevel.Ask:
+                builder.Append(Paint("ask:", Cyan, color)).Append(' ');
                 break;
         }
 
@@ -167,6 +187,82 @@ internal static class OutputStyle
             .. rows.Select(row => string.Join(
                 separator, row.Select((cell, i) => i < row.Count - 1 ? cell.PadRight(widths[i]) : cell)).TrimEnd()),
         ];
+    }
+
+    /// <summary>The most characters of a name a desktop notification carries
+    /// (<see cref="FormatNotificationName"/>).</summary>
+    public const int MaxNotificationNameLength = 64;
+
+    /// <summary>
+    /// Chooses the notification a terminal shows: the bell alone for a dumb terminal, OSC 9 for iTerm2, which ignores
+    /// OSC 777, and OSC 777 for any other, never both, since a terminal that knows both would show two.
+    /// </summary>
+    /// <param name="termProgram">TERM_PROGRAM, or null when it's unset.</param>
+    /// <param name="lcTerminal">LC_TERMINAL, or null when it's unset: iTerm2 sets it, and ssh passes it on.</param>
+    /// <param name="term">TERM, or null when it's unset.</param>
+    public static NotificationKind ChooseNotification(string? termProgram, string? lcTerminal, string? term)
+    {
+        if (term == "dumb")
+            return NotificationKind.BellOnly;
+        return termProgram == "iTerm.app" || lcTerminal == "iTerm2" ? NotificationKind.Osc9 : NotificationKind.Osc777;
+    }
+
+    /// <summary>
+    /// Formats a desktop notification for the terminal, followed by a bell: OSC 777 notify with the title and body,
+    /// or OSC 9 with "title: body", or the bell alone. Terminals that don't know the sequence ignore it.
+    /// </summary>
+    /// <param name="title">The notification's title.</param>
+    /// <param name="body">The notification's text.</param>
+    /// <param name="kind">The sequence that carries it.</param>
+    /// <param name="inTmux">Whether it's written inside tmux, which drops an OSC it doesn't know: the sequence is
+    /// wrapped in tmux's passthrough (<c>ESC P tmux; … ESC \</c>, each ESC within doubled), which tmux lets through
+    /// only with its allow-passthrough option on. The bell stays outside, for tmux to handle itself.</param>
+    /// <remarks>
+    /// Both parts lose every control character (<see cref="Out.IsControl"/>, newlines and tabs included), so neither
+    /// can end the sequence or start another, and each ';' becomes ',', since it separates OSC 777's fields; with no
+    /// ';' left, an OSC 9 text can't start with a digit and ';', which some terminals read as an OSC 9 subcommand.
+    /// A BEL ends the sequence, and the last BEL rings the bell.
+    /// </remarks>
+    public static string FormatNotification(string title, string body, NotificationKind kind, bool inTmux)
+    {
+        var sequence = kind switch
+        {
+            NotificationKind.BellOnly => "",
+            NotificationKind.Osc9 => $"\e]9;{CleanNotificationPart(title)}: {CleanNotificationPart(body)}\a",
+            _ => $"\e]777;notify;{CleanNotificationPart(title)};{CleanNotificationPart(body)}\a",
+        };
+        if (inTmux && sequence.Length > 0)
+            sequence = "\ePtmux;" + sequence.Replace("\e", "\e\e", StringComparison.Ordinal) + "\e\\";
+        return sequence + "\a";
+    }
+
+    /// <summary>
+    /// Formats a name for a notification's text: sanitized as <see cref="FormatNotification"/> sanitizes its parts,
+    /// then cut to <see cref="MaxNotificationNameLength"/> characters, ending in "…" when it was cut.
+    /// </summary>
+    public static string FormatNotificationName(string name)
+    {
+        var clean = CleanNotificationPart(name);
+        if (clean.Length <= MaxNotificationNameLength)
+            return clean;
+        var keep = MaxNotificationNameLength - 1;
+        // A surrogate pair is never split.
+        if (char.IsHighSurrogate(clean[keep - 1]))
+            keep--;
+        return clean[..keep] + "…";
+    }
+
+    /// <summary>Removes every control character from a notification's part and replaces each ';' with ','.</summary>
+    private static string CleanNotificationPart(string part)
+    {
+        var builder = new StringBuilder(part.Length);
+        foreach (var character in part)
+        {
+            if (!Out.IsControl(character))
+                builder.Append(character == ';' ? ',' : character);
+        }
+
+        return builder.ToString();
     }
 
     /// <summary>Sanitizes a part of a listing item, indenting any line within it to the nested indent.</summary>

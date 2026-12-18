@@ -42,6 +42,9 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromMinutes(1), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(30), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromMinutes(15), options.Egress.IdleTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(45), options.Egress.Ask.HoldTimeout);
+        Assert.Equal(128, options.Egress.Ask.MaxHeldConnections);
+        Assert.Equal(32, options.Egress.Ask.MaxAsks);
         Assert.Equal(512, options.GitFilter.MaxKeptDescriptors);
         Assert.Equal(TimeSpan.FromSeconds(1), options.GitFilter.KeptDescriptorIdleTimeout);
         Assert.Equal(4096, options.GitFilter.MaxCachedDirectories);
@@ -139,7 +142,8 @@ public partial class ProxyOptionsLoaderTests
                 "MaxResponseHeaderBytes": 3072,
                 "RequestTimeout": "00:00:03",
                 "ConnectTimeout": "00:00:04",
-                "IdleTimeout": "00:00:05"
+                "IdleTimeout": "00:00:05",
+                "Ask": { "HoldTimeout": "00:00:06", "MaxHeldConnections": 6, "MaxAsks": 2 }
               },
               "Policy": {
                 "Revision": 12,
@@ -174,6 +178,9 @@ public partial class ProxyOptionsLoaderTests
         Assert.Equal(TimeSpan.FromSeconds(3), options.Egress.RequestTimeout);
         Assert.Equal(TimeSpan.FromSeconds(4), options.Egress.ConnectTimeout);
         Assert.Equal(TimeSpan.FromSeconds(5), options.Egress.IdleTimeout);
+        Assert.Equal(TimeSpan.FromSeconds(6), options.Egress.Ask.HoldTimeout);
+        Assert.Equal(6, options.Egress.Ask.MaxHeldConnections);
+        Assert.Equal(2, options.Egress.Ask.MaxAsks);
         var policy = options.Policy.CreatePolicy();
         Assert.Equal(EgressDecision.Denied, policy.Decide("x.bad.example.com"));
         Assert.Equal(EgressDecision.AllowedByName, policy.Decide("a.example.com"));
@@ -214,6 +221,17 @@ public partial class ProxyOptionsLoaderTests
     [InlineData("""{ "Egress": { "RequestTimeout": "00:00:00" } }""", "Egress:RequestTimeout")]
     [InlineData("""{ "Egress": { "ConnectTimeout": "-00:00:01" } }""", "Egress:ConnectTimeout")]
     [InlineData("""{ "Egress": { "IdleTimeout": "1.00:00:01" } }""", "Egress:IdleTimeout")]
+    [InlineData("""{ "Egress": { "Ask": { "Unknown": 1 } } }""", "Unknown")]
+    [InlineData("""{ "Egress": { "Ask": { "HoldTimeout": "00:00:00" } } }""", "Egress:Ask:HoldTimeout")]
+    [InlineData("""{ "Egress": { "Ask": { "HoldTimeout": "1.00:00:01" } } }""", "Egress:Ask:HoldTimeout")]
+    [InlineData("""{ "Egress": { "Ask": { "MaxHeldConnections": -1 } } }""", "MaxHeldConnections")]
+    [InlineData("""{ "Egress": { "Ask": { "MaxAsks": 0 } } }""", "MaxAsks")]
+    [InlineData("""{ "Egress": { "Ask": { "MaxAsks": 4097 } } }""", "MaxAsks")]
+    [InlineData("""{ "Egress": { "MaxConnections": 128 } }""",
+        "Egress:Ask:MaxHeldConnections must be below Egress:MaxConnections (128)")]
+    [InlineData("""{ "Egress": { "MaxConnections": 8, "Ask": { "MaxHeldConnections": 8 } } }""",
+        "Egress:Ask:MaxHeldConnections must be below Egress:MaxConnections (8)")]
+    [InlineData("""{ "Egress": { "Ask": "on" } }""", "Ask")]
     [InlineData("""{ "GitFilter": { "Unknown": 1 } }""", "Unknown")]
     [InlineData("""{ "Features": ["git-filter"] }""", "GitFilter:Exports must name an export")]
     [InlineData("""{ "GitFilter": { "Exports": [{ "Kind": "GitDir" }] } }""", "GitFilter:Exports:0:Root")]

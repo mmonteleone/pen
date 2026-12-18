@@ -16,9 +16,13 @@ namespace Pen.Proxy.Egress;
 /// its head first. A plain HTTP request for an http:// URL the policy allows is forwarded, and its response relayed
 /// (<see cref="HttpForwarder"/>). Anything else gets one answer and the connection closes. Every answer is a
 /// decision, published once.</para>
+/// <para>A request no rule allows is held while a connection on the control channel answers asks
+/// (<see cref="EgressAsks"/>), outside the request timeout, until something decides it: it then goes on under the
+/// ruling its hold ended with, never the one it had before. A client that closes while held stops waiting, and is
+/// refused.</para>
 /// <para>After an answer that closes, the client's further bytes are read and dropped until it closes too or the
-/// request timeout ends, so closing with unread bytes doesn't reset the connection before the client reads the
-/// answer.</para>
+/// request timeout ends, counted afresh after a hold, so closing with unread bytes doesn't reset the connection
+/// before the client reads the answer.</para>
 /// <para>Whatever the client sends or does ends at most this connection.</para>
 /// </remarks>
 internal sealed partial class EgressConnection
@@ -149,14 +153,26 @@ internal sealed partial class EgressConnection
             return;
         }
 
+        var ruling = request.Ruling;
+        TimeSpan? held = null;
+        if (MayHold(request))
+            (ruling, held) = await HoldAsync(request, stoppingToken);
         var opened = await _handler.OpenAsync(
-            DescribeClient(), request.Method, request.Host, request.Port, request.Ruling, stoppingToken);
+            DescribeClient(), request.Method, request.Host, request.Port, ruling, held, stoppingToken);
         if (opened.Upstream is not { } upstream)
         {
             var answer = opened.Outcome == EgressOutcome.Refused
                 ? ProxyResponses.Refused(request.Host, request.Port, request.AllowedPort, opened.Reason)
                 : ProxyResponses.Unreachable(request.Host, request.Port, opened.Reason);
-            await AnswerAndCloseAsync(input, answer, stoppingToken, lingerToken);
+            if (held is null)
+            {
+                await AnswerAndCloseAsync(input, answer, stoppingToken, lingerToken);
+                return;
+            }
+            // The request timeout may have ended while the request was held: the linger gets one of its own.
+            using var deadline = new CancellationTokenSource(_handler.Settings.RequestTimeout, _handler.Time);
+            using var linger = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, deadline.Token);
+            await AnswerAndCloseAsync(input, answer, stoppingToken, linger.Token);
             return;
         }
 
@@ -172,6 +188,65 @@ internal sealed partial class EgressConnection
             {
                 await TunnelAsync(input, upstream, stoppingToken);
             }
+        }
+    }
+
+    /// <summary>Tells whether <paramref name="request"/> may be held: nothing allows its host, and it has what it
+    /// needs to go on if something does (a plain HTTP request, its rewritten head).</summary>
+    private static bool MayHold(in Request request) =>
+        request.Ruling is { Route: EgressRoute.Refuse, Reason: EgressReason.NotAllowed }
+        && (request.AllowedPort == EgressRules.TunnelPort || request.Forward is not null);
+
+    /// <summary>Holds the request while someone can answer, until something decides it or its client closes.
+    /// </summary>
+    /// <returns>The ruling to go on with, and how long it was held: null when it wasn't, and then the ruling is the
+    /// policy in force's.</returns>
+    private async ValueTask<(EgressRuling Ruling, TimeSpan? Held)> HoldAsync(
+        Request request, CancellationToken stoppingToken)
+    {
+        // With nobody asking, a refusal costs this one read: nothing is described or timed.
+        if (_handler.Asks.Askers == 0)
+            return (request.Ruling, null);
+        var time = _handler.Time;
+        var started = time.GetTimestamp();
+        var hold = _handler.Asks.TryHold(DescribeClient(), request.Method, request.Host, request.Port, out var ruling);
+        if (hold is null)
+            return (ruling, null);
+        using var closed = new CancellationTokenSource();
+        using var watching = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        var watch = WatchForCloseAsync(closed, watching.Token);
+        try
+        {
+            ruling = await hold.WaitAsync(closed.Token, stoppingToken);
+        }
+        finally
+        {
+            await watching.CancelAsync();
+            await watch;
+        }
+        return (ruling, time.GetElapsedTime(started));
+    }
+
+    /// <summary>Cancels <paramref name="closed"/> if the client closes its side, or its connection fails, before
+    /// <paramref name="token"/> is cancelled.</summary>
+    /// <remarks>Peeks, so what the client sends stays for whoever reads it next. A client that sends more stops the
+    /// watch: what it sent hides its close.</remarks>
+    /// <returns>A task that never fails.</returns>
+    private async Task WatchForCloseAsync(CancellationTokenSource closed, CancellationToken token)
+    {
+        var peeked = new byte[1];
+        try
+        {
+            if (await _client.ReceiveAsync(peeked, SocketFlags.Peek, token) == 0)
+                await closed.CancelAsync();
+        }
+        catch (SocketException)
+        {
+            await closed.CancelAsync();
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or ObjectDisposedException)
+        {
+            // The hold is over.
         }
     }
 
@@ -284,15 +359,19 @@ internal sealed partial class EgressConnection
             AllowedPort = EgressRules.HttpPort,
             Ruling = ruling,
         };
-        // A refusal needs no head to forward.
-        if (ruling.Route == EgressRoute.Refuse)
+        // A refusal needs no head to forward, unless it may be held and then let through.
+        if (ruling.Route == EgressRoute.Refuse
+            && (ruling.Reason != EgressReason.NotAllowed || _handler.Asks.Askers == 0))
+        {
             return request;
+        }
 
         var forward = ArrayPool<byte>.Shared.Rent(head.Length + RequestRewriter.MaxGrowth);
         if (!RequestRewriter.TryRewrite(head, parsed, http, name[..nameLength], forward, out var rewritten))
         {
             ArrayPool<byte>.Shared.Return(forward);
-            return request with { Problem = EgressReason.Malformed };
+            // One nothing allows is refused for that, as it would be with nobody asking; it just can't be held.
+            return ruling.Route == EgressRoute.Refuse ? request : request with { Problem = EgressReason.Malformed };
         }
         return request with
         {

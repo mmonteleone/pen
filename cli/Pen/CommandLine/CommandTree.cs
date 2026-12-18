@@ -140,6 +140,14 @@ internal sealed class CommandTree
             "project, and apply them to all running sessions");
         Deny.Validators.Add(result => ValidateGlobal(result, "deny", DenyGlobal, DenyDomains));
 
+        Watch = AddCommand("watch",
+            "approve blocked requests as they happen", WatchDetails);
+        WatchAll = AddFlag(Watch, "--all", null, "watch every project's running sessions, from any directory");
+        WatchNoAsk = AddFlag(Watch, "--no-ask", null,
+            "only show, never asking: requests no rule allows are refused at once, as without pen watch");
+        WatchNoNotify = AddFlag(Watch, "--no-notify", null,
+            "don't ring the terminal's bell or send a desktop notification when a request waits");
+
         Init = AddCommand("init", "write a starting .pen/config.toml for this project", InitDetails);
 
         Trust = AddCommand("trust", "review and approve what this project's .pen/ asks for", TrustDetails);
@@ -284,6 +292,15 @@ internal sealed class CommandTree
     public Argument<string[]> DenyDomains { get; }
 
     public Option<bool> DenyGlobal { get; }
+
+    /// <summary>Gets pen watch: showing running sessions' egress decisions and answering held requests.</summary>
+    public SclCommand Watch { get; }
+
+    public Option<bool> WatchAll { get; }
+
+    public Option<bool> WatchNoAsk { get; }
+
+    public Option<bool> WatchNoNotify { get; }
 
     public SclCommand Init { get; }
 
@@ -815,6 +832,32 @@ internal sealed class CommandTree
         the defaults, either config.toml, agents' and tools' domains, and '*'. A leading
         dot (.example.com) also denies subdomains; gist.github.com denies one host under
         an allowed .github.com.
+
+        """;
+
+    private const string WatchDetails = """
+        pen watch [--all] [--no-ask] [--no-notify]
+
+        Approves blocked requests on demand. While pen watch runs on a terminal, a
+        request no rule allows waits up to 45 s for your answer instead of being
+        refused, so the agent doesn't fail first. pen watch shows one at a time, rings
+        the terminal's bell and sends a desktop notification (--no-notify turns both
+        off). Type a letter and press Enter:
+
+          o  let this request through, changing nothing
+          s  allow the host in this session until it ends
+          p  add the host to allow in the session's .pen/config.toml and approve it
+          g  add the host to allow in ~/.config/pen/config.toml
+          d  deny the host in this session until it ends
+          ⏎  (an empty line) refuse this request
+
+        The agent chooses the names it asks for, so read each in full before you allow
+        it. Nobody answering in time, or quitting pen watch, refuses the request.
+
+        pen watch also shows every request the proxy decides: the time, the session,
+        the method, host and port, and whether it went through and why. It watches the
+        sessions started in this directory, including later ones; --all watches every
+        project's. With --no-ask, or when stdin isn't a terminal, it only shows.
 
         """;
 
