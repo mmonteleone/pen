@@ -867,8 +867,10 @@ internal sealed class CommandTree
         Cargo.toml, pom.xml, build.gradle and the like) are turned on in tools, and
         secret files found (.env files, keys and certificates, a secrets directory) in
         hide, each with a comment saying what it was found from; everything else stays
-        commented. It looks three directories deep at most, and skips dependency and
-        build directories such as node_modules. .pen/ is per worktree, so a linked
+        commented. Files and directories host tools run or load (.vscode/, .mcp.json,
+        .envrc and the like) are turned on in protect, and the others it knows are
+        listed commented. It looks three directories deep at most, and skips dependency
+        and build directories such as node_modules. .pen/ is per worktree, so a linked
         worktree gets its own.
 
         It never overwrites: if .pen/config.toml exists already, edit it instead. Review

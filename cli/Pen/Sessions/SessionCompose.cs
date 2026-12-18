@@ -67,7 +67,8 @@ internal static class SessionCompose
                 "this session's mounts over the project mount and its services, written by pen");
             writer.WriteStartObject("services");
             var agentMounts = files.SelectAgentMounts(mounts);
-            WriteAgentService(writer, agentMounts, readOnlyRoot, dind, ports, files.Plan.FilterRoots);
+            WriteAgentService(writer, agentMounts, readOnlyRoot, dind, ports, files.Plan.FilterRoots,
+                files.FormatProtect());
             if (files.Plan.ProxyMounts is { Count: > 0 } proxyMounts)
             {
                 WriteProxyService(writer, "proxy", proxyMounts);
@@ -94,7 +95,9 @@ internal static class SessionCompose
 
     /// <summary>
     /// Writes the agent service: its root filesystem, dind's settings, where the entrypoint waits for the git filter
-    /// (<paramref name="filterRoots"/>, none when it doesn't run), its dependencies, the mounts and its temp dirs.
+    /// (<paramref name="filterRoots"/>, none when it doesn't run) and for start.sh's protection
+    /// (<paramref name="protect"/>, <see cref="ProxyFileWiring.FormatProtect()"/>), its dependencies, the mounts and
+    /// its temp dirs.
     /// </summary>
     private static void WriteAgentService(
         Utf8JsonWriter writer,
@@ -102,12 +105,13 @@ internal static class SessionCompose
         bool readOnlyRoot,
         DindService? dind,
         PortForward? ports,
-        IReadOnlyList<string> filterRoots)
+        IReadOnlyList<string> filterRoots,
+        string? protect)
     {
         writer.WriteStartObject("agent");
         if (readOnlyRoot)
             writer.WriteBoolean("read_only", true);
-        if (dind is not null || filterRoots.Count > 0)
+        if (dind is not null || filterRoots.Count > 0 || protect is not null)
         {
             writer.WriteStartObject("environment");
             if (dind is not null)
@@ -128,6 +132,12 @@ internal static class SessionCompose
             {
                 writer.WriteString(ProxyFilePlan.GitFilterVariable,
                     string.Join('\n', filterRoots).Replace("$", "$$", StringComparison.Ordinal));
+            }
+            // And for what start.sh protects, a line each, before it mounts the git filter.
+            if (protect is not null)
+            {
+                writer.WriteString(ProxyFileWiring.ProtectVariable,
+                    protect.Replace("$", "$$", StringComparison.Ordinal));
             }
             writer.WriteEndObject();
         }

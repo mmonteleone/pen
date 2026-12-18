@@ -151,6 +151,7 @@ internal static class ConfigEdit
             && IsOnlyAdded(before.Deny, after.Deny, ConfigListKey.Deny, key, added)
             && after.Tools.SequenceEqual(before.Tools)
             && IsSameHide(before.Hide, after.Hide)
+            && IsSameProtect(before.Protect, after.Protect)
             && after.Env.SequenceEqual(before.Env)
             && after.GitHubTokens.Count == before.GitHubTokens.Count
             && before.GitHubTokens.All(token =>
@@ -173,6 +174,7 @@ internal static class ConfigEdit
             && IsOnlyAdded(before.Deny, after.Deny, ConfigListKey.Deny, key, added)
             && after.Tools.SequenceEqual(before.Tools)
             && IsSameHide(before.Hide, after.Hide)
+            && IsSameProtect(before.Protect, after.Protect)
             && after.GitHubOwner == before.GitHubOwner
             && after.Docker == before.Docker
             && after.Ports.SequenceEqual(before.Ports)
@@ -192,6 +194,9 @@ internal static class ConfigEdit
 
     private static bool IsSameHide(IReadOnlyList<HidePattern> before, IReadOnlyList<HidePattern> after) =>
         after.Select(pattern => pattern.Text).SequenceEqual(before.Select(pattern => pattern.Text));
+
+    private static bool IsSameProtect(IReadOnlyList<ProtectEntry> before, IReadOnlyList<ProtectEntry> after) =>
+        after.SequenceEqual(before);
 
     /// <summary>Gets a key-value's key, if it's a single (undotted) bare or quoted key.</summary>
     private static string? KeyName(KeyValueSyntax keyValue)

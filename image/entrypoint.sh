@@ -10,8 +10,9 @@
 #      no user is created, and the agent stays UID 0 with every capability
 #      cleared and the securebits locked so UID 0 never regains any;
 #   2. as agent: copy the home seed into $HOME, merge the seed's mcpServers
-#      into ~/.claude.json, wait for the session's proxy to mount its git
-#      filter at each path PEN_GIT_FILTER lists and to accept a connection, in
+#      into ~/.claude.json, wait for the session's proxy to protect each path
+#      PEN_PROTECT lists, to mount its git filter at each path PEN_GIT_FILTER
+#      lists and to accept a connection, in
 #      docker sessions point ~/.docker/config.json's proxies at it, write
 #      /run/pen/state/ready, then run
 #      "$@" as a child. Once it exits, write /run/pen/state/ending and wait
@@ -325,6 +326,46 @@ has_git_filter() {
   return 1
 }
 
+# Succeeds if a mount's root is at the path escaped_path names, in this
+# container's mount namespace, and with $1 "ro", the mount on top there (the
+# last the mount table lists there) is read-only.
+has_protection() {
+  local point options top=
+  while read -r _ _ _ _ point options _; do
+    [ "$point" = "$escaped_path" ] && top=$options
+  done </proc/self/mountinfo
+  [ -n "$top" ] || return 1
+  [ "$1" != ro ] || [[ "$top" == ro || "$top" == ro,* ]]
+}
+
+# Where PEN_PROTECT names the paths the session's proxy protects (a line each:
+# "self-bind:" and a directory it binds over itself, or "protect:" and a file
+# or directory it makes read-only, as pen-proxy check names them to start.sh,
+# whose "read-only:" is a read-only git filter export's), waits until the
+# deadline $1 (in SECONDS) for each to be a mount's root here, read-only where
+# it's to be, ending the session if one isn't. No other mount is made at those
+# paths, so until the proxy has made them, a protected path is still writable:
+# the agent never runs before. The proxy makes them before it mounts its git
+# filter, so this comes first.
+wait_for_protection() {
+  local deadline=$1 line path mode
+  [ -n "${PEN_PROTECT:-}" ] || return 0
+  while IFS= read -r line; do
+    case $line in
+      self-bind:/*) path=${line#self-bind:} mode=rw ;;
+      protect:/*) path=${line#protect:} mode=ro ;;
+      '') continue ;;
+      *) die "PEN_PROTECT has a line it can't read: ending the session" ;;
+    esac
+    escape_mount_point "$path"
+    until has_protection "$mode"; do
+      [ "$SECONDS" -lt "$deadline" ] \
+        || die "the session's proxy didn't protect $path within $proxy_wait seconds: ending it"
+      sleep 0.1
+    done
+  done <<<"$PEN_PROTECT"
+}
+
 # Where PEN_GIT_FILTER names the directories the session's proxy serves (the
 # git dir and the submodules' checkouts, a line each), waits until the deadline
 # $1 (in SECONDS) for its git filter to be mounted at each, ending the session
@@ -545,6 +586,7 @@ agent_phase() {
   /usr/local/lib/pen/sync-seed.sh /etc/pen/seed "$HOME" "$PROJECT_DIR"
   # Before docker-proxy.sh looks the proxy up, and before ready.
   local deadline=$((SECONDS + proxy_wait))
+  wait_for_protection "$deadline"
   wait_for_git_filter "$deadline"
   wait_for_proxy "$deadline"
   /usr/local/lib/pen/docker-proxy.sh

@@ -56,6 +56,16 @@
 # replace = { ".env" = ".pen/agent.env" }
 {{replace-note}}
 
+# --- Protected files ---------------------------------------------------------------
+# Files and directories the agent can read but not change: the ones your tools run
+# without asking. A trailing / means a directory, protected even if it doesn't exist
+# yet. A file is protected only if it exists. Literal paths. They add to your user
+# config's protect. No approval needed. Not enforced with --docker.
+# Not listed: .claude/settings.local.json, which Claude Code writes itself.
+
+# protect = [".envrc", ".vscode/"]
+{{protect}}
+
 # --- Dev servers -------------------------------------------------------------------
 # Ports forwarded from the host's 127.0.0.1 into the sandbox in every session, with
 # the same number on both sides (have the server listen on 0.0.0.0). A port already

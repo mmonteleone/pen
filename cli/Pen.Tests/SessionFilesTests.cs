@@ -48,8 +48,16 @@ public class SessionFilesTests
     private static UserConfiguration Hiding(string pattern)
     {
         Assert.True(HidePattern.TryParse(pattern, out var hide, out _));
-        return new([], [], [], [hide], [], []);
+        return new([], [], [], [hide], [], [], []);
     }
+
+    private static UserConfiguration Protecting(params string[] paths) =>
+        new([], [], [], [],
+            [
+                .. paths.Select(path =>
+                    ProtectEntry.TryParse(path, out var entry, out _) ? entry : throw new ArgumentException(path)),
+            ],
+            [], []);
 
     /// <summary>Runs a session of true in a new repo with secret.env in it.</summary>
     private static Started Run(
@@ -107,6 +115,70 @@ public class SessionFilesTests
         .. docker ? ["protected"] : Array.Empty<string>(), "seed", "session.env", "session.lock",
         .. docker ? ["started-with-git"] : Array.Empty<string>(), "tool-domains", "tools",
     ];
+
+    [Fact]
+    public void ASessionThatProtectsFiles_RecordsThemBeforeItsAgentRuns_AndHasTheProxyProtectThem()
+    {
+        using var t = new TempDir();
+        var seen = t.Sub("seen");
+        string Body(string sessions) => $$"""
+            case "$*" in *" run --rm "*)
+              for d in '{{sessions}}'/*; do
+                cat "$d/protected-files" > '{{seen}}/protected-files'
+                cat "$d/session.yaml" > '{{seen}}/override'
+                cat "$d/proxy/proxy.json" > '{{seen}}/proxy.json'
+              done
+              ;;
+            esac
+            exit 0
+
+            """;
+
+        var started = Run(t, docker: false, Protecting("secret.env", ".mcp.json", "tools/.idea/"), dockerBody: Body);
+
+        Assert.Null(started.Error);
+        var repo = Path.Combine(t.Path, "repo");
+        var entries = File.ReadAllText(Path.Combine(seen, "protected-files"))
+            .Split('\0', StringSplitOptions.RemoveEmptyEntries);
+        var records = entries.Select(SessionDir.ParseProtectedFile).OfType<ProtectedFileRecord>().ToList();
+        var status = Native.Stat(Path.Combine(repo, "secret.env"), follow: false)!.Value;
+        Assert.Equal(
+        [
+            new ProtectedFileRecord(".mcp.json", null),
+            new ProtectedFileRecord("secret.env", new(status.Device, status.Inode, status.BirthTime,
+                "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData("TOKEN=1\n"u8)))),
+        ], records);
+        Assert.True(Directory.Exists(Path.Combine(repo, "tools", ".idea")));
+        // The placeholder made for the missing directory, as it is on the host.
+        var idea = Native.Stat(Path.Combine(repo, "tools", ".idea"), follow: false)!.Value;
+        Assert.Equal(
+            [new ProtectedDirRecord("tools/.idea", idea.Device, idea.Inode, idea.BirthTime)],
+            entries.Select(SessionDir.ParseProtectedDir).OfType<ProtectedDirRecord>());
+        var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
+            .GetProperty("services").GetProperty("agent");
+        var binds = agent.GetProperty("volumes").EnumerateArray()
+            .Select(VolumeSummary)
+            .Where(mount => mount.Type == "bind" && mount.Target != Path.Combine(repo, ".pen"));
+        // Docker binds none of them: it would follow a symlink at the source.
+        Assert.DoesNotContain(binds,
+            mount => !mount.Target!.StartsWith(Path.Combine(repo, ".git"), StringComparison.Ordinal));
+        string[] lines =
+        [
+            $"self-bind:{Path.Combine(repo, "tools")}", $"protect:{Path.Combine(repo, "tools", ".idea")}",
+            $"protect:{Path.Combine(repo, "secret.env")}",
+        ];
+        Assert.Equal(string.Join('\n', lines),
+            agent.GetProperty("environment").GetProperty("PEN_PROTECT").GetString());
+        var proxy = JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(seen, "proxy.json")),
+            Pen.Shared.Control.ProxyConfigJson.Default.ProxyConfigFile)!;
+        Assert.Equal(
+        [
+            new(Path.Combine(repo, "tools"), "SelfBind"), new(Path.Combine(repo, "tools", ".idea"), "ReadOnly"),
+            new(Path.Combine(repo, "secret.env"), "ReadOnly"),
+        ], proxy.Protect!.Paths);
+        // Kept with the records of what the session vouched for, until its files are deleted.
+        Assert.False(File.Exists(started.Session.ProtectedFilesRecord));
+    }
 
     [Fact]
     public void DindsAnchorRunsAsTheAgentsUser_OrNobodyWhereThatsRoot()

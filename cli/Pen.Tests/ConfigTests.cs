@@ -1,3 +1,5 @@
+using Pen.Masking;
+
 namespace Pen.Tests;
 
 public class ConfigTests
@@ -224,6 +226,79 @@ public class ConfigTests
     {
         Assert.StartsWith($"{UserFile}: {message}", Error(() => User(text)));
         Assert.StartsWith($"{ProjFile}: {message}", Error(() => Proj(text)));
+    }
+
+    [Fact]
+    public void ProtectIsAListOfLiteralPaths_InEitherFile_ADirectoryEndingInASlash()
+    {
+        Assert.Empty(Proj("").Protect);
+        Assert.Empty(User("protect = []").Protect);
+        var user = User("protect = [\".envrc\", '/.vscode/', \".claude/settings.json\", \"my dir/x\"]").Protect;
+        Assert.Equal(
+            [new(".envrc", ".envrc", false), new("/.vscode/", ".vscode", true),
+                new(".claude/settings.json", ".claude/settings.json", false), new("my dir/x", "my dir/x", false)],
+            user);
+        var project = Proj("protect = [\n  \".mcp.json\",  # comment\n  \".idea/\",\n]").Protect;
+        Assert.Equal([".mcp.json", ".idea/"], project.Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public void ProtectKeepsTheFirstOfEntriesNamingThePathTheSameWay()
+    {
+        var entries = Proj(
+            "protect = [\".envrc\", \"/.envrc\", \".vscode/\", \"/.vscode/\", \".vscode\", \".ENVRC\"]").Protect;
+
+        Assert.Equal([".envrc", ".vscode/", ".vscode", ".ENVRC"], entries.Select(entry => entry.Text));
+    }
+
+    [Fact]
+    public void ProtectMerges_TheUsersThenTheProjects_WithoutDuplicates()
+    {
+        var user = User("protect = [\".envrc\", \".vscode/\"]").Protect;
+        var project = Proj("protect = [\"/.vscode/\", \".mcp.json\", \"/.envrc\", \".envrc/\"]").Protect;
+
+        var merged = ProtectEntry.Merge(user, project);
+
+        Assert.Equal([".envrc", ".vscode/", ".mcp.json", ".envrc/"], merged.Select(entry => entry.Text));
+        Assert.Empty(ProtectEntry.Merge([], []));
+    }
+
+    [Theory]
+    [InlineData("protect = \".envrc\"", "protect must be a list of paths, e.g. protect = [\".envrc\", \".vscode/\"]")]
+    [InlineData("[protect]\nx = \"y\"", "protect must be a list of paths")]
+    [InlineData("protect = [3]", "protect: 3 isn't a path (put it in quotes)")]
+    [InlineData("protect = [\".envrc\", true]", "protect: True isn't a path")]
+    [InlineData("protect = [\"\"]", "protect: \"\": a path can't be empty")]
+    [InlineData("protect = [\"/\"]", "protect: \"/\": the project dir itself can't be protected")]
+    [InlineData("protect = [\"//\"]", "protect: \"//\": the project dir itself can't be protected")]
+    [InlineData("protect = [\"*.json\"]",
+        "protect: \"*.json\": *, ?, [, ] and \\ aren't supported: protect takes literal paths, without wildcards")]
+    [InlineData("protect = [\"a?\"]", "protect: \"a?\": *, ?, [, ]")]
+    [InlineData("protect = [\"[ab]\"]", "protect: \"[ab]\": *, ?, [, ]")]
+    [InlineData("protect = ['a\\b']", "protect: \"a\\b\": *, ?, [, ]")]
+    [InlineData("protect = [\"a//b\"]", "protect: \"a//b\": a path can't have an empty segment (//)")]
+    [InlineData("protect = [\"./a\"]", "protect: \"./a\": a path can't have . or .. segments")]
+    [InlineData("protect = [\"a/../b\"]", "protect: \"a/../b\": a path can't have . or .. segments")]
+    [InlineData("protect = [\".git\"]", "protect: \".git\": a path can't reach into .git")]
+    [InlineData("protect = [\"sub/.GIT/config\"]", "protect: \"sub/.GIT/config\": a path can't reach into .git")]
+    [InlineData("protect = [\".pen/\"]", "protect: \".pen/\": a path can't be .pen or in it")]
+    [InlineData("protect = [\"/.Pen/config.toml\"]", "protect: \"/.Pen/config.toml\": a path can't be .pen or in it")]
+    [InlineData("protect = [\" .envrc\"]", "protect: \" .envrc\": a path can't start or end with a space")]
+    [InlineData("protect = [\"a\\tb\"]", "protect: \"a\\tb\": a path can't contain a control character")]
+    [InlineData("protect = [\"a\\nb/\"]", "protect: \"a\\nb/\": a path can't contain a control character")]
+    public void InvalidProtect(string text, string message)
+    {
+        Assert.StartsWith($"{UserFile}: {message}", Error(() => User(text)));
+        Assert.StartsWith($"{ProjFile}: {message}", Error(() => Proj(text)));
+    }
+
+    [Fact]
+    public void AProtectedPathCanBeANestedPen_OrLongUpToTheLimit()
+    {
+        Assert.Equal("a/.pen", Assert.Single(Proj("protect = [\"a/.pen\"]").Protect).Path);
+        var longest = new string('a', HidePattern.MaxLength);
+        Assert.Equal(longest, Assert.Single(Proj($"protect = [\"{longest}\"]").Protect).Path);
+        Assert.Contains("can't be longer than 1024 characters", Error(() => Proj($"protect = [\"{longest}a\"]")));
     }
 
     [Fact]
@@ -458,8 +533,8 @@ public class ConfigTests
         List<string> allow = ["a.io"];
         Dictionary<string, string> tokens = new(StringComparer.Ordinal) { ["acme"] = "t" };
         List<int> ports = [3000];
-        var user = new UserConfiguration(allow, [], [], [], tokens, []);
-        var project = new ProjectConfiguration(allow, [], [], [], [], null, null, ports);
+        var user = new UserConfiguration(allow, [], [], [], [], tokens, []);
+        var project = new ProjectConfiguration(allow, [], [], [], [], [], null, null, ports);
         allow.Add("b.io");
         tokens["other"] = "u";
         ports.Add(3001);
@@ -472,7 +547,10 @@ public class ConfigTests
     [Fact]
     public void TokenOwnersStayOrdinal()
     {
-        var user = new UserConfiguration([], [], [], [], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["acme"] = "t" }, []);
+        var user = new UserConfiguration(
+            [], [], [], [], [],
+            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["acme"] = "t" },
+            []);
         Assert.True(user.GitHubTokens.ContainsKey("acme"));
         Assert.False(user.GitHubTokens.ContainsKey("ACME"));
     }

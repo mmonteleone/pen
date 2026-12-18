@@ -14,13 +14,15 @@ namespace Pen.Shared.Control;
 /// <param name="Policy">The egress policy to start with.</param>
 /// <param name="Watcher">The working tree the watcher keeps free of planted repos, or null when it doesn't run.</param>
 /// <param name="GitFilter">What the git filter serves, or null when it doesn't run.</param>
+/// <param name="Protect">What start.sh protects in the agent's mount namespace, or null (left out) for nothing.</param>
 internal sealed record ProxyConfigFile(
     IReadOnlyList<string> Features,
     ProxyConfigFile.EgressSettings Egress,
     ProxyConfigFile.EventSettings? Events,
     ProxyConfigFile.PolicySettings Policy,
     ProxyConfigFile.WatcherSettings? Watcher = null,
-    ProxyConfigFile.GitFilterSettings? GitFilter = null)
+    ProxyConfigFile.GitFilterSettings? GitFilter = null,
+    ProxyConfigFile.ProtectSettings? Protect = null)
 {
     /// <summary>The control channel's feature name.</summary>
     public const string ControlFeature = "control";
@@ -46,6 +48,21 @@ internal sealed record ProxyConfigFile(
     /// named .git.</summary>
     public const string WorkingTreeKind = "WorkingTree";
 
+    /// <summary>The kind of protected path that's a directory bound over itself, read-write, so the agent can't rename
+    /// it away and put something else at a protected path below it.</summary>
+    public const string SelfBindKind = "SelfBind";
+
+    /// <summary>The kind of protected path that's a file or directory bound over itself read-only.</summary>
+    public const string ReadOnlyKind = "ReadOnly";
+
+    /// <summary>The most paths pen asks start.sh to protect: no more than the mounts a session's hide, [replace] and
+    /// protect may need together.</summary>
+    public const int MaxProtectedPaths = 1000;
+
+    /// <summary>The longest protected path, in UTF-16 code units: Linux's <c>PATH_MAX</c>, which no path pen-mount can
+    /// open exceeds in bytes, so none it can protect does in code units.</summary>
+    public const int MaxProtectedPathLength = 4096;
+
     /// <summary>The listen address that means the container's internal network: its one interface with no gateway.
     /// </summary>
     /// <remarks>A session's proxy container is on two networks: the internal one it shares with the agent, which has
@@ -60,18 +77,20 @@ internal sealed record ProxyConfigFile(
     /// <param name="revision">The policy's revision.</param>
     /// <param name="watcher">The working tree the watcher keeps free of planted repos.</param>
     /// <param name="gitFilter">What the git filter serves, or null when it doesn't run.</param>
+    /// <param name="protect">What start.sh protects in the agent's mount namespace, or null for nothing.</param>
     public static ProxyConfigFile ForSession(
         string eventsDirectory,
         EgressPolicy policy,
         long revision,
         WatcherSettings watcher,
-        GitFilterSettings? gitFilter)
+        GitFilterSettings? gitFilter,
+        ProtectSettings? protect = null)
     {
         IReadOnlyList<string> features = gitFilter is null
             ? [ControlFeature, EgressFeature, WatcherFeature]
             : [ControlFeature, EgressFeature, WatcherFeature, GitFilterFeature];
         return new(features, new(InternalNetwork), new(eventsDirectory), PolicySettings.From(policy, revision), watcher,
-            gitFilter);
+            gitFilter, protect);
     }
 
     /// <summary>Makes the proxy.json of a docker session's proxy-dind: the control channel and the git filter alone,
@@ -150,6 +169,18 @@ internal sealed record ProxyConfigFile(
         IReadOnlyList<string>? Worktrees = null,
         bool? MainWorktree = null,
         bool? ReadOnly = null);
+
+    /// <summary>What start.sh protects in the agent's mount namespace, with pen-mount, before it mounts the git
+    /// filter: none of it in dind.</summary>
+    /// <param name="Paths">The paths, in the order they're made: a directory before anything in it.</param>
+    internal sealed record ProtectSettings(IReadOnlyList<ProtectedPathSettings> Paths);
+
+    /// <summary>A path start.sh protects.</summary>
+    /// <param name="Path">The path, an absolute path in normal form with no control character, inside the watcher's
+    /// tree, the same in both containers.</param>
+    /// <param name="Kind"><see cref="SelfBindKind"/> for a directory bound over itself read-write, recursively, or
+    /// <see cref="ReadOnlyKind"/> for a file or directory bound over itself read-only.</param>
+    internal sealed record ProtectedPathSettings(string Path, string Kind);
 
     /// <summary>An egress policy and its revision.</summary>
     /// <param name="Revision">The revision: each policy pen sets has a higher one.</param>

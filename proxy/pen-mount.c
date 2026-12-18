@@ -1,6 +1,8 @@
-// pen-mount: mounts the git filter's FUSE connection over a directory in another process's mount namespace.
+// pen-mount: mounts the git filter's FUSE connection over a directory in another process's mount namespace, or binds
+// a path the session protects over itself there.
 //
 //   pen-mount [--read-only] [--pinned] [--namespace-of INIT] TARGET FD MOUNT
+//   pen-mount --protect self-bind|read-only TARGET PATH
 //
 //   --read-only     mount the filter read-only, so the kernel refuses every change there (EROFS) before the filter
 //                   sees it: a linked worktree's common dir outside the project, served in dind
@@ -84,6 +86,38 @@
 // Docker's own fail-closed mount there at session start, and the parents' binds that carry it along, are what tie
 // MOUNT to the directory the session started with; once mounted, MOUNT must still be the directory pen-proxy reached
 // at that path in step 2, by device, inode and birth time.
+//
+// With --protect, it binds PATH, a file or directory in the project, over itself in TARGET's mount namespace, before
+// start.sh mounts the git filter: "self-bind" a directory, read-write, so the agent can't rename it away and put
+// something else at a protected path below it (EBUSY), and "read-only" a protected file or directory, whose new mount
+// is then made read-only (EROFS). The bind is recursive, so the mounts Docker made inside a directory (a hidden file's,
+// the fail-closed mount of a git dir the filter serves) stay where they are, carried along. In order, it:
+//   1. opens PATH in this container without following any symlink, and exits 3, binding nothing, where nothing is
+//      there that way (the host removed it: pen-proxy fails, so start.sh runs this again, once something is there);
+//      refuses a symlink there or on the way, and anything but a directory for "self-bind" or a regular file or
+//      directory for "read-only";
+//   2. enters TARGET's mount namespace, as for the filter;
+//   3. checks the directory holding PATH is a mount's root there (the project, or a directory bound over itself just
+//      before, as start.sh goes parents first), so the agent can't rename it, and the one pen-proxy reaches at that
+//      path here;
+//   4. opens PATH there without following any symlink, and checks it's what step 1 found (device, inode and type);
+//   5. leaves PATH alone where it's a mount's root already, from an earlier run (start.sh runs again whenever pen-proxy
+//      restarts), never stacking a mount or undoing one; but for "read-only", where that top mount is writable, makes
+//      it read-only as step 6 does. Nothing but pen-mount mounts there: Docker's mounts in the project (a hidden
+//      file's, a replaced one's, the fail-closed mount of a git dir the filter serves) are at paths pen protects none
+//      of, nor any above a path the filter serves, and the agent can't mount. So a writable mount whose root is what
+//      step 1 found, at a path made read-only, is pen-mount's own bind from step 6, left before it was made read-only
+//      (pen-mount was stopped in between), and finishing it is what that run would have done;
+//   6. binds PATH over itself through the descriptor from step 4, so its path isn't looked up again, and for
+//      "read-only" makes the new mount read-only, keeping its nosuid, nodev and noexec, which the kernel may lock;
+//   7. checks PATH is now a mount's root, still what step 1 found, read-only for "read-only", and the directory holding
+//      it is still the mount's root it was.
+// Docker would resolve a bind's source on the host following a symlink there, which another session's agent in a
+// project holding this one could swap in after pen's last look; pen-mount never follows one, and binds only what
+// pen-proxy reaches at the same path. It exits 0 once PATH is protected, saying what it did with "pen-mount: <what>"
+// on stdout, so a refusal on stderr isn't lost among them; 3 as above; 4 when it refuses (what's at PATH or the
+// directory holding it isn't what it must be); and otherwise 1, each with "pen-mount: <why>" on stderr. pen-proxy
+// doesn't take its word for which paths it bound anew: it tells the mounts apart itself.
 //
 // On success it prints the device, inode and birth time of the directory pen-proxy reached at MOUNT in this container
 // in step 2, read together there, as "<st_dev>:<st_ino>:<seconds>.<nanoseconds>" (decimal), or with "-" for the birth
@@ -170,8 +204,16 @@
 // The source the fresh fail-closed mount shows in the mount table.
 #define CLOSED_SOURCE "pen-git-closed"
 
-// The exit status for an export with no directory to mount over.
+// The exit status for an export with no directory to mount over, or a protected path that isn't there.
 #define EXIT_NO_DIRECTORY 3
+
+// The exit status for a protected path pen-mount refuses to bind (--protect).
+#define EXIT_REFUSED 4
+
+// statfs's f_flags for the per-mount flags a read-only remount keeps (ST_NOSUID, ST_NODEV and ST_NOEXEC).
+#define PEN_ST_NOSUID 0x02
+#define PEN_ST_NODEV 0x04
+#define PEN_ST_NOEXEC 0x08
 
 // How long a filter mount on top has to answer statfs, in seconds.
 #define STATFS_PATIENCE 10
@@ -217,6 +259,19 @@ static void die(const char *format, ...) {
   fputc('\n', stderr);
   va_end(args);
   exit(1);
+}
+
+static void refuse(const char *format, ...) __attribute__((noreturn, format(printf, 1, 2)));
+
+// Like die, but exits EXIT_REFUSED: what's at a protected path isn't what it must be.
+static void refuse(const char *format, ...) {
+  va_list args;
+  va_start(args, format);
+  fputs("pen-mount: ", stderr);
+  vfprintf(stderr, format, args);
+  fputc('\n', stderr);
+  va_end(args);
+  exit(EXIT_REFUSED);
 }
 
 // A decimal number from 0 to max, with no sign, spaces or leading zero; or -1.
@@ -308,14 +363,14 @@ static int open_target_namespace(const char *pid) {
   return ns;
 }
 
-// Opens a directory as a path only, without following a symlink anywhere on the way: from dirfd, AT_FDCWD for the
-// target's paths or proxy_root with PEN_RESOLVE_IN_ROOT for this container's; as root, or where root may not search a
-// directory on the way, as the target's user. Root goes first: on OrbStack's file sharing, a walk as the target's user
-// was seen to leave the target's read-only mount over a file the host had just replaced detached. Returns -1 with
-// errno set when it can't.
-static int open_directory(int dirfd, const char *path, uint64_t resolve) {
+// Opens a path as a path only (a directory only where directory is set), without following a symlink anywhere on the
+// way or at its end: from dirfd, AT_FDCWD for the target's paths or proxy_root with PEN_RESOLVE_IN_ROOT for this
+// container's; as root, or where root may not search a directory on the way, as the target's user. Root goes first: on
+// OrbStack's file sharing, a walk as the target's user was seen to leave the target's read-only mount over a file the
+// host had just replaced detached. Returns -1 with errno set when it can't.
+static int open_path(int dirfd, const char *path, uint64_t resolve, int directory) {
   struct pen_open_how how = {
-      .flags = O_PATH | O_DIRECTORY | O_CLOEXEC,
+      .flags = O_PATH | O_CLOEXEC | (directory ? O_DIRECTORY : 0),
       .resolve = PEN_RESOLVE_NO_SYMLINKS | PEN_RESOLVE_NO_MAGICLINKS | resolve,
   };
   int fd = (int)syscall(SYS_openat2, dirfd, path, &how, sizeof how);
@@ -328,6 +383,9 @@ static int open_directory(int dirfd, const char *path, uint64_t resolve) {
   }
   return fd;
 }
+
+// Opens a directory as a path only, as open_path does.
+static int open_directory(int dirfd, const char *path, uint64_t resolve) { return open_path(dirfd, path, resolve, 1); }
 
 // Opens a directory in the target, dying where it can't.
 static int open_in_target(const char *path) {
@@ -808,7 +866,197 @@ static void detach(int point) {
     die("can't detach the dead git filter mount at %s: %s", mount_path, strerror(errno));
 }
 
+// Opens a protected path, or the directory holding one, in the target (--protect), refusing one that isn't there that
+// way.
+static int open_protected(const char *path, int directory) {
+  int fd = open_path(AT_FDCWD, path, 0, directory);
+  if (fd >= 0)
+    return fd;
+  switch (errno) {
+    case ELOOP:
+      refuse("%s has a symlink on its way, or is one, in the target; refusing to protect it", path);
+    case ENOENT:
+    case ENOTDIR:
+      refuse("%s isn't there in the target, as pen-proxy's container has it; refusing to protect it", path);
+    default:
+      die("can't open %s in the target: %s", path, strerror(errno));
+  }
+}
+
+// Refuses an open path in the target that isn't the file or directory pen-proxy reaches there (served): another
+// device, inode or type.
+static void check_protected(int fd, const char *path, const struct stat *served) {
+  struct stat found;
+  if (fstat(fd, &found) != 0)
+    die("can't stat %s in the target: %s", path, strerror(errno));
+  if (found.st_dev != served->st_dev || found.st_ino != served->st_ino ||
+      (found.st_mode & S_IFMT) != (served->st_mode & S_IFMT))
+    refuse("%s in the target isn't what pen-proxy's container has at that path (device and inode %u:%u %llu, not "
+           "%u:%u %llu); refusing to protect it",
+           path, major(found.st_dev), minor(found.st_dev), (unsigned long long)found.st_ino, major(served->st_dev),
+           minor(served->st_dev), (unsigned long long)served->st_ino);
+}
+
+// Checks the directory holding the protected path (holder, a prefix of it) is a mount's root in the target, so the
+// agent can't rename it, and the one pen-proxy reaches at that path here.
+static void check_holder(const char *holder) {
+  struct stat served;
+  if (stat_served(holder, &served) != 0)
+    refuse("can't open %s, which holds %s, in pen-proxy's container: %s; refusing to protect it", holder, mount_path,
+           strerror(errno));
+  int fd = open_protected(holder, 1);
+  if (!is_mount_root(fd, holder))
+    refuse("%s, which holds %s, isn't where a file system is mounted in the target, so it could be renamed; refusing "
+           "to protect %s",
+           holder, mount_path, mount_path);
+  check_protected(fd, holder, &served);
+  close(fd);
+}
+
+// Makes the mount on top at the open path, a mount's root, read-only, keeping the flags the kernel may lock on it.
+static void make_read_only(int point) {
+  struct statfs found;
+  if (fstatfs(point, &found) != 0)
+    die("can't read the mount flags at %s in the target: %s", mount_path, strerror(errno));
+  unsigned long flags = MS_REMOUNT | MS_BIND | MS_RDONLY;
+  if (found.f_flags & PEN_ST_NOSUID)
+    flags |= MS_NOSUID;
+  if (found.f_flags & PEN_ST_NODEV)
+    flags |= MS_NODEV;
+  if (found.f_flags & PEN_ST_NOEXEC)
+    flags |= MS_NOEXEC;
+  // Without an atime flag, a remount keeps the mount's own.
+  char target[64];
+  descriptor_path(target, sizeof target, point);
+  if (mount(NULL, target, NULL, flags, NULL) != 0)
+    die("can't make %s read-only in the target: %s", mount_path, strerror(errno));
+}
+
+// Tells whether the mount on top at the open path, a mount's root, is read-only.
+static int is_read_only(int point) {
+  static struct mount_entry top;
+  if (!find_mount(mount_id_of(point), &top))
+    die("can't find the mount at %s in the target's mount table", mount_path);
+  return top.read_only;
+}
+
+// Binds a protected path over itself in the target's mount namespace (--protect): see the top of this file.
+static void protect(const char *target, int read_only) {
+  // Step 1: what pen-proxy reaches at PATH here.
+  struct stat served;
+  int fd = open_path(proxy_root, mount_path, PEN_RESOLVE_IN_ROOT, 0);
+  if (fd < 0) {
+    switch (errno) {
+      case ENOENT:
+      case ENOTDIR:
+        fprintf(stderr, "pen-mount: %s isn't there in pen-proxy's container; not protecting it\n", mount_path);
+        exit(EXIT_NO_DIRECTORY);
+      case ELOOP:
+        refuse("%s has a symlink on its way, or is one, in pen-proxy's container; refusing to protect it", mount_path);
+      case ENOSYS:
+        die("this kernel has no openat2 (Linux 5.6 or later), which the mount needs");
+      default:
+        die("can't open %s in pen-proxy's container: %s", mount_path, strerror(errno));
+    }
+  }
+  if (fstat(fd, &served) != 0)
+    die("can't stat %s in pen-proxy's container: %s", mount_path, strerror(errno));
+  close(fd);
+  if (!read_only && !S_ISDIR(served.st_mode))
+    refuse("%s isn't a directory in pen-proxy's container; refusing to bind it over itself", mount_path);
+  if (read_only && !S_ISDIR(served.st_mode) && !S_ISREG(served.st_mode))
+    refuse("%s isn't a regular file or a directory in pen-proxy's container; refusing to protect it", mount_path);
+
+  // Step 2.
+  int ns = open_target_namespace(target);
+  if (setns(ns, CLONE_NEWNS) != 0)
+    die("can't enter process %s's mount namespace: %s", target, strerror(errno));
+  close(ns);
+
+  // Step 3.
+  static char holder[PATH_MAX];
+  size_t length = (size_t)(strrchr(mount_path, '/') - mount_path);
+  if (length == 0)
+    refuse("%s is in /, not in a project; refusing to protect it", mount_path);
+  prefix_of(holder, length);
+  check_holder(holder);
+
+  // Steps 4 and 5.
+  int point = open_protected(mount_path, 0);
+  check_protected(point, mount_path, &served);
+  // What it did, for its note: a verb, then what follows PATH.
+  const char *verb = read_only ? "protected" : "bound";
+  const char *rest = read_only ? "in the target" : "over itself in the target";
+  if (is_mount_root(point, mount_path)) {
+    if (!read_only || is_read_only(point)) {
+      close(point);
+      printf("pen-mount: %s is %s in the target already\n", mount_path, read_only ? "protected" : "bound over itself");
+      return;
+    }
+    // Its own bind from a run stopped before step 6 made it read-only (see the top of this file).
+    make_read_only(point);
+    close(point);
+    point = open_protected(mount_path, 0);
+    rest = "in the target, finishing the bind an earlier run left writable";
+  } else {
+    // Step 6.
+    char path[64];
+    descriptor_path(path, sizeof path, point);
+    if (mount(path, path, NULL, MS_BIND | MS_REC, NULL) != 0)
+      die("can't bind %s over itself in the target: %s", mount_path, strerror(errno));
+    close(point);
+    point = open_protected(mount_path, 0);
+    check_protected(point, mount_path, &served);
+    if (!is_mount_root(point, mount_path))
+      die("%s isn't where a file system is mounted in the target after binding it over itself", mount_path);
+    if (read_only) {
+      make_read_only(point);
+      close(point);
+      point = open_protected(mount_path, 0);
+    }
+  }
+
+  // Step 7.
+  check_protected(point, mount_path, &served);
+  if (!is_mount_root(point, mount_path) || (read_only && !is_read_only(point)))
+    die("%s isn't %s in the target after mounting", mount_path, read_only ? "read-only" : "bound over itself");
+  close(point);
+  check_holder(holder);
+  printf("pen-mount: %s %s %s\n", verb, mount_path, rest);
+}
+
+// Takes the target's user and group, and holds this container's root and mount namespace, for the walks from
+// proxy_root across setns.
+static void open_proxy_root(const char *target) {
+  target_uid = read_id(target, "Uid:");
+  target_gid = read_id(target, "Gid:");
+  proxy_root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (proxy_root < 0)
+    die("can't open this container's root: %s", strerror(errno));
+  // Held open, never read: once pen-mount has left it, a mount namespace nothing else holds (a shell that ran
+  // pen-mount by exec) is torn down, and the walks from proxy_root would no longer cross its mounts.
+  if (open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC) < 0)
+    die("can't open this container's mount namespace: %s", strerror(errno));
+}
+
+// Runs pen-mount --protect KIND TARGET PATH.
+static int run_protect(int argc, char **argv) {
+  if (argc != 5 || (strcmp(argv[2], "self-bind") != 0 && strcmp(argv[2], "read-only") != 0))
+    die("usage: pen-mount --protect self-bind|read-only TARGET PATH");
+  const char *target = argv[3];
+  mount_path = argv[4];
+  if (parse_number(target, INT_MAX) <= 0)
+    die("TARGET must be a PID");
+  if (mount_path[0] != '/' || strlen(mount_path) >= PATH_MAX)
+    die("PATH must be an absolute path");
+  open_proxy_root(target);
+  protect(target, strcmp(argv[2], "read-only") == 0);
+  return 0;
+}
+
 int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--protect") == 0)
+    return run_protect(argc, argv);
   const char *init = NULL;
   for (;;) {
     if (argc > 1 && strcmp(argv[1], "--read-only") == 0 && !filter_read_only) {
@@ -828,7 +1076,8 @@ int main(int argc, char **argv) {
     }
   }
   if (argc != 4)
-    die("usage: pen-mount [--read-only] [--pinned] [--namespace-of INIT] TARGET FD MOUNT");
+    die("usage: pen-mount [--read-only] [--pinned] [--namespace-of INIT] TARGET FD MOUNT, or pen-mount --protect "
+        "self-bind|read-only TARGET PATH");
   const char *target = argv[1];
   long fuse_fd = parse_number(argv[2], INT_MAX);
   mount_path = argv[3];
@@ -845,16 +1094,7 @@ int main(int argc, char **argv) {
   check_fuse_device((int)fuse_fd);
   if (init != NULL)
     init_root_mount = read_root_mount(init);
-  target_uid = read_id(target, "Uid:");
-  target_gid = read_id(target, "Gid:");
-
-  proxy_root = open("/", O_PATH | O_DIRECTORY | O_CLOEXEC);
-  if (proxy_root < 0)
-    die("can't open this container's root: %s", strerror(errno));
-  // Held open, never read: once pen-mount has left it, a mount namespace nothing else holds (a shell that ran
-  // pen-mount by exec) is torn down, and the walks from proxy_root would no longer cross its mounts.
-  if (open("/proc/self/ns/mnt", O_RDONLY | O_CLOEXEC) < 0)
-    die("can't open this container's mount namespace: %s", strerror(errno));
+  open_proxy_root(target);
   static struct served_dir served;
   if (identify_served(mount_path, &served) != 0) {
     switch (errno) {

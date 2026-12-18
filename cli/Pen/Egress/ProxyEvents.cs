@@ -3,7 +3,7 @@ using Pen.Shared.Control;
 
 namespace Pen.Egress;
 
-/// <summary>Reads what a session's proxy refused, and what its watcher moved aside, from its event log.</summary>
+/// <summary>Reads what a session's proxy refused and what its watcher moved aside from its event log.</summary>
 /// <remarks>
 /// Each line is a <see cref="ControlReply"/> as pen-proxy writes it (<see cref="EventLogFiles"/>). Hosts and paths are
 /// the agent's, so whoever prints them escapes them.

@@ -13,7 +13,8 @@ internal static class ProxyFeatures
     /// Each feature adds one entry here naming its single registration extension (<c>AddEgressProxy</c>,
     /// <c>AddControlChannel</c>, <c>AddTreeWatcher</c> and <c>AddGitFilter</c>) and the readiness components it
     /// reports. The registration adds the feature's services and its
-    /// <see cref="ProxyService"/>s; proxy.json chooses which run.
+    /// <see cref="ProxyService"/>s; proxy.json chooses which run. The event log and the watch on protect's mounts
+    /// (<see cref="Protection.ProtectWatch"/>) aren't features: their settings in proxy.json turn them on.
     /// </remarks>
     public static IReadOnlyList<ProxyFeature> All { get; } =
         [ControlChannel.Feature, EgressProxy.Feature, TreeWatcher.Feature, GitFilterFeature.Feature];

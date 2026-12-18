@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text;
 using Pen.Proxy.Configuration;
 using Pen.Proxy.Platform;
+using Pen.Proxy.Protection;
 
 namespace Pen.Proxy.GitFilter;
 
@@ -213,23 +214,25 @@ internal static class GitFilterHandoff
         }
     }
 
-    /// <summary>Reads the PID start.sh mounted the exports for.</summary>
+    /// <summary>Reads the PID start.sh mounted the exports and protected the paths for.</summary>
     /// <param name="options">The options loaded from proxy.json.</param>
     /// <param name="text">The value of <see cref="TargetVariable"/>, or null when it's unset or empty.</param>
-    /// <returns>The PID, or null when the git filter doesn't run.</returns>
-    /// <exception cref="ProxyConfigurationException">The git filter runs, and it's missing or isn't a PID.
-    /// </exception>
+    /// <returns>The PID, or null when the git filter doesn't run and no path is protected.</returns>
+    /// <exception cref="ProxyConfigurationException">The git filter runs or a path is protected, and it's missing or
+    /// isn't a PID.</exception>
     public static int? ReadTarget(ProxyOptions options, string? text)
     {
-        if (!options.Features.Contains(GitFilterFeature.FeatureName))
+        var filtering = options.Features.Contains(GitFilterFeature.FeatureName);
+        if (!filtering && !ProtectWatch.IsEnabled(options))
             return null;
         if (text is null
             || !int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var pid)
             || pid < 1
             || text != pid.ToString(CultureInfo.InvariantCulture))
         {
-            throw new ProxyConfigurationException(
-                $"{GitFilterFeature.FeatureName} needs {TargetVariable}, the PID start.sh mounted its exports for");
+            throw new ProxyConfigurationException(filtering
+                ? $"{GitFilterFeature.FeatureName} needs {TargetVariable}, the PID start.sh mounted its exports for"
+                : $"Protect:Paths needs {TargetVariable}, the PID start.sh protected them for");
         }
         return pid;
     }

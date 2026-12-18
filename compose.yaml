@@ -149,13 +149,20 @@ services:
   # privileges runs as PEN_UID:PEN_GID with no capabilities, as pen-mount needs
   # to open its mount namespace without CAP_SYS_PTRACE; start.sh waits for that.
   #
+  # In any session whose proxy.json names Protect:Paths (the protect setting),
+  # start.sh also runs pen-mount --protect before the filter, which binds each
+  # of those paths read-only in the agent's mount namespace, git filter or not;
+  # pen-proxy then watches those mounts, and exits non-zero for a restart to
+  # protect a path again when the host replaced or removed one.
+  #
   # The agent can see this container's processes and may share their user, so
   # nothing here may be dumpable (see proxy/Dockerfile): no capabilities but the
-  # five start.sh needs to mount the filter and drop to PEN_UID:PEN_GID, never
-  # DAC_OVERRIDE or DAC_READ_SEARCH, and no Docker init, whose process would be
-  # readable. start.sh uses them and pen-proxy drops them, and Pen's rootless
-  # control bridge (docker exec -u 0:0) drops them too, through setpriv with
-  # start.sh's drop, before it runs `pen-proxy control`.
+  # five start.sh needs to mount the filter and the paths protect names and drop
+  # to PEN_UID:PEN_GID, never DAC_OVERRIDE or DAC_READ_SEARCH, and no Docker
+  # init, whose process would be readable. start.sh uses them and pen-proxy
+  # drops them, and Pen's rootless control bridge (docker exec -u 0:0) drops
+  # them too, through setpriv with start.sh's drop, before it runs
+  # `pen-proxy control`.
   # Docker's default AppArmor profile refuses the mount on hosts that have
   # AppArmor, so this container alone runs without one. Only the CLI's build or the host's environment
   # chooses the image.
@@ -213,7 +220,8 @@ services:
         source: ./events
         target: /var/log/pen-proxy
       # The project, at the same path as in the agent's container: the tree the
-      # watcher watches, and the git dir and checkouts the git filter serves.
+      # watcher watches, the git dir and checkouts the git filter serves, and the
+      # paths pen-mount --protect binds read-only.
       - type: bind
         source: ${PROJECT_DIR}
         target: ${PROJECT_DIR}

@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Text;
 using Pen.Configuration;
 using Pen.Masking;
+using Pen.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Tests;
 
@@ -1360,5 +1362,464 @@ public class MaskPlannerTests
         {
             File.SetUnixFileMode(locked, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
+    }
+
+    // ---- protect ----
+
+    private static ProtectEntry E(string text)
+    {
+        Assert.True(ProtectEntry.TryParse(text, out var entry, out var problem), problem);
+        return entry;
+    }
+
+    private static MaskPlan Protect(string dir, params string[] protect) => Protect(dir, [], protect);
+
+    private static MaskPlan Protect(
+        string dir, string[] hide, string[] protect, (string Target, string Source)[]? replace = null,
+        string[]? gitMounts = null, string[]? served = null, string? commonGitDir = null) =>
+        new MaskPlanner(dir, commonGitDir, gitMounts ?? [], [.. hide.Select(P)],
+            [.. (replace ?? []).Select(r => new FileReplacement(r.Target, r.Source))], served)
+        {
+            Protect = [.. protect.Select(E)],
+        }.Plan();
+
+    private static string[] ProtectedFiles(MaskPlan plan) => [.. plan.ProtectedFiles.Select(f => f.RelativePath)];
+    private static string[] ProtectedDirs(MaskPlan plan) => [.. plan.ProtectedDirs.Select(d => d.RelativePath)];
+    private static string[] SelfBinds(MaskPlan plan) => [.. plan.SelfBinds.Select(d => d.RelativePath)];
+    private static string[] Missing(MaskPlan plan) => [.. plan.MissingProtectedFiles.Select(m => m.RelativePath)];
+
+    private static void AssertPinned(MaskedPath masked)
+    {
+        var status = Native.Stat(masked.Path, follow: false);
+        Assert.NotNull(status);
+        Assert.Equal((status.Value.Device, status.Value.Inode), (masked.Device, masked.Inode));
+    }
+
+    [Fact]
+    public void ProtectedFilesAndDirectoriesAtTheTop_AreMountedWithNoBindsAbove()
+    {
+        using var t = new TempDir();
+        var envrc = Write(t.Path, ".envrc");
+        Write(t.Path, ".vscode/tasks.json");
+        Write(t.Path, ".idea/workspace.xml");
+
+        var plan = Protect(t.Path, ".envrc", ".vscode/", "/.idea");
+
+        Assert.Equal([".envrc"], ProtectedFiles(plan));
+        Assert.Equal(envrc, plan.ProtectedFiles[0].Path);
+        Assert.Equal([".idea", ".vscode"], ProtectedDirs(plan));
+        Assert.Empty(SelfBinds(plan));
+        Assert.Empty(Missing(plan));
+        Assert.Empty(plan.Warnings);
+        Assert.Equal(3, plan.MountCount);
+        Assert.Empty(plan.HiddenFiles);
+        Assert.All(plan.ProtectedFiles.Concat(plan.ProtectedDirs), AssertPinned);
+    }
+
+    [Fact]
+    public void ANestedProtectedPath_BindsEachDirectoryOnItsWayOverItself_ParentsFirst_OnceEach()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "a/b/c.json");
+        Write(t.Path, "a/b/d/x");
+        Write(t.Path, "a/x");
+        Write(t.Path, "a b/y");
+        Write(t.Path, "a-z/y");
+
+        var plan = Protect(t.Path, "a/b/c.json", "a/b/d/", "a/x", "a-z/y", "a b/y");
+
+        Assert.Equal(["a b/y", "a-z/y", "a/b/c.json", "a/x"], ProtectedFiles(plan));
+        Assert.Equal(["a/b/d"], ProtectedDirs(plan));
+        Assert.Equal(["a", "a b", "a-z", "a/b"], SelfBinds(plan));
+        Assert.Equal(Path.Combine(t.Path, "a", "b"), plan.SelfBinds[3].Path);
+        Assert.All(plan.SelfBinds, AssertPinned);
+        Assert.Equal(9, plan.MountCount);
+        // Each bind is listed after every directory it's in.
+        for (var i = 0; i < plan.SelfBinds.Count; i++)
+        {
+            foreach (var later in plan.SelfBinds.Skip(i + 1))
+                Assert.False(PathChecks.IsInside(later.Path, plan.SelfBinds[i].Path));
+        }
+    }
+
+    [Fact]
+    public void AMissingDirectory_GetsAPlaceholder_AndSoDoItsMissingParents()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "tools/readme");
+
+        var plan = Protect(t.Path, ".claude/", "tools/new/deep/");
+
+        Assert.Equal([".claude", "tools/new/deep"], ProtectedDirs(plan));
+        Assert.Equal(["tools", "tools/new"], SelfBinds(plan));
+        foreach (var dir in new[] { ".claude", "tools/new", "tools/new/deep" })
+        {
+            var path = Path.Combine(t.Path, dir);
+            Assert.True(Directory.Exists(path), dir);
+            Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(t.Path, "tools", "new", "deep")));
+            Assert.Equal(
+                (UnixFileMode)0, File.GetUnixFileMode(path) & (UnixFileMode.GroupWrite | UnixFileMode.OtherWrite));
+        }
+        Assert.All(plan.ProtectedDirs.Concat(plan.SelfBinds), AssertPinned);
+        Assert.Empty(plan.Warnings);
+    }
+
+    [Theory]
+    [InlineData("a", "a/b/")]
+    [InlineData("a/b/", "a")]
+    public void AMissingFileEntryAPlaceholderMakes_IsProtectedAsTheDirectoryItIsNow_AndTheStartGoesOn(
+        string first, string second)
+    {
+        using var t = new TempDir();
+
+        var plan = Protect(t.Path, first, second);
+
+        Assert.True(Directory.Exists(Path.Combine(t.Path, "a", "b")));
+        Assert.Equal(["a"], ProtectedDirs(plan));
+        Assert.Empty(ProtectedFiles(plan));
+        Assert.Empty(SelfBinds(plan));
+        Assert.Empty(Missing(plan));
+        Assert.Empty(plan.Warnings);
+        plan.ThrowIfChanged();
+    }
+
+    [Fact]
+    public void APlaceholderIsMadeInTheDirectoryHeldOpen_NeverThroughASymlinkAtItsName()
+    {
+        using var t = new TempDir();
+        var outside = t.Sub("outside");
+        var project = t.Sub("project");
+        File.CreateSymbolicLink(Path.Combine(project, "link"), outside);
+        using var dir = Native.OpenDirectoryToSearch(project);
+        Assert.NotNull(dir);
+
+        Assert.False(Native.MakeDirectoryIn(dir, "link", (UnixFileMode)0b111_101_101));
+        Assert.True(Native.MakeDirectoryIn(dir, "new", (UnixFileMode)0b111_101_101));
+        Assert.False(Native.MakeDirectoryIn(dir, "new", (UnixFileMode)0b111_101_101));
+
+        Assert.Empty(Directory.EnumerateFileSystemEntries(outside));
+        Assert.True(Directory.Exists(Path.Combine(project, "new")));
+        Assert.Null(new DirectoryInfo(Path.Combine(project, "new")).LinkTarget);
+    }
+
+    [Fact]
+    public void AMissingFileEntryInAPlaceholder_StaysMissing_ButIsCoveredByIt()
+    {
+        using var t = new TempDir();
+
+        var plan = Protect(t.Path, "a/b/c.json", "a/b/");
+
+        Assert.Equal(["a/b"], ProtectedDirs(plan));
+        Assert.Equal(["a"], SelfBinds(plan));
+        Assert.Empty(Missing(plan));
+        plan.ThrowIfChanged();
+    }
+
+    [Fact]
+    public void AMissingFile_IsListedAndWarnedAbout_ButNotMounted()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "notadir");
+
+        var plan = Protect(t.Path, ".mcp.json", "gone/deep/.envrc", "notadir/x");
+
+        Assert.Equal([".mcp.json", "gone/deep/.envrc", "notadir/x"], Missing(plan));
+        Assert.Equal(Path.Combine(t.Path, "gone", "deep", ".envrc"), plan.MissingProtectedFiles[1].Path);
+        Assert.Equal(0, plan.MountCount);
+        Assert.True(plan.IsEmpty);
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "gone")));
+        Assert.Equal(
+            [
+                ".mcp.json, which you protect, doesn't exist, so the agent can create it: create it (even empty) to " +
+                    "protect it",
+                "gone/deep/.envrc, which you protect, doesn't exist, so the agent can create it: create it (even " +
+                    "empty) to protect it",
+                "notadir/x, which you protect, doesn't exist, so the agent can create it: create it (even empty) to " +
+                    "protect it",
+            ],
+            plan.Warnings);
+    }
+
+    [Fact]
+    public void AnExistingPathWithoutASlash_IsProtectedAsWhatItIs()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "dir/file");
+
+        var plan = Protect(t.Path, "dir", "dir/file");
+
+        Assert.Equal(["dir"], ProtectedDirs(plan));
+        Assert.Empty(ProtectedFiles(plan));
+    }
+
+    [Theory]
+    [InlineData("file/", "protect: \"file/\": file is a file, not a directory")]
+    [InlineData("file/x/", "protect: \"file/x/\": file is a file, not a directory")]
+    [InlineData("fifo", "protect: \"fifo\": fifo isn't a regular file or a directory")]
+    [InlineData("fifo/", "protect: \"fifo/\": fifo isn't a regular file or a directory")]
+    public void AnEntryNamingTheWrongKindOfFile_IsRefused(string entry, string message)
+    {
+        using var t = new TempDir();
+        Write(t.Path, "file");
+        Run("mkfifo", Path.Combine(t.Path, "fifo"));
+
+        Assert.Equal(message, Refused(() => Protect(t.Path, entry)).Message);
+    }
+
+    [Fact]
+    public void AProtectedPathLongerThanTheProxyTakes_IsRefused_NamingTheEntry_AndOneAtTheLimitIsNot()
+    {
+        var atLimit = new string('d', ProxyConfigFile.MaxProtectedPathLength);
+
+        MaskPlanner.RefuseIfTooLong("a.json", atLimit);
+        var refused = Assert.Throws<PenException>(() => MaskPlanner.RefuseIfTooLong("a.json", atLimit + "d"));
+
+        Assert.Equal(
+            "protect: \"a.json\" is too long: with the project's path in front it can be at most " +
+                $"{ProxyConfigFile.MaxProtectedPathLength} characters",
+            refused.Message);
+    }
+
+    [Fact]
+    public void AnEntryWhoseProjectPathMakesItTooLong_IsRefused_BeforeAnythingIsMade()
+    {
+        using var t = new TempDir();
+        // Over the limit before the entry is added, however short the temp dir's path is.
+        var dir = Path.Combine(t.Path, string.Join('/', Enumerable.Repeat(new string('d', 200), 21)));
+
+        var refused = Refused(() => Protect(dir, "new/deep/"));
+
+        Assert.StartsWith("protect: \"new/deep/\" is too long", refused.Message);
+        Assert.False(Directory.Exists(dir));
+    }
+
+    [Theory]
+    [InlineData("link", "link")]
+    [InlineData("link/", "link")]
+    [InlineData("dirlink/settings.json", "dirlink")]
+    [InlineData("dirlink/new/", "dirlink")]
+    [InlineData("real/inner/x", "real/inner")]
+    public void ASymlinkOnTheWayOrAtThePath_IsRefused_NamingIt(string entry, string link)
+    {
+        using var t = new TempDir();
+        Write(t.Path, "real/settings.json");
+        Write(t.Path, "elsewhere/x");
+        Link(t.Path, "link", Path.Combine(t.Path, "real", "settings.json"));
+        Link(t.Path, "dirlink", Path.Combine(t.Path, "real"));
+        Link(t.Path, "real/inner", Path.Combine(t.Path, "elsewhere"));
+
+        var e = Refused(() => Protect(t.Path, entry));
+
+        Assert.Equal(
+            $"protect: \"{entry}\": {link} is a symlink, which pen doesn't follow here: protect the path it leads to " +
+                "instead",
+            e.Message);
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "real", "new")));
+    }
+
+    [Fact]
+    public void AHiddenOrReplacedPath_IsLeftToItsOwnMount_AsIsWhatsInAHiddenDirectory()
+    {
+        using var t = new TempDir();
+        Write(t.Path, ".env");
+        Write(t.Path, "config.env");
+        Write(t.Path, "agent.env");
+        Write(t.Path, "secrets/key");
+
+        var plan = Protect(
+            t.Path,
+            [".env", "secrets/"],
+            [".env", "config.env", "secrets/key", "secrets/", "secrets/new/", "secrets/missing"],
+            replace: [("config.env", "agent.env")]);
+
+        Assert.Equal([".env"], Files(plan));
+        Assert.Equal(["secrets"], Dirs(plan));
+        Assert.Equal(["config.env"], plan.Replacements.Select(r => r.Target.RelativePath));
+        Assert.Empty(ProtectedFiles(plan));
+        Assert.Empty(ProtectedDirs(plan));
+        Assert.Empty(SelfBinds(plan));
+        Assert.Empty(Missing(plan));
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "secrets", "new")));
+    }
+
+    [Fact]
+    public void AHiddenOrReplacedFileInAProtectedDirectory_KeepsItsOwnMount()
+    {
+        using var t = new TempDir();
+        Write(t.Path, ".vscode/settings.json");
+        Write(t.Path, ".vscode/.env");
+        Write(t.Path, ".vscode/keys/k");
+        Write(t.Path, "agent.json");
+
+        var plan = Protect(t.Path, [".env", "keys/"], [".vscode/"], replace: [(".vscode/settings.json", "agent.json")]);
+
+        Assert.Equal([".vscode"], ProtectedDirs(plan));
+        Assert.Equal([".vscode/.env"], Files(plan));
+        Assert.Equal([".vscode/keys"], Dirs(plan));
+        Assert.Equal([".vscode/settings.json"], plan.Replacements.Select(r => r.Target.RelativePath));
+        Assert.Equal(4, plan.MountCount);
+    }
+
+    [Fact]
+    public void WhatsInAProtectedDirectory_IsCoveredByItsMount_MissingOrNot()
+    {
+        using var t = new TempDir();
+        Write(t.Path, ".claude/settings.json");
+        Write(t.Path, ".claude/deep/x");
+
+        string[] entries = [".claude/settings.json", ".claude/deep/x", ".claude/missing.json", ".claude/new/",
+            ".claude/", ".claude/deep/"];
+        // Where the file system folds case, another spelling is in the protected directory too.
+        if (File.Exists(Path.Combine(t.Path, ".CLAUDE", "settings.json")))
+            entries = [.. entries, ".CLAUDE/other/"];
+
+        var plan = Protect(t.Path, entries);
+
+        Assert.Equal([".claude"], ProtectedDirs(plan));
+        Assert.Empty(ProtectedFiles(plan));
+        Assert.Empty(SelfBinds(plan));
+        Assert.Empty(Missing(plan));
+        Assert.Empty(plan.Warnings);
+        Assert.False(Directory.Exists(Path.Combine(t.Path, ".claude", "new")));
+    }
+
+    [Fact]
+    public void EntriesNamingOnePath_AreOneMount()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "a/b");
+
+        var plan = Protect(t.Path, "a/b", "/a/b");
+
+        Assert.Equal(["a/b"], ProtectedFiles(plan));
+        Assert.Equal(["a"], SelfBinds(plan));
+    }
+
+    [Fact]
+    public void AnEntryInAnotherCase_IsTheFileOnDisk_WhereTheFileSystemFoldsCase()
+    {
+        using var t = new TempDir();
+        Write(t.Path, ".vscode/tasks.json");
+        Write(t.Path, "Docs/.envrc");
+        Assert.SkipUnless(
+            File.Exists(Path.Combine(t.Path, ".VSCODE", "tasks.json")), "the file system tells case apart");
+
+        var plan = Protect(t.Path, ".VSCODE/", "docs/.ENVRC", ".vscode/");
+
+        Assert.Equal([".vscode"], ProtectedDirs(plan));
+        Assert.Equal(Path.Combine(t.Path, ".vscode"), plan.ProtectedDirs[0].Path);
+        Assert.Equal(["Docs/.envrc"], ProtectedFiles(plan));
+        Assert.Equal(["Docs"], SelfBinds(plan));
+    }
+
+    [Fact]
+    public void AHardLinkedProtectedFile_IsWarnedAbout()
+    {
+        using var t = new TempDir();
+        Run("ln", Write(t.Path, ".envrc"), Path.Combine(t.Path, "copy"));
+
+        var plan = Protect(t.Path, ".envrc");
+
+        Assert.Equal([".envrc"], ProtectedFiles(plan));
+        Assert.Equal(
+            [".envrc, which you protect, has 2 hard links: the agent can write it under another name"], plan.Warnings);
+    }
+
+    [Theory]
+    [InlineData("conf/git.inc", "conf/git.inc, which pen mounts read-only to protect git's config")]
+    [InlineData("conf/", "conf, which holds conf/git.inc, which pen mounts read-only to protect git's config")]
+    [InlineData("pdir/x", "pdir/x, which is in pdir, which pen mounts read-only to protect git's config")]
+    [InlineData("pdir/new/", "pdir/new, which is in pdir, which pen mounts read-only to protect git's config")]
+    public void ProtectingAGitProtectionMount_OrWhatsInOrAroundOne_IsRefused(string entry, string overlap)
+    {
+        using var t = new TempDir();
+        var inc = Write(t.Path, "conf/git.inc");
+        Write(t.Path, "pdir/x");
+
+        var e = Refused(() => Protect(t.Path, [], [entry], gitMounts: [inc, Path.Combine(t.Path, "pdir")]));
+
+        Assert.Equal(
+            $"protect: \"{entry}\" is {overlap}, so it can't be protected as well: protect another path", e.Message);
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "pdir", "new")));
+    }
+
+    [Theory]
+    [InlineData("sub/README", "sub/README, which is in sub")]
+    [InlineData("libs/", "libs, which holds libs/foo")]
+    [InlineData("sub", "sub")]
+    [InlineData("libs/foo/new/", "libs/foo/new, which is in libs/foo")]
+    public void ProtectingInOrAroundWhatTheGitFilterServes_IsRefused(string entry, string where)
+    {
+        using var t = new TempDir();
+        Write(t.Path, "sub/README");
+        Write(t.Path, "libs/foo/README");
+        string[] served = [Path.Combine(t.Path, "sub"), Path.Combine(t.Path, "libs", "foo")];
+
+        var e = Refused(() => Protect(t.Path, [], [entry], served: served));
+
+        Assert.False(Directory.Exists(Path.Combine(t.Path, "libs", "foo", "new")));
+        Assert.Equal(
+            $"protect: \"{entry}\" is {where}, a submodule's checkout or a nested repo's .git, which pen's git " +
+                "filter serves, so it can't be protected as well: protect another path",
+            e.Message);
+    }
+
+    [Fact]
+    public void AProtectedPathBesideWhatTheGitFilterServes_BindsTheDirectoryTheyShare()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "libs/foo/README");
+        Write(t.Path, "libs/settings.json");
+        Write(t.Path, "clone/.envrc");
+        Write(t.Path, "clone/.git/HEAD");
+        string[] served = [Path.Combine(t.Path, "libs", "foo"), Path.Combine(t.Path, "clone", ".git")];
+
+        var plan = Protect(t.Path, [], ["libs/settings.json", "clone/.envrc", "libs/new/"], served: served);
+
+        Assert.Equal(["clone/.envrc", "libs/settings.json"], ProtectedFiles(plan));
+        Assert.Equal(["libs/new"], ProtectedDirs(plan));
+        Assert.Equal(["clone", "libs"], SelfBinds(plan));
+    }
+
+    [Fact]
+    public void ProtectingTheCommonGitDir_OrWhatHoldsIt_IsRefused()
+    {
+        using var t = new TempDir();
+        Write(t.Path, "meta/gitdir/HEAD");
+
+        var e = Refused(() => Protect(t.Path, [], ["meta/"], commonGitDir: Path.Combine(t.Path, "meta", "gitdir")));
+
+        Assert.Equal(
+            "protect: \"meta/\" names meta, which is, is in or holds the repo's git dir or .pen: pen protects those " +
+                "itself",
+            e.Message);
+    }
+
+    [Fact]
+    public void MoreThan1000Mounts_CountingTheBindsAbove_AreRefused_NamingProtect()
+    {
+        using var t = new TempDir();
+        WriteMany(t.Path, 997);
+        Write(t.Path, "a/b/c");
+        Write(t.Path, "d");
+
+        Assert.Equal(1000, Protect(t.Path, ["*.secret"], ["a/b/c"]).MountCount);
+        var e = Refused(() => Protect(t.Path, ["*.secret"], ["a/b/c", "d"]));
+
+        Assert.Equal(
+            "hide, [replace] and protect need 1001 mounts, and pen allows at most 1000 (hide \"*.secret\" matches " +
+                "997): hide or protect the directory the files are in instead (secrets/ rather than secrets/*.env)",
+            e.Message);
+    }
+
+    [Theory]
+    [InlineData("a\nb/x")]
+    [InlineData("c\rd")]
+    [InlineData("l\x1bk/")]
+    [InlineData("m\tissing")]
+    public void AnEntryWithAControlCharacter_IsRefused_SoNoProtectedPathCanForgeALineOfOutput(string text)
+    {
+        Assert.False(ProtectEntry.TryParse(text, out _, out var problem));
+        Assert.Equal("a path can't contain a control character", problem);
     }
 }

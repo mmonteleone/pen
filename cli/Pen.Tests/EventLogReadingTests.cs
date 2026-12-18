@@ -170,6 +170,18 @@ public class EventLogReadingTests
         Assert.DoesNotContain(warning.Details, line => line.StartsWith("  mv -n '/p/big2", StringComparison.Ordinal));
     }
 
+    /// <summary>The event's line is as the proxy writes it, its reason by name.</summary>
+    [Fact]
+    public void AProtectLostLine_NamesItsKindAndReason()
+    {
+        var line = ProxyTestFiles.ProtectLost("/p", ".claude/settings.json", ProtectLoss.Unprotectable);
+
+        Assert.Equal(
+            """{"type":"event","event":{"kind":"protect-lost","time":"1970-01-01T00:00:00+00:00","tree":"/p",""" +
+            "\"path\":\".claude/settings.json\",\"reason\":\"unprotectable\"}}",
+            line);
+    }
+
     [Fact]
     public void ASessionWithoutAnEventLogHasNoLines()
     {

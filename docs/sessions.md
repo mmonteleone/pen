@@ -233,7 +233,7 @@ For ASP.NET Core on port 5000, forward `--port 5000` and set `ASPNETCORE_URLS=ht
 
 For Testcontainers, Compose, or image builds, give the session its own Docker daemon with `pen --docker claude`. To make it the project default, set `docker = true` in `.pen/config.toml`.
 
-**The agent controls a privileged daemon in this mode.** It can bypass Git protections and file-hiding mounts. Enable it only for projects that need it. See [Docker-in-Docker limitations](limitations.md#docker-in-docker-and-the-git-protections).
+**The agent controls a privileged daemon in this mode.** It can bypass Git protections, file-hiding mounts, and protected paths. Enable it only for projects that need it. See [Docker-in-Docker limitations](limitations.md#docker-in-docker-and-the-git-protections).
 
 Keep host Git, IDE Git integrations, and Git-aware prompts out of the project, its clones, and all worktrees of the affected repos until every `--docker` session ends. Pen saves protected Git files at startup and [checks the repo at exit](git-safety.md#at-session-end). `pen worktree add` and `remove` pause these sessions.
 

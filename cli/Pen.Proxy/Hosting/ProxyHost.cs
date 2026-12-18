@@ -6,6 +6,7 @@ using Pen.Proxy.Configuration;
 using Pen.Proxy.Diagnostics;
 using Pen.Proxy.Events;
 using Pen.Proxy.Health;
+using Pen.Proxy.Protection;
 
 namespace Pen.Proxy.Hosting;
 
@@ -97,6 +98,11 @@ internal static class ProxyHost
         {
             components.Add(EventLog.ComponentName);
             services.AddEventLog();
+        }
+        if (ProtectWatch.IsEnabled(options))
+        {
+            components.Add(ProtectWatch.ComponentName);
+            services.AddProtectWatch();
         }
         services.AddSingleton(provider => new Readiness(components, provider.GetRequiredService<ILogger<Readiness>>()));
         services.AddSingleton<EventPublisher>();

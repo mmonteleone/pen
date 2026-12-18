@@ -15,4 +15,10 @@ internal static class ProxyExitCodes
     /// <summary>The git filter lost an export's mount, or found an export it hadn't mounted a directory again, so
     /// start.sh is to mount it again: host Git did that, not the agent.</summary>
     public const int Remount = 3;
+
+    /// <summary>A path the session protects lost its mount in the target (it was replaced, removed or renamed), or had
+    /// none, and something pen-mount protects is there now, so start.sh is to protect it again. Something on the host
+    /// can do that, but so can the agent: on a host whose file system folds names, through another spelling of a
+    /// protected file, and anywhere by making a protected path that was gone.</summary>
+    public const int Reprotect = 4;
 }

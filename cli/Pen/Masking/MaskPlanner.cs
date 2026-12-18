@@ -1,14 +1,19 @@
+using System.Runtime.InteropServices;
 using Pen.Configuration;
 using Pen.GitProtection;
 using Pen.Platform;
+using Pen.Shared.Control;
 
 namespace Pen.Masking;
 
-/// <summary>Plans what a session hides and replaces in the project: what hide matches and [replace] names.</summary>
+/// <summary>
+/// Plans what a session hides, replaces and protects in the project: what hide matches, [replace] names and protect
+/// names.
+/// </summary>
 /// <remarks>
-/// The planner reads the tree and the [replace] sources, and never runs git or writes anything. Names come from the
-/// disk, which the agent writes, so every one is passed through <see cref="Out.Field"/> before it goes into a warning
-/// or an error.
+/// The planner reads the tree and the [replace] sources, and never runs git. The only thing it writes is a placeholder
+/// directory for each missing directory protect names, and its missing parents. Names come from the disk, which the
+/// agent writes, so every one is passed through <see cref="Out.Field"/> before it goes into a warning or an error.
 /// </remarks>
 internal sealed class MaskPlanner
 {
@@ -41,6 +46,9 @@ internal sealed class MaskPlanner
 
     /// <summary>The listings taken by the literal lookup, by directory; null for one that couldn't be listed.</summary>
     private readonly Dictionary<string, List<Entry>?> _listings = new(StringComparer.Ordinal);
+
+    /// <summary>The mode a placeholder directory protect needs is made with, before the umask.</summary>
+    private const UnixFileMode PlaceholderMode = ReadAndExecuteBits | UnixFileMode.UserWrite;
 
     /// <summary>The first <see cref="MaxWarnings"/> warnings, in the order given, each once.</summary>
     private readonly List<string> _warnings = [];
@@ -85,6 +93,9 @@ internal sealed class MaskPlanner
         _served = servedPaths ?? [];
     }
 
+    /// <summary>Gets the protect entries: the user's, then the project's, merged.</summary>
+    public IReadOnlyList<ProtectEntry> Protect { get; init; } = [];
+
     /// <summary>A directory entry as its listing reports it (no symlink followed).</summary>
     /// <remarks>
     /// Name has U+FFFD in place of bytes that aren't valid UTF-8. IsDirectory is set for a symlink to a directory too.
@@ -105,18 +116,27 @@ internal sealed class MaskPlanner
     /// </summary>
     private readonly record struct Found(HidePattern Pattern, ulong Links, ulong Device, ulong Inode);
 
-    /// <summary>Plans the project's hidden and replaced files. Call it once per planner.</summary>
-    /// <returns>The plan; <see cref="MaskPlan.Empty"/> when there are no patterns or replacements.</returns>
+    /// <summary>
+    /// Plans the project's hidden, replaced and protected files, making a placeholder for each missing directory
+    /// protect names. Call it once per planner.
+    /// </summary>
+    /// <returns>
+    /// The plan; <see cref="MaskPlan.Empty"/> when there are no patterns, replacements or protect entries.
+    /// </returns>
     /// <exception cref="PenException">
-    /// A [replace] entry can't be used (its source is hidden, say), a hidden path or [replace] target is, is in or
-    /// holds a git-protection mount, or the plan needs more than <see cref="MaxMounts"/> mounts.
+    /// A [replace] entry can't be used (its source is hidden, say), a protect entry can't be (a symlink is on its
+    /// way, say), a hidden or protected path or [replace] target is, is in or holds a git-protection mount, or the
+    /// plan needs more than <see cref="MaxMounts"/> mounts.
     /// </exception>
     public MaskPlan Plan()
     {
-        if (_hide.Count == 0 && _replace.Count == 0)
+        if (_hide.Count == 0 && _replace.Count == 0 && Protect.Count == 0)
             return MaskPlan.Empty;
         if (!Native.CanStat)
-            throw new PenException("pen can't hide or replace files on this platform: remove hide and [replace]");
+        {
+            throw new PenException("pen can't hide, replace or protect files on this platform: remove hide, " +
+                "[replace] and protect");
+        }
         // Each [replace] source is read into memory, and .pen/config.toml is the agent's to write.
         if (_replace.Count > MaxMounts)
         {
@@ -137,9 +157,13 @@ internal sealed class MaskPlanner
         DropChanged(dirs, "hide");
         replacements.RemoveAll(replacement => WarnIfChanged(replacement.Target.Path, "replace"));
         RefuseProtected(files.Concat(dirs));
-        var count = files.Count + dirs.Count + replacements.Count;
+        var protection = PlanProtect(files, dirs, replacements);
+        var count = files.Count + dirs.Count + replacements.Count + protection.MountCount;
         if (count > MaxMounts)
-            throw new PenException(FormatTooMany(count, files.Values.Concat(dirs.Values)));
+        {
+            throw new PenException(FormatTooMany(count, files.Values.Concat(dirs.Values),
+                withProtect: protection.MountCount > 0));
+        }
 
         foreach (var (path, found) in files.OrderBy(file => file.Key, StringComparer.Ordinal))
         {
@@ -150,8 +174,17 @@ internal sealed class MaskPlanner
         }
         List<string> warnings = [.. _warnings];
         if (_moreWarnings > 0)
-            warnings.Add($"… and {_moreWarnings} more about hidden and replaced files");
-        return new MaskPlan(ToMasked(files), ToMasked(dirs), replacements, warnings);
+        {
+            var about = Protect.Count > 0 ? "hidden, replaced and protected files" : "hidden and replaced files";
+            warnings.Add($"… and {_moreWarnings} more about {about}");
+        }
+        return new MaskPlan(ToMasked(files), ToMasked(dirs), replacements, warnings)
+        {
+            ProtectedFiles = protection.Files,
+            ProtectedDirs = protection.Dirs,
+            SelfBinds = protection.SelfBinds,
+            MissingProtectedFiles = protection.Missing,
+        };
     }
 
     /// <summary>
@@ -832,14 +865,387 @@ internal sealed class MaskPlanner
         new($"replace: source \"{Out.Field(source)}\" (for \"{Out.Field(target)}\") is hidden: {why}, and " +
             "[replace] can't show the agent what hide keeps from it");
 
-    /// <summary>Formats the refusal of a plan that needs more than <see cref="MaxMounts"/> mounts.</summary>
-    private static string FormatTooMany(int count, IEnumerable<Found> hidden)
+    /// <summary>What protect mounts, and the files it names that it can't mount over since they don't exist.</summary>
+    /// <param name="Files">The files bound over themselves read-only, sorted by path.</param>
+    /// <param name="Dirs">The directories bound over themselves read-only, sorted by path.</param>
+    /// <param name="SelfBinds">
+    /// The directories on the way to those, bound over themselves read-write, parents first.
+    /// </param>
+    /// <param name="Missing">The missing files, sorted by their path in the project.</param>
+    private sealed record ProtectPlan(
+        List<MaskedPath> Files,
+        List<MaskedPath> Dirs,
+        List<MaskedPath> SelfBinds,
+        List<MissingPath> Missing)
     {
-        var message = $"hide and [replace] need {count} mounts, and pen allows at most {MaxMounts}";
+        public int MountCount => Files.Count + Dirs.Count + SelfBinds.Count;
+    }
+
+    /// <summary>A protect entry, looked up.</summary>
+    /// <param name="Entry">The entry.</param>
+    /// <param name="Path">
+    /// Its real path: the real path of as much of it as exists, in the case it has on disk, then the rest as written.
+    /// </param>
+    /// <param name="Status">What lstat found at it, a regular file or a directory; null if nothing's there.</param>
+    /// <param name="Parents">
+    /// The directories between the project dir and it that exist, parents first, by real path, with their device and
+    /// inode as lstat found them.
+    /// </param>
+    private sealed record ProtectTarget(
+        ProtectEntry Entry,
+        string Path,
+        FileStatus? Status,
+        IReadOnlyList<SeenDir> Parents);
+
+    /// <summary>
+    /// Plans what protect names: a read-only bind over itself of each file and directory there, a placeholder for each
+    /// missing directory, and a read-write bind over itself of each directory on the way to one; and lists the files
+    /// that are missing.
+    /// </summary>
+    /// <param name="files">The hidden files, by real path.</param>
+    /// <param name="dirs">The hidden directories, by real path.</param>
+    /// <param name="replacements">The replacements.</param>
+    /// <exception cref="PenException">An entry can't be protected, naming it and why.</exception>
+    /// <remarks>
+    /// A path that's hidden, in a hidden directory or replaced is left to that mount, which is read-only too; and one
+    /// in a protected directory to the directory's. Placeholders are made only once every entry has been checked, so a
+    /// refused entry makes none. The binds of the directories on the way keep the agent from renaming one away and
+    /// putting something else at the protected path: a mount point can't be renamed or removed.
+    /// </remarks>
+    private ProtectPlan PlanProtect(
+        Dictionary<string, Found> files,
+        Dictionary<string, Found> dirs,
+        List<Replacement> replacements)
+    {
+        if (Protect.Count == 0)
+            return new([], [], [], []);
+        var replaced = replacements.Select(replacement => replacement.Target.Path).ToHashSet(StringComparer.Ordinal);
+        var targets = new List<ProtectTarget>();
+        foreach (var entry in Protect)
+        {
+            var target = FindProtectTarget(entry);
+            if (IsMaskedAlready(target.Path, files, dirs, replaced))
+                continue;
+            RefuseOverlap(target);
+            targets.Add(target);
+        }
+        // A missing directory in another protected one isn't made: the other's mount covers it.
+        var dirPaths = targets.Where(target => target.Entry.IsDirectory || target.Status is { IsDirectory: true })
+            .Select(target => target.Path).ToHashSet(StringComparer.Ordinal);
+        var made = false;
+        for (var index = 0; index < targets.Count; index++)
+        {
+            if (targets[index] is { Status: null, Entry.IsDirectory: true } missing && !IsInAny(missing.Path, dirPaths))
+            {
+                targets[index] = MakePlaceholder(missing);
+                made = true;
+            }
+        }
+        // A placeholder may have made what a missing file entry names (a directory on the way to it): that entry is
+        // protected as what's there now.
+        for (var index = 0; made && index < targets.Count; index++)
+        {
+            if (targets[index] is not { Status: null, Entry.IsDirectory: false } file)
+                continue;
+            var again = FindProtectTarget(file.Entry);
+            if (again.Status is null)
+                continue;
+            RefuseOverlap(again);
+            targets[index] = again;
+        }
+
+        var mounted = new Dictionary<string, ProtectTarget>(StringComparer.Ordinal);
+        var missingFiles = new SortedSet<string>(StringComparer.Ordinal);
+        foreach (var target in targets)
+        {
+            if (target.Status is null)
+                missingFiles.Add(target.Path);
+            else
+                mounted.TryAdd(target.Path, target);
+        }
+        var protectedDirs = mounted.Values.Where(target => target.Status is { IsDirectory: true })
+            .Select(target => target.Path).ToHashSet(StringComparer.Ordinal);
+        var kept = mounted.Values.Where(target => !IsInAny(target.Path, protectedDirs))
+            .OrderBy(target => target.Path, StringComparer.Ordinal)
+            .ToList();
+        missingFiles.RemoveWhere(path => protectedDirs.Contains(path) || IsInAny(path, protectedDirs));
+
+        var plan = new ProtectPlan([], [], PlanSelfBinds(kept, dirs, protectedDirs),
+            [.. missingFiles.Select(path => new MissingPath(path, Relative(path)))]);
+        foreach (var target in kept)
+        {
+            var status = target.Status.GetValueOrDefault();
+            var masked = new MaskedPath(target.Path, Relative(target.Path), status.Device, status.Inode);
+            if (status.IsDirectory)
+            {
+                plan.Dirs.Add(masked);
+                continue;
+            }
+
+            plan.Files.Add(masked);
+            if (status.Links > 1)
+            {
+                Warn($"{Format(target.Path)}, which you protect, has {status.Links} hard links: the agent can write " +
+                    "it under another name");
+            }
+        }
+        foreach (var path in missingFiles)
+        {
+            Warn($"{Format(path)}, which you protect, doesn't exist, so the agent can create it: create it (even " +
+                "empty) to protect it");
+        }
+        return plan;
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="path"/> is hidden, in a hidden directory or replaced, so its own mount covers it.
+    /// </summary>
+    private bool IsMaskedAlready(
+        string path,
+        Dictionary<string, Found> files,
+        Dictionary<string, Found> dirs,
+        HashSet<string> replaced) =>
+        files.ContainsKey(path) || dirs.ContainsKey(path) || replaced.Contains(path) || IsInAny(path, dirs.Keys);
+
+    /// <summary>Tells whether <paramref name="path"/> is inside one of <paramref name="dirs"/> (not at one).</summary>
+    private bool IsInAny(string path, IReadOnlyCollection<string> dirs) =>
+        dirs.Count > 0 && Paths.EnumerateAncestors(path)
+            .TakeWhile(parent => parent.Length > _projectDir.Length)
+            .Any(dirs.Contains);
+
+    /// <summary>
+    /// Lists the directories on the way to each protected path that no other mount the session makes is at, to bind
+    /// each over itself.
+    /// </summary>
+    /// <param name="kept">The protected paths mounted.</param>
+    /// <param name="dirs">The hidden directories.</param>
+    /// <param name="protectedDirs">The protected directories.</param>
+    /// <returns>
+    /// The directories, parents first: an ordinal sort puts a directory before what's in it, its path being a prefix.
+    /// </returns>
+    private List<MaskedPath> PlanSelfBinds(
+        List<ProtectTarget> kept,
+        Dictionary<string, Found> dirs,
+        HashSet<string> protectedDirs)
+    {
+        var binds = new SortedDictionary<string, MaskedPath>(StringComparer.Ordinal);
+        foreach (var parent in kept.SelectMany(target => target.Parents))
+        {
+            if (dirs.ContainsKey(parent.Path) || protectedDirs.Contains(parent.Path)
+                || _protected.Contains(parent.Path, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            binds.TryAdd(parent.Path, new(parent.Path, parent.Relative, parent.Device, parent.Inode));
+        }
+        return [.. binds.Values];
+    }
+
+    /// <summary>
+    /// Refuses a protected path that overlaps a git-protection mount or a directory the git filter serves
+    /// (<see cref="DescribeProtected"/>): at, in or holding one.
+    /// </summary>
+    /// <exception cref="PenException">One does, naming the entry and the overlap.</exception>
+    /// <remarks>
+    /// The directories on its way that are bound over themselves need no check of their own: one at or in such a mount
+    /// has the protected path in it too, which this refuses. One holding such a mount is what a directory holding both
+    /// a protected path and a submodule's checkout is, and pen-mount, which binds the directories above a checkout over
+    /// themselves up to the nearest mount point, takes that bind for the nearest, which it checks is the directory it
+    /// serves there.
+    /// </remarks>
+    private void RefuseOverlap(ProtectTarget target)
+    {
+        if (DescribeProtected(target.Path) is { } overlap)
+        {
+            throw new PenException($"protect: \"{Out.Field(target.Entry.Text)}\" is {overlap}, so it can't be " +
+                "protected as well: protect another path");
+        }
+    }
+
+    /// <summary>
+    /// Looks up a protect entry from the project dir, without following a symlink.
+    /// </summary>
+    /// <returns>What it names.</returns>
+    /// <exception cref="PenException">
+    /// A symlink is on its way or at it; something on its way, or at it, can't be looked at; a directory entry names a
+    /// file; it's neither a regular file nor a directory; it changed while it was looked up; its path with the
+    /// project's in front is longer than <see cref="ProxyConfigFile.MaxProtectedPathLength"/>; or it's in .git or
+    /// .pen, or is, is in or holds the common git dir.
+    /// </exception>
+    /// <remarks>
+    /// Where a directory on the way isn't one, a file entry is taken as missing: the agent could make it one.
+    /// </remarks>
+    private ProtectTarget FindProtectTarget(ProtectEntry entry)
+    {
+        var text = Out.Field(entry.Text);
+        RefuseIfTooLong(text, Path.Join(_projectDir, entry.Path));
+        var segments = entry.Path.Split('/');
+        var path = _projectDir;
+        var found = 0;
+        FileStatus? status = null;
+        var parents = new List<FileStatus>();
+        foreach (var segment in segments)
+        {
+            var next = Path.Join(path, segment);
+            if (Native.Stat(next, follow: false, out var missing) is not { } at)
+            {
+                if (missing)
+                    break;
+                throw new PenException($"protect: \"{text}\": pen can't look at {Format(next)}");
+            }
+
+            if (at.IsSymlink)
+            {
+                throw new PenException($"protect: \"{text}\": {Format(next)} is a symlink, which pen doesn't follow " +
+                    "here: protect the path it leads to instead");
+            }
+
+            var isLast = found == segments.Length - 1;
+            if (!at.IsDirectory)
+            {
+                if (entry.IsDirectory || (isLast && !at.IsRegularFile))
+                {
+                    var kind = at.IsRegularFile ? "is a file, not a directory" : "isn't a regular file or a directory";
+                    throw new PenException($"protect: \"{text}\": {Format(next)} {kind}");
+                }
+
+                // A file on the way: what the entry names can't be there, until the agent makes this a directory.
+                if (!isLast)
+                    break;
+            }
+
+            path = next;
+            found++;
+            if (isLast)
+                status = at;
+            else
+                parents.Add(at);
+        }
+
+        var real = Native.RealPath(path) is { } resolved && Depth(resolved) == Depth(_projectDir) + found
+            ? Path.Join([resolved, .. segments[found..]])
+            : throw new PenException($"protect: \"{text}\" changed while pen looked at it");
+        RefuseIfTooLong(text, real);
+        if (!IsHideable(real))
+        {
+            throw new PenException($"protect: \"{text}\" names {Format(real)}, which is, is in or holds the " +
+                "repo's git dir or .pen: pen protects those itself");
+        }
+
+        return new(entry, real, status, [.. parents.Select((parent, index) => ToSeenDir(real, index, parent))]);
+    }
+
+    /// <summary>
+    /// Refuses a protected path longer than pen-proxy takes, which would make it refuse the whole session's config.
+    /// </summary>
+    /// <param name="text">The entry as written, already escaped.</param>
+    /// <param name="path">The entry's path with the project dir's in front.</param>
+    internal static void RefuseIfTooLong(string text, string path)
+    {
+        if (path.Length > ProxyConfigFile.MaxProtectedPathLength)
+        {
+            throw new PenException($"protect: \"{text}\" is too long: with the project's path in front it can be at " +
+                $"most {ProxyConfigFile.MaxProtectedPathLength} characters");
+        }
+    }
+
+    /// <summary>
+    /// Gets the directory <paramref name="index"/> steps below the project dir on the way to <paramref name="real"/>,
+    /// with the device and inode lstat found.
+    /// </summary>
+    private SeenDir ToSeenDir(string real, int index, FileStatus status)
+    {
+        var relative = string.Join('/', Relative(real).Split('/')[..(index + 1)]);
+        return new(Path.Join(_projectDir, relative), relative, status.Device, status.Inode);
+    }
+
+    /// <summary>Counts a real path's segments.</summary>
+    private static int Depth(string path) => path.TrimEnd('/').Count(character => character == '/');
+
+    /// <summary>
+    /// Makes the missing directory a protect entry names, and the missing directories on its way, then looks it up
+    /// again.
+    /// </summary>
+    /// <returns>It, looked up.</returns>
+    /// <exception cref="PenException">
+    /// It couldn't be made, or isn't a directory reached without a symlink once it is.
+    /// </exception>
+    /// <remarks>
+    /// Each is made in the one before, held open from the project dir down without following a symlink, so a
+    /// directory on the way swapped for a symlink can't send one outside the project; the lookup again refuses a
+    /// symlink swapped in meanwhile. It's left in place at the session's end, as .pen is (Git ignores an empty
+    /// directory), so another session that mounted it keeps it.
+    /// </remarks>
+    private ProtectTarget MakePlaceholder(ProtectTarget target)
+    {
+        var text = Out.Field(target.Entry.Text);
+        var path = _projectDir;
+        var directory = Native.OpenDirectoryToSearch(_projectDir)
+            ?? throw new PenException($"protect: \"{text}\": pen can't make {Format(target.Path)} safely here: " +
+                "make it yourself");
+        try
+        {
+            foreach (var segment in Relative(target.Path).Split('/'))
+            {
+                path = Path.Join(path, segment);
+                var next = Native.OpenDirectoryIn(directory, segment);
+                if (next is null)
+                {
+                    if (!MakePlaceholderIn(directory, segment, text, path))
+                        throw new PenException($"protect: \"{text}\" changed while pen looked at it");
+                    next = Native.OpenDirectoryIn(directory, segment)
+                        ?? throw new PenException($"protect: \"{text}\" changed while pen looked at it");
+                }
+                directory.Dispose();
+                directory = next;
+            }
+        }
+        finally
+        {
+            directory.Dispose();
+        }
+
+        var again = FindProtectTarget(target.Entry);
+        if (again is not { Status.IsDirectory: true } || again.Path != target.Path)
+            throw new PenException($"protect: \"{text}\" changed while pen looked at it");
+        return again;
+    }
+
+    /// <summary>
+    /// Makes the placeholder directory <paramref name="name"/> in <paramref name="directory"/>, whose path with it is
+    /// <paramref name="path"/>, for the entry written as <paramref name="text"/> (already escaped).
+    /// </summary>
+    /// <returns>True once made; false if something has the name already.</returns>
+    /// <exception cref="PenException">It couldn't be made.</exception>
+    private bool MakePlaceholderIn(SafeHandle directory, string name, string text, string path)
+    {
+        try
+        {
+            return Native.MakeDirectoryIn(directory, name, PlaceholderMode);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"protect: \"{text}\": pen couldn't make {Format(path)}: " +
+                Out.Field(exception.Message));
+        }
+    }
+
+    /// <summary>
+    /// Formats the refusal of a plan that needs more than <see cref="MaxMounts"/> mounts, naming protect where
+    /// <paramref name="withProtect"/> says it needs some.
+    /// </summary>
+    private static string FormatTooMany(int count, IEnumerable<Found> hidden, bool withProtect)
+    {
+        var keys = withProtect ? "hide, [replace] and protect" : "hide and [replace]";
+        var message = $"{keys} need {count} mounts, and pen allows at most {MaxMounts}";
         var top = hidden.GroupBy(found => found.Pattern).MaxBy(group => group.Count());
         if (top is not null)
             message += $" (hide \"{Out.Field(top.Key.Text)}\" matches {top.Count()})";
-        return message + ": hide the directory the files are in instead (secrets/ rather than secrets/*.env)";
+        var advice = withProtect
+            ? "hide or protect the directory the files are in instead (secrets/ rather than secrets/*.env)"
+            : "hide the directory the files are in instead (secrets/ rather than secrets/*.env)";
+        return message + ": " + advice;
     }
 
     /// <summary>Gets a path's path in the project, as it is: not safe to print.</summary>

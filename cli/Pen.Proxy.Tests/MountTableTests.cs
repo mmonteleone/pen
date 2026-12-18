@@ -16,9 +16,22 @@ public sealed class MountTableTests
         Assert.Equal(
             [
                 new MountTable.Entry(29, 1, "0:30", "/", "overlay"),
-                new MountTable.Entry(41, 29, "0:52", "/work/.git", MountTable.FilterType),
+                new MountTable.Entry(41, 29, "0:52", "/work/.git", MountTable.FilterType, ReadOnly: true),
             ],
             table.Entries);
+    }
+
+    [Theory]
+    [InlineData("ro", true)]
+    [InlineData("ro,relatime", true)]
+    [InlineData("rw,nosuid,nodev", false)]
+    [InlineData("rw", false)]
+    [InlineData("rootcontext=x", false)]
+    public void ReadsWhetherTheMountItselfIsReadOnly_NotItsFileSystem(string options, bool readOnly)
+    {
+        var table = MountTable.Parse(Root + $"41 29 0:52 / /w {options} - ext4 /dev/sda1 ro\n");
+
+        Assert.Equal(readOnly, table.Entries[1].ReadOnly);
     }
 
     [Fact]

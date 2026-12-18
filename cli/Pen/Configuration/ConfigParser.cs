@@ -11,7 +11,7 @@ namespace Pen.Configuration;
 /// <remarks>
 /// The TOML syntax is validated first (<see cref="TomlReader.ParseToml"/>), and TOML errors name the file and
 /// line; Pen's own checks name the file and key. Each key belongs in the user or the project file, except allow,
-/// deny, tools and hide, which both may hold.
+/// deny, tools, hide and protect, which both may hold.
 /// </remarks>
 internal static class ConfigParser
 {
@@ -22,7 +22,8 @@ internal static class ConfigParser
     public static UserConfiguration ParseUser(string text, string displayPath, RecipeCatalog catalog)
     {
         var settings = Parse(text, displayPath, ConfigKind.User, catalog);
-        return new(settings.Allow, settings.Deny, settings.Tools, settings.Hide, settings.GitHubTokens, settings.Env);
+        return new(settings.Allow, settings.Deny, settings.Tools, settings.Hide, settings.Protect,
+            settings.GitHubTokens, settings.Env);
     }
 
     /// <summary>
@@ -31,8 +32,8 @@ internal static class ConfigParser
     public static ProjectConfiguration ParseProject(string text, string displayPath, RecipeCatalog catalog)
     {
         var settings = Parse(text, displayPath, ConfigKind.Project, catalog);
-        return new(settings.Allow, settings.Deny, settings.Tools, settings.Hide, settings.Replacements,
-            settings.GitHubOwner, settings.Docker, settings.Ports);
+        return new(settings.Allow, settings.Deny, settings.Tools, settings.Hide, settings.Protect,
+            settings.Replacements, settings.GitHubOwner, settings.Docker, settings.Ports);
     }
 
     /// <remarks>Keys are checked in file order, each fully before the next, so the first problem is reported.</remarks>
@@ -97,6 +98,9 @@ internal static class ConfigParser
                 break;
             case "hide":
                 ReadHide(config, value, error);
+                break;
+            case "protect":
+                ReadProtect(config, value, error);
                 break;
             case "replace":
                 ReadReplace(config, value, error);
@@ -232,6 +236,23 @@ internal static class ConfigParser
         }
     }
 
+    /// <summary>Reads protect, keeping the first of entries that name the same path the same way.</summary>
+    private static void ReadProtect(Settings config, object value, Func<string, PenException> error)
+    {
+        if (value is not TomlArray paths)
+            throw error("protect must be a list of paths, e.g. protect = [\".envrc\", \".vscode/\"]");
+        var seen = new HashSet<(string, bool)>();
+        foreach (var item in paths)
+        {
+            if (item is not string text)
+                throw error($"protect: {DescribeItem(item)} isn't a path (put it in quotes)");
+            if (!ProtectEntry.TryParse(text, out var entry, out var problem))
+                throw error($"protect: \"{text}\": {problem}");
+            if (seen.Add((entry.Path, entry.IsDirectory)))
+                config.Protect.Add(entry);
+        }
+    }
+
     private static void ReadReplace(Settings config, object value, Func<string, PenException> error)
     {
         var targets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -308,6 +329,7 @@ internal static class ConfigParser
         public List<string> Deny { get; } = [];
         public IReadOnlyList<ToolSpec> Tools { get; set; } = [];
         public List<HidePattern> Hide { get; } = [];
+        public List<ProtectEntry> Protect { get; } = [];
         public Dictionary<string, string> GitHubTokens { get; } = new(StringComparer.Ordinal);
         public List<KeyValuePair<string, string>> Env { get; } = [];
         public List<FileReplacement> Replacements { get; } = [];

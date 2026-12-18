@@ -151,6 +151,7 @@ internal static class ProxyOptionsLoader
         CheckEgress(path, options.Egress);
         CheckGitFilter(path, options);
         CheckWatcher(path, options);
+        CheckProtect(path, options);
         CheckPolicy(path, options.Policy);
         return options;
     }
@@ -491,6 +492,81 @@ internal static class ProxyOptionsLoader
             path, "Watcher:GitFilePatience", watcher.GitFilePatience, TimeSpan.Zero, WatcherOptions.MaxGitFilePatience);
         CheckTimeSpan(path, "Watcher:MaxLag", watcher.MaxLag, WatcherOptions.MinMaxLag, WatcherOptions.MaxMaxLag);
         CheckCanaryDirectory(path, watcher);
+    }
+
+    /// <summary>Checks the paths start.sh protects: each inside the watcher's tree, given once, after every directory
+    /// holding it that's bound over itself, in no path made read-only, and clear of the git filter's exports; and that
+    /// there's an events dir, where pen-proxy keeps its record of them.</summary>
+    /// <exception cref="ProxyConfigurationException">A path isn't of its form or is out of place, a kind isn't known,
+    /// there are more than <see cref="ProxyConfigFile.MaxProtectedPaths"/>, there's no events dir, or the check's
+    /// interval is out of range.</exception>
+    /// <remarks>pen-mount binds each over itself in the target, which is checked against what pen-proxy's container
+    /// finds at the same path, through the watcher's tree. A directory bound over itself carries the mounts inside it
+    /// along, so one may hold an export, whose filter start.sh mounts afterwards; but an export's filter would hide a
+    /// mount inside it, and a path made read-only holds none, so nothing in it can be served.</remarks>
+    private static void CheckProtect(string path, ProxyOptions options)
+    {
+        CheckTimeSpan(path, "Protect:CheckInterval", options.Protect.CheckInterval, ProtectOptions.MinCheckInterval);
+        var paths = options.Protect.Paths;
+        if (paths.Count > ProxyConfigFile.MaxProtectedPaths)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Protect:Paths must name at most {ProxyConfigFile.MaxProtectedPaths} paths");
+        }
+        var tree = options.Watcher.Tree is { } watched ? Path.TrimEndingDirectorySeparator(watched) : null;
+        HashSet<string> seen = new(StringComparer.Ordinal);
+        for (var i = 0; i < paths.Count; i++)
+        {
+            var protectedPath = paths[i];
+            if (protectedPath.Path is not { } at || !IsExportRoot(at) || tree is null
+                || !at.StartsWith(tree + "/", StringComparison.Ordinal)
+                || at.Length > ProxyConfigFile.MaxProtectedPathLength)
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Protect:Paths:{i}:Path must be an absolute path in normal form, with no " +
+                    $"control character, inside Watcher:Tree, of at most {ProxyConfigFile.MaxProtectedPathLength} " +
+                    "characters");
+            }
+            if (!Enum.IsDefined(protectedPath.Kind))
+            {
+                throw new ProxyConfigurationException(
+                    $"invalid {path}: Protect:Paths:{i}:Kind must be SelfBind or ReadOnly");
+            }
+            if (!seen.Add(at))
+                throw new ProxyConfigurationException($"invalid {path}: Protect:Paths:{i}:Path repeats another's");
+            for (var j = 0; j < paths.Count; j++)
+            {
+                if (paths[j].Path is not { } other || !at.StartsWith(other + "/", StringComparison.Ordinal))
+                    continue;
+                if (paths[j].Kind is ProtectedPathKind.ReadOnly)
+                {
+                    throw new ProxyConfigurationException(
+                        $"invalid {path}: Protect:Paths:{i}:Path is inside a path made read-only");
+                }
+                if (j > i)
+                {
+                    throw new ProxyConfigurationException(
+                        $"invalid {path}: Protect:Paths:{i}:Path comes before the directory holding it");
+                }
+            }
+            foreach (var export in options.GitFilter.Exports)
+            {
+                if (export.Root is not { } root)
+                    continue;
+                var holds = root.StartsWith(at + "/", StringComparison.Ordinal);
+                if (at == root || at.StartsWith(root + "/", StringComparison.Ordinal)
+                    || (holds && protectedPath.Kind is ProtectedPathKind.ReadOnly))
+                {
+                    throw new ProxyConfigurationException(
+                        $"invalid {path}: Protect:Paths:{i}:Path overlaps the GitFilter export {root}");
+                }
+            }
+        }
+        if (paths.Count > 0 && options.Events.Directory is null)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Protect:Paths needs Events:Directory, where pen-proxy keeps its record of them");
+        }
     }
 
     /// <summary>Checks that the canary's directory is an absolute path outside the tree, where the agent can't make a

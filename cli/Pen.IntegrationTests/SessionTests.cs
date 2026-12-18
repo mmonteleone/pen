@@ -6,7 +6,7 @@ namespace Pen.IntegrationTests;
 public sealed class SessionTests(SessionTests.Fixture fixture) : IClassFixture<SessionTests.Fixture>
 {
     private const string InitHint =
-        "pen: no .pen/config.toml here: pen init writes one with this project's tools and hidden files";
+        "pen: no .pen/config.toml here: pen init writes one with this project's tools, hidden files and protected paths";
 
     private PenCli Cli => fixture.Cli;
 

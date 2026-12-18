@@ -139,6 +139,7 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
                 || entry == session.StartedWithGit || entry == session.ModulesFile
                 || entry == session.ServedReposFile || entry == session.ServedWorktreesFile
                 || entry == session.HostWorktreeDirsFile || entry == session.TrustedRootsFile
+                || entry == session.ProtectedFilesRecord || entry == session.ProxyLastStartFile
                 || entry == session.DockerMarker
                 || entry == session.AttachGateFile || entry == session.AttachableMarker)
             {
@@ -154,8 +155,9 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         }
         // compose.yaml marks the session open, so it goes last but for the lock, the gate and the marker that it
         // supports attaching, the docker marker, and the records of what it vouched for, the module repos it listed,
-        // the repos it served and the directories it pinned: an open session always has those, so a retry of its end
-        // stops the same containers, keeps the same repos and gets the same check.
+        // the repos it served, the directories it pinned and the files it protected: an open session always has those,
+        // so a retry of its end stops the same containers, keeps the same repos and gets the same check and report; and
+        // when its proxy last started, which an end that removed the proxy's container read first.
         File.Delete(session.ComposeFile);
         File.Delete(session.DockerMarker);
         File.Delete(session.RestoredManifest);
@@ -165,6 +167,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         File.Delete(session.ServedWorktreesFile);
         File.Delete(session.HostWorktreeDirsFile);
         File.Delete(session.TrustedRootsFile);
+        File.Delete(session.ProtectedFilesRecord);
+        File.Delete(session.ProxyLastStartFile);
         File.Delete(session.AttachableMarker);
         File.Delete(session.AttachGateFile);
         File.Delete(session.LockFile);
@@ -271,10 +275,11 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// reach the project).</summary>
     internal static string ChooseDindAnchor(string uid, string gid) => uid == "0" ? "65534:65534" : $"{uid}:{gid}";
 
-    /// <summary>Makes the session's proxy.json, with the policy it starts with.</summary>
+    /// <summary>Makes the session's proxy.json, with the policy it starts with and what it protects.</summary>
     private static ProxyConfigFile CreateProxyConfig(Preparation prepared) =>
         ProxyConfigFile.ForSession(ProxyEventsDir, prepared.Egress, FirstPolicyRevision,
-            prepared.Files.ToWatcherSettings(), prepared.Files.ToGitFilterSettings());
+            prepared.Files.ToWatcherSettings(), prepared.Files.ToGitFilterSettings(),
+            prepared.Masks.ToProtectSettings());
 
     /// <summary>
     /// Writes the session's records for pen ps and the stack: the docker marker, and its ports, tools, command and
@@ -402,6 +407,79 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
+    /// Records each path the session protects as it is now, for its end to report one that isn't what it was: which
+    /// directory each protected directory is (a placeholder made for it included), and which file each protected file
+    /// is and what it holds, or that it's missing (<see cref="SessionDir.ProtectedFilesRecord"/>).
+    /// </summary>
+    /// <exception cref="PenException">A protected path isn't the one the plan found, or can't be read.</exception>
+    /// <remarks>
+    /// Taken once the plan's paths have been looked at again (<see cref="MaskPlan.ThrowIfChanged()"/>), just before the
+    /// mounts are written. A session that protects nothing writes none.
+    /// </remarks>
+    private void WriteProtectedPaths(SessionDir session, MaskPlan masks)
+    {
+        if (masks.ProtectedDirs.Count + masks.ProtectedFiles.Count + masks.MissingProtectedFiles.Count == 0)
+            return;
+        var files = masks.ProtectedFiles.Select(file => new ProtectedFileRecord(file.RelativePath, ReadProtected(file)))
+            .Concat(masks.MissingProtectedFiles.Select(missing => new ProtectedFileRecord(missing.RelativePath, null)))
+            .OrderBy(file => file.RelativePath, StringComparer.Ordinal);
+        var dirs = masks.ProtectedDirs.Select(ReadProtectedDir)
+            .OrderBy(dir => dir.RelativePath, StringComparer.Ordinal);
+        session.WriteProtectedPaths(new([.. files], [.. dirs]));
+    }
+
+    /// <summary>
+    /// Reads which directory a protected directory is, reached from the project dir through descriptors, never through
+    /// a symlink.
+    /// </summary>
+    /// <exception cref="PenException">It isn't the directory the plan found, or can't be looked at.</exception>
+    private ProtectedDirRecord ReadProtectedDir(MaskedPath dir)
+    {
+        FileStatus? status;
+        try
+        {
+            using var parent = Native.OpenParentBelow(null, project.Dir, dir.Path);
+            status = Native.StatIn(parent, Path.GetFileName(dir.Path));
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"not starting: pen couldn't look at {Out.Field(dir.RelativePath)}/, which this " +
+                $"session protects: {Out.Field(exception.Message)}");
+        }
+
+        if (status is { IsDirectory: true } found && found.Device == dir.Device && found.Inode == dir.Inode)
+            return new(dir.RelativePath, found.Device, found.Inode, found.BirthTime);
+        throw new PenException($"not starting: {Out.Field(dir.RelativePath)}/, which this session protects, is " +
+            "another directory now: the project changed while the session was being prepared, so run pen again");
+    }
+
+    /// <summary>
+    /// Reads which file a protected file is and what it holds, reached from the project dir through descriptors,
+    /// never through a symlink.
+    /// </summary>
+    /// <exception cref="PenException">It isn't the file the plan found, or can't be read.</exception>
+    private ProtectedFileState ReadProtected(MaskedPath file)
+    {
+        ProtectedFileState? state;
+        try
+        {
+            using var parent = Native.OpenParentBelow(null, project.Dir, file.Path);
+            using var handle = Native.OpenProtectedIn(parent, Path.GetFileName(file.Path), write: false);
+            state = handle is null ? null : ProtectedFileState.Read(handle);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            throw new PenException($"not starting: pen couldn't read {Out.Field(file.RelativePath)}, which this " +
+                $"session protects: {Out.Field(exception.Message)}");
+        }
+
+        if (state is not null && state.Device == file.Device && state.Inode == file.Inode)
+            return state;
+        throw new PenException($"not starting: {Out.Field(file.RelativePath)}, which this session protects, is " +
+            "another file now: the project changed while the session was being prepared, so run pen again");
+    }
+
+    /// <summary>
     /// Copies the symlinks linked worktrees' gitdirs go through into the session's dir, a directory for each directory
     /// holding them, for the agent's container to mount read-only where those are.
     /// </summary>
@@ -431,10 +509,11 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     }
 
     /// <summary>
-    /// Writes the stack's files: proxy.json (and proxy-dind's), the mask files, the copies of the symlinks linked
-    /// worktrees' gitdirs go through, the override, the proxy's events dir and compose.yaml.
+    /// Writes the stack's files: proxy.json (and proxy-dind's), the mask files and the record of the protected files,
+    /// the copies of the symlinks linked worktrees' gitdirs go through, the override, the proxy's events dir and
+    /// compose.yaml.
     /// </summary>
-    private static void WriteStackFiles(
+    private void WriteStackFiles(
         SessionDir session,
         DindService? dind,
         Preparation prepared,
@@ -457,10 +536,12 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
         prepared.Files.Submodules.ThrowIfChanged();
         prepared.Files.Nested.ThrowIfChanged();
         prepared.Files.Worktrees.ThrowIfChanged();
+        WriteProtectedPaths(session, prepared.Masks);
         var mounts = WriteMasks(session, prepared.Mounts, prepared.Masks);
         var links = WriteWorktreeLinks(session, prepared.Files.Worktrees.LinkDirs);
         File.WriteAllText(session.OverrideFile,
-            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports, new(prepared.Files, links)));
+            SessionCompose.GenerateOverride(mounts, prepared.Rootless, dind, ports,
+                new(prepared.Files, links, prepared.Masks.ToProtectSettings())));
         // Last before compose.yaml: it outlives the session, so a start that fails before here leaves nothing.
         Directory.CreateDirectory(session.EventsDir, Dir700);
         // compose.yaml goes last: its presence is what marks a session as open.

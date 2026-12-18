@@ -6,10 +6,11 @@ namespace Pen.Configuration;
 
 /// <summary>Writes a project's .pen/config.toml text from the embedded template and what detection found.</summary>
 /// <remarks>
-/// The template comments out every key. A placeholder line (<c>{{tools}}</c>, <c>{{hide}}</c>, one
-/// <c>{{…-note}}</c> per commented hint) becomes the detected setting or hint, or goes when there's nothing.
-/// Values are only recipe-validated specs and validated patterns, written through <see cref="Quote"/>; comments
-/// hold only what the detection kept as safe for them (sources, Docker files, replace hints, unknown versions).
+/// The template comments out every key. A placeholder line (<c>{{tools}}</c>, <c>{{hide}}</c>, <c>{{protect}}</c>,
+/// one <c>{{…-note}}</c> per commented hint) becomes the detected setting or hint, or goes when there's nothing.
+/// Values are only recipe-validated specs, validated patterns and protect entries, written through
+/// <see cref="Quote"/>; comments hold only what the detection kept as safe for them (sources, Docker files, replace
+/// hints, unknown versions).
 /// No key is written as a table, so a key added at the end of the file (as <see cref="ConfigEdit"/> does when
 /// there's no table) stays top-level.
 /// </remarks>
@@ -97,6 +98,7 @@ internal static class ProjectTemplate
         "{{tools}}" => RenderTools(detection),
         "{{base-tools-note}}" => RenderBaseToolsNote(detection),
         "{{hide}}" => RenderHide(detection),
+        "{{protect}}" => RenderProtect(detection),
         "{{replace-note}}" => RenderReplaceNote(detection),
         "{{docker-note}}" => RenderDockerNote(detection),
         _ => throw new InvalidOperationException($"{ResourceName}: unknown placeholder {line}"),
@@ -161,6 +163,40 @@ internal static class ProjectTemplate
             yield return line;
         }
         yield return "]";
+    }
+
+    /// <summary>
+    /// Writes the detected protect candidates as a protect list, each with why it matters, then lists the others,
+    /// commented, to copy into it. With none detected, the others are a commented list that works uncommented.
+    /// </summary>
+    private static IEnumerable<string> RenderProtect(ProjectDetection detection)
+    {
+        var others = ProtectCandidate.Load().Except(detection.Protect).ToList();
+        if (detection.Protect.Count > 0)
+        {
+            yield return "";
+            yield return "# Found in this project, with why each is protected:";
+            yield return "protect = [";
+            foreach (var candidate in detection.Protect)
+                yield return $"  {Quote(candidate.Entry)}, # {candidate.Reason}";
+            yield return "]";
+            if (others.Count > 0)
+            {
+                yield return "";
+                yield return "# Also common; copy the ones your tools use into protect:";
+            }
+        }
+        else if (others.Count > 0)
+        {
+            yield return "";
+            yield return "# Common; uncomment the ones your tools use:";
+            yield return "# protect = [";
+        }
+
+        foreach (var candidate in others)
+            yield return $"#   {Quote(candidate.Entry)}, # {candidate.Reason}";
+        if (detection.Protect.Count == 0 && others.Count > 0)
+            yield return "# ]";
     }
 
     /// <summary>Suggests, commented, replacing each .env found with the .env.example beside it.</summary>

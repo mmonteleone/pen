@@ -255,6 +255,19 @@ public class ProxyHostTests
     }
 
     [Fact]
+    public void AFailureExitsWithReprotectWhenEveryServiceEndedToBeMountedOrProtectedAgain_AndOneToBeProtected()
+    {
+        var remount = new ServiceEndedException("lost /a", "lost", ProxyExitCodes.Remount);
+        var reprotect = new ServiceEndedException("lost /b", "lost", ProxyExitCodes.Reprotect);
+
+        Assert.Equal(ProxyExitCodes.Reprotect, Program.ExitCodeOf(reprotect));
+        Assert.Equal(ProxyExitCodes.Reprotect, Program.ExitCodeOf(new AggregateException(remount, reprotect)));
+        Assert.Equal(ProxyExitCodes.Reprotect, Program.ExitCodeOf(new AggregateException(reprotect, reprotect)));
+        Assert.Equal(ProxyExitCodes.Failed,
+            Program.ExitCodeOf(new AggregateException(reprotect, new InvalidOperationException("x"))));
+    }
+
+    [Fact]
     public async Task ARequestedStopExitsZero()
     {
         using var dir = new TempDir();

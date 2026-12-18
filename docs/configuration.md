@@ -5,22 +5,22 @@ Run `pen init` to create a `.pen/config.toml` you can share with your team. Keep
 - [Log in or supply API keys](#logins-and-api-keys) · [Access private GitHub repos](#github)
 - [Share agent settings](#agent-config-the-home-seed) · [Find a repo's sandbox home](#sandbox-home)
 - [Configure a project](#project-settings) · [Review approvals](#approving-project-settings) · [Add a Dockerfile](#extra-software-with-a-dockerfile)
-- [Hide or replace files](#hiding-files-from-the-agent) · [Set network rules](network.md) · [Choose tools](tools.md)
+- [Hide or replace files](#hiding-files-from-the-agent) · [Protect files](#protecting-files-host-tools-act-on) · [Set network rules](network.md) · [Choose tools](tools.md)
 
 ## Where settings live
 
 | Location | What goes there |
 |---|---|
-| `~/.config/pen/config.toml` | Personal tools, network rules, hide patterns, GitHub tokens, and environment variables |
+| `~/.config/pen/config.toml` | Personal tools, network rules, hide and protect lists, GitHub tokens, and environment variables |
 | `~/.config/pen/home/` | Shared agent settings, instructions, and shell config |
 | `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history, and caches |
 | `~/.cache/pen/` | Caches every repo's sandbox shares, such as the NuGet cache (`nuget/`). Safe to delete while no session runs |
-| `.pen/config.toml` | Project tools, network rules, hide and replace rules, ports, Docker, and GitHub owner |
+| `.pen/config.toml` | Project tools, network rules, hide, replace and protect rules, ports, Docker, and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
 
 Pen creates `~/.config/pen/` on first run and `~/.cache/pen/` on the first session. On macOS it excludes the cache from Time Machine. Both config files use TOML and reject unknown keys. Keep secrets in your user config, never in `.pen/`.
 
-Pen combines the `allow`, `deny`, `tools`, and `hide` lists from both files. Deny rules take precedence, even for domains added by a toolchain. File edits apply to new sessions. To update running sessions, use [`pen allow` and `pen deny`](network.md).
+Pen combines the `allow`, `deny`, `tools`, `hide`, and `protect` lists from both files. Deny rules take precedence, even for domains added by a toolchain. File edits apply to new sessions. To update running sessions, use [`pen allow` and `pen deny`](network.md).
 
 For example, this project adds Go, allows a documentation site, forwards a dev server port, and hides local secrets.
 
@@ -103,6 +103,7 @@ Commit `.pen/config.toml` to share tools, network rules, and other project setti
 
 - tools for .NET, Go, Rust, and Java, from files such as `global.json`, `go.mod`, `Cargo.toml`, `pom.xml`, and `build.gradle`
 - hide rules for files such as `.env`, private keys, and `secrets/`, while leaving examples such as `.env.example` visible
+- protect rules for files host tools run, such as `.vscode/`, `.mcp.json`, and `.envrc`
 
 Comments identify the files behind each suggestion and show how to enable other settings, including Docker and replacements. Check the suggestions before committing. You'll still need to approve any new tools.
 
@@ -193,5 +194,36 @@ Pen reports what it hid or replaced when the session starts.
 - The replacement target and source are project-relative paths. Both must be regular files reached without symlinks. The target must be outside `.git/` and `.pen/`. The source must be outside `.git/`, visible under the hide rules, at most 1 MB, and have no other hard links. Pen copies it at session start.
 - Use the inline `replace = { … }` form above, or put a `[replace]` table after all top-level keys. If you have a `.pen/Dockerfile`, a source in `.pen/` is part of the approved build context.
 - A hide or replace mount can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen allows up to 1,000 hide and replace mounts together. Hide a directory to cover its contents with one mount.
+
+</details>
+
+## Protecting files host tools act on
+
+**Check the [limits of protecting files](limitations.md#protected-files) before relying on it.** Pen mounts protected paths at startup. A path the host replaces is briefly unprotected, other spellings of a file's name can get past its mount on macOS, and `--docker` containers can bypass these mounts.
+
+Some project files run code on your machine without asking, such as editor tasks, MCP server lists, and `.envrc`. Use `protect` in user or project config to make them read-only in the sandbox. The agent can still read them, and the files on the host stay yours to edit.
+
+```toml
+# .pen/config.toml
+protect = [".vscode/", ".mcp.json", ".envrc", ".claude/settings.json"]
+```
+
+- A trailing slash marks a directory. A directory is protected whether or not it exists: Pen creates a missing one, empty.
+- A file is protected only if it exists. Pen warns about a missing one, which the agent can create. Create it, even empty, to protect it.
+- Prefer directories. On macOS, another spelling of a file's name can get past its mount, but not a directory's.
+- Paths are literal and relative to the project. They can't reach into `.git` or `.pen/`.
+- Adding a path needs no approval, since it only limits the agent.
+- `hide` and `replace` take precedence for the same path.
+
+`pen init` turns on the common paths it finds and lists the rest commented out. It leaves out `.claude/settings.local.json`, which Claude Code writes when you choose "don't ask again".
+
+Pen reports what it protected when the session starts. When the session ends, it lists protected paths the agent may have changed: files the session created, paths replaced or removed, files whose content changed, and paths that lost their protection while the session ran. Review each one before your tools use it.
+
+<details>
+<summary>Detailed protection rules</summary>
+
+- Pen refuses to start if an entry ending in `/` names a file, or if an entry has a symlink on its way.
+- Pen binds each directory above a nested path (`.claude/` for `.claude/settings.json`) over itself, so the agent can't rename it away and recreate the path. Those directories can't be renamed or removed during the session.
+- A protected path can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen allows up to 1,000 hide, replace, and protect mounts together, counting those directories.
 
 </details>

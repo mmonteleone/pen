@@ -49,7 +49,8 @@ namespace Pen.Sessions;
 /// </para>
 /// <para>
 /// A stop counts towards <see cref="ProxyLivenessTiming.Stops"/>, at which the session ends, when the proxy said it was
-/// held up; when pen-proxy exited during it with any status but <see cref="ProxyExitCodes.Remount"/> (its die events
+/// held up; when pen-proxy exited during it with any status but <see cref="ProxyExitCodes.Remount"/> or
+/// <see cref="ProxyExitCodes.Reprotect"/> (its die events
 /// since the run that was ready last, from a stream of Docker's events kept open from its first start,
 /// <see cref="ProxyRunEvents"/>, or from Docker's replay of its last events where the stream ended or wrote what it
 /// couldn't read, couldn't be opened, once didn't catch up with the current run within
@@ -81,7 +82,10 @@ namespace Pen.Sessions;
 /// exports in dind's PID namespace and is ready before the agent starts, so it gets no first-start grace. The two pause
 /// the same containers, sharing <see cref="PauseHolds"/>, so neither unpauses what the other still needs paused, and
 /// count their stops together. In a docker session, containers in dind can take an export's mounts away as host Git
-/// can, so a remount counts once the session has had <see cref="ProxyLivenessTiming.FreeRemounts"/>.
+/// can, so a remount counts once the session has had <see cref="ProxyLivenessTiming.FreeRemounts"/>. In any session,
+/// the agent can have the proxy protect a path again (<see cref="ProxyExitCodes.Reprotect"/>: through another spelling
+/// of a protected file on a host that folds names, or by making a protected path that was gone), so a stop for that
+/// counts the same way.
 /// </para>
 /// </remarks>
 internal sealed class ProxyLiveness : IDisposable
@@ -469,6 +473,7 @@ internal sealed class ProxyLiveness : IDisposable
             ? DescribeNoAnswer(containers, stop.Baseline)
             : problem;
         stop.Remounted |= stop.Problem.Kind == ProblemKind.Remount;
+        stop.Reprotected |= stop.Problem.Reprotect;
         stop.OutOfMemory |= stop.Problem.OutOfMemory;
         if (stop.Problem.Kind == ProblemKind.NotMovedAside)
             stop.NotMovedAsideSince ??= _clock.GetTimestamp();
@@ -674,6 +679,14 @@ internal sealed class ProxyLiveness : IDisposable
                 "replaced or moved it), and the proxy is mounting it again"),
             "git-filter" when detail.StartsWith("to mount ", StringComparison.Ordinal) => new(ProblemKind.Remount,
                 $"{Out.Field(detail["to mount ".Length..])} is back, and the proxy is mounting the git filter there"),
+            "protect" when detail.StartsWith("lost ", StringComparison.Ordinal) => new(ProblemKind.Remount,
+                $"{Out.Field(detail["lost ".Length..])}, which you protect, was replaced, removed or moved, and the " +
+                    "proxy is protecting it again",
+                Reprotect: true),
+            "protect" when detail.StartsWith("to protect ", StringComparison.Ordinal) => new(ProblemKind.Remount,
+                $"{Out.Field(detail["to protect ".Length..])}, which you protect, is back, and the proxy is " +
+                    "protecting it",
+                Reprotect: true),
             "watcher" when detail.StartsWith(WatcherDetails.NotMovedAside + WatcherDetails.Separator,
                     StringComparison.Ordinal) => new(ProblemKind.NotMovedAside,
                 "the proxy's watcher couldn't move aside " +
@@ -717,11 +730,21 @@ internal sealed class ProxyLiveness : IDisposable
             : null;
         var remount = status switch
         {
-            "restarting" => proxy!.ExitCode == ProxyExitCodes.Remount,
-            "running" => exits is { Statuses.Count: > 0 }
-                && exits.Statuses.All(exit => exit == ProxyExitCodes.Remount),
+            "restarting" => IsRemount(proxy!.ExitCode),
+            "running" => exits is { Statuses.Count: > 0 } && exits.Statuses.All(exit => IsRemount(exit)),
             _ => false,
         };
+        var reprotect = status switch
+        {
+            "restarting" => proxy!.ExitCode == ProxyExitCodes.Reprotect,
+            "running" => exits?.Statuses.Contains(ProxyExitCodes.Reprotect) == true,
+            _ => false,
+        };
+        if (remount && reprotect)
+        {
+            return new(ProblemKind.Remount, "a path you protect was replaced, removed or moved, or is back, and the " +
+                "proxy restarted to protect it again", Reprotect: true);
+        }
         if (remount)
         {
             return new(ProblemKind.Remount, "host Git removed, replaced or moved a directory the git filter serves, " +
@@ -893,8 +916,9 @@ internal sealed class ProxyLiveness : IDisposable
         // among them.
         var counts = Counts(stop, startedAt) || stop.Stalled;
         // In a docker session, containers the agent starts can take an export's mounts away as host Git can, from
-        // a non-recursive bind, so remounts count once there have been more than the session's share.
-        if (!counts && stop.Remounted && File.Exists(_session.DockerMarker)
+        // a non-recursive bind, so remounts count once there have been more than the session's share. In any
+        // session, the agent itself can have a protected path protected again (Reprotect): those count that way too.
+        if (!counts && (stop.Reprotected || (stop.Remounted && File.Exists(_session.DockerMarker)))
             && _holds.CountRemount() > _timing.FreeRemounts)
         {
             counts = true;
@@ -945,9 +969,14 @@ internal sealed class ProxyLiveness : IDisposable
             return stop.EverUnanswered;
         var exits = ReadExitStatusesBetween(baseline, startedAt);
         stop.OutOfMemory |= exits?.OutOfMemory == true;
-        return exits is not { Statuses.Count: > 0 }
-            || exits.Statuses.Any(status => status != ProxyExitCodes.Remount);
+        stop.Reprotected |= exits?.Statuses.Contains(ProxyExitCodes.Reprotect) == true;
+        return exits is not { Statuses.Count: > 0 } || exits.Statuses.Any(status => !IsRemount(status));
     }
+
+    /// <summary>Tells whether pen-proxy exited with <paramref name="status"/> to have start.sh mount an export or
+    /// protect a path again.</summary>
+    private static bool IsRemount(int? status) =>
+        status is ProxyExitCodes.Remount or ProxyExitCodes.Reprotect;
 
     /// <summary>Unpauses what this paused, the last first, keeping any still paused for the next look.</summary>
     private void UnpauseAll()
@@ -1124,7 +1153,7 @@ internal sealed class ProxyLiveness : IDisposable
         /// <summary>The watcher couldn't move a <c>.git</c> aside, and it's still there.</summary>
         NotMovedAside,
 
-        /// <summary>The git filter is mounting an export again.</summary>
+        /// <summary>The git filter is mounting an export again, or the proxy protecting a path again.</summary>
         Remount,
 
         /// <summary>The watcher can't watch the whole project.</summary>
@@ -1149,7 +1178,10 @@ internal sealed class ProxyLiveness : IDisposable
     /// <param name="Text">What to tell the user, escaped.</param>
     /// <param name="Hint">What to tell the user to do when it ends the session, if not to start it again.</param>
     /// <param name="OutOfMemory">Whether the kernel killed pen-proxy for reaching the proxy's memory limit.</param>
-    internal sealed record Problem(ProblemKind Kind, string Text, string? Hint = null, bool OutOfMemory = false);
+    /// <param name="Reprotect">Whether the proxy is protecting a path again (<see cref="ProxyExitCodes.Reprotect"/>),
+    /// which the agent can bring about.</param>
+    internal sealed record Problem(
+        ProblemKind Kind, string Text, string? Hint = null, bool OutOfMemory = false, bool Reprotect = false);
 
     /// <summary>A time the proxy wasn't ready.</summary>
     /// <param name="started">When it began.</param>
@@ -1177,8 +1209,12 @@ internal sealed class ProxyLiveness : IDisposable
         /// <summary>Gets or sets when pen last restarted the proxy in this stop.</summary>
         public long? Restarted { get; set; }
 
-        /// <summary>Gets or sets whether the proxy was mounting an export again in this stop.</summary>
+        /// <summary>Gets or sets whether the proxy was mounting an export or protecting a path again in this stop.
+        /// </summary>
         public bool Remounted { get; set; }
+
+        /// <summary>Gets or sets whether the proxy was protecting a path again in this stop.</summary>
+        public bool Reprotected { get; set; }
 
         /// <summary>Gets or sets when a look in this stop first found the watcher unable to move a <c>.git</c> aside.
         /// </summary>
@@ -1264,7 +1300,8 @@ internal sealed class ProxyLiveness : IDisposable
 /// <param name="LateGrace">How long after such a look neither a stall of the proxy nor a look it doesn't answer
 /// counts.</param>
 /// <param name="FreeRemounts">How many stops to mount an export again a docker session has before each counts, as
-/// containers the agent starts there can cause them.</param>
+/// containers the agent starts there can cause them, and to protect a path again any session has, as the agent can
+/// cause those.</param>
 internal sealed record ProxyLivenessTiming(
     TimeSpan Interval,
     TimeSpan RestartAfter,

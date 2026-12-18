@@ -78,6 +78,27 @@ public class InitCommandTests
     }
 
     [Fact]
+    public void WritesAParsingConfig_ProtectingTheHostToolFilesFound_WithoutAskingApproval()
+    {
+        using var t = new TempDir();
+        var (host, project) = Setup(t);
+        Directory.CreateDirectory(Path.Combine(project.Dir, ".vscode"));
+        File.WriteAllText(Path.Combine(project.Dir, ".envrc"), "use flake\n");
+        File.WriteAllText(Path.Combine(project.Dir, ".mcp.json"), "{}");
+
+        var err = CapturingStderr(() => Assert.Equal(0, Init(host, project)));
+
+        var text = File.ReadAllText(project.ProjectConfigPath);
+        var config = ConfigParser.ParseProject(text, ".pen/config.toml", RecipeCatalog.Embedded);
+        Assert.Equal([".vscode/", ".mcp.json", ".envrc"], config.Protect.Select(entry => entry.Text));
+        Assert.Empty(config.Tools);
+        Assert.Empty(config.Hide);
+        Assert.Equal(
+            ["pen: created .pen/config.toml", "  protect: .vscode/, .mcp.json, .envrc", "  hint: review it, then commit it"],
+            err.TrimEnd('\n').Split('\n'));
+    }
+
+    [Fact]
     public void WithNothingFound_WritesTheCommentedTemplate_AndAsksNoApproval()
     {
         using var t = new TempDir();
@@ -261,6 +282,20 @@ public class InitCommandTests
             ],
             InitCommand.FormatFound(detection));
         Assert.Contains("approve its tools", InitCommand.FormatNextStep(detection));
+    }
+
+    [Fact]
+    public void FormatFound_ListsTheProtectedPaths_CappedAndEscaped()
+    {
+        var protect = new ProjectDetection
+        {
+            Protect = [.. ProtectCandidate.Load().Take(4)],
+        };
+
+        Assert.Equal(
+            ["protect: .vscode/, .idea/, .mcp.json and 1 more"],
+            InitCommand.FormatFound(protect));
+        Assert.Equal("review it, then commit it", InitCommand.FormatNextStep(protect));
     }
 
     [Fact]

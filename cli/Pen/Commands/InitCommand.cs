@@ -8,8 +8,8 @@ using Pen.Tools;
 namespace Pen.Commands;
 
 /// <summary>
-/// Runs pen init: writes a starting .pen/config.toml from <see cref="ProjectTemplate"/>, with the tools and hide
-/// patterns <see cref="ProjectDetection"/> finds turned on.
+/// Runs pen init: writes a starting .pen/config.toml from <see cref="ProjectTemplate"/>, with the tools, hide
+/// patterns and protected paths <see cref="ProjectDetection"/> finds turned on.
 /// </summary>
 /// <remarks>
 /// It never reads the project's .pen/config.toml, never overwrites and never approves anything: what it writes comes
@@ -128,8 +128,11 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
         }
     }
 
-    /// <summary>Formats the lines listing the tools and hide patterns turned on, with their sources.</summary>
-    /// <returns>A tools line and a hide line, each left out when there's nothing, as details of a note.</returns>
+    /// <summary>Formats the lines listing the tools, hide patterns and protected paths turned on.</summary>
+    /// <returns>
+    /// A tools line, a hide line and a protect line, each left out when there's nothing, as details of a note; tools
+    /// and hide show their sources.
+    /// </returns>
     /// <remarks>Every path and pattern comes from the repo, so each is shown through <see cref="Out.Field"/>.</remarks>
     internal static IReadOnlyList<string> FormatFound(ProjectDetection detection)
     {
@@ -149,6 +152,8 @@ internal sealed class InitCommand(HostEnv host, Project project, RecipeCatalog c
                 line += $" (found {ListFields(found)})";
             lines.Add(line);
         }
+        if (detection.Protect.Count > 0)
+            lines.Add($"protect: {ListFields([.. detection.Protect.Select(candidate => candidate.Entry)])}");
         return lines;
     }
 

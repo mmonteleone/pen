@@ -977,12 +977,63 @@ internal static partial class Native
     }
 
     /// <summary>
+    /// Opens the directory that holds <paramref name="path"/>, below <paramref name="root"/>, as
+    /// <see cref="OpenParentBelow"/> does, unless a directory on the way below <paramref name="root"/> is gone.
+    /// </summary>
+    /// <returns>The directory's handle, which the caller disposes; or null where a directory on the way is gone
+    /// (ENOENT), so nothing is at <paramref name="path"/>.</returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied, naming the directory.</exception>
+    /// <exception cref="IOException">Anything else stopped it, as for <see cref="OpenParentBelow"/>.</exception>
+    public static SafeFileHandle? OpenParentBelowIfThere(SafeHandle? rootHandle, string root, string path)
+    {
+        if (!CanWalkDescriptors)
+            throw new IOException("pen can't reach the project safely on this platform");
+        var parts = SplitBelow(root, path);
+        try
+        {
+            var (fd, _) = OpenDirectoriesDown(new(rootHandle, root), parts,
+                (failed, isRoot) =>
+                {
+                    var errno = Marshal.GetLastPInvokeError();
+                    return errno == ENOENT && !isRoot
+                        ? new DirectoryNotFoundException(failed)
+                        : ErrnoException(failed, errno, "isn't a directory any more (a symlink, say)");
+                },
+                opened: null,
+                SearchAccess);
+            return new(fd, ownsHandle: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Gets what's at <paramref name="name"/> in the directory open as <paramref name="directory"/>, never through a
     /// symlink there.
     /// </summary>
     /// <returns>What's there, or null if the call failed (nothing there, say).</returns>
     public static FileStatus? StatIn(SafeHandle directory, string name) =>
         WithDescriptor(directory, fd => StatAt(fd, name, follow: false));
+
+    /// <summary>Gets what's at <paramref name="name"/> in the directory open as <paramref name="directory"/>, as
+    /// <see cref="StatIn(SafeHandle, string)"/> does.</summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="name">The name in it.</param>
+    /// <param name="missing">Set when the call failed with ENOENT: nothing has the name. Any other failure leaves it
+    /// false.</param>
+    /// <returns>What's there, or null if the call failed.</returns>
+    public static FileStatus? StatIn(SafeHandle directory, string name, out bool missing)
+    {
+        var status = WithDescriptor(directory, fd =>
+        {
+            var found = StatAt(fd, name, follow: false);
+            return (Status: found, Errno: found is null ? Marshal.GetLastPInvokeError() : 0);
+        });
+        missing = status.Status is null && status.Errno == ENOENT;
+        return status.Status;
+    }
 
     /// <summary>
     /// Renames whatever is at <paramref name="from"/> in the directory open as <paramref name="directory"/> (a symlink
@@ -1086,6 +1137,29 @@ internal static partial class Native
     {
         var fd = WithDescriptor(directory, parent => OpenAtNative(parent, name, SearchAccess | O_NOFOLLOW | O_CLOEXEC));
         return fd < 0 ? null : new SafeFileHandle(fd, ownsHandle: true);
+    }
+
+    [LibraryImport(Libc, EntryPoint = "mkdirat", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int MkdirAtNative(SafeHandle dir, string path, uint mode);
+
+    /// <summary>
+    /// Makes the directory <paramref name="name"/> in the directory open as <paramref name="directory"/>, with
+    /// mkdirat(2), with <paramref name="mode"/> narrowed by the umask.
+    /// </summary>
+    /// <returns>
+    /// True once made; false, making nothing, if something already has the name (a symlink included).
+    /// </returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="IOException">Anything else stopped it.</exception>
+    /// <remarks>mkdirat never follows a symlink at <paramref name="name"/>: it fails with EEXIST there.</remarks>
+    public static bool MakeDirectoryIn(SafeHandle directory, string name, UnixFileMode mode)
+    {
+        if (MkdirAtNative(directory, name, (uint)mode) == 0)
+            return true;
+        var errno = Marshal.GetLastPInvokeError();
+        if (errno == EEXIST)
+            return false;
+        throw ErrnoException(name, errno, "can't be made");
     }
 
     /// <summary>
