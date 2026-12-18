@@ -26,9 +26,10 @@ If a live update fails, **run the command again**. `pen ps` can show the saved p
 Run `pen watch` on the host to see each request as the proxy decides it and to answer blocked requests before the agent gives up. Run it from the checkout whose sessions you want to watch, or add `--all` to watch every running session in every project from any directory. Sessions that start later are picked up.
 
 ```sh
-pen watch          # this checkout's sessions
-pen watch --all    # every project's sessions
-pen watch --no-ask # only show decisions
+pen watch             # this checkout's sessions
+pen watch --all       # every project's sessions
+pen watch --no-ask    # only show decisions
+pen watch --no-notify # ask without a bell or desktop notification
 ```
 
 Each line shows the time, the session, the method, the host and port, and whether the request went through and why.
@@ -47,6 +48,8 @@ While `pen watch` runs in a terminal, the proxy **holds a request no rule allows
 | Enter | Refuse the request | The requests waiting for this host and port |
 
 `p` always writes the config of the checkout the asking session started in, not the directory where you ran `pen watch`. Session answers (`s` and `d`) name one exact host, never subdomains. Use `pen allow .example.com` to widen a rule.
+
+When `pen watch` shows a held request, it rings the terminal's bell and sends a desktop notification, so you see it from another window. It does so at most once every 5 seconds, because a request shown sooner is already on screen. The notification names only the session's project, never the host, which you read in full in `pen watch`. Add `--no-notify` to turn both off. They're sent only while `pen watch` asks and its asks (on stderr) go to a terminal. iTerm2 gets the notification as OSC 9, and every other terminal as OSC 777, which Ghostty, WezTerm, kitty, foot, and some VTE-based terminals (for example, GNOME Terminal on Fedora) show. Terminals with neither, such as Terminal.app and Alacritty, only ring the bell. With `TERM=dumb`, `pen watch` rings the bell alone. Ghostty on macOS needs permission to show notifications and shows none while its tab is focused. With tmux's default bell settings, the bell gets through. The notification needs `set -g allow-passthrough on` in tmux 3.3 or later, which lets it through only while the pane is visible, or `all` in tmux 3.4 or later, which lets it through from any pane; without it, tmux drops the notification.
 
 **Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows the full name the proxy matches, with internationalized names left in their `xn--` form.
 

@@ -114,6 +114,18 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     public static (string? NoColor, string? Term) ReadColorEnvironment() =>
         (Environment.GetEnvironmentVariable("NO_COLOR"), Environment.GetEnvironmentVariable("TERM"));
 
+    /// <summary>
+    /// Reads TERM_PROGRAM and LC_TERMINAL straight from the process, for choosing the terminal's notification at
+    /// start-up, before a <see cref="HostEnv"/> exists.
+    /// </summary>
+    /// <returns>The two values, each null if it isn't set.</returns>
+    public static (string? TermProgram, string? LcTerminal) ReadTerminalProgram() =>
+        (Environment.GetEnvironmentVariable("TERM_PROGRAM"), Environment.GetEnvironmentVariable("LC_TERMINAL"));
+
+    /// <summary>Reads whether Pen runs inside tmux (TMUX is set and not empty), straight from the process, at
+    /// start-up, before a <see cref="HostEnv"/> exists.</summary>
+    public static bool ReadInTmux() => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("TMUX"));
+
     /// <summary>Reads the process's working directory.</summary>
     /// <returns>The directory, or null if it was removed or can't be reached.</returns>
     public static string? TryReadWorkingDirectory()

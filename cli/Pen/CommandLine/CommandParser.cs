@@ -255,7 +255,10 @@ internal static class CommandParser
                 : new ListDeniedInvocation();
         }
         if (parsed == tree.Watch)
-            return new WatchInvocation(result.GetValue(tree.WatchAll), result.GetValue(tree.WatchNoAsk));
+        {
+            return new WatchInvocation(
+                result.GetValue(tree.WatchAll), result.GetValue(tree.WatchNoAsk), result.GetValue(tree.WatchNoNotify));
+        }
         if (parsed == tree.Trust)
             return new TrustInvocation(ReadTrustMode(tree, result));
         if (parsed == tree.Clean)

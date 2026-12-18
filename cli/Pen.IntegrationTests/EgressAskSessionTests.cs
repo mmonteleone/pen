@@ -22,7 +22,7 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
             $"{request}; asked: {string.Join(", ", fixture.AskedHosts)}");
     }
 
-    [Fact(DisplayName = "with pen watch asking, the request waits, and s lets it through")]
+    [Fact(DisplayName = "with pen watch asking, the request waits, pen watch notifies, and s lets it through")]
     public void SessionAnswerLetsItThrough()
     {
         IntegrationEnvironment.SkipIfNested(IntegrationEnvironment.NoNestedEgress);
@@ -31,7 +31,8 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
 
         Assert.True(
             request.ConnectCode == "200" && request.Seconds >= Fixture.AnswerDelay.TotalSeconds
-                && fixture.Outcome(Fixture.GrantedHost) == "allowed",
+                && fixture.Outcome(Fixture.GrantedHost) == "allowed"
+                && fixture.Notified,
             $"{request}; outcome {fixture.Outcome(Fixture.GrantedHost)}; pen watch:\n{fixture.WatchOutput}");
     }
 
@@ -151,6 +152,14 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
 
         internal string WatchOutput => File.Exists(_watchLog) ? File.ReadAllText(_watchLog) : "";
 
+        /// <summary>Gets whether pen watch sent its desktop notification as OSC 777 and then rang the bell, for the
+        /// project the fixture runs in: the form pen watch chooses for TERM=xterm-256color outside iTerm2 and
+        /// tmux, which <see cref="Prepare"/> sets.</summary>
+        internal bool Notified =>
+            WatchOutput.Contains(
+                $"\e]777;notify;pen watch;a request in {Path.GetFileName(Project.Dir)} is waiting for an answer\a\a",
+                StringComparison.Ordinal);
+
         internal bool ProxyRestarted { get; private set; }
 
         internal IReadOnlyList<string> NamedAllowAfterRestart { get; private set; } = [];
@@ -182,7 +191,12 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
 
             var pty = new Pty { LogFile = _watchLog, PidFile = watchPid, TimeoutSeconds = 300 }
                 .SendOn($@"CONNECT {Regex.Escape(GrantedHost)}:443 from the session", @"s\n", AnswerDelay);
-            var watch = Task.Run(() => pty.Run(Cli, "watch"));
+            // The terminal's kind decides the notification's form, so pin it whatever terminal runs the tests.
+            var watchCli = Cli.WithEnvironment("TERM", "xterm-256color")
+                .WithEnvironment("TERM_PROGRAM", null)
+                .WithEnvironment("LC_TERMINAL", null)
+                .WithEnvironment("TMUX", null);
+            var watch = Task.Run(() => pty.Run(watchCli, "watch"));
             try
             {
                 WaitForWatch("requests no rule allows wait for an answer", watch);

@@ -145,6 +145,8 @@ internal sealed class CommandTree
         WatchAll = AddFlag(Watch, "--all", null, "watch every project's running sessions, from any directory");
         WatchNoAsk = AddFlag(Watch, "--no-ask", null,
             "only show, never asking: requests no rule allows are refused at once, as without pen watch");
+        WatchNoNotify = AddFlag(Watch, "--no-notify", null,
+            "don't ring the terminal's bell or send a desktop notification when a request waits");
 
         Init = AddCommand("init", "write a starting .pen/config.toml for this project", InitDetails);
 
@@ -297,6 +299,8 @@ internal sealed class CommandTree
     public Option<bool> WatchAll { get; }
 
     public Option<bool> WatchNoAsk { get; }
+
+    public Option<bool> WatchNoNotify { get; }
 
     public SclCommand Init { get; }
 
@@ -832,7 +836,7 @@ internal sealed class CommandTree
         """;
 
     private const string WatchDetails = """
-        pen watch [--all] [--no-ask]
+        pen watch [--all] [--no-ask] [--no-notify]
 
         Shows each request the proxy of a running session decides, as it decides it:
         the time, the session, the method, host and port, and whether it went through
@@ -859,6 +863,10 @@ internal sealed class CommandTree
         request appearing is dropped. With --no-ask, or when stdin isn't a terminal,
         pen watch only shows, and requests no rule allows are refused at once. Ctrl-C
         ends it.
+
+        When it shows a request waiting, pen watch rings the terminal's bell and sends
+        a desktop notification (OSC 9 to iTerm2, OSC 777 to other terminals), at most
+        once every 5 s, naming only the session's project. --no-notify turns both off.
 
         """;
 

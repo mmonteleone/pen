@@ -45,6 +45,13 @@ internal sealed class WatchCommand(
     /// what was on screen before, or for nothing.</summary>
     internal static readonly TimeSpan AnswerGuard = TimeSpan.FromSeconds(1);
 
+    /// <summary>The least time between two notifications of asks shown: one shown sooner gets none, as it's on screen
+    /// anyway.</summary>
+    internal static readonly TimeSpan NotifyInterval = TimeSpan.FromSeconds(5);
+
+    /// <summary>The title of the notification of an ask shown.</summary>
+    private const string NotificationTitle = "pen watch";
+
     /// <summary>How long a look waits when nothing came.</summary>
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(50);
 
@@ -72,6 +79,13 @@ internal sealed class WatchCommand(
     private EgressTarget? _target;
     private InputLines? _input;
     private bool _asking;
+
+    /// <summary>Whether an ask shown rings the bell and sends a desktop notification: only while asking, without
+    /// --no-notify.</summary>
+    private bool _notify;
+
+    /// <summary>When the last notification was sent, on the clock; null before the first.</summary>
+    private long? _notifiedAt;
 
     /// <summary>The ask on screen, open or ended, which the next line is for; null when none is. Only a line the user
     /// typed takes it off.</summary>
@@ -103,6 +117,7 @@ internal sealed class WatchCommand(
     {
         _target = ResolveTarget(invocation.All);
         _asking = !invocation.NoAsk && answers.IsTerminal;
+        _notify = _asking && !invocation.NoNotify;
         if (!invocation.NoAsk && !answers.IsTerminal)
         {
             Out.Note("stdin isn't a terminal, so pen watch only shows: requests no rule allows are refused at once");
@@ -511,6 +526,24 @@ internal sealed class WatchCommand(
             : null;
         Out.Ask(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
             projectConfig, host.Display(host.UserConfigPath)));
+        Notify(ask);
+    }
+
+    /// <summary>Rings the terminal's bell and sends a desktop notification for <paramref name="ask"/>, shown just now,
+    /// unless notifying is off or the last one was sent within <see cref="NotifyInterval"/>.</summary>
+    /// <remarks>It names only the session's project: never the host or anything else the agent chose, which a banner
+    /// may cut short, so the user reads the request in full on the terminal.</remarks>
+    private void Notify(WatchedAsk ask)
+    {
+        if (!_notify)
+            return;
+        if (_notifiedAt is { } last && clock.GetElapsedTime(last) < NotifyInterval)
+            return;
+        _notifiedAt = clock.GetTimestamp();
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(ask.Session.ProjectDir ?? ""));
+        var project = name.Length > 0 ? OutputStyle.FormatNotificationName(name) : "";
+        var where = project.Length > 0 ? project : "a session";
+        Out.Notify(NotificationTitle, $"a request in {where} is waiting for an answer");
     }
 
     /// <summary>Says how long <paramref name="ask"/> is held for, never longer than it is.</summary>

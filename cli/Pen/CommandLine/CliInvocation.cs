@@ -31,7 +31,9 @@ internal sealed record AttachInvocation(string? SessionId, IReadOnlyList<string>
 /// <param name="All">Whether --all was given: every project's running sessions, not only this directory's.</param>
 /// <param name="NoAsk">Whether --no-ask was given: only show, never asking, so no proxy holds a request for it.
 /// </param>
-internal sealed record WatchInvocation(bool All, bool NoAsk) : CliInvocation;
+/// <param name="NoNotify">Whether --no-notify was given: no bell or desktop notification when a request waits.
+/// </param>
+internal sealed record WatchInvocation(bool All, bool NoAsk, bool NoNotify) : CliInvocation;
 
 /// <summary>pen allow &lt;domain…&gt;: adds domains to allow and applies them to running sessions.</summary>
 /// <param name="Domains">The domains, lowercased and without duplicates; never empty.</param>

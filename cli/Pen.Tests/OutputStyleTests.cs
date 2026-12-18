@@ -36,6 +36,75 @@ public class OutputStyleTests
             OutputStyle.FormatMessage(Enum.Parse<MessageLevel>(level), "text", ["detail"], "next", color: true));
 
     [Fact]
+    public void ANotification_IsAnOsc777NotifyEndedByABell_ThenABell() =>
+        Assert.Equal("\u001b]777;notify;pen watch;a request in repo is waiting for an answer\u0007\u0007",
+            OutputStyle.FormatNotification(
+                "pen watch", "a request in repo is waiting for an answer", NotificationKind.Osc777, inTmux: false));
+
+    [Fact]
+    public void ForITerm2_ANotificationIsOsc9_WithTheTitleBeforeTheBody_ThenABell() =>
+        Assert.Equal("\u001b]9;pen watch: a request in repo is waiting for an answer\u0007\u0007",
+            OutputStyle.FormatNotification(
+                "pen watch", "a request in repo is waiting for an answer", NotificationKind.Osc9, inTmux: false));
+
+    [Fact]
+    public void InTmux_ANotificationIsWrappedInPassthrough_WithEachEscDoubled_AndTheBellOutside()
+    {
+        Assert.Equal("\u001bPtmux;\u001b\u001b]777;notify;pen watch;a request is waiting\u0007\u001b\\\u0007",
+            OutputStyle.FormatNotification("pen watch", "a request is waiting", NotificationKind.Osc777, inTmux: true));
+        Assert.Equal("\u001bPtmux;\u001b\u001b]9;pen watch: a request is waiting\u0007\u001b\\\u0007",
+            OutputStyle.FormatNotification("pen watch", "a request is waiting", NotificationKind.Osc9, inTmux: true));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ForADumbTerminal_ANotificationIsTheBellAlone(bool inTmux) =>
+        Assert.Equal("\u0007", OutputStyle.FormatNotification("t", "b", NotificationKind.BellOnly, inTmux));
+
+    [Theory]
+    [InlineData("iTerm.app", null, null, nameof(NotificationKind.Osc9))]
+    [InlineData(null, "iTerm2", "xterm-256color", nameof(NotificationKind.Osc9))]
+    [InlineData("ghostty", "iTerm2", null, nameof(NotificationKind.Osc9))]
+    [InlineData("ghostty", null, "xterm-ghostty", nameof(NotificationKind.Osc777))]
+    [InlineData("Apple_Terminal", null, null, nameof(NotificationKind.Osc777))]
+    [InlineData(null, null, null, nameof(NotificationKind.Osc777))]
+    [InlineData(null, null, "dumb", nameof(NotificationKind.BellOnly))]
+    [InlineData("iTerm.app", "iTerm2", "dumb", nameof(NotificationKind.BellOnly))]
+    public void ITerm2GetsOsc9_ADumbTerminalTheBellAlone_AndEveryOtherTerminalOsc777(
+        string? termProgram, string? lcTerminal, string? term, string kind) =>
+        Assert.Equal(Enum.Parse<NotificationKind>(kind),
+            OutputStyle.ChooseNotification(termProgram, lcTerminal, term));
+
+    [Fact]
+    public void ANotification_LosesEveryControlCharacter_AndItsSemicolons()
+    {
+        const string Title = "t;i\u001b]tle\u0007";
+        const string Body = "b;o\u009cdy\n\t \u202e2\u007f;x\r";
+        Assert.Equal("\u001b]777;notify;t,i]tle;b,ody 2,x\u0007\u0007",
+            OutputStyle.FormatNotification(Title, Body, NotificationKind.Osc777, inTmux: false));
+        Assert.Equal("\u001b]9;t,i]tle: b,ody 2,x\u0007\u0007",
+            OutputStyle.FormatNotification(Title, Body, NotificationKind.Osc9, inTmux: false));
+        // With every ';' gone, an OSC 9 text can't start like a subcommand ("4;...").
+        Assert.Equal("\u001b]9;4,1: x\u0007\u0007",
+            OutputStyle.FormatNotification("4;1", "x", NotificationKind.Osc9, inTmux: false));
+    }
+
+    [Fact]
+    public void ANotificationsName_IsSanitized_AndCutTo64Characters()
+    {
+        Assert.Equal("my,repo", OutputStyle.FormatNotificationName("my;re\u0007po\u001b"));
+        var name = new string('a', OutputStyle.MaxNotificationNameLength);
+        Assert.Equal(name, OutputStyle.FormatNotificationName(name));
+        var cut = OutputStyle.FormatNotificationName(name + "bbb");
+        Assert.Equal(new string('a', 63) + "…", cut);
+        Assert.Equal(64, cut.Length);
+        // A surrogate pair at the cut is dropped whole.
+        var emoji = OutputStyle.FormatNotificationName(new string('a', 62) + "😀" + "bbb");
+        Assert.Equal(new string('a', 62) + "…", emoji);
+    }
+
+    [Fact]
     public void HeadingsAreCapitals_AndCyanWhenColored()
     {
         Assert.Equal(Esc + "[36mPATH" + Reset, OutputStyle.FormatHeading("Path", color: true));

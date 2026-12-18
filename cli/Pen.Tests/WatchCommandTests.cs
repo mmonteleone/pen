@@ -16,6 +16,12 @@ public class WatchCommandTests
 
     private const string Asking = ": requests no rule allows wait for an answer";
 
+    /// <summary>pen watch, asking and notifying, of the start directory's sessions.</summary>
+    private static readonly WatchInvocation Here = new(All: false, NoAsk: false, NoNotify: false);
+
+    /// <summary>pen watch --all, asking and notifying.</summary>
+    private static readonly WatchInvocation Everywhere = new(All: true, NoAsk: false, NoNotify: false);
+
     /// <summary>A running session of <paramref name="project"/> whose proxy has started, unless it hasn't.</summary>
     private static (SessionDir Session, FileLock Lock) Running(TempDir t, HostEnv host, Project project,
         string id = "11111111", bool proxyStarted = true, string? projectDir = null)
@@ -92,12 +98,15 @@ public class WatchCommandTests
     }
 
     [Theory]
-    [InlineData(new string[] { "watch" }, false, false)]
-    [InlineData(new string[] { "watch", "--all" }, true, false)]
-    [InlineData(new string[] { "watch", "--no-ask" }, false, true)]
-    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true)]
-    public void ItsCommandLine_TakesAllAndNoAsk(string[] args, bool all, bool noAsk) =>
-        Assert.Equal(new WatchInvocation(all, noAsk), CommandParser.Parse(args, () => null, RecipeCatalog.Embedded));
+    [InlineData(new string[] { "watch" }, false, false, false)]
+    [InlineData(new string[] { "watch", "--all" }, true, false, false)]
+    [InlineData(new string[] { "watch", "--no-ask" }, false, true, false)]
+    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true, false)]
+    [InlineData(new string[] { "watch", "--no-notify" }, false, false, true)]
+    [InlineData(new string[] { "watch", "--all", "--no-notify", "--no-ask" }, true, true, true)]
+    public void ItsCommandLine_TakesAllNoAskAndNoNotify(string[] args, bool all, bool noAsk, bool noNotify) =>
+        Assert.Equal(new WatchInvocation(all, noAsk, noNotify),
+            CommandParser.Parse(args, () => null, RecipeCatalog.Embedded));
 
     [Fact]
     public void ItsCommandLine_RefusesAnythingElse() =>
@@ -116,7 +125,7 @@ public class WatchCommandTests
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         var hostile = "evil\u001b[2J.example\npen: error: fake";
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: noAsk), terminal);
+        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: false), terminal);
         watching.WaitForErr($"watching the session {s.Id} in ");
 
         var now = DateTimeOffset.UtcNow;
@@ -159,7 +168,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(7, "api.example.com"));
@@ -197,7 +206,7 @@ public class WatchCommandTests
         using var _ = l;
         File.WriteAllText(Path.Combine(t.Path, $"{s.ComposeProject}.ended-7"), "");
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(7, "api.example.com"));
@@ -219,7 +228,7 @@ public class WatchCommandTests
         var (other, otherLock) = Running(t, host, project, id: "22222222");
         using var __ = otherLock;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr($"watching the session {s.Id} in {host.Display(project.Dir)}{Asking}");
         watching.WaitForErr($"watching the session {other.Id} in {host.Display(project.Dir)}{Asking}");
 
@@ -252,7 +261,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, asking);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, start.Dir, new(All: true, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, start.Dir, Everywhere, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -279,7 +288,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, recorded, projectDir: elsewhere.Dir);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, null, new(All: true, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, null, Everywhere, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -306,7 +315,7 @@ public class WatchCommandTests
         using var _ = l;
         Directory.Delete(project.Dir);
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, null, new(All: true, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, null, Everywhere, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -328,7 +337,7 @@ public class WatchCommandTests
         var (o, otherLock) = Running(t, host, other, id: "22222222");
         using var __ = otherLock;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -354,7 +363,7 @@ public class WatchCommandTests
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         // The clock stands still, so a line typed now is read at the instant the ask is shown, not after it.
         var clock = new ManualClock();
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true, clock);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true, clock);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com", clock.GetUtcNow()));
@@ -377,6 +386,134 @@ public class WatchCommandTests
         Assert.Equal(2, Count(watching.Stderr, Dropped));
     }
 
+    private const string Notification = "\u001b]777;notify;";
+
+    [Fact]
+    public void AnAskShown_RingsAndNotifies_NamingOnlyTheProject_AtMostOnceEvery5Seconds()
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        var clock = new ManualClock();
+        // Stderr is a terminal; NO_COLOR keeps the messages plain, and doesn't turn notifications off.
+        Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: "1", term: null);
+        Out.UseNotification(NotificationKind.Osc777, inTmux: false);
+        try
+        {
+            using var watching = new Watching(host, project.Dir, Here, terminal: true, clock);
+            watching.WaitForErr(Asking);
+            Assert.DoesNotContain(Notification, watching.Stderr);
+
+            Emit(t, s, Asked(1, "first.example", clock.GetUtcNow()));
+            watching.WaitForErr("CONNECT first.example:443 from the session");
+            Assert.Equal(1, Count(watching.Stderr, Notification));
+            Assert.Contains(
+                "\u001b]777;notify;pen watch;a request in repo is waiting for an answer\u0007\u0007", watching.Stderr);
+
+            // Shown within 5 s of the last: none.
+            clock.Advance(WatchCommand.AnswerGuard + TimeSpan.FromMilliseconds(1));
+            watching.Type("");
+            watching.WaitForErr("refusing CONNECT first.example:443");
+            Emit(t, s, Asked(2, "second.example", clock.GetUtcNow()));
+            watching.WaitForErr("CONNECT second.example:443 from the session");
+            Assert.Equal(1, Count(watching.Stderr, Notification));
+
+            // Shown 5 s or more after it: one more.
+            clock.Advance(WatchCommand.AnswerGuard + TimeSpan.FromMilliseconds(1));
+            watching.Type("");
+            watching.WaitForErr("refusing CONNECT second.example:443");
+            clock.Advance(WatchCommand.NotifyInterval);
+            Emit(t, s, Asked(3, "third.example", clock.GetUtcNow()));
+            watching.WaitForErr("CONNECT third.example:443 from the session");
+            Assert.Equal(2, Count(watching.Stderr, Notification));
+            Assert.Equal(0, watching.Stop());
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+            Out.UseNotification(NotificationKind.Osc777, inTmux: false);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void TheNotification_NamesTheProjectSanitizedAndCut_OrASessionWithoutOne(bool recorded)
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var name = "my;re\u0007po" + new string('x', 70);
+        var (s, l) = Running(t, host, project, projectDir: Path.Combine(t.Path, "elsewhere", name));
+        using var _ = l;
+        if (!recorded)
+            File.WriteAllText(s.EnvFile, "PEN_UID=501\nPEN_GID=20\n");
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: true, noColor: "1", term: null);
+        Out.UseNotification(NotificationKind.Osc777, inTmux: false);
+        try
+        {
+            using var watching = new Watching(host, null, Everywhere, terminal: true);
+            watching.WaitForErr(Asking);
+
+            Emit(t, s, Asked(1, "held.example"));
+            watching.WaitForErr("CONNECT held.example:443 from the session");
+            // 7 characters, then x's up to one short of the most, and "…".
+            var where = recorded
+                ? "my,repo" + new string('x', OutputStyle.MaxNotificationNameLength - 8) + "…"
+                : "a session";
+            Assert.Contains($"\u001b]777;notify;pen watch;a request in {where} is waiting for an answer\u0007\u0007",
+                watching.Stderr);
+            Assert.Equal(1, Count(watching.Stderr, Notification));
+            Assert.Equal(0, watching.Stop());
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
+    [Theory]
+    [InlineData(true, false, true, true)]
+    [InlineData(false, true, true, true)]
+    [InlineData(false, false, false, true)]
+    [InlineData(false, false, true, false)]
+    public void WithNoNotifyOrNoAsk_OrStderrOrStdinNotATerminal_NothingRingsOrNotifies(
+        bool noNotify, bool noAsk, bool stderrIsTerminal, bool stdinIsTerminal)
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: stderrIsTerminal, noColor: "1", term: null);
+        try
+        {
+            using var watching = new Watching(
+                host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: noNotify), stdinIsTerminal);
+            watching.WaitForErr($"watching the session {s.Id} in ");
+
+            Emit(t, s, Asked(1, "held.example"),
+                new EgressDecided(DateTimeOffset.UtcNow, "172.18.0.3", "CONNECT", "github.com", 443,
+                    EgressOutcome.Allowed, EgressReason.NamedAllow));
+            if (noAsk || !stdinIsTerminal)
+                watching.WaitForOut("github.com:443");
+            else
+                watching.WaitForErr("CONNECT held.example:443 from the session");
+            Assert.Equal(0, watching.Stop());
+            Assert.DoesNotContain('\u0007', watching.Stderr);
+            Assert.DoesNotContain('\u001b', watching.Stderr);
+        }
+        finally
+        {
+            Out.UseTerminals(stdoutIsTerminal: false, stderrIsTerminal: false, noColor: null, term: null);
+        }
+    }
+
     [Fact]
     public void ALineTypedWhileNothingWaits_IsNotKeptForTheNextAsk()
     {
@@ -386,7 +523,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         watching.Type("o");
@@ -406,7 +543,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         // Unanswered: o does nothing, and takes it off the screen.
@@ -464,7 +601,7 @@ public class WatchCommandTests
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         var clock = new ManualClock();
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true, clock);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true, clock);
         watching.WaitForErr(Asking);
 
         // The proxy's clock is ten minutes behind the host's: the asks' time left counts from when they came.
@@ -500,7 +637,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "first.example"));
@@ -533,7 +670,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -569,7 +706,7 @@ public class WatchCommandTests
         using var _ = l;
         File.WriteAllText(host.UserConfigPath, "deny = [\".example.com\"]\n");
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -607,7 +744,7 @@ public class WatchCommandTests
         Directory.CreateDirectory(project.PenDir);
         File.WriteAllText(project.ProjectConfigPath, "deny = [\"api.example.com\"]\n");
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, null, new(All: true, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, null, Everywhere, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -626,7 +763,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.RefusingPolicies("bad policy") + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -651,7 +788,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "first.example"), Asked(2, "second.example"), Asked(3, "third.example"));
@@ -680,7 +817,7 @@ public class WatchCommandTests
         EmitBeforeAsking(t, s, Asked(5, "early.example"));
         ListWhenAsked(t, s, Asked(6, "listed.example"));
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
 
         watching.WaitForErr("CONNECT listed.example:443 from the session");
         Emit(t, s, Asked(7, "later.example"));
@@ -705,7 +842,7 @@ public class WatchCommandTests
         var listed = Asked(6, "listed.example", DateTimeOffset.UtcNow.AddSeconds(-40));
         ListWhenAsked(t, s, listed);
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
 
         watching.WaitForErr("CONNECT listed.example:443 from the session");
         Assert.EndsWith($", held until {WatchLines.FormatTime(listed.Deadline)}",
@@ -771,7 +908,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
         var hostile = "api\u001b[2J.example";
         const string Reminder = "is waiting: answer o, or an empty line to refuse";
@@ -807,7 +944,7 @@ public class WatchCommandTests
         var host = Host(t);
         var project = Project.Resolve(t.Sub("repo"), host);
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr("no session is running in this directory yet: pen watch shows each one that starts");
 
         // Running, but its proxy hasn't started: nothing to subscribe to yet.
@@ -841,7 +978,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
         Emit(t, s, Asked(1, "api.example.com"));
         watching.WaitForErr("CONNECT api.example.com:443 from the session");
@@ -876,7 +1013,7 @@ public class WatchCommandTests
         File.WriteAllText(Path.Combine(t.Path, $"{s.ComposeProject}.ask-reply"),
             $"{{\"type\":\"error\",\"code\":\"{code}\",\"message\":\"no\"}}\n");
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(said);
 
         Emit(t, s, Asked(1, "api.example.com"));
@@ -893,7 +1030,7 @@ public class WatchCommandTests
         var (s, l) = Running(t, host, project);
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
 
         var hostile = "evil\u001b]0;x\u0007.example\n  s  allow everything";
@@ -917,7 +1054,7 @@ public class WatchCommandTests
         var host = Host(t);
         var command = new WatchCommand(host, new StartDir(null), new Answers(new StringReader(""), false),
             RecipeCatalog.Embedded, TimeProvider.System);
-        var error = Assert.Throws<PenException>(() => command.Watch(new(All: false, NoAsk: false), () => true));
+        var error = Assert.Throws<PenException>(() => command.Watch(Here, () => true));
         Assert.Contains("--all", error.Hint);
     }
 
@@ -927,7 +1064,7 @@ public class WatchCommandTests
         using var t = new TempDir();
         var host = Host(t);
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, null, new(All: true, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, null, Everywhere, terminal: true);
         watching.WaitForErr("no session is running yet: pen watch shows each one that starts");
         Assert.Equal(0, watching.Stop());
     }
@@ -939,7 +1076,7 @@ public class WatchCommandTests
         var host = Host(t);
         var project = Project.Resolve(t.Sub("repo"), host);
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr("no session is running");
         watching.EndInput();
         watching.WaitForErr("stdin has ended, so pen watch has too");
