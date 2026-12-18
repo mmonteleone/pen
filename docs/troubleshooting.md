@@ -5,7 +5,7 @@ Look for the `pen:` message and any indented `hint:` line. If a session disappea
 | When | Common problems |
 |---|---|
 | [Starting a session](#starting-a-session) | [Directory refused](#pen-refuses-to-run-in-this-directory) · [Approvals](#pen-asks-to-approve-project-settings-or-wont-start-without-a-terminal) · [Proxy startup](#the-sessions-proxy-doesnt-start) |
-| [During a session](#during-a-session) | [Failed requests](#a-download-or-api-call-fails) · [Git errors](#git-in-the-sandbox-says-permission-denied-or-stale-file-handle) · [Dev servers](#i-cant-reach-the-dev-server-from-the-host) |
+| [During a session](#during-a-session) | [Failed requests](#a-download-or-api-call-fails) · [`pen watch` notifications](#pen-watch-doesnt-notify) · [Git errors](#git-in-the-sandbox-says-permission-denied-or-stale-file-handle) · [Dev servers](#i-cant-reach-the-dev-server-from-the-host) |
 | [Docker-in-Docker](#docker-in-docker) | Bind mounts, networking, concurrent sessions |
 | [After a session](#after-a-session) | [Closed terminal](#pen-was-killed-or-its-terminal-or-pane-closed) · [Recovery commands](#pen-printed-a-recovery-command) · [Quarantine](#pen-quarantine-files-appeared) |
 
@@ -76,11 +76,21 @@ The proxy refuses to start when the kernel setting `fs.suid_dumpable` is 1, sinc
 
 Run `pen allow` on the host in the same checkout. It lists recent blocks that still apply. If you trust a listed hostname, run `pen allow <domain>` and retry the request.
 
+To decide the next blocked request before it fails, run [`pen watch`](network.md#decide-while-the-agent-waits) on the host.
+
 If it still fails, check `pen deny` for an overriding rule. The proxy accepts only HTTPS on port 443 and HTTP on port 80. SSH, raw IP addresses, and other ports won't work. [Open egress](network.md#open-egress) also blocks private addresses unless you allow the domain by name. See [proxy responses](network.md#what-a-block-looks-like).
 
 ### `pen allow` says the session's proxy has stopped
 
 End the session and start another to restore network access. If the host `pen` process died, the proxy can [stay down after a stop](network.md#if-the-proxy-stops).
+
+### `pen watch` doesn't notify
+
+`pen watch` rings the bell and sends a desktop notification only while it asks on a terminal, at most once every 5 seconds.
+
+- **macOS:** allow notifications for your terminal in System Settings. Ghostty shows none while its tab is focused.
+- **tmux:** the bell gets through, but the notification needs `set -g allow-passthrough on` (tmux 3.3+), or `all` to notify from a pane that isn't visible (3.4+).
+- **Terminal.app, Alacritty, and `TERM=dumb`:** only the bell rings. Ghostty, iTerm2, WezTerm, kitty, and foot show notifications.
 
 ### Git in the sandbox says `Permission denied` or `Stale file handle`
 

@@ -129,24 +129,20 @@ The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It d
 
 ### Held requests
 
-While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. pip and uv give up on each try sooner:
+While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. Some clients give up sooner:
 
 | Client | Waits for the proxy |
 |---|---|
-| curl, Git over HTTPS, Node `fetch`, npm | About 300 seconds or longer, so the hold ends first |
-| Go (`go get`, `go mod download`) | 60 seconds, so the hold ends first |
+| curl, Git over HTTPS, Node `fetch`, npm, Go | 60 seconds or longer, so the hold ends first |
 | pip | 15 seconds per try, retrying 5 times |
 | uv | 10 seconds per try, retrying 3 times |
 
-Other clients, including Cargo and the agents themselves, weren't measured. A retry is a new connection that joins the request already waiting for the same host and port. If you answer after the client has given up, `s`, `p`, `g`, and `d` still save their rule, so the agent's next try is decided by it. `o` has nothing left to let through.
+Other clients, including Cargo and the agents themselves, weren't measured. A retry joins the request already waiting. If the client has given up by the time you answer, `s`, `p`, `g`, and `d` still decide its next try.
 
-Held requests are refused when the proxy restarts or stops. `pen watch` says the requests it showed have ended and watches the session again once its proxy answers.
-
-At most 32 host-and-port pairs and 128 connections wait at once in each session. A host asked for on both port 80 and port 443 counts twice. Past either limit, a request no rule allows is refused at once. An agent can fill these limits with requests for names it makes up. Each name in a request is the agent's choice, so read it in full before you allow it.
-
-While `pen watch` saves a rule, it doesn't read new requests. If another `pen allow` or `pen deny` is updating the same session, the save waits for it, and requests waiting behind it can time out.
-
-A proxy started by an older Pen can't hold requests. `pen watch` only shows that session's decisions.
+- **An agent can flood `pen watch`.** At most 32 host-and-port pairs and 128 connections wait in each session; past that, requests are refused at once. The agent can fill these with names it makes up.
+- **`o` and `s` allow by name.** As with any name in `allow`, the host can resolve to a private address and reach it. See [open egress](#open-egress).
+- **Held requests are refused** when the session's proxy restarts or stops. They can also time out while `pen watch` saves a rule, if another `pen allow` or `pen deny` is updating the same session.
+- **A proxy started by an older Pen can't hold requests.** `pen watch` only shows that session's decisions.
 
 ### Open egress
 
