@@ -103,7 +103,7 @@ Commit `.pen/config.toml` to share tools, network rules, and other project setti
 
 - tools for .NET, Go, Rust, and Java, from files such as `global.json`, `go.mod`, `Cargo.toml`, `pom.xml`, and `build.gradle`
 - hide rules for files such as `.env`, private keys, and `secrets/`, while leaving examples such as `.env.example` visible
-- protect rules for the files and directories it finds that host tools act on, such as `.vscode/`, `.mcp.json`, and `.envrc`. It lists the others it knows, commented out
+- protect rules for files host tools run, such as `.vscode/`, `.mcp.json`, and `.envrc`
 
 Comments identify the files behind each suggestion and show how to enable other settings, including Docker and replacements. Check the suggestions before committing. You'll still need to approve any new tools.
 
@@ -199,46 +199,31 @@ Pen reports what it hid or replaced when the session starts.
 
 ## Protecting files host tools act on
 
-**Read the [limits of protecting files](limitations.md#protected-files) before relying on it.** Pen mounts protected paths at startup. A path the host replaces is briefly unprotected, and some names get past a mount on macOS.
+**Check the [limits of protecting files](limitations.md#protected-files) before relying on it.** Pen mounts protected paths at startup. A path the host replaces is briefly unprotected, other spellings of a file's name can get past its mount on macOS, and `--docker` containers can bypass these mounts.
 
-Some project files run code on your machine without asking: editor tasks, MCP server lists, `.envrc`. The agent normally edits the project, so it could change them. Use `protect` in user or project config to make those paths read-only in the sandbox. The agent can still read them. Writes fail with a read-only error, and the files on the host stay yours to edit.
+Some project files run code on your machine without asking, such as editor tasks, MCP server lists, and `.envrc`. Use `protect` in user or project config to make them read-only in the sandbox. The agent can still read them, and the files on the host stay yours to edit.
 
 ```toml
 # .pen/config.toml
 protect = [".vscode/", ".mcp.json", ".envrc", ".claude/settings.json"]
 ```
 
-- **A trailing `/` marks a directory.** Everything in it is read-only: the agent can't create, rename, or remove anything there, or change what's there through the directory. A file with another hard link elsewhere in the project can still be changed through that link ([limitations](limitations.md#protected-files)). A directory is protected whether or not it exists. If it doesn't, Pen creates an empty one and leaves it in place (Git ignores empty directories).
-- **Without it, an existing path is protected as what it is,** and a missing one is taken as a file. Pen refuses to start if an entry ending in `/` names a file.
-- **Files are protected only if they exist.** Pen warns at startup about a protected file that doesn't, and the agent can create it. Create the file, even empty, to protect it.
-- **Prefer directories.** On macOS, another spelling of a file's name (`.ENVRC` for `.envrc`) can get past its mount, while a directory's mount holds. Protect `.vscode/` rather than `.vscode/tasks.json` where you can. A file such as `.claude/settings.json` has to be protected as a file, since Claude Code writes other files in `.claude/`.
-- **Paths are literal.** They're relative to the project and take no wildcards. They can't be or reach into `.git` or `.pen/`, which Pen protects itself.
-- **Adding a path needs no approval,** even in project config, since it only limits the agent. Because `.pen/` is read-only in the sandbox, the agent can't remove an entry. A change to it arrives in a commit you review.
-- **It doesn't override `hide` or `replace`.** A path both hidden and protected is hidden, and a replaced file is replaced.
+- A trailing slash marks a directory. A directory is protected whether or not it exists: Pen creates a missing one, empty.
+- A file is protected only if it exists. Pen warns about a missing one, which the agent can create. Create it, even empty, to protect it.
+- Prefer directories. On macOS, another spelling of a file's name can get past its mount, but not a directory's.
+- Paths are literal and relative to the project. They can't reach into `.git` or `.pen/`.
+- Adding a path needs no approval, since it only limits the agent.
+- `hide` and `replace` take precedence for the same path.
 
-`pen init` turns on the common paths it finds in the project and lists the rest, commented out. It leaves out `.claude/settings.local.json`: Claude Code writes that file itself when you choose "don't ask again", and protecting it makes that fail.
+`pen init` turns on the common paths it finds and lists the rest commented out. It leaves out `.claude/settings.local.json`, which Claude Code writes when you choose "don't ask again".
 
-At startup, Pen lists what it protected, with the rest of what it hid or replaced.
-
-### What the session end reports
-
-A mount can't stop everything. When the session ends, Pen reports each protected path that:
-
-- is a file the session created, because it was missing at startup
-- was replaced, removed, or renamed, on the host or through another spelling of its name
-- is the same file but holds something else, which another name for it makes possible (another spelling on macOS, or a hard link)
-- lost its mount while the session ran, because you or a tool replaced or removed it on the host. Pen protects it again within about a second, but anything the agent had open there stays writable until the session ends
-- couldn't be checked, or whose record Pen couldn't trust, in which case it says it can't tell which paths lost their protection
-
-Review each one before your tools use it. Paths are relative to the project, and a report lists the first 20 and counts the rest.
+Pen reports what it protected when the session starts. When the session ends, it lists protected paths the agent may have changed: files the session created, paths replaced or removed, files whose content changed, and paths that lost their protection while the session ran. Review each one before your tools use it.
 
 <details>
-<summary>Details</summary>
+<summary>Detailed protection rules</summary>
 
-- A protected path, with the project's own path in front of it, can be at most 4,096 characters. Pen refuses to start and names the entry if it's longer.
-- Directories above a nested protected path (`.claude/` for `.claude/settings.json`) are bound over themselves, so the agent can't rename one away and recreate the path. They can't be renamed or removed during the session, and renames and hard links across them fail. `mv` copies instead.
-- A protected path can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen refuses to start and names the entry.
-- Pen allows up to 1,000 hide, replace, and protect mounts together, and the directories bound over themselves count too.
-- Protected paths are enforced in the agent's container. With `--docker`, containers the agent starts in Docker-in-Docker don't get these mounts and can change protected paths. Pen warns at startup.
+- Pen refuses to start if an entry ending in `/` names a file, or if an entry has a symlink on its way.
+- Pen binds each directory above a nested path (`.claude/` for `.claude/settings.json`) over itself, so the agent can't rename it away and recreate the path. Those directories can't be renamed or removed during the session.
+- A protected path can't overlap a mount Pen uses to protect Git, including a submodule's checkout. Pen allows up to 1,000 hide, replace, and protect mounts together, counting those directories.
 
 </details>

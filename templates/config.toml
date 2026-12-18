@@ -38,12 +38,9 @@ allow = [
 # hide = [".env", "secrets/", "**/*.pem"]
 
 # --- Protected files -----------------------------------------------------------
-# Files and directories the agent can read but not change, in every project: the ones
-# your own tools run or load without asking (editor tasks, MCP server lists, .envrc).
-# A trailing / marks a directory, which is protected even if it doesn't exist yet.
-# A file is protected only if it exists when the session starts. Literal paths, no
-# wildcards. A project's protect adds to these. With --docker, containers the agent
-# starts can still change them.
+# Files and directories the agent can read but not change, in every project: the
+# ones your tools run without asking. A trailing / means a directory. A project's
+# protect adds to these. Not enforced with --docker.
 
 # protect = [".envrc", ".vscode/", ".mcp.json"]
 

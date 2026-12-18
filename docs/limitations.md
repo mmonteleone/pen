@@ -81,7 +81,7 @@ The proxy's container is limited to 1 GiB of memory, which is far more than it t
 
 ## Project files host tools act on
 
-The agent can edit project files that your host tools later act on. Pen protects none of them unless you list them in [`protect`](configuration.md#protecting-files-host-tools-act-on), which makes them read-only in the sandbox, and `pen init` suggests the common ones below. See the [limits of protecting files](#protected-files). Pen can't protect what the agent has to write: review build scripts, `package.json` scripts, and tests, along with these, protected or not:
+The agent can edit project files that your host tools later act on. [`protect`](configuration.md#protecting-files-host-tools-act-on) makes the ones you list read-only in the sandbox, within [its limits](#protected-files). Review build scripts, `package.json` scripts, and tests, along with these, protected or not:
 
 - **Claude settings:** `.claude/settings.json` and `.claude/settings.local.json` can set hooks, `env`, and helpers such as `apiKeyHelper`. Host Claude Code uses them once you've trusted the folder or a parent. `claude -p` and the SDK use them without asking, even in an untrusted folder.
 - **MCP servers:** `.mcp.json` names commands to run. Claude Code asks before connecting, but a trusted project's settings can approve them and skip the question. `claude -p` and the SDK connect without asking.
@@ -89,7 +89,7 @@ The agent can edit project files that your host tools later act on. Pen protects
 - **Git LFS:** `.lfsconfig` can redirect uploads and downloads to an agent-chosen server, unless your Git config overrides it. A host push can upload LFS objects there and ask your credential helper for that server's credentials. An `ssh://` URL uses your SSH client.
 - **Submodules:** `.gitmodules` controls URLs and paths used by host `git submodule` commands. Review its changes before running them.
 
-Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools' project settings deserve the same review. Include ignored files such as `.claude/settings.local.json`: `git diff` won't show them. `pen init` doesn't suggest protecting that file, since Claude Code writes it itself when you choose "don't ask again".
+Codex's `.codex/`, OpenCode's `opencode.json` and `.opencode/`, and other tools' project settings deserve the same review. Include ignored files such as `.claude/settings.local.json`: `git diff` won't show them.
 
 <details>
 <summary>Settings Git LFS reads from .lfsconfig</summary>
@@ -171,17 +171,15 @@ Avoid changing the project tree while Pen starts. Pen checks hidden and replaced
 
 ## Protected files
 
-[`protect`](configuration.md#protecting-files-host-tools-act-on) mounts paths read-only in the sandbox. It only covers the paths you name, as they are when the session starts. It doesn't cover files the agent has to write, such as build scripts and `.claude/settings.local.json`.
+[`protect`](configuration.md#protecting-files-host-tools-act-on) uses read-only mounts. It covers only the paths you list, and Pen reports what may have got past them when the session ends. It doesn't restore anything.
 
-- **A missing file can be created.** A mount can't cover a file that doesn't exist, so the agent can create a missing protected file. Pen warns at startup, and the session's end reports a file it created. Create the file, even empty, to protect it. A missing directory is created empty and protected.
-- **Another spelling can get past a file's mount.** On macOS and other case-insensitive filesystems, `.ENVRC` can write the real `.envrc` despite its mount, and so can another Unicode spelling of a non-ASCII name. Pen warns at startup, and the end reports a protected file that changed. Protect its directory to block it. A hard link is another way in: Pen warns about extra links to a protected file.
-- **A hard link to a file inside a protected directory gets past the mount.** If such a file already had another hard link elsewhere in the project when the session started, the agent can change it through that link, and the session's end doesn't report it. The agent can't make a new link into a protected directory.
-- **Directories above a nested path stay put.** To keep the agent from renaming `.claude/` away and recreating `.claude/settings.json`, Pen binds each directory above a nested protected path over itself. The agent can't rename or remove those directories in the session. Renames and hard links across them fail with a cross-device error, and `mv` copies and deletes instead. A path at the top of the project needs no such directory.
-- **A path the host replaces is unprotected for a moment.** An editor's atomic save, `git pull`, or a branch switch can replace or remove a protected path, which drops its mount. Pen protects it again about a second later, but whatever the agent opens there meanwhile stays writable to it until the session ends. The session's end lists such paths. On macOS, the agent may instead keep seeing the old file.
-- **Older kernels can't tell a restored mount from the original.** Before Linux 6.8 (Debian 12 and RHEL 9, say), Pen can't tell a protected path's mount from one made again after the session's proxy restarts, so after any restart the end lists every protected path as "couldn't confirm that … stayed protected".
-- **Protecting paths again counts against the session.** Each time the host replaces or removes a protected path, the session's proxy restarts to protect it again. The agent can cause these restarts too, so the first 20 in a session are free and then each counts as a proxy stop, and the session ends at the third stop, as [when the proxy stops](#when-the-proxy-stops). The count is for the whole session, not per path.
-- **Docker-in-Docker doesn't get the mounts.** With `--docker`, containers the agent starts in Docker-in-Docker don't get these mounts and can change protected paths. Pen warns at startup.
-- **Pen reports changes; it doesn't undo them.** It doesn't restore a protected file or move one aside, since your own editor replaces files the same way. Review what the end lists before your tools use it.
+- **A missing file can be created.** Pen warns at startup and reports the file at the end. Create it, even empty, to protect it.
+- **Another name can reach a protected file.** On case-insensitive filesystems, including the macOS default, `.ENVRC` can write the real `.envrc`. So can another Unicode spelling, or a hard link elsewhere in the project. Pen warns at startup and reports a changed file at the end. Protect the directory instead to block other spellings. Hard links into a protected directory aren't checked.
+- **Directories above a nested path stay put.** The agent can't rename or remove `.claude/` while Pen protects `.claude/settings.json`. Renames and hard links across it fail with a cross-device error, and `mv` copies instead.
+- **A path the host replaces is briefly unprotected.** An editor's atomic save, `git pull`, or a branch switch drops the path's mount. Pen protects it again about a second later, but anything the agent opened meanwhile stays writable until the session ends. The end lists these paths.
+- **Many host changes can end a session.** Each one restarts the session's proxy. After 20 in a session, each restart counts as a [proxy stop](#when-the-proxy-stops).
+- **Older Linux kernels report more.** Before Linux 6.8, any proxy restart makes the end list every protected path as unconfirmed.
+- **Docker-in-Docker doesn't get the mounts.** Pen warns at startup if you combine `protect` with `--docker`.
 
 ## Docker-in-Docker and the Git protections
 
