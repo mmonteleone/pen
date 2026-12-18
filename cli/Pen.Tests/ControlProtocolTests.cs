@@ -57,6 +57,7 @@ public class ControlProtocolTests
         (string Line, ControlReply Reply)[] cases =
         [
             ("""{"type":"asking"}""", new ControlReply.Asking()),
+            ("""{"type":"asking","listed":2}""", new ControlReply.Asking(2)),
             ("""{"type":"answered","id":3}""", new ControlReply.Answered(3)),
             (
                 """{"type":"event","event":{"kind":"egress-asked","id":1,"time":"2026-12-17T09:00:00+00:00","client":"172.18.0.3","method":"CONNECT","host":"pypi.org","port":443,"deadline":"2026-12-17T09:00:45+00:00"}}""",

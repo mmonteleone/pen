@@ -688,6 +688,113 @@ public class WatchCommandTests
     }
 
     [Fact]
+    public void AListedAsk_ShowsTheProxysDeadline_NeverACountdownFromWhenPenWatchTookIt()
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        // Opened 40 s before pen watch asked: 5 s are left, not 45.
+        var listed = Asked(6, "listed.example", DateTimeOffset.UtcNow.AddSeconds(-40));
+        ListWhenAsked(t, s, listed);
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+
+        watching.WaitForErr("asks: CONNECT listed.example:443");
+        Assert.EndsWith($"asks: CONNECT listed.example:443, held until {WatchLines.FormatTime(listed.Deadline)}",
+            PromptLine(watching.Stderr, "listed.example"));
+        watching.Type("o");
+        watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
+
+        // One that opens later counts down from when it came.
+        Emit(t, s, Asked(7, "later.example"));
+        watching.WaitForErr("asks: CONNECT later.example:443");
+        Assert.EndsWith(", 45 s left", PromptLine(watching.Stderr, "later.example"));
+    }
+
+    [Theory]
+    [InlineData(true, "nothing to let through: CONNECT api.example.com:443 is no longer held")]
+    [InlineData(false, "nothing to refuse: CONNECT api.example.com:443 is no longer held")]
+    public void AnAnswerOnAStreamThatHasEnded_SaysTheRequestIsNoLongerHeld_NeverThatItWasAnswered(
+        bool once, string said)
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        var env = s.ReadEnv();
+        using var watched = new WatchedSession(s, env, host);
+        using (var control = ProxyControl.ForSession(s, env, TimeProvider.System))
+            watched.Attach(control.Subscribe(), ask: false);
+        var stream = watched.Stream!;
+        // The stream ends in the same look as the answer, before pen watch has said so.
+        File.AppendAllText(Path.Combine(t.Path, $"{s.ComposeProject}.events1"), "close\n");
+        var deadline = DateTime.UtcNow + Patience;
+        while (stream.Read(TimeSpan.FromMilliseconds(100)) is not ProxyStreamRead.Ended)
+            Assert.True(DateTime.UtcNow < deadline, "the stream didn't end");
+        var ask = new WatchedAsk(watched, stream, Asked(1, "api.example.com"), 1, 0, listed: false);
+
+        var stderr = Console.Error;
+        using var captured = new StringWriter();
+        Console.SetError(captured);
+        try
+        {
+            Assert.True(WatchCommand.AnswerProxy(ask, once ? AskVerdict.Once : AskVerdict.Refuse));
+        }
+        finally
+        {
+            Console.SetError(stderr);
+        }
+
+        Assert.Contains(said, captured.ToString());
+        Assert.DoesNotContain("letting", captured.ToString());
+        Assert.DoesNotContain("refusing", captured.ToString());
+        Assert.Empty(watched.Answering);
+        Assert.Empty(Answers(t, s));
+    }
+
+    [Fact]
+    public void LinesWrittenUnderAnAsk_AreFollowedByOneNamingItAgain_WithTheLettersThatAnswerIt()
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: false), terminal: true);
+        watching.WaitForErr(Asking);
+        var hostile = "api\u001b[2J.example";
+        const string Reminder = "is waiting: answer o, or an empty line to refuse";
+
+        Emit(t, s, Asked(7, hostile));
+        watching.WaitForErr($"asks: CONNECT {Out.Field(hostile)}:443");
+        // Nothing was written under it yet.
+        Thread.Sleep(300);
+        Assert.DoesNotContain(Reminder, watching.Stderr);
+
+        var now = DateTimeOffset.UtcNow;
+        Emit(t, s, Enumerable.Range(1, 3).Select(ProxyEvent (n) => new EgressDecided(now, "172.18.0.3", "CONNECT",
+            $"site{n}.example", 443, EgressOutcome.Allowed, EgressReason.NamedAllow)).ToArray());
+        watching.WaitForOut("site3.example:443");
+        watching.WaitForErr($"CONNECT {Out.Field(hostile)}:443 in the session {s.Id} {Reminder}");
+        Thread.Sleep(300);
+        var reminders = Count(watching.Stderr, Reminder);
+        Assert.InRange(reminders, 1, 3);
+
+        // Nothing more written: no more reminders, and the ask on screen is still the one a line answers.
+        Thread.Sleep(300);
+        Assert.Equal(reminders, Count(watching.Stderr, Reminder));
+        watching.Type("o");
+        watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
+        Assert.Contains("\"id\":7,\"verdict\":\"once\"", Assert.Single(Answers(t, s)));
+        Assert.DoesNotContain('\u001b', watching.Stderr);
+    }
+
+    [Fact]
     public void ASessionStartingAndEndingWhileWatching_IsPickedUpAndDropped()
     {
         using var t = new TempDir();

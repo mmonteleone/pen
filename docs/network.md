@@ -50,13 +50,15 @@ While `pen watch` runs in a terminal, the proxy **holds a request no rule allows
 
 **Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows the full name the proxy matches, with internationalized names left in their `xn--` form.
 
+A name let through with `o` or allowed with `s` is allowed by name, like any name in `allow`, so it can still resolve to a private address and reach it. See [open egress](limitations.md#open-egress).
+
 An answer always applies to the request on screen. If that request ends first, because nobody answered in time, another rule decided it, or the session ended, it stays on screen until your next line. `s`, `p`, `g`, and `d` still save their rule where it can apply, so the agent's next try is decided by it. `pen watch` says which still apply. An empty line moves on. `pen watch` drops a line typed before a request appeared or within a second after, and asks you to answer again.
 
 Any rule that takes effect also decides held requests. `pen allow` in another terminal lets matching held requests through, and `pen deny` refuses them at once. **Deny rules still win**, including over `s`.
 
 Quitting `pen watch` with Ctrl-C refuses the requests held, unless another `pen watch` still asks about that session. With `--no-ask`, or when stdin isn't a terminal, `pen watch` only shows decisions and this `pen watch` holds nothing. If two `pen watch` processes ask about the same session, the first answer decides.
 
-Session answers are listed by `pen allow` and `pen deny` with no arguments, under the session they apply to. They're part of the session's policy, so they survive a restart of its proxy, and later `pen allow` or `pen deny` commands keep them. They end with the session. Some clients stop waiting sooner than 45 seconds. See [held requests](limitations.md#held-requests).
+Session answers are listed by `pen allow` and `pen deny` with no arguments, under the session they apply to. They're part of the session's policy, so they survive a restart of its proxy, and later `pen allow` or `pen deny` commands keep them. They end with the session. pip and uv stop waiting sooner than 45 seconds on each try. See [held requests](limitations.md#held-requests).
 
 To run a program named `watch` in the sandbox, use `pen run watch`.
 

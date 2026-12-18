@@ -129,12 +129,12 @@ The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It d
 
 ### Held requests
 
-While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. Some clients give up sooner:
+While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. pip and uv give up on each try sooner:
 
 | Client | Waits for the proxy |
 |---|---|
 | curl, Git over HTTPS, Node `fetch`, npm | About 300 seconds or longer, so the hold ends first |
-| Go (`go get`, `go mod download`) | 60 seconds |
+| Go (`go get`, `go mod download`) | 60 seconds, so the hold ends first |
 | pip | 15 seconds per try, retrying 5 times |
 | uv | 10 seconds per try, retrying 3 times |
 
@@ -142,7 +142,7 @@ Other clients, including Cargo and the agents themselves, weren't measured. A re
 
 Held requests are refused when the proxy restarts or stops. `pen watch` says the requests it showed have ended and watches the session again once its proxy answers.
 
-At most 32 hosts and 128 connections wait at once in each session. Past either limit, a request no rule allows is refused at once. An agent can fill these limits with requests for names it makes up. Each name in a request is the agent's choice, so read it in full before you allow it.
+At most 32 host-and-port pairs and 128 connections wait at once in each session. A host asked for on both port 80 and port 443 counts twice. Past either limit, a request no rule allows is refused at once. An agent can fill these limits with requests for names it makes up. Each name in a request is the agent's choice, so read it in full before you allow it.
 
 While `pen watch` saves a rule, it doesn't read new requests. If another `pen allow` or `pen deny` is updating the same session, the save waits for it, and requests waiting behind it can time out.
 

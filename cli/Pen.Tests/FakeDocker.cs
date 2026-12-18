@@ -45,8 +45,8 @@ internal sealed class FakeDocker : IDisposable
     /// Its n-th bridge to a session (counted in <c>&lt;project&gt;.bridges</c>) scripts events after it subscribes:
     /// first each line of <c>&lt;project&gt;.before&lt;n&gt;</c> at once, then each line appended to
     /// <c>&lt;project&gt;.events&lt;n&gt;</c> as it's added, where a line <c>close</c> ends the bridge. An ask is
-    /// answered by the lines of <c>&lt;project&gt;.ask-reply</c> if it's there, and otherwise by <c>asking</c> and the
-    /// lines of <c>&lt;project&gt;.asking&lt;n&gt;</c>; an answer for id i by <c>ask-ended</c> if
+    /// answered by the lines of <c>&lt;project&gt;.ask-reply</c> if it's there, and otherwise by <c>asking</c>, listing
+    /// the lines of <c>&lt;project&gt;.asking&lt;n&gt;</c>, and those lines; an answer for id i by <c>ask-ended</c> if
     /// <c>&lt;project&gt;.ended-&lt;i&gt;</c> is there, and otherwise by <c>answered</c>.
     /// </remarks>
     public const string ServingProxyControl = """
@@ -85,8 +85,12 @@ internal sealed class FakeDocker : IDisposable
                 if [ -e "$proj.ask-reply" ]; then
                   cat "$proj.ask-reply"
                 else
-                  echo '{"type":"asking"}'
-                  if [ -e "$proj.asking$n" ]; then cat "$proj.asking$n"; fi
+                  if [ -e "$proj.asking$n" ]; then
+                    echo "{\"type\":\"asking\",\"listed\":$(wc -l < "$proj.asking$n" | tr -d ' ')}"
+                    cat "$proj.asking$n"
+                  else
+                    echo '{"type":"asking"}'
+                  fi
                 fi ;;
               *'"type":"answer"'*)
                 id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')

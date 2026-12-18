@@ -70,7 +70,10 @@ internal abstract record ControlReply
     public sealed record Dropped(long Count) : ControlReply;
 
     /// <summary>This connection answers asks from now until it closes; the asks open now follow.</summary>
-    public sealed record Asking : ControlReply;
+    /// <param name="Listed">How many follow: the <see cref="EgressAsked"/> of each ask open now, right after this and
+    /// before anything else on the connection.</param>
+    public sealed record Asking(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Listed = 0) : ControlReply;
 
     /// <summary>The answer decided the ask.</summary>
     /// <param name="Id">The ask's id.</param>

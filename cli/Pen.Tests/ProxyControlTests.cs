@@ -877,4 +877,29 @@ public class ProxyControlTests
         Assert.IsType<ProxyStreamRead.Ended>(read);
         Assert.True(started.Elapsed < TimeSpan.FromSeconds(5), $"it waited {started.Elapsed}");
     }
+
+    [Fact]
+    public void Subscribe_TakesAReplyThatCameInTime_ThoughItsReadPastTheExchangeTimeout()
+    {
+        using var t = new TempDir();
+        using var fake = new FakeDocker(t, Docker);
+        WriteBridge(t, "last", AfterHello("""
+            echo '{"type":"subscribed"}'
+            IFS= read -r line; printf '%s\n' "$line" >> "$RECEIVED"
+            echo '{"type":"asking"}'
+            while IFS= read -r line; do :; done
+            """));
+        using var control = Connect(t, Quick with { Exchange = TimeSpan.FromMilliseconds(300) });
+        using var stream = control.Subscribe();
+
+        stream.Send(new ControlRequest.Ask());
+        // The caller is busy past the deadline, while the reply waits in the bridge.
+        Thread.Sleep(TimeSpan.FromMilliseconds(800));
+
+        Assert.Equal(
+            new ProxyStreamRead.Reply(new ControlRequest.Ask(), new ControlReply.Asking()),
+            stream.Read(TimeSpan.Zero));
+        Assert.IsType<ProxyStreamRead.Idle>(stream.Read(TimeSpan.FromMilliseconds(100)));
+        Assert.False(stream.HasEnded);
+    }
 }

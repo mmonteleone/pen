@@ -112,7 +112,7 @@ public sealed class ControlAskTests : EgressProxyHarness
         var open = Asks.ListOpen(out _);
         var client = await SubscribeAsync();
 
-        Assert.IsType<ControlReply.Asking>(await client.AskAsync(new ControlRequest.Ask()));
+        Assert.Equal(new ControlReply.Asking(Listed: 2), await client.AskAsync(new ControlRequest.Ask()));
 
         Assert.Equal(new ControlReply.Event(open[0]), await client.ReadReplyAsync());
         Assert.Equal(new ControlReply.Event(open[1]), await client.ReadReplyAsync());

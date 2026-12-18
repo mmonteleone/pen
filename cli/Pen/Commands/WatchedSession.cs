@@ -75,8 +75,27 @@ internal sealed class WatchedSession : IDisposable
     /// <summary>Goes on with the current subscription only showing: the proxy holds nothing for it.</summary>
     public void ShowOnly() => Mode = WatchMode.Showing;
 
+    /// <summary>Gets how many of the asks the proxy listed after its <see cref="ControlReply.Asking"/> are still to
+    /// come.</summary>
+    public int ListedToCome { get; private set; }
+
     /// <summary>Takes the asks the proxy lists from now on.</summary>
-    public void StartAsking() => Mode = WatchMode.Asking;
+    /// <param name="listed">How many it lists, from its <see cref="ControlReply.Asking"/>.</param>
+    public void StartAsking(int listed)
+    {
+        Mode = WatchMode.Asking;
+        ListedToCome = Math.Max(0, listed);
+    }
+
+    /// <summary>Counts an ask the subscription carried while it asks.</summary>
+    /// <returns>Whether it's one the proxy listed: an ask opened before this subscription asked.</returns>
+    public bool TakeAsk()
+    {
+        if (ListedToCome == 0)
+            return false;
+        ListedToCome--;
+        return true;
+    }
 
     /// <summary>Closes the current subscription, which ends its asks at the proxy, and forgets what it carried.
     /// </summary>
@@ -84,6 +103,7 @@ internal sealed class WatchedSession : IDisposable
     {
         Stream?.Dispose();
         Stream = null;
+        ListedToCome = 0;
         Asks.Clear();
         Held.Clear();
         Answering.Clear();

@@ -299,7 +299,7 @@ internal sealed partial class ControlConnection : IDisposable
             var open = asks.ListOpen(out var through);
             _askedThrough = through;
             _buffer.ResetWrittenCount();
-            WriteLine(new ControlReply.Asking());
+            WriteLine(new ControlReply.Asking(open.Count));
             foreach (var asked in open)
             {
                 _listed.Add(asked.Id);

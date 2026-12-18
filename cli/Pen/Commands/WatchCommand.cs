@@ -81,6 +81,10 @@ internal sealed class WatchCommand(
     /// <see cref="AnswerGuard"/> after, is never applied to it.</summary>
     private long _shownAt;
 
+    /// <summary>Whether lines that may have scrolled <see cref="_shown"/> off screen were written since it was shown
+    /// or last recalled.</summary>
+    private bool _scrolled;
+
     private long _order;
 
     /// <summary>Watches until SIGINT, SIGTERM or SIGHUP, or until stdin ends while it asks.</summary>
@@ -126,6 +130,7 @@ internal sealed class WatchCommand(
                     break;
                 }
                 ExpireAsks();
+                Remind();
                 if (!busy)
                     Retry.Wait(Poll);
             }
@@ -218,14 +223,20 @@ internal sealed class WatchCommand(
         catch (PenException error)
         {
             if (!watched.FailureSaid)
+            {
                 Out.Warning(error.Message, hint: "pen watch tries again every few seconds");
+                _scrolled = true;
+            }
             watched.FailureSaid = true;
             return;
         }
         watched.FailureSaid = false;
         // While asking, what it does is said once the proxy answers the ask.
         if (!_asking)
+        {
             Out.Note(DescribeWatching(watched));
+            _scrolled = true;
+        }
     }
 
     /// <summary>Says pen watch watches <paramref name="watched"/> on its current subscription, again if it had
@@ -245,7 +256,10 @@ internal sealed class WatchCommand(
         var asks = watched.Asks.Values.ToList();
         watched.Dispose();
         if (watched.Subscriptions > 0)
+        {
             Out.Note($"the session {watched.Session.Id} in {watched.Where} has ended");
+            _scrolled = true;
+        }
         // An ask of its that ended before is still on screen: nothing can be allowed or denied in it now.
         if (_shown is { } shown && shown.Session == watched)
             shown.SessionEnded = true;
@@ -267,6 +281,7 @@ internal sealed class WatchCommand(
             Out.Note($"the connection to the proxy of the session {watched.Session.Id} ended ({reason})" +
                 (mode == WatchMode.Asking ? ", and its asks with it" : ""),
                 hint: "pen watch watches it again once its proxy answers");
+            _scrolled = true;
             foreach (var ask in asks)
                 EndAsk(ask, outcome: null, sessionEnded: false);
         }
@@ -292,6 +307,7 @@ internal sealed class WatchCommand(
                 case ProxyStreamRead.Dropped { Count: var dropped }:
                     Out.Warning($"{dropped} events of the session {watched.Session.Id} were lost: pen watch read " +
                         "them too slowly");
+                    _scrolled = true;
                     break;
                 case ProxyStreamRead.Reply reply:
                     OnReply(watched, reply);
@@ -310,6 +326,7 @@ internal sealed class WatchCommand(
         {
             case EgressDecided decided:
                 Out.WriteStdout(WatchLines.FormatDecision(watched.Label, decided) + "\n");
+                _scrolled = true;
                 break;
             case EgressAsked asked:
                 OnAsked(watched, stream, asked);
@@ -328,12 +345,16 @@ internal sealed class WatchCommand(
                 if (watched.Held.Count < MaxHeldShown)
                     watched.Held[asked.Id] = asked;
                 Out.WriteStdout(WatchLines.FormatHeld(watched.Label, asked) + "\n");
+                _scrolled = true;
                 break;
             case WatchMode.AwaitingAsking:
                 // Before the proxy's list: the list says which asks are open, and one it leaves out has ended.
                 break;
-            case WatchMode.Asking when !watched.Asks.ContainsKey(asked.Id):
-                var ask = new WatchedAsk(watched, stream, asked, ++_order, clock.GetTimestamp());
+            case WatchMode.Asking:
+                var listed = watched.TakeAsk();
+                if (watched.Asks.ContainsKey(asked.Id))
+                    break;
+                var ask = new WatchedAsk(watched, stream, asked, ++_order, clock.GetTimestamp(), listed);
                 watched.Asks[asked.Id] = ask;
                 _waiting.Add(ask);
                 // Never in place of the ask on screen, even an ended one: the next line the user types is for it.
@@ -350,20 +371,25 @@ internal sealed class WatchCommand(
         if (watched.Mode == WatchMode.Showing)
         {
             if (watched.Held.Remove(ended.Id, out var asked))
+            {
                 Out.WriteStdout(WatchLines.FormatAskEnded(watched.Label, asked, ended) + "\n");
+                _scrolled = true;
+            }
             return;
         }
         if (watched.Asks.TryGetValue(ended.Id, out var ask))
             EndAsk(ask, ended.Outcome, sessionEnded: false);
     }
 
-    private static void OnReply(WatchedSession watched, ProxyStreamRead.Reply reply)
+    private void OnReply(WatchedSession watched, ProxyStreamRead.Reply reply)
     {
         var id = watched.Session.Id;
+        // Every reply but an answer's acceptance writes a line.
+        _scrolled |= reply.Body is not ControlReply.Answered;
         switch (reply.Request, reply.Body)
         {
-            case (ControlRequest.Ask, ControlReply.Asking):
-                watched.StartAsking();
+            case (ControlRequest.Ask, ControlReply.Asking { Listed: var listed }):
+                watched.StartAsking(listed);
                 Out.Note(DescribeWatching(watched, ": requests no rule allows wait for an answer"));
                 break;
             case (ControlRequest.Ask, ControlReply.Error { Code: ControlErrors.Malformed }):
@@ -430,7 +456,7 @@ internal sealed class WatchCommand(
     /// <summary>Ends the asks whose end never came (their event lost) once they're well past their deadline, as the
     /// proxy has by then.</summary>
     /// <remarks>Each counts from when pen watch took it, by the proxy's hold, so a proxy clock that doesn't agree with
-    /// the host's ends none early.</remarks>
+    /// the host's ends none early; nor does a listed one, which opened before pen watch took it.</remarks>
     private void ExpireAsks()
     {
         foreach (var ask in _sessions.Values.SelectMany(watched => watched.Asks.Values).ToList())
@@ -451,6 +477,21 @@ internal sealed class WatchCommand(
         _shown = next;
         Show(next);
         _shownAt = clock.GetTimestamp();
+        _scrolled = false;
+    }
+
+    /// <summary>Names the ask on screen again, and the lines that answer it, if lines were written since it was shown
+    /// or last named, as decisions may scroll it off screen.</summary>
+    /// <remarks>It never changes which ask a line is for, nor when it was shown.</remarks>
+    private void Remind()
+    {
+        if (!_scrolled)
+            return;
+        _scrolled = false;
+        if (_shown is not { } ask)
+            return;
+        Out.Note($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id} " +
+            $"{(ask.HasEnded ? "has ended" : "is waiting")}: {DescribeAnswers(ask)}");
     }
 
     /// <summary>Counts the open asks waiting behind the one on screen.</summary>
@@ -461,16 +502,26 @@ internal sealed class WatchCommand(
     private void Show(WatchedAsk ask)
     {
         var asked = ask.Asked;
-        var left = Math.Max(0, (int)Math.Ceiling((ask.Hold - clock.GetElapsedTime(ask.ReceivedAt)).TotalSeconds));
         var more = CountWaiting();
         var headline = $"{WatchLines.FormatTime(asked.Time)}  the session {ask.Session.Session.Id} in " +
-            $"{ask.Session.Where} asks: {WatchLines.FormatRequest(asked)}, {left} s left" +
+            $"{ask.Session.Where} asks: {WatchLines.FormatRequest(asked)}, {DescribeTimeLeft(ask)}" +
             (more > 0 ? $", {more} more waiting" : "");
         var projectConfig = ask.Session.ProjectDir is { } dir
             ? Out.Field(host.Display(Path.Combine(dir, ".pen", ConfigLoader.FileName)))
             : null;
         Out.Note(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
             projectConfig, host.Display(host.UserConfigPath)));
+    }
+
+    /// <summary>Says how long <paramref name="ask"/> is held for, never longer than it is.</summary>
+    /// <remarks>A live ask counts down from when pen watch took it, as it opened. A listed one may have opened well
+    /// before, so it's said by the proxy's deadline, as the proxy's clock gives it.</remarks>
+    private string DescribeTimeLeft(WatchedAsk ask)
+    {
+        if (ask.Listed)
+            return $"held until {WatchLines.FormatTime(ask.Asked.Deadline)}";
+        var left = ask.Hold - clock.GetElapsedTime(ask.ReceivedAt);
+        return $"{Math.Max(0, (int)Math.Ceiling(left.TotalSeconds))} s left";
     }
 
     /// <summary>Takes each line typed since the last look, as an answer for the ask on screen.</summary>
@@ -633,11 +684,13 @@ internal sealed class WatchCommand(
 
     /// <summary>Lets <paramref name="ask"/>'s requests through once or refuses them, on the stream it came on.
     /// </summary>
+    /// <remarks>A stream that has ended drops what's sent on it, and its proxy refused what the ask held, even when
+    /// pen watch hasn't said so yet.</remarks>
     /// <returns>True: the ask is answered, or there's nothing left to answer.</returns>
-    private static bool AnswerProxy(WatchedAsk ask, AskVerdict verdict)
+    internal static bool AnswerProxy(WatchedAsk ask, AskVerdict verdict)
     {
         var request = WatchLines.FormatRequest(ask.Asked);
-        if (ask.HasEnded || ask.Session.Stream != ask.Stream)
+        if (ask.HasEnded || ask.Session.Stream != ask.Stream || ask.Stream.HasEnded)
         {
             Out.Note(verdict == AskVerdict.Once
                 ? $"nothing to let through: {request} is no longer held"

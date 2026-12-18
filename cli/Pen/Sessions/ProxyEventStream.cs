@@ -6,9 +6,9 @@ namespace Pen.Sessions;
 /// <summary>A session's pen-proxy events, on a connection of their own, read with a deadline each.</summary>
 /// <remarks>
 /// Requests sent on the subscribed connection (<see cref="Send"/>) are answered in order, their replies coming among
-/// the events; each reply has <paramref name="exchange"/> from its request, past which the bridge is killed and the
-/// stream ends, as <see cref="ProxyControl"/>'s exchanges do. Everything in an event or a reply is the proxy's: the
-/// caller escapes it when printing.
+/// the events; each reply has <paramref name="exchange"/> from its request, past which, once the bridge has nothing
+/// more to read, the bridge is killed and the stream ends, as <see cref="ProxyControl"/>'s exchanges do. Everything
+/// in an event or a reply is the proxy's: the caller escapes it when printing.
 /// </remarks>
 /// <param name="bridge">The subscribed bridge, which this owns.</param>
 /// <param name="exchange">How long each request's reply may take.</param>
@@ -20,7 +20,8 @@ internal sealed class ProxyEventStream(ProcLink bridge, TimeSpan exchange, TimeS
     /// <summary>The requests sent and not yet answered, oldest first, each with when it was sent.</summary>
     private readonly Queue<(ControlRequest Request, long Sent)> _pending = new();
 
-    private bool _ended;
+    /// <summary>Gets whether the stream has ended: nothing sent on it reaches the proxy any more.</summary>
+    public bool HasEnded { get; private set; }
 
     /// <summary>Sends <paramref name="request"/> on the subscribed connection; its reply comes from
     /// <see cref="Read"/>, in the order sent.</summary>
@@ -28,7 +29,7 @@ internal sealed class ProxyEventStream(ProcLink bridge, TimeSpan exchange, TimeS
     /// </remarks>
     public void Send(ControlRequest request)
     {
-        if (_ended)
+        if (HasEnded)
             return;
         ProxyControl.Send(bridge, request);
         _pending.Enqueue((request, clock.GetTimestamp()));
@@ -39,20 +40,28 @@ internal sealed class ProxyEventStream(ProcLink bridge, TimeSpan exchange, TimeS
     /// in time, or the end of the stream, after which every read ends.</returns>
     public ProxyStreamRead Read(TimeSpan timeout)
     {
-        if (_ended)
+        if (HasEnded)
             return new ProxyStreamRead.Ended("the stream has ended");
         var wait = timeout;
+        var overdue = false;
         if (_pending.TryPeek(out var oldest))
         {
             var left = exchange - clock.GetElapsedTime(oldest.Sent);
-            if (left <= TimeSpan.Zero)
-                return End($"pen-proxy didn't answer within {exchange.TotalSeconds:0.##} s");
-            if (left < wait)
+            // Past the deadline, what the bridge already has still counts as in time: it may have come while the
+            // caller was busy. Only nothing at all ends the stream.
+            overdue = left <= TimeSpan.Zero;
+            if (overdue)
+                wait = TimeSpan.Zero;
+            else if (left < wait)
                 wait = left;
         }
         var read = bridge.Read(wait);
         if (read is LinkRead.TimedOut)
-            return new ProxyStreamRead.Idle();
+        {
+            return overdue
+                ? End($"pen-proxy didn't answer within {exchange.TotalSeconds:0.##} s")
+                : new ProxyStreamRead.Idle();
+        }
         if (read is LinkRead.Line line)
         {
             switch (ProxyControl.ParseReply(line.Bytes))
@@ -84,7 +93,7 @@ internal sealed class ProxyEventStream(ProcLink bridge, TimeSpan exchange, TimeS
     /// <summary>Ends the stream, killing the bridge.</summary>
     private ProxyStreamRead.Ended End(string reason)
     {
-        _ended = true;
+        HasEnded = true;
         _pending.Clear();
         bridge.Kill();
         return new ProxyStreamRead.Ended(reason);
