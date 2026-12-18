@@ -181,7 +181,7 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
                 WithoutWatch = Request.Parse(request.WaitForExit());
 
             var pty = new Pty { LogFile = _watchLog, PidFile = watchPid, TimeoutSeconds = 300 }
-                .SendOn($@"asks: CONNECT {Regex.Escape(GrantedHost)}:443", @"s\n", AnswerDelay);
+                .SendOn($@"CONNECT {Regex.Escape(GrantedHost)}:443 from the session", @"s\n", AnswerDelay);
             var watch = Task.Run(() => pty.Run(Cli, "watch"));
             try
             {

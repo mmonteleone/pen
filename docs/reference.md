@@ -59,6 +59,7 @@ For scripts, read tables, listings, paths, and help from stdout. Pen sends promp
 |---|---|
 | `pen: error:` | The command failed |
 | `pen: warning:` | The command encountered a risk or skipped something |
+| `pen: ask:` | A question to answer with a line, from `pen watch` |
 | `pen:` | Informational note |
 | Indented `hint:` | Suggested next step |
 

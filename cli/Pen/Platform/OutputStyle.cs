@@ -13,6 +13,9 @@ internal enum MessageLevel
 
     /// <summary>Information only.</summary>
     Note,
+
+    /// <summary>A question the user answers with a line.</summary>
+    Ask,
 }
 
 /// <summary>Formats Pen's messages and headings, with or without color: pure, so tests need no terminal.</summary>
@@ -60,6 +63,9 @@ internal static class OutputStyle
                 break;
             case MessageLevel.Warning:
                 builder.Append(Paint("warning:", Yellow, color)).Append(' ');
+                break;
+            case MessageLevel.Ask:
+                builder.Append(Paint("ask:", Cyan, color)).Append(' ');
                 break;
         }
 

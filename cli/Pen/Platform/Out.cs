@@ -57,6 +57,11 @@ internal static class Out
     public static void Note(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
         WriteMessage(MessageLevel.Note, headline, details, hint);
 
+    /// <summary>Writes "pen: ask: headline" to stderr, then its details and hint: a question answered with a line.
+    /// </summary>
+    public static void Ask(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
+        WriteMessage(MessageLevel.Ask, headline, details, hint);
+
     /// <summary>Writes <paramref name="message"/> to stderr as a warning.</summary>
     public static void Warning(MessageParts message) => Warning(message.Headline, message.Details, message.Hint);
 

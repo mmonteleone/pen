@@ -446,7 +446,7 @@ internal sealed class WatchCommand(
         if (ask != _shown)
             return;
         var choices = DescribeChoicesToSave(ask);
-        Out.Note($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id}: " +
+        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id}: " +
             WatchLines.DescribeEnd(outcome),
             hint: choices.Length > 0
                 ? $"{choices} still saves a rule for the agent's next try, and an empty line moves on"
@@ -490,7 +490,7 @@ internal sealed class WatchCommand(
         _scrolled = false;
         if (_shown is not { } ask)
             return;
-        Out.Note($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id} " +
+        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id} " +
             $"{(ask.HasEnded ? "has ended" : "is waiting")}: {DescribeAnswers(ask)}");
     }
 
@@ -503,13 +503,13 @@ internal sealed class WatchCommand(
     {
         var asked = ask.Asked;
         var more = CountWaiting();
-        var headline = $"{WatchLines.FormatTime(asked.Time)}  the session {ask.Session.Session.Id} in " +
-            $"{ask.Session.Where} asks: {WatchLines.FormatRequest(asked)}, {DescribeTimeLeft(ask)}" +
+        var headline = $"{WatchLines.FormatTime(asked.Time)}  {WatchLines.FormatRequest(asked)} from the session " +
+            $"{ask.Session.Session.Id} in {ask.Session.Where}, {DescribeTimeLeft(ask)}" +
             (more > 0 ? $", {more} more waiting" : "");
         var projectConfig = ask.Session.ProjectDir is { } dir
             ? Out.Field(host.Display(Path.Combine(dir, ".pen", ConfigLoader.FileName)))
             : null;
-        Out.Note(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
+        Out.Ask(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
             projectConfig, host.Display(host.UserConfigPath)));
     }
 

@@ -10,6 +10,7 @@ public class OutputStyleTests
     [InlineData(nameof(MessageLevel.Error), "pen: error: it failed")]
     [InlineData(nameof(MessageLevel.Warning), "pen: warning: it failed")]
     [InlineData(nameof(MessageLevel.Note), "pen: it failed")]
+    [InlineData(nameof(MessageLevel.Ask), "pen: ask: it failed")]
     public void EachLevelHasItsLabel(string level, string expected) =>
         Assert.Equal(expected,
             OutputStyle.FormatMessage(Enum.Parse<MessageLevel>(level), "it failed", null, null, color: false));
@@ -29,6 +30,7 @@ public class OutputStyleTests
     [InlineData(nameof(MessageLevel.Error), DimPrefix + Esc + "[31merror:" + Reset + " text")]
     [InlineData(nameof(MessageLevel.Warning), DimPrefix + Esc + "[33mwarning:" + Reset + " text")]
     [InlineData(nameof(MessageLevel.Note), DimPrefix + "text")]
+    [InlineData(nameof(MessageLevel.Ask), DimPrefix + Esc + "[36mask:" + Reset + " text")]
     public void ColorGoesOnTheLabelsOnly(string level, string headline) =>
         Assert.Equal(headline + "\n  detail\n  hint: next",
             OutputStyle.FormatMessage(Enum.Parse<MessageLevel>(level), "text", ["detail"], "next", color: true));
