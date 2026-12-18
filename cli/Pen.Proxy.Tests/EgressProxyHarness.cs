@@ -3,6 +3,7 @@ using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Pen.Proxy.Control;
 using Pen.Proxy.Egress;
 using Pen.Proxy.Events;
 using Pen.Proxy.Health;
@@ -58,6 +59,9 @@ public abstract class EgressProxyHarness : IAsyncDisposable
 
     private protected IHost Host => _host ?? throw new InvalidOperationException("the proxy isn't started");
 
+    /// <summary>Gets where the control channel listens, when it runs.</summary>
+    private protected string ControlSocketPath => Path.Combine(Dir.Path, "run", "control.sock");
+
     public async ValueTask DisposeAsync()
     {
         foreach (var socket in _sockets)
@@ -78,16 +82,21 @@ public abstract class EgressProxyHarness : IAsyncDisposable
     /// <param name="policy">proxy.json's Policy.</param>
     /// <param name="egress">More of its Egress members, each followed by a comma.</param>
     /// <param name="time">The clock, the system's when null.</param>
-    private protected async Task StartAsync(string policy = NamedPolicy, string egress = "", TimeProvider? time = null)
+    /// <param name="control">Whether the control channel runs too, at <see cref="ControlSocketPath"/>.</param>
+    private protected async Task StartAsync(
+        string policy = NamedPolicy, string egress = "", TimeProvider? time = null, bool control = false)
     {
+        var features = control ? """ "egress", "control" """ : """ "egress" """;
         var json = $$"""
             {
-              "Features": ["egress"],
+              "Features": [{{features}}],
+              "Control": { "SocketPath": "{{ControlSocketPath}}" },
               "Egress": { {{egress}} "ListenAddress": "127.0.0.1", "Port": 0 },
               "Policy": {{policy}}
             }
             """;
-        var builder = TestProxyHost.CreateBuilder(Dir, json, time ?? TimeProvider.System, EgressProxy.Feature);
+        var builder = TestProxyHost.CreateBuilder(
+            Dir, json, time ?? TimeProvider.System, EgressProxy.Feature, ControlChannel.Feature);
         builder.Services.Replace(ServiceDescriptor.Singleton<IHostResolver>(Resolver));
         builder.Services.Replace(ServiceDescriptor.Singleton<IUpstreamConnector>(Connector));
         _host = builder.Build();
@@ -128,6 +137,18 @@ public abstract class EgressProxyHarness : IAsyncDisposable
         var next = await _events.Reader.ReadAsync(Cancellation).AsTask().WaitAsync(Patience, Cancellation);
         return Assert.IsType<EgressDecided>(next);
     }
+
+    /// <summary>Takes the next event of any kind, waiting for it.</summary>
+    private protected async Task<ProxyEvent> NextEventAsync()
+    {
+        Assert.NotNull(_events);
+        return await _events.Reader.ReadAsync(Cancellation).AsTask().WaitAsync(Patience, Cancellation);
+    }
+
+    /// <summary>Takes the next event, waiting for it, and checks its kind.</summary>
+    private protected async Task<T> NextEventAsync<T>()
+        where T : ProxyEvent =>
+        Assert.IsType<T>(await NextEventAsync());
 
     private protected void AssertNoDecision()
     {

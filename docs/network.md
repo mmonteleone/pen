@@ -21,6 +21,38 @@ Retry the request in the sandbox without restarting the session. Pen saves the r
 
 If a live update fails, **run the command again**. `pen ps` can show the saved policy before the proxy applies it. To remove a rule, edit the config file that contains it and restart affected sessions.
 
+## Decide while the agent waits
+
+Run `pen watch` on the host to approve blocked requests on demand. The proxy holds each one while you decide, so the agent doesn't fail first. `pen watch` also shows every request the proxy decides. It covers sessions started in the current checkout, including ones that start later.
+
+```sh
+pen watch             # this checkout's sessions
+pen watch --all       # every project's sessions, from any directory
+pen watch --no-ask    # only show decisions, never ask
+pen watch --no-notify # no bell or desktop notification
+```
+
+While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** for up to 45 seconds instead of refusing it. Denied hosts, IP addresses, other ports, and malformed requests are still refused at once. `pen watch` shows held requests one at a time, rings the terminal's bell, and sends a desktop notification. Type a letter and press Enter:
+
+| Answer | Effect | Lasts |
+|---|---|---|
+| `o` | Let this request through, changing no rule | This request only |
+| `s` | Allow the exact host in the asking session | Until the session ends |
+| `p` | Add the host to the asking session's `.pen/config.toml` and approve it | Saved for that checkout |
+| `g` | Add the host to `~/.config/pen/config.toml` | Saved for every project |
+| `d` | Deny the exact host in the asking session | Until the session ends |
+| Enter | Refuse this request | This request only |
+
+**Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows internationalized names in their `xn--` form.
+
+- An answer applies to the request on screen. If it ends first, it stays on screen until your next line, and `s`, `p`, `g`, and `d` still save their rule for the agent's next try.
+- `pen allow` and `pen deny` decide held requests too. **Deny rules still win**, including over `s`.
+- Quitting `pen watch` refuses held requests, unless another `pen watch` is asking.
+- `pen allow` and `pen deny` list `s` and `d` answers under their session.
+- To run a program named `watch` in the sandbox, use `pen run watch`.
+
+Some clients stop waiting before 45 seconds. See [held requests](limitations.md#held-requests). If you don't get a notification, see [troubleshooting](troubleshooting.md#pen-watch-doesnt-notify).
+
 ## What a block looks like
 
 | Response | What to check |

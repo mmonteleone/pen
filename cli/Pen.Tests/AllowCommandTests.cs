@@ -855,4 +855,228 @@ public class AllowCommandTests
             EgressMessages.FormatGlobHint("deny", dir, ["readme.md", "src.io"], "~/.config/pen/config.toml"));
         Assert.Null(EgressMessages.FormatGlobHint("allow", Path.Combine(dir, "missing"), ["readme.md"], "x"));
     }
+
+    // Session grants (pen watch's s and d).
+
+    private static AclUpdateResult Grant(HostEnv host, SessionDir s, string name, GrantKind kind) =>
+        new SessionAclUpdater(host, RecipeCatalog.Embedded, TimeProvider.System).Grant(s, name, kind);
+
+    [Fact]
+    public void Grant_AddsTheHostToTheSessionAlone_AndAppliesItAsAnUpdateDoes()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        var (other, otherLock) = Running(t, host, project, id: "22222222");
+        using var __ = otherLock;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "granted.example", GrantKind.Allow));
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "refused.example", GrantKind.Deny));
+        // Granting it again changes nothing in the file, but applies once more.
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "granted.example", GrantKind.Allow));
+
+        Assert.Equal(["granted.example"], s.ReadEgressGrants().Allow);
+        Assert.Equal(["refused.example"], s.ReadEgressGrants().Deny);
+        Assert.Contains("granted.example", s.ReadEgress().NamedAllow);
+        Assert.Equal(["refused.example"], s.ReadEgress().Deny);
+        Assert.Equal(4, s.ReadProxyConfig()!.Policy.Revision);
+        Assert.Equal(3, ReceivedPolicies(t).Length);
+        // The other session gets nothing.
+        Assert.False(File.Exists(other.EgressGrantsFile));
+        Assert.DoesNotContain("granted.example", other.ReadEgress().NamedAllow);
+    }
+
+    [Fact]
+    public void AGrantWhoseProxyJsonCantBeWritten_IsReportedSaved_SinceTheGrantsHoldIt()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        var revision = s.ReadProxyConfig()!.Policy.Revision;
+        // A directory where proxy.json's temporary file goes: the write fails, after the grants are written.
+        Directory.CreateDirectory(Path.Combine(s.ProxyConfigDir, "proxy.json.tmp", "in-the-way"));
+
+        var failed = Assert.IsType<AclUpdateResult.Failed>(Grant(host, s, "granted.example", GrantKind.Allow));
+
+        Assert.True(failed.Written);
+        Assert.StartsWith("its proxy.json couldn't be written: ", failed.Reason, StringComparison.Ordinal);
+        Assert.Equal("the grant is saved: it applies once pen allow or pen deny next updates the session",
+            failed.Hint);
+        Assert.Equal(["granted.example"], s.ReadEgressGrants().Allow);
+        Assert.Equal(revision, s.ReadProxyConfig()!.Policy.Revision);
+    }
+
+    [Theory]
+    [InlineData("allow")]
+    [InlineData("deny")]
+    public void AGrantSurvivesALaterAllowOrDeny(string command)
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var dir = t.Sub("repo");
+        var project = Project.Resolve(dir, host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "granted.example", GrantKind.Allow));
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "refused.example", GrantKind.Deny));
+
+        var start = new StartDir(dir);
+        CapturingStderr(() => Assert.Equal(0, command == "deny"
+            ? new DenyCommand(host, start, RecipeCatalog.Embedded, TimeProvider.System)
+                .Run(["pastebin.com"], global: false)
+            : new AllowCommand(host, start, RecipeCatalog.Embedded, TimeProvider.System)
+                .Run(["typed.example"], global: false)));
+
+        var policy = s.ReadEgress();
+        Assert.Contains("granted.example", policy.NamedAllow);
+        Assert.Contains("refused.example", policy.Deny);
+        Assert.Equal(command == "deny", policy.Deny.Contains("pastebin.com"));
+        Assert.Equal(command == "allow", policy.NamedAllow.Contains("typed.example"));
+        Assert.Contains("granted.example", ReceivedPolicies(t)[^1]);
+    }
+
+    [Fact]
+    public void AConfigDenyBeatsASessionAllow()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var dir = t.Sub("repo");
+        var project = Project.Resolve(dir, host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        Assert.IsType<AclUpdateResult.Applied>(Grant(host, s, "api.example.com", GrantKind.Allow));
+
+        CapturingStderr(() => Assert.Equal(0,
+            new DenyCommand(host, new StartDir(dir), RecipeCatalog.Embedded, TimeProvider.System)
+                .Run([".example.com"], global: false)));
+
+        var policy = s.ReadEgress();
+        Assert.Contains("api.example.com", policy.NamedAllow);
+        Assert.Equal(EgressDecision.Denied, policy.Decide("api.example.com"));
+    }
+
+    [Theory]
+    [InlineData(".example.com")]
+    [InlineData("*")]
+    [InlineData("Example.com")]
+    [InlineData("example")]
+    [InlineData("10.0.0.1")]
+    [InlineData("evil.example\n")]
+    [InlineData("evil\u001b[31m.example")]
+    [InlineData("")]
+    public void Grant_RefusesAHostThatIsntOneExactDomain_WritingNothing(string name)
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        var before = File.ReadAllText(s.ProxyConfigPath);
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+
+        var failed = Assert.IsType<AclUpdateResult.Failed>(Grant(host, s, name, GrantKind.Allow));
+        Assert.Contains("isn't one host's domain name", failed.Reason);
+        Assert.DoesNotContain('\u001b', failed.Reason);
+        Assert.DoesNotContain('\n', failed.Reason);
+        Assert.False(File.Exists(s.EgressGrantsFile));
+        Assert.False(File.Exists(s.AclLockFile));
+        Assert.Equal(before, File.ReadAllText(s.ProxyConfigPath));
+        Assert.Equal(0, CountControlCalls(t));
+    }
+
+    [Fact]
+    public void Grant_WithABrokenConfig_LeavesTheGrantsAsTheyWere()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        File.WriteAllText(host.UserConfigPath, "allow = [\n");
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+
+        Assert.IsType<AclUpdateResult.Failed>(Grant(host, s, "granted.example", GrantKind.Allow));
+        Assert.False(File.Exists(s.EgressGrantsFile));
+        Assert.Equal(0, CountControlCalls(t));
+    }
+
+    [Fact]
+    public void ListingsShowEachRunningSessionsGrants_AfterWhatTheyListNow()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        Directory.CreateDirectory(host.ConfigDir);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        s.WriteEgressGrants(new(["granted.example"], ["refused.example"]));
+        var (quiet, quietLock) = Running(t, host, project, id: "22222222");
+        using var __ = quietLock;
+        var context = new ProjectContext(host, project, UserConfiguration.Empty,
+            ConfigParser.ParseProject("deny = [\"pastebin.com\"]\n", "p", RecipeCatalog.Embedded));
+
+        var allow = new AllowCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System);
+        var (allowOut, allowErr) = Capturing(() => allow.ListBlocked(context));
+        Assert.Equal(
+            "pen: nothing blocked in this project's sessions (last 7 days) that isn't allowed now\n", allowErr);
+        Assert.Equal($"ALLOWED IN THE RUNNING SESSION {s.ComposeProject.ToUpperInvariant()} ALONE, UNTIL IT ENDS:\n" +
+            "  granted.example\n", allowOut);
+
+        var deny = new DenyCommand(host, new StartDir(null), RecipeCatalog.Embedded, TimeProvider.System);
+        var (denyOut, denyErr) = Capturing(() => deny.List(context));
+        Assert.Equal("", denyErr);
+        var lines = denyOut.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal("DENIED (DENY WINS OVER EVERY ALLOW):", lines[0]);
+        Assert.StartsWith("  pastebin.com ", lines[1]);
+        Assert.Equal(
+            $"DENIED IN THE RUNNING SESSION {s.ComposeProject.ToUpperInvariant()} ALONE, UNTIL IT ENDS:", lines[^2]);
+        Assert.Equal("  refused.example", lines[^1]);
+
+        // With no grants, what they print is as before.
+        File.Delete(s.EgressGrantsFile);
+        var (noneOut, _) = Capturing(() => allow.ListBlocked(context));
+        Assert.Equal("", noneOut);
+    }
+
+    [Fact]
+    public void ASessionsEndLeavesNoGrantsBehind()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        l.Dispose();
+        s.WriteEgressGrants(new(["granted.example"], []));
+        SessionFiles.Delete(s);
+        Assert.False(File.Exists(s.EgressGrantsFile));
+    }
+
+    private static (string Stdout, string Stderr) Capturing(Func<int> action)
+    {
+        var (stdout, stderr) = (Console.Out, Console.Error);
+        var (capturedOut, capturedErr) = (new StringWriter(), new StringWriter());
+        Console.SetOut(capturedOut);
+        Console.SetError(capturedErr);
+        try { action(); }
+        finally
+        {
+            Console.SetOut(stdout);
+            Console.SetError(stderr);
+        }
+        return (capturedOut.ToString(), capturedErr.ToString());
+    }
 }

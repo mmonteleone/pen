@@ -16,16 +16,23 @@ namespace Pen.Proxy.Control;
 /// <param name="readiness">What <see cref="ControlRequest.Status"/> reports.</param>
 /// <param name="metrics">The counters <see cref="ControlRequest.Status"/> reports.</param>
 /// <param name="stalls">The stalls <see cref="ControlRequest.Status"/> reports.</param>
+/// <param name="asks">What <see cref="ControlRequest.Ask"/> and <see cref="ControlRequest.Answer"/> reach, and
+/// <see cref="ControlRequest.Status"/> counts; null when the egress proxy doesn't run, as in a proxy serving only
+/// the git filter.</param>
 internal sealed class ControlHandler(
     IOptions<ProxyOptions> options,
     PolicyHolder policy,
     EventPublisher events,
     Readiness readiness,
     ProxyMetrics metrics,
-    StallWatch stalls)
+    StallWatch stalls,
+    EgressAsks? asks = null)
 {
     /// <summary>Gets how long a connection has to send its hello.</summary>
     public TimeSpan HandshakeTimeout { get; } = options.Value.Control.HandshakeTimeout;
+
+    /// <summary>Gets the egress proxy's asks, or null when it doesn't run.</summary>
+    public EgressAsks? Asks => asks;
 
     /// <summary>Subscribes to every event published from now on.</summary>
     /// <returns>The subscription; the caller disposes it.</returns>
@@ -63,8 +70,8 @@ internal sealed class ControlHandler(
             current.Revision);
     }
 
-    /// <summary>Reports every component's readiness, the policy's revision, the counters' totals and the stalls.
-    /// </summary>
+    /// <summary>Reports every component's readiness, the policy's revision, the counters' totals, the stalls, and
+    /// the connections answering asks and the requests held.</summary>
     public ControlReply.Status ReportStatus()
     {
         var health = readiness.Snapshot();
@@ -72,7 +79,7 @@ internal sealed class ControlHandler(
         foreach (var component in health.Components)
             components.Add(new(component.Component, Describe(component.State), component.Detail));
         return new(health.IsReady, components, policy.Current.Revision, metrics.ReadTotals(), ReadDumpable(),
-            stalls.Stalls);
+            stalls.Stalls, asks?.Askers ?? 0, asks?.Held ?? 0);
     }
 
     /// <summary>Reads whether this process is dumpable, so a missing or undone <c>prctl</c> shows.</summary>

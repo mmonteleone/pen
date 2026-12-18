@@ -34,7 +34,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         var addition = AddAllowed(host, target, domains, catalog);
         EgressMessages.WriteAdded(addition, domains);
         EgressMessages.WriteGlobHint("allow", startDir, addition);
-        WarnIfDenied(target.CurrentProject, domains);
+        WarnIfDenied(host, catalog, target.CurrentProject?.PenDir, ".pen/" + ConfigLoader.FileName, domains);
 
         var results = target.ApplyToRunningSessions(host, new SessionAclUpdater(host, catalog, clock));
         return results.Any(result => result is AclUpdateResult.Failed) ? 1 : 0;
@@ -61,20 +61,29 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
         return addition;
     }
 
-    /// <summary>Warns about each of <paramref name="domains"/> a deny in either config file still covers.</summary>
+    /// <summary>Warns about each of <paramref name="domains"/> a deny in the user's config.toml or the project's
+    /// still covers.</summary>
+    /// <param name="host">The host user's environment.</param>
+    /// <param name="catalog">The recipes the config files' tools come from.</param>
+    /// <param name="penDir">The project's .pen/, whose config.toml counts; null for the user's alone.</param>
+    /// <param name="penWhere">The project's config.toml, as messages name it.</param>
+    /// <param name="domains">The domains just allowed.</param>
+    /// <returns>Whether it warned: a deny covers one of them, so it still wins.</returns>
     /// <remarks>A config file that can't be read now is left out: applying to a running session reports it.</remarks>
-    private void WarnIfDenied(Project? project, IReadOnlyList<string> domains)
+    internal static bool WarnIfDenied(
+        HostEnv host,
+        RecipeCatalog catalog,
+        string? penDir,
+        string penWhere,
+        IReadOnlyList<string> domains)
     {
         var denies = new List<ConfigDenyList>();
         try
         {
             denies.Add(new(host.Display(host.UserConfigPath),
                 ConfigLoader.LoadUser(host.ConfigDir, host.Display(host.ConfigDir), catalog).Deny));
-            if (project is not null)
-            {
-                denies.Add(new(".pen/" + ConfigLoader.FileName,
-                    ConfigLoader.LoadProject(project.PenDir, ".pen", catalog).Deny));
-            }
+            if (penDir is not null)
+                denies.Add(new(penWhere, ConfigLoader.LoadProject(penDir, ".pen", catalog).Deny));
         }
         catch (PenException)
         {
@@ -82,8 +91,10 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
             // what could be read": the warning is advisory, and applying to a running session reports the failure.
         }
 
-        foreach (var line in FormatDenyWins(denies, domains))
+        var lines = FormatDenyWins(denies, domains);
+        foreach (var line in lines)
             Out.Warning(line);
+        return lines.Count > 0;
     }
 
     /// <summary>Formats the warning for each of <paramref name="domains"/> a deny list covers.</summary>
@@ -119,8 +130,9 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
 
     /// <summary>
     /// Runs pen allow without domains: lists what the project's sessions had blocked and isn't allowed now, apart
-    /// from it what nothing pen allow adds would let through, and what deny covers now, on stdout; then the pen allow
-    /// line for the first of them on stderr, as a hint.
+    /// from it what nothing pen allow adds would let through, what deny covers now, and what its running sessions
+    /// alone allow (pen watch's answers), on stdout; then the pen allow line for the first of them on stderr, as a
+    /// hint.
     /// </summary>
     /// <param name="context">The project and both configs, which say what a session would be allowed.</param>
     /// <returns>0.</returns>
@@ -134,9 +146,12 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
 
         var policy = EgressPolicyResolver.ForListing(context, catalog);
         var found = BlockedDomainQuery.Find(project.Key, runtimeDir, policy);
+        var granted = EgressMessages.CreateGrantSections(
+            SessionRegistry.FindRunning(project.Key, runtimeDir), GrantKind.Allow);
         if (found.NotAllowed.Count == 0 && found.Unreachable.Count == 0 && found.Denied.Count == 0)
         {
             Out.Note("nothing blocked in this project's sessions (last 7 days) that isn't allowed now");
+            Out.WriteListing(granted);
             return 0;
         }
 
@@ -160,6 +175,7 @@ internal sealed class AllowCommand(HostEnv host, StartDir startDir, RecipeCatalo
             sections.Add(ListHosts("denied by config, blocked in this project's sessions, newest first:", found.Denied)
                 .Section);
         }
+        sections.AddRange(granted);
         Out.WriteListing(sections);
         if (allowable.Count > 0)
         {

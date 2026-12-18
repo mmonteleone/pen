@@ -16,7 +16,7 @@ namespace Pen.Egress;
 /// <remarks>
 /// <para>Of its project's config, only the domains the trust gate lets through count; the tools' domains are the
 /// ones it started with (tool-domains), so a tools entry added to .pen/ since adds nothing. The deny lists count in
-/// full.</para>
+/// full, and so do the hosts the session alone allows or denies (egress-grants), which pen watch's answers add.</para>
 /// <para>The session's acl.lock is held from reading the config files until the proxy has applied the policy, so
 /// another pen allow or pen deny can't come between: each takes the next revision, and whichever applies last read
 /// the config last. Only these take it, one session at a time, so it can't deadlock with a session, pen sign or pen
@@ -40,7 +40,7 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
     {
         try
         {
-            return UpdateFromConfig(session);
+            return UpdateFromConfig(session, grant: null);
         }
         catch (Exception error) when (error is PenException or IOException or UnauthorizedAccessException)
         {
@@ -49,8 +49,36 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
         }
     }
 
+    /// <summary>
+    /// Adds <paramref name="hostName"/> to what <paramref name="session"/> alone allows or denies (its egress-grants),
+    /// and applies the config files with it as <see cref="Update"/> does.
+    /// </summary>
+    /// <param name="session">The running session.</param>
+    /// <param name="hostName">The host, as the proxy's ask named it: the agent chose it, so it must be one exact host
+    /// name (<see cref="EgressGrants.IsGrantable"/>), or nothing is written.</param>
+    /// <param name="kind">Whether the session allows or denies it.</param>
+    /// <returns>Whether its proxy applied the policy with it, or why not.</returns>
+    /// <remarks>The grant is written under the session's acl.lock, only once the policy with it has been resolved, so
+    /// a broken config file leaves the grants as they were.</remarks>
+    public AclUpdateResult Grant(SessionDir session, string hostName, GrantKind kind)
+    {
+        if (!EgressGrants.IsGrantable(hostName))
+            return new AclUpdateResult.Failed($"{Out.Field(hostName)} isn't one host's domain name");
+        try
+        {
+            return UpdateFromConfig(session, grants => grants.With(hostName, kind));
+        }
+        catch (Exception error) when (error is PenException or IOException or UnauthorizedAccessException)
+        {
+            return new AclUpdateResult.Failed(Out.Describe(error));
+        }
+    }
+
     /// <summary>Does <see cref="Update"/>'s work; what fails under it (a file, a config file, docker) throws.</summary>
-    private AclUpdateResult UpdateFromConfig(SessionDir session)
+    /// <param name="session">The running session.</param>
+    /// <param name="grant">What to make of the session's grants, which are written first if it changes them; null
+    /// to keep them.</param>
+    private AclUpdateResult UpdateFromConfig(SessionDir session, Func<EgressGrants, EgressGrants>? grant)
     {
         var env = session.ReadEnv();
         if (!env.TryGetValue("PROJECT_DIR", out var projectDir))
@@ -61,15 +89,36 @@ internal sealed class SessionAclUpdater(HostEnv host, RecipeCatalog catalog, Tim
             return new AclUpdateResult.Failed("another pen allow or pen deny is still applying to it", "try again");
         if (session.ReadProxyConfig() is not { } config)
             return new AclUpdateResult.Failed("its proxy.json is missing or damaged");
-        var policy = EgressPolicyResolver.ForRunningSession(host, session, projectDir, catalog);
+        var grants = session.ReadEgressGrants();
+        var granted = grant?.Invoke(grants) ?? grants;
+        var policy = EgressPolicyResolver.ForRunningSession(host, session, projectDir, catalog, granted);
+        if (!ReferenceEquals(granted, grants))
+            session.WriteEgressGrants(granted);
         var revision = config.Policy.Revision + 1;
-        session.WriteProxyConfig(config with { Policy = ProxyConfigFile.PolicySettings.From(policy, revision) });
-        using var control = ProxyControl.ForSession(session, env, clock);
-        // With no proxy container yet (the session is starting), the one that starts reads the policy from proxy.json;
-        // once the agent's container has stopped (the session is ending, maybe under this call), nothing is left to
-        // enforce one. Either way the change is all the session will see. A proxy that has stopped while the agent
-        // runs throws: the session has no network until it's started again.
-        control.SetPolicyIfRunning(policy, revision);
+        try
+        {
+            session.WriteProxyConfig(config with { Policy = ProxyConfigFile.PolicySettings.From(policy, revision) });
+        }
+        catch (Exception error) when (grant is not null && error is IOException or UnauthorizedAccessException)
+        {
+            // The grants hold it already, and every later update of the session's policy resolves it from them.
+            return new AclUpdateResult.Failed($"its proxy.json couldn't be written: {Out.Describe(error)}",
+                "the grant is saved: it applies once pen allow or pen deny next updates the session", Written: true);
+        }
+        try
+        {
+            using var control = ProxyControl.ForSession(session, env, clock);
+            // With no proxy container yet (the session is starting), the one that starts reads the policy from
+            // proxy.json; once the agent's container has stopped (the session is ending, maybe under this call),
+            // nothing is left to enforce one. Either way the change is all the session will see. A proxy that has
+            // stopped while the agent runs throws: the session has no network until it's started again.
+            control.SetPolicyIfRunning(policy, revision);
+        }
+        catch (Exception error) when (error is PenException or IOException or UnauthorizedAccessException)
+        {
+            // proxy.json (and the grants) hold the change already: a proxy that starts again starts from it.
+            return new AclUpdateResult.Failed(Out.Describe(error), Written: true);
+        }
         return new AclUpdateResult.Applied();
     }
 
@@ -103,5 +152,8 @@ internal abstract record AclUpdateResult
     /// <summary>The session wasn't updated, or its proxy didn't apply the policy.</summary>
     /// <param name="Reason">Why, worded for the line naming the session.</param>
     /// <param name="Hint">What to do next, if there's advice.</param>
-    public sealed record Failed(string Reason, string? Hint = null) : AclUpdateResult;
+    /// <param name="Written">Whether the change was written to the session's files before it failed: its proxy.json
+    /// (and its egress-grants for a grant), so its proxy applies it once it restarts, or for a grant its egress-grants
+    /// alone, so the next update of its policy takes it (<see cref="Hint"/> says which).</param>
+    public sealed record Failed(string Reason, string? Hint = null, bool Written = false) : AclUpdateResult;
 }

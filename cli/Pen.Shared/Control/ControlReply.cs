@@ -12,6 +12,8 @@ namespace Pen.Shared.Control;
 [JsonDerivedType(typeof(Subscribed), "subscribed")]
 [JsonDerivedType(typeof(Event), "event")]
 [JsonDerivedType(typeof(Dropped), "dropped")]
+[JsonDerivedType(typeof(Asking), "asking")]
+[JsonDerivedType(typeof(Answered), "answered")]
 internal abstract record ControlReply
 {
     private ControlReply()
@@ -42,13 +44,19 @@ internal abstract record ControlReply
     /// elsewhere.</param>
     /// <param name="Stalls">How many times the server process was held up since it started (stopped, or starved of
     /// CPU), one in progress included.</param>
+    /// <param name="Askers">How many connections answer asks now (<see cref="ControlRequest.Ask"/>).</param>
+    /// <param name="Held">How many egress requests wait on an ask now.</param>
+    /// <remarks><paramref name="Askers"/> and <paramref name="Held"/> are written only when not zero, so a Pen that
+    /// doesn't know them, whose reader disallows unknown members, still reads a status without asks.</remarks>
     public sealed record Status(
         bool Ready,
         IReadOnlyList<ComponentStatus> Components,
         long PolicyRevision,
         IReadOnlyDictionary<string, long> Counters,
         bool? Dumpable = null,
-        long Stalls = 0) : ControlReply;
+        long Stalls = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Askers = 0,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Held = 0) : ControlReply;
 
     /// <summary>Events follow on this connection until the client closes it.</summary>
     public sealed record Subscribed : ControlReply;
@@ -60,4 +68,14 @@ internal abstract record ControlReply
     /// <summary>The subscriber was too slow, so events were lost just before the next one.</summary>
     /// <param name="Count">How many.</param>
     public sealed record Dropped(long Count) : ControlReply;
+
+    /// <summary>This connection answers asks from now until it closes; the asks open now follow.</summary>
+    /// <param name="Listed">How many follow: the <see cref="EgressAsked"/> of each ask open now, right after this and
+    /// before anything else on the connection.</param>
+    public sealed record Asking(
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] int Listed = 0) : ControlReply;
+
+    /// <summary>The answer decided the ask.</summary>
+    /// <param name="Id">The ask's id.</param>
+    public sealed record Answered(long Id) : ControlReply;
 }

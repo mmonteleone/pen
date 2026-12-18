@@ -2,6 +2,7 @@ using Pen.Configuration;
 using Pen.Egress;
 using Pen.Platform;
 using Pen.Projects;
+using Pen.Sessions;
 using Pen.Shared.Egress;
 using Pen.Tools;
 
@@ -46,14 +47,24 @@ internal sealed class DenyCommand(HostEnv host, StartDir startDir, RecipeCatalog
         RecipeCatalog catalog) =>
         target.AddToConfig(host, ConfigListKey.Deny, domains, catalog);
 
-    /// <summary>Runs pen deny without domains: lists what both config files deny.</summary>
+    /// <summary>
+    /// Runs pen deny without domains: lists what both config files deny, then what the project's running sessions
+    /// alone deny (pen watch's answers).
+    /// </summary>
     /// <returns>0.</returns>
     public int List(ProjectContext context)
     {
+        var project = context.Project;
+        var granted = EgressMessages.CreateGrantSections(
+            SessionRegistry.FindRunning(project.Key, host.GetRuntimeDir(project.Key)), GrantKind.Deny);
         if (CreateListing(context.User, host.Display(host.UserConfigPath), context.ProjectConfig, catalog)
             is { } listing)
         {
-            Out.WriteListing([listing]);
+            Out.WriteListing([listing, .. granted]);
+        }
+        else if (granted.Count > 0)
+        {
+            Out.WriteListing(granted);
         }
         else
         {

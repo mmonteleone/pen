@@ -190,7 +190,7 @@ Everything Pen prints goes through `Out`, which sanitizes each part and then add
 
 A warning alone doesn't change the exit code. For example, `pen clean --stale` warns about each skipped item and exits 1 because a skip counts as a failure. Use the same capitalization for all warnings.
 
-`Out` adds `pen: error:`, `pen: warning:`, or `pen: `. Leave labels and command prefixes out of messages. `Program` and `AgentRunner` report caught `PenException` instances as errors.
+`Out` adds `pen: error:`, `pen: warning:`, or `pen: `, and `Out.Ask` adds `pen: ask:` for a question the user answers with a typed line. Leave labels and command prefixes out of messages. `Program` and `AgentRunner` report caught `PenException` instances as errors.
 
 ### Write the message
 

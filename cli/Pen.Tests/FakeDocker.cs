@@ -37,20 +37,71 @@ internal sealed class FakeDocker : IDisposable
 
     /// <summary>
     /// A body's first lines, answering a session proxy's control channel (<c>compose exec … pen-proxy control</c>) as
-    /// pen-proxy does: hello, and <c>applied</c> for each set-policy. Each line it reads is appended to
-    /// <c>received</c>. Other calls go on to the rest of the body.
+    /// pen-proxy does: hello, <c>applied</c> for each set-policy, <c>subscribed</c>, <c>asking</c> and
+    /// <c>answered</c>. Each line it reads is appended to <c>received</c> and to <c>&lt;project&gt;.received</c>,
+    /// where &lt;project&gt; is the session's compose project. Other calls go on to the rest of the body.
     /// </summary>
+    /// <remarks>
+    /// Its n-th bridge to a session (counted in <c>&lt;project&gt;.bridges</c>) scripts events after it subscribes:
+    /// first each line of <c>&lt;project&gt;.before&lt;n&gt;</c> at once, then each line appended to
+    /// <c>&lt;project&gt;.events&lt;n&gt;</c> as it's added, where a line <c>close</c> ends the bridge. An ask is
+    /// answered by the lines of <c>&lt;project&gt;.ask-reply</c> if it's there, and otherwise by <c>asking</c>, listing
+    /// the lines of <c>&lt;project&gt;.asking&lt;n&gt;</c>, and those lines; an answer for id i by <c>ask-ended</c> if
+    /// <c>&lt;project&gt;.ended-&lt;i&gt;</c> is there, and otherwise by <c>answered</c>.
+    /// </remarks>
     public const string ServingProxyControl = """
         case "$*" in *" exec -T -u "*" proxy pen-proxy control")
+          proj=$(printf '%s\n' "$*" | sed -n 's/.* -p \([^ ]*\) .*/\1/p')
+          n=$(cat "$proj.bridges" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$proj.bridges"
+          forwarder=
           while IFS= read -r line; do
             printf '%s\n' "$line" >> received
+            printf '%s\n' "$line" >> "$proj.received"
             case $line in
               *'"type":"hello"'*) echo '{"type":"hello","version":1}' ;;
               *'"type":"set-policy"'*)
                 revision=$(printf '%s' "$line" | sed 's/.*"revision":\([0-9]*\).*/\1/')
                 echo "{\"type\":\"applied\",\"revision\":$revision}" ;;
+              *'"type":"subscribe"'*)
+                echo '{"type":"subscribed"}'
+                if [ -e "$proj.before$n" ]; then cat "$proj.before$n"; fi
+                events="$proj.events$n"
+                (
+                  sent=0
+                  while :; do
+                    total=0
+                    if [ -e "$events" ]; then total=$(wc -l < "$events" | tr -d ' '); fi
+                    while [ "$sent" -lt "$total" ]; do
+                      sent=$((sent + 1))
+                      event=$(sed -n "${sent}p" "$events")
+                      if [ "$event" = close ]; then kill $$; exit 0; fi
+                      printf '%s\n' "$event"
+                    done
+                    sleep 0.05
+                  done
+                ) &
+                forwarder=$! ;;
+              *'"type":"ask"'*)
+                if [ -e "$proj.ask-reply" ]; then
+                  cat "$proj.ask-reply"
+                else
+                  if [ -e "$proj.asking$n" ]; then
+                    echo "{\"type\":\"asking\",\"listed\":$(wc -l < "$proj.asking$n" | tr -d ' ')}"
+                    cat "$proj.asking$n"
+                  else
+                    echo '{"type":"asking"}'
+                  fi
+                fi ;;
+              *'"type":"answer"'*)
+                id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
+                if [ -e "$proj.ended-$id" ]; then
+                  echo "{\"type\":\"error\",\"code\":\"ask-ended\",\"message\":\"ask $id has ended\"}"
+                else
+                  echo "{\"type\":\"answered\",\"id\":$id}"
+                fi ;;
             esac
           done
+          if [ -n "$forwarder" ]; then kill "$forwarder" 2>/dev/null || true; fi
           exit 0
           ;;
         esac

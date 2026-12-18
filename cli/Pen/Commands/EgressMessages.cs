@@ -29,16 +29,36 @@ internal static class EgressMessages
     }
 
     /// <summary>
-    /// Says how many running sessions took the change, and whether they were only this directory's; nothing when none
-    /// did.
+    /// Says how many running sessions took the change, and where they run (<paramref name="where"/>, empty for every
+    /// project's); nothing when none did.
     /// </summary>
-    public static void WriteApplied(int applied, EgressTarget target)
+    /// <param name="applied">How many took it.</param>
+    /// <param name="where">Where they run, as " in this directory", or empty.</param>
+    public static void WriteApplied(int applied, string where)
     {
         if (applied <= 0)
             return;
         var sessions = applied == 1 ? "session" : "sessions";
-        var where = target is EgressTarget.Global ? "" : " in this directory";
         Out.WriteLine($"applied to {applied} running {sessions}{where}");
+    }
+
+    /// <summary>Lists what each of <paramref name="sessions"/> alone allows or denies, as pen watch's answers granted
+    /// it: a section per session that has any.</summary>
+    /// <returns>The sections, in the sessions' order; none when no session has a grant of that kind.</returns>
+    public static IReadOnlyList<ListingSection> CreateGrantSections(IReadOnlyList<SessionDir> sessions, GrantKind kind)
+    {
+        var sections = new List<ListingSection>();
+        foreach (var session in sessions)
+        {
+            var hosts = session.ReadEgressGrants().Of(kind);
+            if (hosts.Count == 0)
+                continue;
+            var title = kind == GrantKind.Allow
+                ? $"allowed in the running session {session.ComposeProject} alone, until it ends:"
+                : $"denied in the running session {session.ComposeProject} alone, until it ends:";
+            sections.Add(new(title, [.. hosts.Select(host => new ListingItem([Out.Field(host)]))]));
+        }
+        return sections;
     }
 
     /// <summary>

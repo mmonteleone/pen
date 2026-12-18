@@ -63,8 +63,9 @@ internal static class Program
     /// <remarks>
     /// Each step needs more than the one before, and each command runs as soon as it has what it needs: help and
     /// listings need only the embedded recipes (no host, config or project), pen ps, pen home and pen worktree list,
-    /// add and remove (which resolve the project's directory but read no config), pen clean --stale and pen attach
-    /// (which reads the user config tolerantly, for its [env] alone) the host,
+    /// add and remove (which resolve the project's directory but read no config), pen clean --stale, pen attach
+    /// (which reads the user config tolerantly, for its [env] alone) and pen watch (which reads config only for an
+    /// answer that applies a policy, so it shows and lets requests through or refuses them with a broken one) the host,
     /// pen upgrade, pen allow &lt;domain…&gt; and pen deny &lt;domain…&gt; the user config, the rest the project.
     /// Of the project commands, only a session, the pen allow and pen deny listings and pen trust load the project
     /// config; pen upgrade, pen allow &lt;domain…&gt; and pen deny &lt;domain…&gt; read it tolerantly or only to
@@ -111,6 +112,8 @@ internal static class Program
                 return new CleanStaleCommand(host, ReadAnswersFromStdin()).Run();
             case AttachInvocation attach:
                 return new AttachCommand(host, startDir, catalog, clock).Run(attach);
+            case WatchInvocation watch:
+                return new WatchCommand(host, startDir, ReadAnswersFromStdin(), catalog, clock).Run(watch);
         }
 
         UserConfigInitializer.EnsureExists(host, GitIdentity.ReadFromHost);

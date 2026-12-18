@@ -25,11 +25,27 @@ internal static class Out
     /// <summary>Gets whether what Pen writes to stderr is styled.</summary>
     internal static bool StderrColor { get; private set; }
 
+    /// <summary>Gets the desktop notification stderr's terminal is sent (<see cref="Notify"/>).</summary>
+    internal static NotificationKind Notification { get; private set; }
+
+    /// <summary>Gets whether the notification goes through tmux (<see cref="Notify"/>).</summary>
+    internal static bool NotificationInTmux { get; private set; }
+
     /// <summary>Decides once, at start-up, which streams are terminals and get color.</summary>
     public static void DetectTerminals()
     {
         var (noColor, term) = HostEnv.ReadColorEnvironment();
         UseTerminals(Native.IsATty(1), Native.IsATty(2), noColor, term);
+        var (termProgram, lcTerminal) = HostEnv.ReadTerminalProgram();
+        UseNotification(OutputStyle.ChooseNotification(termProgram, lcTerminal, term), HostEnv.ReadInTmux());
+    }
+
+    /// <summary>Records which desktop notification stderr's terminal is sent, and whether it goes through tmux.
+    /// </summary>
+    internal static void UseNotification(NotificationKind kind, bool inTmux)
+    {
+        Notification = kind;
+        NotificationInTmux = inTmux;
     }
 
     /// <summary>Records which streams are terminals and, from those and the environment, which get color.</summary>
@@ -56,6 +72,11 @@ internal static class Out
     /// <summary>Writes "pen: headline" to stderr, then its details and hint.</summary>
     public static void Note(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
         WriteMessage(MessageLevel.Note, headline, details, hint);
+
+    /// <summary>Writes "pen: ask: headline" to stderr, then its details and hint: a question answered with a line.
+    /// </summary>
+    public static void Ask(string headline, IReadOnlyList<string>? details = null, string? hint = null) =>
+        WriteMessage(MessageLevel.Ask, headline, details, hint);
 
     /// <summary>Writes <paramref name="message"/> to stderr as a warning.</summary>
     public static void Warning(MessageParts message) => Warning(message.Headline, message.Details, message.Hint);
@@ -213,6 +234,19 @@ internal static class Out
             return "permission denied";
         var path = exception.Message[pathStart..].Replace("' is denied.", "", StringComparison.Ordinal);
         return $"permission denied: {Field(path)}";
+    }
+
+    /// <summary>
+    /// Rings the terminal's bell and sends a desktop notification (<see cref="OutputStyle.FormatNotification"/>, of
+    /// the <see cref="Notification"/> kind, through tmux when <see cref="NotificationInTmux"/>), when stderr is a
+    /// terminal; otherwise writes nothing.
+    /// </summary>
+    /// <remarks>NO_COLOR doesn't turn it off: a terminal that doesn't know the notification ignores it. TERM=dumb
+    /// leaves only the bell (<see cref="NotificationKind.BellOnly"/>).</remarks>
+    public static void Notify(string title, string body)
+    {
+        if (StderrIsTerminal)
+            WritePrompt(OutputStyle.FormatNotification(title, body, Notification, NotificationInTmux));
     }
 
     /// <summary>Writes a question to stderr, with the cursor left after it.</summary>

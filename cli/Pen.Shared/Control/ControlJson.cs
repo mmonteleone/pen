@@ -20,6 +20,8 @@ namespace Pen.Shared.Control;
 [JsonSerializable(typeof(ControlRequest.Status), TypeInfoPropertyName = "RequestStatus")]
 [JsonSerializable(typeof(ControlReply.Hello), TypeInfoPropertyName = "ReplyHello")]
 [JsonSerializable(typeof(ControlReply.Status), TypeInfoPropertyName = "ReplyStatus")]
+[JsonSerializable(typeof(ControlRequest.Ask), TypeInfoPropertyName = "RequestAsk")]
+[JsonSerializable(typeof(ControlRequest.Answer), TypeInfoPropertyName = "RequestAnswer")]
 internal sealed partial class ControlJson : JsonSerializerContext
 {
     /// <summary>The member naming each message's type, written first.</summary>

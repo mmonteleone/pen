@@ -29,6 +29,7 @@ internal static class EgressProxy
         builder.Services.AddSingleton<IHostResolver, DnsHostResolver>();
         builder.Services.AddSingleton<IUpstreamConnector, SocketUpstreamConnector>();
         builder.Services.AddSingleton<EgressDialer>();
+        builder.Services.AddSingleton<EgressAsks>();
         builder.Services.AddSingleton<EgressHandler>();
         builder.Services.AddSingleton<EgressListener>();
         builder.Services.AddHostedService(static provider => provider.GetRequiredService<EgressListener>());

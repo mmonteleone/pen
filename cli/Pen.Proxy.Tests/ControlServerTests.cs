@@ -347,6 +347,37 @@ public sealed class ControlServerTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Ask_IsRefused_WithoutTheEgressProxy()
+    {
+        await StartAsync();
+        await using var client = await GreetAsync();
+        Assert.IsType<ControlReply.Subscribed>(await client.AskAsync(new ControlRequest.Subscribe()));
+
+        var error = Assert.IsType<ControlReply.Error>(await client.AskAsync(new ControlRequest.Ask()));
+        var answer = Assert.IsType<ControlReply.Error>(
+            await client.AskAsync(new ControlRequest.Answer(1, AskVerdict.Once)));
+
+        Assert.Equal(ControlErrors.NoEgress, error.Code);
+        Assert.Equal(ControlErrors.NotAsking, answer.Code);
+        var status = Assert.IsType<ControlReply.Status>(await client.AskAsync(new ControlRequest.Status()));
+        Assert.Equal((0, 0), (status.Askers, status.Held));
+    }
+
+    [Fact]
+    public async Task Status_LeavesOutAskersAndHeld_WhileThereAreNone()
+    {
+        await StartAsync();
+        await using var client = await GreetAsync();
+
+        await client.SendAsync(new ControlRequest.Status());
+        var line = await client.ReadLineAsync();
+
+        Assert.NotNull(line);
+        Assert.DoesNotContain("\"askers\":", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("\"held\":", line, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Status_ReportsReadinessThePolicyAndCounters()
     {
         await StartAsync();

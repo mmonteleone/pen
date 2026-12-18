@@ -30,4 +30,16 @@ internal static class ControlErrors
 
     /// <summary>The server has as many connections as it takes; it closes this one.</summary>
     public const string Busy = "busy";
+
+    /// <summary>An ask came before the connection subscribed.</summary>
+    public const string NotSubscribed = "not-subscribed";
+
+    /// <summary>An answer came from a connection that didn't ask.</summary>
+    public const string NotAsking = "not-asking";
+
+    /// <summary>The ask an answer names has ended, or another answer decided it first.</summary>
+    public const string AskEnded = "ask-ended";
+
+    /// <summary>An ask came to a proxy that runs no egress proxy, so it never holds a request.</summary>
+    public const string NoEgress = "no-egress";
 }
