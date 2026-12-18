@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using Pen.Shared.Control;
 
 namespace Pen.Tests;
@@ -26,6 +27,36 @@ public class EventLogReadingTests
 
         File.Delete(Path.Combine(s.EventsDir, EventLogFiles.Current));
         Assert.Equal(["old.example", "both.example"], ProxyEvents.FindBlockedHosts(s.ReadEventLines()));
+    }
+
+    /// <summary>
+    /// A request let through once isn't blocked, one refused after a hold is, and the ask events are skipped.
+    /// </summary>
+    [Fact]
+    public void BlockedListings_CountRefusalsAfterAHold_AndSkipAsksAndOnceAllowances()
+    {
+        using var t = new TempDir();
+        var s = NewSession(t);
+        var asked = JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new EgressAsked(
+                1, DateTimeOffset.UnixEpoch, "c", "CONNECT", "held.example", 443, DateTimeOffset.UnixEpoch)),
+            ControlJson.Default.ControlReply);
+        var ended = JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new EgressAskEnded(1, DateTimeOffset.UnixEpoch, AskOutcome.Timeout)),
+            ControlJson.Default.ControlReply);
+        var heldRefusal = JsonSerializer.Serialize<ControlReply>(
+            new ControlReply.Event(new EgressDecided(
+                DateTimeOffset.UnixEpoch, "c", "CONNECT", "held.example", 443, EgressOutcome.Refused,
+                EgressReason.NotAllowed, HeldMilliseconds: 45_000)),
+            ControlJson.Default.ControlReply);
+        ProxyTestFiles.WriteEvents(s,
+            asked,
+            ended,
+            heldRefusal,
+            ProxyTestFiles.Event("2026-11-02T10:00:00Z", "once.example", EgressReason.AllowedOnce,
+                EgressOutcome.Allowed));
+
+        Assert.Equal(["held.example"], ProxyEvents.FindBlockedHosts(s.ReadEventLines()));
     }
 
     /// <summary>

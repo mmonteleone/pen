@@ -41,14 +41,23 @@ internal static class EgressRules
         if (form == HostForm.Invalid)
             return Refuse(EgressReason.InvalidName);
 
-        return policy.DecideName(name[..nameLength]) switch
+        return RuleName(policy, name[..nameLength]);
+    }
+
+    /// <summary>Rules on a request for a normalized host name, on the port its kind may reach: the last of
+    /// <see cref="Rule"/>'s steps, for a request ruled on before.</summary>
+    /// <remarks>Allocates nothing.</remarks>
+    /// <param name="policy">The policy in force.</param>
+    /// <param name="name">The normalized name.</param>
+    /// <returns>The ruling.</returns>
+    public static EgressRuling RuleName(EgressPolicy policy, ReadOnlySpan<char> name) =>
+        policy.DecideName(name) switch
         {
             EgressDecision.Denied => Refuse(EgressReason.Denied),
             EgressDecision.AllowedByName => new(EgressRoute.AnyAddress, EgressReason.NamedAllow),
             EgressDecision.AllowedByOpenEgress => new(EgressRoute.PublicAddresses, EgressReason.OpenEgress),
             _ => Refuse(EgressReason.NotAllowed),
         };
-    }
 
     /// <summary>Normalizes <paramref name="host"/>, visible ASCII, as <see cref="EgressHost.Normalize"/> does.
     /// </summary>

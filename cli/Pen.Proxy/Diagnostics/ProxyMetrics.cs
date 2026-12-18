@@ -63,6 +63,11 @@ internal sealed class ProxyMetrics : IDisposable
             "pen_proxy.egress.refused", "{request}", "Requests the egress policy refused.");
         EgressUnreachable = _meter.CreateCounter<long>(
             "pen_proxy.egress.unreachable", "{request}", "Allowed requests whose destination couldn't be reached.");
+        EgressHeld = _meter.CreateCounter<long>(
+            "pen_proxy.egress.held", "{request}", "Requests the egress proxy held for an answer.");
+        EgressHoldLimited = _meter.CreateCounter<long>(
+            "pen_proxy.egress.hold_limited", "{request}",
+            "Requests refused at once because holding them would pass a limit on held requests or asks.");
     }
 
     /// <summary>Gets the count of events dropped from full subscriber buffers.</summary>
@@ -95,6 +100,12 @@ internal sealed class ProxyMetrics : IDisposable
 
     /// <summary>Gets the count of allowed requests whose destination couldn't be reached.</summary>
     public Counter<long> EgressUnreachable { get; }
+
+    /// <summary>Gets the count of requests the egress proxy held for an answer.</summary>
+    public Counter<long> EgressHeld { get; }
+
+    /// <summary>Gets the count of requests refused at once because holding them would pass a hold limit.</summary>
+    public Counter<long> EgressHoldLimited { get; }
 
     /// <summary>Reads each counter's total since the server started (for an up-down counter, its value).</summary>
     /// <returns>The totals, by counter name.</returns>

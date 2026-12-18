@@ -274,10 +274,11 @@ internal static class ProxyOptionsLoader
         }
     }
 
-    /// <summary>Checks the egress proxy's listen address and timeouts.</summary>
+    /// <summary>Checks the egress proxy's listen address, timeouts and held connections' limit.</summary>
     /// <exception cref="ProxyConfigurationException">The address isn't an IP address or
-    /// <see cref="ProxyConfigFile.InternalNetwork"/>, or a timeout isn't more than zero and at most
-    /// <see cref="EgressOptions.MaxTimeout"/>.</exception>
+    /// <see cref="ProxyConfigFile.InternalNetwork"/>, a timeout isn't more than zero and at most
+    /// <see cref="EgressOptions.MaxTimeout"/>, or <see cref="EgressAskOptions.MaxHeldConnections"/> isn't below
+    /// <see cref="EgressOptions.MaxConnections"/>.</exception>
     private static void CheckEgress(string path, EgressOptions egress)
     {
         if (egress.ListenAddress != ProxyConfigFile.InternalNetwork && !IPAddress.TryParse(egress.ListenAddress, out _))
@@ -288,6 +289,13 @@ internal static class ProxyOptionsLoader
         CheckTimeout(path, "Egress:RequestTimeout", egress.RequestTimeout);
         CheckTimeout(path, "Egress:ConnectTimeout", egress.ConnectTimeout);
         CheckTimeout(path, "Egress:IdleTimeout", egress.IdleTimeout);
+        CheckTimeout(path, "Egress:Ask:HoldTimeout", egress.Ask.HoldTimeout);
+        if (egress.Ask.MaxHeldConnections >= egress.MaxConnections)
+        {
+            throw new ProxyConfigurationException(
+                $"invalid {path}: Egress:Ask:MaxHeldConnections must be below Egress:MaxConnections " +
+                $"({egress.MaxConnections})");
+        }
     }
 
     /// <summary>Checks the git filter's exports and time spans.</summary>

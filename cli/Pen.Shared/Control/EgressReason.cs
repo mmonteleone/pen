@@ -14,6 +14,11 @@ internal enum EgressReason
     [JsonStringEnumMemberName("open-egress")]
     OpenEgress,
 
+    /// <summary>Allowed: nothing allowed the host, so the request was held, and an answer let it through once, to
+    /// any address.</summary>
+    [JsonStringEnumMemberName("allowed-once")]
+    AllowedOnce,
+
     /// <summary>Refused: a port other than the one the method may reach.</summary>
     [JsonStringEnumMemberName("port")]
     Port,
