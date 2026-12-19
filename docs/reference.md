@@ -80,17 +80,7 @@ Headings (table headers, listing titles, and help sections) are in capitals. On 
 | zsh | `~/.zshrc`, after `compinit` | `source <(pen completion zsh)` |
 | fish | `~/.config/fish/config.fish` | `pen completion fish \| source` |
 
-Pen doesn't edit your startup files. Homebrew packages aren't available yet.
-
 Tab completes subcommands, options, the agents and tools you can name, session IDs for `pen attach --session`, and the linked worktrees of this repo for `pen worktree remove`. zsh and fish show a description beside each. Options appear once you type `-`.
-
-After the name of the command to run, Tab completes file names only. Many programs' own completion runs the program, which here would be on the host, outside the sandbox, and the agent can write the files it reads. For example, completing `make` targets runs `make` against a Makefile the agent can change.
-
-Pen offers only candidates made of letters, digits and `_ . / @ % + , : = -`, since the shells insert them unquoted. A name with combining accents (decomposed form) isn't offered either. A worktree whose path needs quoting, such as one with a space, isn't offered, but file name completion still reaches it. Session IDs come from files without asking whether Pen is still running, so a session whose Pen was killed may still be offered, and `pen attach` then says it isn't running.
-
-In macOS's bash 3.2, Tab also gives file names where Pen has nothing to offer. Newer bash, zsh and fish give none.
-
-zsh's default Tab binding, `expand-or-complete`, itself expands a `$(…)` you've typed when you press Tab, for any command. Pen can't change that.
 
 ## Upgrading and cleaning up
 
