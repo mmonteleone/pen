@@ -257,7 +257,8 @@ internal static class CommandParser
         if (parsed == tree.Watch)
         {
             return new WatchInvocation(
-                result.GetValue(tree.WatchAll), result.GetValue(tree.WatchNoAsk), result.GetValue(tree.WatchNoNotify));
+                result.GetValue(tree.WatchAll), result.GetValue(tree.WatchNoAsk), result.GetValue(tree.WatchNoNotify),
+                result.GetValue(tree.WatchVerbose));
         }
         if (parsed == tree.Trust)
             return new TrustInvocation(ReadTrustMode(tree, result));

@@ -48,6 +48,9 @@ internal static class OutputStyle
     /// <summary>The indent of detail and hint lines.</summary>
     private const string Indent = "  ";
 
+    /// <summary>The indent of a question's detail and hint lines: one space, so its choices stay short.</summary>
+    private const string AskIndent = " ";
+
     /// <summary>The indent of lines nested under a listing's item.</summary>
     private const string NestedIndent = "    ";
 
@@ -83,11 +86,12 @@ internal static class OutputStyle
                 break;
         }
 
-        builder.Append(IndentContinuations(Out.StripControls(headline)));
+        var indent = level == MessageLevel.Ask ? AskIndent : Indent;
+        builder.Append(IndentContinuations(Out.StripControls(headline), indent));
         foreach (var detail in details ?? [])
-            AppendIndented(builder, Out.StripControls(detail));
+            AppendIndented(builder, Out.StripControls(detail), indent);
         if (hint is not null)
-            AppendIndented(builder, "hint: " + Out.StripControls(hint));
+            AppendIndented(builder, "hint: " + Out.StripControls(hint), indent);
         return builder.ToString();
     }
 
@@ -271,11 +275,12 @@ internal static class OutputStyle
 
     private static string Paint(string text, string style, bool color) => color ? style + text + Reset : text;
 
-    /// <summary>Appends a line indented 2 spaces, with any line within it indented too.</summary>
-    private static void AppendIndented(StringBuilder builder, string line) =>
-        builder.Append('\n').Append(Indent).Append(IndentContinuations(line));
+    /// <summary>Appends a line indented by <paramref name="indent"/>, with any line within it indented too.</summary>
+    private static void AppendIndented(StringBuilder builder, string line, string indent) =>
+        builder.Append('\n').Append(indent).Append(IndentContinuations(line, indent));
 
-    /// <summary>Indents each line within <paramref name="text"/> after its first by 2 spaces.</summary>
-    private static string IndentContinuations(string text) =>
-        text.Replace("\n", "\n" + Indent, StringComparison.Ordinal);
+    /// <summary>Indents each line within <paramref name="text"/> after its first by <paramref name="indent"/>.
+    /// </summary>
+    private static string IndentContinuations(string text, string indent) =>
+        text.Replace("\n", "\n" + indent, StringComparison.Ordinal);
 }

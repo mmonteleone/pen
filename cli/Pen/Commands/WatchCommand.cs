@@ -18,11 +18,12 @@ namespace Pen.Commands;
 /// with a broken config file. It looks for the sessions again every <see cref="ScanInterval"/>: it subscribes to each
 /// new one once its proxy has started, drops the ones that ended, and subscribes again to one whose stream ended
 /// while it runs (its proxy restarted), saying its asks ended.</para>
-/// <para>It shows one ask at a time, oldest first, and an answer is always for the ask the user saw when they typed
-/// it: the ask on screen changes only as the result of a line the user typed. An ask that ends, however it ends,
-/// stays on screen, saying how it ended, until the next line read, which applies to it (the answers that save a rule
-/// still save it); a new ask waits behind it. A line read before an ask was shown, or within
-/// <see cref="AnswerGuard"/> after, is dropped, never applied to it.</para>
+/// <para>It shows one ask at a time, oldest first, and an answer is always for the ask the user saw when they gave
+/// it: the ask on screen changes only as the result of a key the user pressed (each a line of its own, read from
+/// <see cref="KeyPresses"/>, so a one-letter answer needs no Enter). An ask that ends, however it ends, stays on
+/// screen, saying how it ended, until the next key read, which applies to it (the answers that save a rule still save
+/// it); a new ask waits behind it. A key read before an ask was shown, or within <see cref="AnswerGuard"/> after, is
+/// dropped, never applied to it.</para>
 /// <para>Everything stays on this thread, polling each stream and the input with short waits; the input has a reader
 /// thread of its own (<see cref="InputLines"/>). Closing a stream ends this watcher's asks at the proxy.</para>
 /// </remarks>
@@ -80,6 +81,10 @@ internal sealed class WatchCommand(
     private InputLines? _input;
     private bool _asking;
 
+    /// <summary>Whether every decision gets a line (--verbose), not only those <see cref="WatchLines.IsWorthShowing"/>
+    /// picks.</summary>
+    private bool _verbose;
+
     /// <summary>Whether an ask shown rings the bell and sends a desktop notification: only while asking, without
     /// --no-notify.</summary>
     private bool _notify;
@@ -118,10 +123,13 @@ internal sealed class WatchCommand(
         _target = ResolveTarget(invocation.All);
         _asking = !invocation.NoAsk && answers.IsTerminal;
         _notify = _asking && !invocation.NoNotify;
+        _verbose = invocation.Verbose;
         if (!invocation.NoAsk && !answers.IsTerminal)
         {
             Out.Note("stdin isn't a terminal, so pen watch only shows: requests no rule allows are refused at once");
         }
+        if (!_verbose)
+            Out.Note("requests a rule lets through aren't shown: pen watch --verbose shows them");
         using var input = _asking ? InputLines.Start(answers.Input, clock) : null;
         _input = input;
         try
@@ -340,6 +348,9 @@ internal sealed class WatchCommand(
         switch (body)
         {
             case EgressDecided decided:
+                // Routine allows would bury an ask on screen and its choices.
+                if (!_verbose && !WatchLines.IsWorthShowing(decided))
+                    break;
                 Out.WriteStdout(WatchLines.FormatDecision(watched.Label, decided) + "\n");
                 _scrolled = true;
                 break;
@@ -460,12 +471,11 @@ internal sealed class WatchCommand(
         _waiting.Remove(ask);
         if (ask != _shown)
             return;
-        var choices = DescribeChoicesToSave(ask);
-        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id}: " +
-            WatchLines.DescribeEnd(outcome),
-            hint: choices.Length > 0
-                ? $"{choices} still saves a rule for the agent's next try, and an empty line moves on"
-                : "an empty line moves on");
+        var keys = ListChoicesToSave(ask);
+        Out.Ask(WatchLines.FormatRequest(ask.Asked), [WatchLines.DescribeEnd(outcome)],
+            hint: keys.Count > 0
+                ? $"[{string.Join('/', keys)}] still saves a rule for the next try; ⏎ moves on"
+                : "⏎ moves on");
     }
 
     /// <summary>Ends the asks whose end never came (their event lost) once they're well past their deadline, as the
@@ -505,8 +515,8 @@ internal sealed class WatchCommand(
         _scrolled = false;
         if (_shown is not { } ask)
             return;
-        Out.Ask($"{WatchLines.FormatRequest(ask.Asked)} in the session {ask.Session.Session.Id} " +
-            $"{(ask.HasEnded ? "has ended" : "is waiting")}: {DescribeAnswers(ask)}");
+        Out.Ask($"{(ask.HasEnded ? "ended" : "waiting")}: {WatchLines.FormatRequest(ask.Asked)} " +
+            $"[{string.Join('/', ListKeys(ask))}]");
     }
 
     /// <summary>Counts the open asks waiting behind the one on screen.</summary>
@@ -518,14 +528,12 @@ internal sealed class WatchCommand(
     {
         var asked = ask.Asked;
         var more = CountWaiting();
-        var headline = $"{WatchLines.FormatTime(asked.Time)}  {WatchLines.FormatRequest(asked)} from the session " +
-            $"{ask.Session.Session.Id} in {ask.Session.Where}, {DescribeTimeLeft(ask)}" +
+        // The host once, on a line of its own, and every other line short, so a narrow terminal wraps none of them.
+        var headline = $"{WatchLines.FormatTime(asked.Time)}  {WatchLines.FormatRequest(asked)}";
+        var from = $"from the session {ask.Session.Session.Id} in {ask.Session.Where}, {DescribeTimeLeft(ask)}" +
             (more > 0 ? $", {more} more waiting" : "");
-        var projectConfig = ask.Session.ProjectDir is { } dir
-            ? Out.Field(host.Display(Path.Combine(dir, ".pen", ConfigLoader.FileName)))
-            : null;
-        Out.Ask(headline, WatchLines.FormatChoices(Out.Field(asked.Host), EgressGrants.IsGrantable(asked.Host),
-            projectConfig, host.Display(host.UserConfigPath)));
+        Out.Ask(headline, [from, .. WatchLines.FormatChoices(EgressGrants.IsGrantable(asked.Host),
+            hasProject: ask.Session.ProjectDir is not null, host.Display(host.UserConfigPath))]);
         Notify(ask);
     }
 
@@ -586,8 +594,8 @@ internal sealed class WatchCommand(
         // Typed for something shown before, before anything was, or as this ask appeared: never this ask's answer.
         if (clock.GetElapsedTime(_shownAt, line.ReadAt) <= AnswerGuard)
         {
-            Out.Note($"dropped a line typed before or as {WatchLines.FormatRequest(ask.Asked)} was shown: " +
-                "answer again");
+            Out.Note($"dropped a key pressed before or as {WatchLines.FormatRequest(ask.Asked)} was shown: " +
+                "press it again");
             return;
         }
         if (ParseAnswer(text, ask) is not { } answer)
@@ -666,10 +674,20 @@ internal sealed class WatchCommand(
     {
         var choices = DescribeChoicesToSave(ask);
         if (ask.HasEnded)
-            return choices.Length > 0 ? $"answer {choices}, or an empty line to move on" : "an empty line moves on";
+            return choices.Length > 0 ? $"press {choices}, or Enter to move on" : "Enter moves on";
         return choices.Length > 0
-            ? $"answer o, {choices}, or an empty line to refuse"
-            : "answer o, or an empty line to refuse";
+            ? $"press o, {choices}, or Enter to refuse"
+            : "press o, or Enter to refuse";
+    }
+
+    /// <summary>Lists the keys that answer <paramref name="ask"/>, for the reminder: o while it's open, those
+    /// <see cref="DescribeChoicesToSave"/> names, then ⏎.</summary>
+    private static List<string> ListKeys(WatchedAsk ask)
+    {
+        List<string> keys = ask.HasEnded ? [] : ["o"];
+        keys.AddRange(ListChoicesToSave(ask));
+        keys.Add("⏎");
+        return keys;
     }
 
     /// <summary>Lists the answers that would still save a rule for <paramref name="ask"/>, as "s, p, g or d": those
@@ -678,9 +696,21 @@ internal sealed class WatchCommand(
     /// <returns>The list; empty when no rule can name its host or none would change anything.</returns>
     private static string DescribeChoicesToSave(WatchedAsk ask)
     {
-        if (!EgressGrants.IsGrantable(ask.Asked.Host))
-            return "";
+        var letters = ListChoicesToSave(ask);
+        return letters.Count switch
+        {
+            0 => "",
+            1 => letters[0],
+            _ => $"{string.Join(", ", letters[..^1])} or {letters[^1]}",
+        };
+    }
+
+    /// <summary>Lists the letters <see cref="DescribeChoicesToSave"/> names, in order.</summary>
+    private static List<string> ListChoicesToSave(WatchedAsk ask)
+    {
         List<string> letters = [];
+        if (!EgressGrants.IsGrantable(ask.Asked.Host))
+            return letters;
         var denied = ask.Outcome == AskOutcome.Denied;
         if (!ask.SessionEnded && ask.Outcome != AskOutcome.Allowed && !denied)
             letters.Add("s");
@@ -690,15 +720,11 @@ internal sealed class WatchCommand(
             letters.Add("g");
         if (!ask.SessionEnded && !denied)
             letters.Add("d");
-        return letters.Count switch
-        {
-            0 => "",
-            1 => letters[0],
-            _ => $"{string.Join(", ", letters[..^1])} or {letters[^1]}",
-        };
+        return letters;
     }
 
-    /// <summary>Reads an answer: o, s, p, g, d or an empty line, among those <paramref name="ask"/> offers.</summary>
+    /// <summary>Reads an answer: o, s, p, g, d or an empty line (Enter), among those <paramref name="ask"/> offers.
+    /// </summary>
     /// <returns>The answer, or null when the line isn't one of them.</returns>
     private static WatchAnswer? ParseAnswer(string text, WatchedAsk ask)
     {
@@ -871,7 +897,7 @@ internal sealed class WatchCommand(
         /// <summary>o: let its requests through, changing nothing.</summary>
         Once,
 
-        /// <summary>An empty line: refuse its requests.</summary>
+        /// <summary>An empty line (Enter): refuse its requests.</summary>
         Refuse,
 
         /// <summary>s: allow the host in the session until it ends.</summary>

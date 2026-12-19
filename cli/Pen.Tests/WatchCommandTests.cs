@@ -17,10 +17,10 @@ public class WatchCommandTests
     private const string Asking = ": requests no rule allows wait for an answer";
 
     /// <summary>pen watch, asking and notifying, of the start directory's sessions.</summary>
-    private static readonly WatchInvocation Here = new(All: false, NoAsk: false, NoNotify: false);
+    private static readonly WatchInvocation Here = new(All: false, NoAsk: false, NoNotify: false, Verbose: false);
 
     /// <summary>pen watch --all, asking and notifying.</summary>
-    private static readonly WatchInvocation Everywhere = new(All: true, NoAsk: false, NoNotify: false);
+    private static readonly WatchInvocation Everywhere = new(All: true, NoAsk: false, NoNotify: false, Verbose: false);
 
     /// <summary>A running session of <paramref name="project"/> whose proxy has started, unless it hasn't.</summary>
     private static (SessionDir Session, FileLock Lock) Running(TempDir t, HostEnv host, Project project,
@@ -84,9 +84,16 @@ public class WatchCommandTests
         [.. Received(t, s).Where(line => line.Contains("\"type\":\"answer\"", StringComparison.Ordinal))];
 
     /// <summary>The headline of the prompt for <paramref name="host"/>'s ask.</summary>
-    private static string PromptLine(string stderr, string host) =>
-        stderr.Split('\n').Single(
-            line => line.Contains($"CONNECT {host}:443 from the session", StringComparison.Ordinal));
+    /// <summary>Gets the headline of the prompt for <paramref name="host"/>'s ask and the line under it that says
+    /// which session asks and how long it's held, joined by a newline.</summary>
+    private static string PromptLine(string stderr, string host)
+    {
+        var lines = stderr.Split('\n');
+        var at = Enumerable.Range(0, lines.Length - 1).Single(i =>
+            lines[i].EndsWith($"CONNECT {host}:443", StringComparison.Ordinal)
+            && lines[i + 1].StartsWith(" from the session", StringComparison.Ordinal));
+        return lines[at] + "\n" + lines[at + 1];
+    }
 
     private static int Count(string text, string part) =>
         (text.Length - text.Replace(part, "", StringComparison.Ordinal).Length) / part.Length;
@@ -98,14 +105,16 @@ public class WatchCommandTests
     }
 
     [Theory]
-    [InlineData(new string[] { "watch" }, false, false, false)]
-    [InlineData(new string[] { "watch", "--all" }, true, false, false)]
-    [InlineData(new string[] { "watch", "--no-ask" }, false, true, false)]
-    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true, false)]
-    [InlineData(new string[] { "watch", "--no-notify" }, false, false, true)]
-    [InlineData(new string[] { "watch", "--all", "--no-notify", "--no-ask" }, true, true, true)]
-    public void ItsCommandLine_TakesAllNoAskAndNoNotify(string[] args, bool all, bool noAsk, bool noNotify) =>
-        Assert.Equal(new WatchInvocation(all, noAsk, noNotify),
+    [InlineData(new string[] { "watch" }, false, false, false, false)]
+    [InlineData(new string[] { "watch", "--all" }, true, false, false, false)]
+    [InlineData(new string[] { "watch", "--no-ask" }, false, true, false, false)]
+    [InlineData(new string[] { "watch", "--no-ask", "--all" }, true, true, false, false)]
+    [InlineData(new string[] { "watch", "--no-notify" }, false, false, true, false)]
+    [InlineData(new string[] { "watch", "--verbose" }, false, false, false, true)]
+    [InlineData(new string[] { "watch", "--all", "--no-notify", "--no-ask", "--verbose" }, true, true, true, true)]
+    public void ItsCommandLine_TakesAllNoAskNoNotifyAndVerbose(
+        string[] args, bool all, bool noAsk, bool noNotify, bool verbose) =>
+        Assert.Equal(new WatchInvocation(all, noAsk, noNotify, verbose),
             CommandParser.Parse(args, () => null, RecipeCatalog.Embedded));
 
     [Fact]
@@ -125,7 +134,8 @@ public class WatchCommandTests
         using var _ = l;
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         var hostile = "evil\u001b[2J.example\npen: error: fake";
-        using var watching = new Watching(host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: false), terminal);
+        using var watching = new Watching(
+            host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: false, Verbose: true), terminal);
         watching.WaitForErr($"watching the session {s.Id} in ");
 
         var now = DateTimeOffset.UtcNow;
@@ -154,6 +164,49 @@ public class WatchCommandTests
         Assert.DoesNotContain(Received(t, s), line => line.Contains("\"type\":\"ask\"", StringComparison.Ordinal));
         Assert.Equal(!terminal, watching.Stderr.Contains("stdin isn't a terminal", StringComparison.Ordinal));
         Assert.DoesNotContain(Asking, watching.Stderr);
+        Assert.DoesNotContain("--verbose", watching.Stderr);
+    }
+
+    [Fact]
+    public void WithoutVerbose_ARequestARuleLetThrough_GetsNoLine_ButEveryOtherDecisionDoes()
+    {
+        using var t = new TempDir();
+        var host = Host(t);
+        var project = Project.Resolve(t.Sub("repo"), host);
+        var (s, l) = Running(t, host, project);
+        using var _ = l;
+        using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
+        using var watching = new Watching(
+            host, project.Dir, new(All: false, NoAsk: true, NoNotify: false, Verbose: false), terminal: true);
+        watching.WaitForErr($"watching the session {s.Id} in ");
+
+        var now = DateTimeOffset.UtcNow;
+        EgressDecided Decided(string host, EgressOutcome outcome, EgressReason reason, long held = 0) =>
+            new(now, "172.18.0.3", "CONNECT", host, 443, outcome, reason, held);
+        Emit(t, s,
+            Decided("named.example", EgressOutcome.Allowed, EgressReason.NamedAllow),
+            Decided("open.example", EgressOutcome.Allowed, EgressReason.OpenEgress),
+            Decided("refused.example", EgressOutcome.Refused, EgressReason.NotAllowed),
+            Decided("denied.example", EgressOutcome.Refused, EgressReason.Denied),
+            Decided("down.example", EgressOutcome.Unreachable, EgressReason.ConnectFailed),
+            Decided("once.example", EgressOutcome.Allowed, EgressReason.AllowedOnce, held: 2_000),
+            Decided("granted.example", EgressOutcome.Allowed, EgressReason.NamedAllow, held: 3_000),
+            Decided("last.example", EgressOutcome.Refused, EgressReason.IpLiteral));
+        watching.WaitForOut("last.example:443");
+        Assert.Equal(0, watching.Stop());
+
+        var lines = watching.Stdout.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(6, lines.Length);
+        Assert.DoesNotContain("named.example", watching.Stdout);
+        Assert.DoesNotContain("open.example", watching.Stdout);
+        Assert.EndsWith("  CONNECT refused.example:443  refused (not-allowed)", lines[0]);
+        Assert.EndsWith("  CONNECT denied.example:443  refused (denied)", lines[1]);
+        Assert.EndsWith("  CONNECT down.example:443  unreachable (connect-failed)", lines[2]);
+        Assert.EndsWith("  CONNECT once.example:443  allowed (allowed-once), held 2.0 s", lines[3]);
+        Assert.EndsWith("  CONNECT granted.example:443  allowed (named-allow), held 3.0 s", lines[4]);
+        Assert.EndsWith("  CONNECT last.example:443  refused (ip-literal)", lines[5]);
+        Assert.Contains(
+            "pen: requests a rule lets through aren't shown: pen watch --verbose shows them", watching.Stderr);
     }
 
     [Theory]
@@ -172,16 +225,17 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(7, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         var prompt = watching.Stderr;
         Assert.Contains($"the session {s.Id} in ", prompt);
-        Assert.Contains("o  let this request through, changing nothing", prompt);
-        Assert.Contains("s  allow api.example.com in this session until it ends", prompt);
-        Assert.Contains(
-            $"p  add api.example.com to allow in {host.Display(project.ProjectConfigPath)}, approved", prompt);
-        Assert.Contains($"g  add api.example.com to allow in {host.Display(host.UserConfigPath)}", prompt);
-        Assert.Contains("d  deny api.example.com in this session until it ends", prompt);
-        Assert.Contains("⏎  refuse this request", prompt);
+        // The host once, in the headline, and each choice on a line indented one space.
+        Assert.Equal(1, Count(prompt, "api.example.com"));
+        Assert.Contains("\n [o] let this request through once\n", prompt);
+        Assert.Contains("\n [s] allow this host in this session\n", prompt);
+        Assert.Contains("\n [p] allow it in this project's .pen/config.toml\n", prompt);
+        Assert.Contains($"\n [g] allow it in {host.Display(host.UserConfigPath)}, for every project\n", prompt);
+        Assert.Contains("\n [d] deny this host in this session\n", prompt);
+        Assert.Contains("\n [⏎] refuse this request\n", prompt);
 
         watching.Type(typed);
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
@@ -210,7 +264,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(7, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("o");
         watching.WaitForErr("CONNECT api.example.com:443 in the session 11111111 was decided before the answer came");
     }
@@ -233,7 +287,7 @@ public class WatchCommandTests
         watching.WaitForErr($"watching the session {other.Id} in {host.Display(project.Dir)}{Asking}");
 
         Emit(t, s, Asked(3, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type(typed);
         var allow = typed == "s";
         watching.WaitForErr($"{(allow ? "allowed" : "denied")} api.example.com in the session {s.Id} until it ends");
@@ -265,7 +319,10 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr($"p  add api.example.com to allow in {host.Display(asking.ProjectConfigPath)}");
+        // The choice names the project's config by the project on the line above it, the asking session's.
+        watching.WaitForErr(
+            $"\n from the session {s.Id} in {host.Display(asking.Dir)}, 45 s left\n [o] let this request through once" +
+            "\n [s] allow this host in this session\n [p] allow it in this project's .pen/config.toml\n");
         watching.Type("p");
         watching.WaitForErr($"applied to 1 running session in {host.Display(asking.Dir)}");
 
@@ -292,7 +349,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("p");
         watching.WaitForErr($"not saving api.example.com: {host.Display(elsewhere.Dir)} is no longer the checkout " +
             $"the session {s.Id} started in");
@@ -319,7 +376,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("p");
         watching.WaitForErr("is no longer the checkout the session 11111111 started in: ");
         Assert.False(Directory.Exists(project.Dir));
@@ -341,7 +398,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("g");
         watching.WaitForErr("applied to 2 running sessions");
 
@@ -367,8 +424,8 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com", clock.GetUtcNow()));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
-        const string Dropped = "dropped a line typed before or as CONNECT api.example.com:443 was shown: answer again";
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
+        const string Dropped = "dropped a key pressed before or as CONNECT api.example.com:443 was shown: press it again";
         watching.Type("o");
         watching.WaitForErr(Dropped);
 
@@ -408,7 +465,7 @@ public class WatchCommandTests
             Assert.DoesNotContain(Notification, watching.Stderr);
 
             Emit(t, s, Asked(1, "first.example", clock.GetUtcNow()));
-            watching.WaitForErr("CONNECT first.example:443 from the session");
+            watching.WaitForErr("CONNECT first.example:443\n from the session");
             Assert.Equal(1, Count(watching.Stderr, Notification));
             Assert.Contains(
                 "\u001b]777;notify;pen watch;a request in repo is waiting for an answer\u0007\u0007", watching.Stderr);
@@ -418,7 +475,7 @@ public class WatchCommandTests
             watching.Type("");
             watching.WaitForErr("refusing CONNECT first.example:443");
             Emit(t, s, Asked(2, "second.example", clock.GetUtcNow()));
-            watching.WaitForErr("CONNECT second.example:443 from the session");
+            watching.WaitForErr("CONNECT second.example:443\n from the session");
             Assert.Equal(1, Count(watching.Stderr, Notification));
 
             // Shown 5 s or more after it: one more.
@@ -427,7 +484,7 @@ public class WatchCommandTests
             watching.WaitForErr("refusing CONNECT second.example:443");
             clock.Advance(WatchCommand.NotifyInterval);
             Emit(t, s, Asked(3, "third.example", clock.GetUtcNow()));
-            watching.WaitForErr("CONNECT third.example:443 from the session");
+            watching.WaitForErr("CONNECT third.example:443\n from the session");
             Assert.Equal(2, Count(watching.Stderr, Notification));
             Assert.Equal(0, watching.Stop());
         }
@@ -460,7 +517,7 @@ public class WatchCommandTests
             watching.WaitForErr(Asking);
 
             Emit(t, s, Asked(1, "held.example"));
-            watching.WaitForErr("CONNECT held.example:443 from the session");
+            watching.WaitForErr("CONNECT held.example:443\n from the session");
             // 7 characters, then x's up to one short of the most, and "…".
             var where = recorded
                 ? "my,repo" + new string('x', OutputStyle.MaxNotificationNameLength - 8) + "…"
@@ -494,7 +551,8 @@ public class WatchCommandTests
         try
         {
             using var watching = new Watching(
-                host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: noNotify), stdinIsTerminal);
+                host, project.Dir, new(All: false, NoAsk: noAsk, NoNotify: noNotify, Verbose: true),
+                stdinIsTerminal);
             watching.WaitForErr($"watching the session {s.Id} in ");
 
             Emit(t, s, Asked(1, "held.example"),
@@ -503,7 +561,7 @@ public class WatchCommandTests
             if (noAsk || !stdinIsTerminal)
                 watching.WaitForOut("github.com:443");
             else
-                watching.WaitForErr("CONNECT held.example:443 from the session");
+                watching.WaitForErr("CONNECT held.example:443\n from the session");
             Assert.Equal(0, watching.Stop());
             Assert.DoesNotContain('\u0007', watching.Stderr);
             Assert.DoesNotContain('\u001b', watching.Stderr);
@@ -529,7 +587,7 @@ public class WatchCommandTests
         watching.Type("o");
         watching.WaitForErr("nothing is waiting for an answer");
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         Thread.Sleep(300);
         Assert.Empty(Answers(t, s));
     }
@@ -548,11 +606,11 @@ public class WatchCommandTests
 
         // Unanswered: o does nothing, and takes it off the screen.
         Emit(t, s, Asked(1, "first.example"));
-        watching.WaitForErr("CONNECT first.example:443 from the session");
+        watching.WaitForErr("CONNECT first.example:443\n from the session");
         Emit(t, s, Ended(1, AskOutcome.Timeout));
         watching.WaitForErr(
-            "pen: ask: CONNECT first.example:443 in the session 11111111: nobody answered in time, so it was refused");
-        watching.WaitForErr("s, p, g or d still saves a rule for the agent's next try, and an empty line moves on");
+            "pen: ask: CONNECT first.example:443\n nobody answered in time, so it was refused");
+        watching.WaitForErr("hint: [s/p/g/d] still saves a rule for the next try; ⏎ moves on");
         watching.Type("o");
         watching.WaitForErr("nothing to let through: CONNECT first.example:443 is no longer held");
         watching.Type("o");
@@ -560,32 +618,32 @@ public class WatchCommandTests
 
         // Decided by a policy: it stays too, and s says the policy allows it already.
         Emit(t, s, Asked(2, "second.example"));
-        watching.WaitForErr("CONNECT second.example:443 from the session");
+        watching.WaitForErr("CONNECT second.example:443\n from the session");
         Emit(t, s, Ended(2, AskOutcome.Allowed));
         watching.WaitForErr(
-            "CONNECT second.example:443 in the session 11111111: a policy now allows it, so it went on");
-        watching.WaitForErr("p, g or d still saves a rule");
+            "CONNECT second.example:443\n a policy now allows it, so it went on");
+        watching.WaitForErr("hint: [p/g/d] still saves a rule");
         watching.Type("s");
         watching.WaitForErr("a policy allows second.example in the session 11111111 already");
         Assert.False(File.Exists(s.EgressGrantsFile));
 
         // Unanswered, then a rule saved for it.
         Emit(t, s, Asked(3, "third.example"));
-        watching.WaitForErr("CONNECT third.example:443 from the session");
+        watching.WaitForErr("CONNECT third.example:443\n from the session");
         Emit(t, s, Ended(3, AskOutcome.Timeout));
-        watching.WaitForErr("CONNECT third.example:443 in the session 11111111: nobody answered");
+        watching.WaitForErr("CONNECT third.example:443\n nobody answered");
         watching.Type("s");
         watching.WaitForErr("CONNECT third.example:443 is no longer held: the rule applies from the agent's next try");
         Assert.Equal(["third.example"], s.ReadEgressGrants().Allow);
 
         // Unanswered, then an empty line moves on to the one waiting behind it.
         Emit(t, s, Asked(4, "fourth.example"));
-        watching.WaitForErr("CONNECT fourth.example:443 from the session");
+        watching.WaitForErr("CONNECT fourth.example:443\n from the session");
         Emit(t, s, Ended(4, AskOutcome.Timeout), Asked(5, "fifth.example"));
         watching.WaitForErr("1 more waiting behind CONNECT fourth.example:443");
-        Assert.DoesNotContain("CONNECT fifth.example:443 from the session", watching.Stderr);
+        Assert.DoesNotContain("CONNECT fifth.example:443\n from the session", watching.Stderr);
         watching.Type("");
-        watching.WaitForErr("CONNECT fifth.example:443 from the session");
+        watching.WaitForErr("CONNECT fifth.example:443\n from the session");
         watching.Type("");
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
         Assert.Contains("\"id\":5,\"verdict\":\"refuse\"", Assert.Single(Answers(t, s)));
@@ -607,7 +665,7 @@ public class WatchCommandTests
         // The proxy's clock is ten minutes behind the host's: the asks' time left counts from when they came.
         var proxyNow = clock.GetUtcNow().AddMinutes(-10);
         Emit(t, s, Asked(1, "first.example", proxyNow));
-        watching.WaitForErr("CONNECT first.example:443 from the session");
+        watching.WaitForErr("CONNECT first.example:443\n from the session");
         Assert.EndsWith(", 45 s left", PromptLine(watching.Stderr, "first.example"));
         clock.Advance(TimeSpan.FromSeconds(20));
         Emit(t, s, Asked(2, "second.example", proxyNow.AddSeconds(20)));
@@ -616,14 +674,14 @@ public class WatchCommandTests
         // Its end is lost, so it times out here, past its hold; the second has 14 s left.
         clock.Advance(TimeSpan.FromSeconds(31));
         watching.WaitForErr(
-            "pen: ask: CONNECT first.example:443 in the session 11111111: nobody answered in time, so it was refused");
+            "pen: ask: CONNECT first.example:443\n nobody answered in time, so it was refused");
         Thread.Sleep(300);
-        Assert.DoesNotContain("CONNECT second.example:443 from the session", watching.Stderr);
+        Assert.DoesNotContain("CONNECT second.example:443\n from the session", watching.Stderr);
 
         watching.Type("s");
         watching.WaitForErr("CONNECT first.example:443 is no longer held: the rule applies from the agent's next try");
         Assert.Equal(["first.example"], s.ReadEgressGrants().Allow);
-        watching.WaitForErr("CONNECT second.example:443 from the session");
+        watching.WaitForErr("CONNECT second.example:443\n from the session");
         Assert.EndsWith(", 14 s left", PromptLine(watching.Stderr, "second.example"));
         Assert.Empty(Answers(t, s));
     }
@@ -641,19 +699,19 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "first.example"));
-        watching.WaitForErr("CONNECT first.example:443 from the session");
+        watching.WaitForErr("CONNECT first.example:443\n from the session");
         Emit(t, s, Ended(1, AskOutcome.Once));
-        watching.WaitForErr("CONNECT first.example:443 in the session 11111111: answered elsewhere: let through once");
+        watching.WaitForErr("CONNECT first.example:443\n answered elsewhere: let through once");
         Emit(t, s, Asked(2, "second.example"), Asked(3, "third.example"));
         watching.WaitForErr("2 more waiting behind CONNECT first.example:443");
         Thread.Sleep(300);
-        Assert.DoesNotContain("CONNECT second.example:443 from the session", watching.Stderr);
+        Assert.DoesNotContain("CONNECT second.example:443\n from the session", watching.Stderr);
 
         // The line is for the ask on screen: d denies first.example, not second.example.
         watching.Type("d");
         watching.WaitForErr($"denied first.example in the session {s.Id} until it ends");
         Assert.Equal(["first.example"], s.ReadEgressGrants().Deny);
-        watching.WaitForErr("CONNECT second.example:443 from the session");
+        watching.WaitForErr("CONNECT second.example:443\n from the session");
         Assert.EndsWith(" s left, 1 more waiting", PromptLine(watching.Stderr, "second.example"));
         Assert.Empty(Answers(t, s));
     }
@@ -674,11 +732,11 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         Emit(t, s, Ended(1, AskOutcome.Denied));
         watching.WaitForErr(
-            "CONNECT api.example.com:443 in the session 11111111: a policy now denies it, so it was refused");
-        watching.WaitForErr("an empty line moves on");
+            "CONNECT api.example.com:443\n a policy now denies it, so it was refused");
+        watching.WaitForErr(" hint: ⏎ moves on");
         Assert.DoesNotContain("still saves a rule", watching.Stderr);
         watching.Type(typed);
         watching.WaitForErr("not saving api.example.com: a policy denies it in the session 11111111, and a deny " +
@@ -710,7 +768,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         if (ended)
         {
             Emit(t, s, Ended(1, AskOutcome.Timeout));
@@ -748,7 +806,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("p");
         watching.WaitForErr(
             $"api.example.com is also denied by {host.Display(project.ProjectConfigPath)}; deny wins");
@@ -767,7 +825,7 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
         watching.Type("s");
         watching.WaitForErr("the session's proxy applies it once it restarts");
         Assert.Contains($"allowed api.example.com in the session {s.Id} until it ends", watching.Stderr);
@@ -792,16 +850,16 @@ public class WatchCommandTests
         watching.WaitForErr(Asking);
 
         Emit(t, s, Asked(1, "first.example"), Asked(2, "second.example"), Asked(3, "third.example"));
-        watching.WaitForErr("CONNECT first.example:443 from the session");
+        watching.WaitForErr("CONNECT first.example:443\n from the session");
         Emit(t, s, Ended(1, AskOutcome.Once));
-        watching.WaitForErr("CONNECT first.example:443 in the session 11111111: answered elsewhere: let through once");
+        watching.WaitForErr("CONNECT first.example:443\n answered elsewhere: let through once");
         watching.Type("");
-        watching.WaitForErr("CONNECT second.example:443 from the session");
+        watching.WaitForErr("CONNECT second.example:443\n from the session");
         Assert.EndsWith(" s left, 1 more waiting", PromptLine(watching.Stderr, "second.example"));
         Emit(t, s, Ended(2, AskOutcome.Refused));
-        watching.WaitForErr("CONNECT second.example:443 in the session 11111111: answered elsewhere: refused");
+        watching.WaitForErr("CONNECT second.example:443\n answered elsewhere: refused");
         watching.Type("");
-        watching.WaitForErr("CONNECT third.example:443 from the session");
+        watching.WaitForErr("CONNECT third.example:443\n from the session");
         Assert.EndsWith(" s left", PromptLine(watching.Stderr, "third.example"));
         Assert.Empty(Answers(t, s));
     }
@@ -819,10 +877,10 @@ public class WatchCommandTests
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         using var watching = new Watching(host, project.Dir, Here, terminal: true);
 
-        watching.WaitForErr("CONNECT listed.example:443 from the session");
+        watching.WaitForErr("CONNECT listed.example:443\n from the session");
         Emit(t, s, Asked(7, "later.example"));
         watching.Type("o");
-        watching.WaitForErr("CONNECT later.example:443 from the session");
+        watching.WaitForErr("CONNECT later.example:443\n from the session");
         watching.Type("o");
         watching.WaitUntil(() => Answers(t, s).Length == 2, "both answers");
         Assert.Contains("\"id\":6,", Answers(t, s)[0]);
@@ -844,7 +902,7 @@ public class WatchCommandTests
         using var fake = new FakeDocker(t, FakeDocker.ServingProxyControl + "exit 1\n");
         using var watching = new Watching(host, project.Dir, Here, terminal: true);
 
-        watching.WaitForErr("CONNECT listed.example:443 from the session");
+        watching.WaitForErr("CONNECT listed.example:443\n from the session");
         Assert.EndsWith($", held until {WatchLines.FormatTime(listed.Deadline)}",
             PromptLine(watching.Stderr, "listed.example"));
         watching.Type("o");
@@ -852,7 +910,7 @@ public class WatchCommandTests
 
         // One that opens later counts down from when it came.
         Emit(t, s, Asked(7, "later.example"));
-        watching.WaitForErr("CONNECT later.example:443 from the session");
+        watching.WaitForErr("CONNECT later.example:443\n from the session");
         Assert.EndsWith(", 45 s left", PromptLine(watching.Stderr, "later.example"));
     }
 
@@ -911,26 +969,33 @@ public class WatchCommandTests
         using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
         var hostile = "api\u001b[2J.example";
-        const string Reminder = "is waiting: answer o, or an empty line to refuse";
+        var reminder = $"pen: ask: waiting: CONNECT {Out.Field(hostile)}:443 [o/⏎]";
 
         Emit(t, s, Asked(7, hostile));
-        watching.WaitForErr($"CONNECT {Out.Field(hostile)}:443 from the session");
+        watching.WaitForErr($"CONNECT {Out.Field(hostile)}:443\n from the session");
         // Nothing was written under it yet.
         Thread.Sleep(300);
-        Assert.DoesNotContain(Reminder, watching.Stderr);
+        Assert.DoesNotContain(reminder, watching.Stderr);
 
         var now = DateTimeOffset.UtcNow;
+        // Requests a rule let through get no line without --verbose, so they don't scroll the ask away.
         Emit(t, s, Enumerable.Range(1, 3).Select(ProxyEvent (n) => new EgressDecided(now, "172.18.0.3", "CONNECT",
-            $"site{n}.example", 443, EgressOutcome.Allowed, EgressReason.NamedAllow)).ToArray());
-        watching.WaitForOut("site3.example:443");
-        watching.WaitForErr($"pen: ask: CONNECT {Out.Field(hostile)}:443 in the session {s.Id} {Reminder}");
+            $"allowed{n}.example", 443, EgressOutcome.Allowed, EgressReason.NamedAllow)).ToArray());
         Thread.Sleep(300);
-        var reminders = Count(watching.Stderr, Reminder);
+        Assert.DoesNotContain("allowed", watching.Stdout);
+        Assert.DoesNotContain(reminder, watching.Stderr);
+
+        Emit(t, s, Enumerable.Range(1, 3).Select(ProxyEvent (n) => new EgressDecided(now, "172.18.0.3", "CONNECT",
+            $"site{n}.example", 443, EgressOutcome.Refused, EgressReason.Denied)).ToArray());
+        watching.WaitForOut("site3.example:443");
+        watching.WaitForErr(reminder);
+        Thread.Sleep(300);
+        var reminders = Count(watching.Stderr, reminder);
         Assert.InRange(reminders, 1, 3);
 
         // Nothing more written: no more reminders, and the ask on screen is still the one a line answers.
         Thread.Sleep(300);
-        Assert.Equal(reminders, Count(watching.Stderr, Reminder));
+        Assert.Equal(reminders, Count(watching.Stderr, reminder));
         watching.Type("o");
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
         Assert.Contains("\"id\":7,\"verdict\":\"once\"", Assert.Single(Answers(t, s)));
@@ -954,12 +1019,12 @@ public class WatchCommandTests
         File.WriteAllText(s.ProxyStartedMarker, "");
         watching.WaitForErr($"watching the session {s.Id} in {host.Display(project.Dir)}{Asking}");
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
 
         l.Dispose();
         watching.WaitForErr($"the session {s.Id} in {host.Display(project.Dir)} has ended");
         // Its ask stays on screen, but nothing can be allowed in the session now.
-        watching.WaitForErr("p or g still saves a rule for the agent's next try, and an empty line moves on");
+        watching.WaitForErr("hint: [p/g] still saves a rule for the next try; ⏎ moves on");
         watching.Type("s");
         watching.WaitForErr($"the session {s.Id} has ended, so there's nothing to allow api.example.com in");
         Assert.False(File.Exists(s.EgressGrantsFile));
@@ -981,12 +1046,12 @@ public class WatchCommandTests
         using var watching = new Watching(host, project.Dir, Here, terminal: true);
         watching.WaitForErr(Asking);
         Emit(t, s, Asked(1, "api.example.com"));
-        watching.WaitForErr("CONNECT api.example.com:443 from the session");
+        watching.WaitForErr("CONNECT api.example.com:443\n from the session");
 
         File.AppendAllText(Path.Combine(t.Path, $"{s.ComposeProject}.events1"), "close\n");
         watching.WaitForErr($"the connection to the proxy of the session {s.Id} ended (pen-proxy closed the stream), " +
             "and its asks with it");
-        watching.WaitForErr("CONNECT api.example.com:443 in the session 11111111: " +
+        watching.WaitForErr("CONNECT api.example.com:443\n " +
             "the connection to the session's proxy ended, so it's no longer held");
         watching.WaitForErr($"watching the session {s.Id} in {host.Display(project.Dir)} again{Asking}");
         Assert.Equal(2, Bridges(t, s));
@@ -994,7 +1059,7 @@ public class WatchCommandTests
         // An ask on the new stream is answered there, once the ended one is off the screen.
         watching.Type("");
         Emit(t, s, 2, Asked(1, "again.example"));
-        watching.WaitForErr("CONNECT again.example:443 from the session");
+        watching.WaitForErr("CONNECT again.example:443\n from the session");
         watching.Type("o");
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");
         Assert.Contains("\"id\":1,\"verdict\":\"once\"", Assert.Single(Answers(t, s)));
@@ -1035,12 +1100,12 @@ public class WatchCommandTests
 
         var hostile = "evil\u001b]0;x\u0007.example\n  s  allow everything";
         Emit(t, s, Asked(1, hostile));
-        watching.WaitForErr($"CONNECT {Out.Field(hostile)}:443 from the session");
+        watching.WaitForErr($"CONNECT {Out.Field(hostile)}:443\n from the session");
         Assert.DoesNotContain('\u001b', watching.Stderr);
         Assert.DoesNotContain('\u0007', watching.Stderr);
         Assert.DoesNotContain("\n  s  ", watching.Stderr);
         watching.Type("s");
-        watching.WaitForErr("answer o, or an empty line to refuse");
+        watching.WaitForErr("press o, or Enter to refuse");
         Assert.False(File.Exists(s.EgressGrantsFile));
         watching.Type("");
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");

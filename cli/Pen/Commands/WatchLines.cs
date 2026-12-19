@@ -27,6 +27,12 @@ internal static class WatchLines
         return line;
     }
 
+    /// <summary>Whether pen watch shows <paramref name="decided"/> without --verbose: every request but one a rule let
+    /// through without holding it.</summary>
+    public static bool IsWorthShowing(EgressDecided decided) =>
+        decided.Decision != EgressOutcome.Allowed || decided.HeldMilliseconds > 0
+        || decided.Reason == EgressReason.AllowedOnce;
+
     /// <summary>Formats a request held for an answer, as one line for stdout, when pen watch only shows.</summary>
     public static string FormatHeld(string session, EgressAsked asked) =>
         $"{FormatTime(asked.Time)}  {session}  {Out.Field(asked.Method)} " +
@@ -63,28 +69,27 @@ internal static class WatchLines
         _ => "the connection to the session's proxy ended, so it's no longer held",
     };
 
-    /// <summary>Formats the choices for an ask, each with exactly what it writes.</summary>
-    /// <param name="host">The host asked for, escaped.</param>
+    /// <summary>Formats the choices for an ask, each saying where it writes. The host and the session's project are
+    /// on the lines above, so no choice repeats them and each fits a narrow terminal.</summary>
     /// <param name="grantable">Whether the host is one pen allow takes, so that the choices that save a rule apply.
     /// </param>
-    /// <param name="projectConfig">The asking session's .pen/config.toml, as shown; null when it isn't known.</param>
+    /// <param name="hasProject">Whether the asking session's project dir is known, for its .pen/config.toml.</param>
     /// <param name="userConfig">The user's config.toml, as shown.</param>
     /// <returns>A line per choice.</returns>
-    public static IReadOnlyList<string> FormatChoices(
-        string host, bool grantable, string? projectConfig, string userConfig)
+    public static IReadOnlyList<string> FormatChoices(bool grantable, bool hasProject, string userConfig)
     {
-        List<string> lines = ["o  let this request through, changing nothing"];
+        List<string> lines = ["[o] let this request through once"];
         if (grantable)
         {
-            lines.Add($"s  allow {host} in this session until it ends");
-            if (projectConfig is not null)
-                lines.Add($"p  add {host} to allow in {projectConfig}, approved, for that checkout's sessions");
-            lines.Add($"g  add {host} to allow in {userConfig}, for every project's sessions");
-            lines.Add($"d  deny {host} in this session until it ends");
+            lines.Add("[s] allow this host in this session");
+            if (hasProject)
+                lines.Add("[p] allow it in this project's .pen/config.toml");
+            lines.Add($"[g] allow it in {userConfig}, for every project");
+            lines.Add("[d] deny this host in this session");
         }
-        lines.Add("⏎  refuse this request (an empty line)");
+        lines.Add("[⏎] refuse this request");
         if (!grantable)
-            lines.Add($"(no rule can name {host}, so it can only be let through once or refused)");
+            lines.Add("(no rule can name this host: let it through once or refuse it)");
         return lines;
     }
 

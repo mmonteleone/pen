@@ -27,12 +27,12 @@ public class OutputStyleTests
     }
 
     [Theory]
-    [InlineData(nameof(MessageLevel.Error), DimPrefix + Esc + "[31merror:" + Reset + " text")]
-    [InlineData(nameof(MessageLevel.Warning), DimPrefix + Esc + "[33mwarning:" + Reset + " text")]
-    [InlineData(nameof(MessageLevel.Note), DimPrefix + "text")]
-    [InlineData(nameof(MessageLevel.Ask), DimPrefix + Esc + "[36mask:" + Reset + " text")]
-    public void ColorGoesOnTheLabelsOnly(string level, string headline) =>
-        Assert.Equal(headline + "\n  detail\n  hint: next",
+    [InlineData(nameof(MessageLevel.Error), DimPrefix + Esc + "[31merror:" + Reset + " text", "  ")]
+    [InlineData(nameof(MessageLevel.Warning), DimPrefix + Esc + "[33mwarning:" + Reset + " text", "  ")]
+    [InlineData(nameof(MessageLevel.Note), DimPrefix + "text", "  ")]
+    [InlineData(nameof(MessageLevel.Ask), DimPrefix + Esc + "[36mask:" + Reset + " text", " ")]
+    public void ColorGoesOnTheLabelsOnly_AndAQuestionIndentsOneSpace(string level, string headline, string indent) =>
+        Assert.Equal($"{headline}\n{indent}detail\n{indent}hint: next",
             OutputStyle.FormatMessage(Enum.Parse<MessageLevel>(level), "text", ["detail"], "next", color: true));
 
     [Fact]

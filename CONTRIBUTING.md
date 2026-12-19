@@ -196,7 +196,7 @@ A warning alone doesn't change the exit code. For example, `pen clean --stale` w
 
 Pass a headline, optional details, and an optional hint separately. `MessageParts` carries all three. `PenException` accepts the same details and hint, and `PenException.WithHeadline` preserves them.
 
-- Keep newlines out of each part. Pen indents details two spaces and nested items four. A next step gets its own `hint:` line. Refer to output "above" only if it always appears first.
+- Keep newlines out of each part. Pen indents details two spaces, a question's (`Out.Ask`) one, and nested items four. A next step gets its own `hint:` line. Refer to output "above" only if it always appears first.
 - Use the command's verb for refusals. Reserve `not starting:` for sessions, `refusing to run in X:` for the directory guard, and use phrases such as `not signing:` or `refusing to clean:` elsewhere.
 - Use `couldn't` for an attempt that might succeed later and `can't` for conditions a retry won't change. End retry advice with `try again`, as in `fix its permissions, then try again`.
 - Write truncation as `… and N more`. Explain why in the surrounding sentence.
