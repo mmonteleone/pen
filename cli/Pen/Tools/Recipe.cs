@@ -9,7 +9,8 @@ namespace Pen.Tools;
 
 /// <summary>
 /// A tool's recipe: tools/&lt;name&gt;/tool.toml, its settings, and tools/&lt;name&gt;/install.sh, which runs as root
-/// at image build, with the versions as separate arguments.
+/// at image build, with the versions as separate arguments, and any other files beside them, which install.sh finds
+/// beside it, at <c>/pen-recipe/&lt;file&gt;</c>.
 /// </summary>
 /// <remarks>
 /// Recipes are embedded and trusted, and can't depend on each other. A hidden one works but isn't offered in listings
@@ -37,11 +38,16 @@ internal sealed class Recipe
     /// </summary>
     public IReadOnlyList<KeyValuePair<string, string>> Env { get; }
     /// <summary>Gets the path of install.sh in the build context.</summary>
-    public string InstallPath => $"{RecipeCatalog.Root}{Name}/{RecipeCatalog.InstallFile}";
+    public string InstallPath => PathOf(RecipeCatalog.InstallFile);
     /// <summary>Gets the text of tool.toml, as loaded.</summary>
     public required string Settings { get; init; }
     /// <summary>Gets the text of install.sh, as loaded.</summary>
     public required string Script { get; init; }
+    /// <summary>Gets the recipe's other files, by name in ordinal order, each with its text as loaded.</summary>
+    public IReadOnlyList<KeyValuePair<string, string>> Files { get; }
+
+    /// <summary>Gets the path in the build context of the recipe's file <paramref name="file"/>.</summary>
+    public string PathOf(string file) => $"{RecipeCatalog.Root}{Name}/{file}";
 
     private readonly Regex _versionRegex;
 
@@ -49,11 +55,13 @@ internal sealed class Recipe
     private Recipe(
         Regex versionRegex,
         IEnumerable<string> allow,
-        IEnumerable<KeyValuePair<string, string>> env)
+        IEnumerable<KeyValuePair<string, string>> env,
+        IEnumerable<KeyValuePair<string, string>> files)
     {
         _versionRegex = versionRegex;
         Allow = [.. allow];
         Env = [.. env];
+        Files = [.. files.OrderBy(file => file.Key, StringComparer.Ordinal)];
     }
 
     /// <summary>Checks whether the recipe's version regex matches all of <paramref name="version"/>.</summary>
@@ -69,9 +77,16 @@ internal sealed class Recipe
         return match.Success && match.Index == 0 && match.Length == version.Length;
     }
 
-    /// <summary>Parses a tool.toml, the way <see cref="ConfigParser"/> does a config.toml.</summary>
+    /// <summary>
+    /// Parses a tool.toml, the way <see cref="ConfigParser"/> does a config.toml, into the recipe with that install.sh
+    /// and the other files, by name, that <see cref="RecipeCatalog"/> has checked.
+    /// </summary>
     /// <returns>The recipe; anything invalid in tool.toml throws, naming the file.</returns>
-    public static Recipe Parse(string name, string text, string script)
+    public static Recipe Parse(
+        string name,
+        string text,
+        string script,
+        IEnumerable<KeyValuePair<string, string>> files)
     {
         var display = $"{RecipeCatalog.Root}{name}/{RecipeCatalog.SettingsFile}";
         PenException Error(string message) => new($"{display}: {Out.Field(message)}");
@@ -86,7 +101,7 @@ internal sealed class Recipe
         if (!ToolSpec.IsVersionSyntax(defaultVersion) || !MatchesAll(regex, defaultVersion))
             throw Error($"default \"{defaultVersion}\" isn't a valid version");
 
-        return new Recipe(regex, ReadAllow(table, Error), ReadEnv(table, Error))
+        return new Recipe(regex, ReadAllow(table, Error), ReadEnv(table, Error), files)
         {
             Name = name,
             Default = defaultVersion,

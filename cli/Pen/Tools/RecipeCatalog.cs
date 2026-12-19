@@ -35,26 +35,43 @@ internal sealed partial class RecipeCatalog
     public bool TryGet(string name, [MaybeNullWhen(false)] out Recipe recipe) => _byName.TryGetValue(name, out recipe);
 
     /// <summary>Loads a catalog from files named by their paths under tools/.</summary>
-    /// <remarks>A recipe is exactly its two files, and anything else there is an error.</remarks>
+    /// <remarks>
+    /// A recipe is a directory of flat files: its tool.toml and install.sh, and any others install.sh reads, each
+    /// named by <see cref="FileNameRegex"/>. Anything else there is an error.
+    /// </remarks>
     public static RecipeCatalog FromFiles(IEnumerable<KeyValuePair<string, string>> files)
     {
         var settings = new SortedDictionary<string, string>(StringComparer.Ordinal);
         var scripts = new Dictionary<string, string>(StringComparer.Ordinal);
+        var others = new Dictionary<string, List<KeyValuePair<string, string>>>(StringComparer.Ordinal);
         foreach (var (path, text) in files)
         {
             var parts = path.StartsWith(Root, StringComparison.Ordinal) ? path[Root.Length..].Split('/') : [];
             if (parts.Length != 2 || !NameRegex().IsMatch(parts[0]))
             {
-                throw new PenException($"{path}: not part of a recipe (tools/<name>/{SettingsFile} " +
-                    $"and {InstallFile}, with a lowercase name)");
+                throw new PenException($"{path}: not part of a recipe (tools/<name>/{SettingsFile}, " +
+                    $"{InstallFile} and other files beside them, with a lowercase name)");
             }
 
-            if (parts[1] == SettingsFile)
-                settings[parts[0]] = text;
-            else if (parts[1] == InstallFile)
-                scripts[parts[0]] = text;
-            else
-                throw new PenException($"{path}: a recipe has only {SettingsFile} and {InstallFile}");
+            var (name, file) = (parts[0], parts[1]);
+            if (file == SettingsFile)
+            {
+                settings[name] = text;
+                continue;
+            }
+            if (file == InstallFile)
+            {
+                scripts[name] = text;
+                continue;
+            }
+            if (!FileNameRegex().IsMatch(file))
+            {
+                throw new PenException($"{path}: a recipe's file name has to be lowercase letters, digits, " +
+                    "dots, dashes and underscores, starting with a letter or digit");
+            }
+            if (!others.TryGetValue(name, out var list))
+                others[name] = list = [];
+            list.Add(new(file, text));
         }
 
         var recipes = new SortedDictionary<string, Recipe>(StringComparer.Ordinal);
@@ -64,9 +81,9 @@ internal sealed partial class RecipeCatalog
                 throw new PenException($"{Root}{name}/{InstallFile} is missing");
             if (!script.StartsWith("#!", StringComparison.Ordinal))
                 throw new PenException($"{Root}{name}/{InstallFile} must start with #!");
-            recipes[name] = Recipe.Parse(name, text, script);
+            recipes[name] = Recipe.Parse(name, text, script, others.GetValueOrDefault(name) ?? []);
         }
-        foreach (var name in scripts.Keys)
+        foreach (var name in scripts.Keys.Concat(others.Keys))
         {
             if (!settings.ContainsKey(name))
                 throw new PenException($"{Root}{name}/{SettingsFile} is missing");
@@ -107,4 +124,14 @@ internal sealed partial class RecipeCatalog
 
     [GeneratedRegex(@"^[a-z0-9][a-z0-9-]*\z")]
     private static partial Regex NameRegex();
+
+    /// <summary>Matches the name of a recipe's file other than tool.toml and install.sh.</summary>
+    /// <remarks>
+    /// Conservative, as each name becomes a path in the build context and under /pen-recipe: lowercase, so no two
+    /// differ only in case, which a case-insensitive checkout folds into one file; not starting with a dot, so no
+    /// hidden file (the build embeds none), "." or ".."; and nothing a script would have to quote (no slash, space,
+    /// quote or glob character).
+    /// </remarks>
+    [GeneratedRegex(@"^[a-z0-9][a-z0-9._-]*\z")]
+    private static partial Regex FileNameRegex();
 }

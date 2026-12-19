@@ -245,11 +245,16 @@ public class RecipeTests
     }
 
     [Fact]
-    public void TheCodexRecipeTurnsOffItsUpdateCheckInItsManagedConfig() =>
+    public void TheCodexRecipeTurnsOffItsUpdateCheckInItsManagedConfig()
+    {
+        Assert.Equal(
+            "# Managed Codex config for the Pen image. Codex is installed in a system path\n"
+            + "# and upgraded only by rebuilding the image, so don't check for updates.\ncheck_for_update_on_startup = false\n",
+            Embedded.ReadText("tools/codex/managed_config.toml"));
         Assert.Contains(
-            "cat >/etc/codex/managed_config.toml <<'EOF'\n# Managed Codex config for the Pen image. Codex is installed in a system path\n"
-            + "# and upgraded only by rebuilding the image, so don't check for updates.\ncheck_for_update_on_startup = false\nEOF\n",
+            "\ninstall -m 0644 /pen-recipe/managed_config.toml /etc/codex/managed_config.toml\n",
             Embedded.ReadText("tools/codex/install.sh"));
+    }
 
     [Fact]
     public void ThePiRecipeIsAnAgentWithAnthropicsAndOpenAIsDomains_AndNoVersionCheck()
@@ -406,12 +411,56 @@ public class RecipeTests
         Assert.Contains("install.sh is missing", Error(() => Load(("tools/x/tool.toml", Good))));
         Assert.Contains("tool.toml is missing", Error(() => Load(("tools/x/install.sh", "#!/bin/sh\n"))));
         Assert.Contains("must start with #!", Error(() => Load(("tools/x/tool.toml", Good), ("tools/x/install.sh", "echo hi\n"))));
-        Assert.Contains("has only", Error(() => LoadWith("tools/x/extra.sh")));
         Assert.Contains("not part of a recipe", Error(() => LoadWith("tools/x/sub/install.sh")));
+        Assert.Contains("not part of a recipe", Error(() => LoadWith("tools/x/sub/extra.sh")));
+        Assert.Contains("tool.toml is missing", Error(() => LoadWith("tools/y/extra.sh")));
         Assert.Contains("not part of a recipe", Error(() => LoadWith("tools/loose.toml")));
         Assert.Contains("not part of a recipe", Error(() => Load(("tools/X/tool.toml", Good))));
         Assert.Contains("not part of a recipe", Error(() => Load(("tools/a:b/tool.toml", Good))));
         Assert.Contains("not part of a recipe", Error(() => Load(("elsewhere/x/tool.toml", Good))));
+    }
+
+    [Fact]
+    public void ARecipeKeepsItsOtherFilesInNameOrder()
+    {
+        var catalog = Load(
+            ("tools/x/tool.toml", Good),
+            ("tools/x/wrapper.sh", "#!/bin/bash\necho wrapped\n"),
+            ("tools/x/install.sh", "#!/bin/sh\n"),
+            ("tools/x/a-1.2_b.conf", "key = 1\n"));
+        Assert.True(catalog.TryGet("x", out var recipe));
+        Assert.Equal(
+            [new("a-1.2_b.conf", "key = 1\n"), new("wrapper.sh", "#!/bin/bash\necho wrapped\n")],
+            recipe.Files);
+        Assert.Equal("tools/x/wrapper.sh", recipe.PathOf("wrapper.sh"));
+        Assert.True(LoadToml(Good).TryGet("x", out var plain));
+        Assert.Empty(plain.Files);
+    }
+
+    [Theory]
+    [InlineData(".hidden")]
+    [InlineData("..")]
+    [InlineData("Dockerfile")]
+    [InlineData("Wrapper.sh")]
+    [InlineData("-wrapper.sh")]
+    [InlineData("_wrapper.sh")]
+    [InlineData("a b.sh")]
+    [InlineData("a*.sh")]
+    [InlineData("a\"b")]
+    [InlineData("a\\b")]
+    [InlineData("wrapper.sh\n")]
+    [InlineData("")]
+    public void ARecipeFileWithAnOddNameIsRefused(string name) =>
+        Assert.Contains("file name", Error(() => LoadWith($"tools/x/{name}")));
+
+    [Fact]
+    public void TheCodeGraphRecipeCarriesItsWrapperWithOneLauncherLine()
+    {
+        Assert.True(RecipeCatalog.Embedded.TryGet("codegraph", out var recipe));
+        var wrapper = Assert.Single(recipe.Files, file => file.Key == "codegraph.sh").Value;
+        Assert.StartsWith("#!/bin/bash\n", wrapper);
+        Assert.Single(wrapper.Split('\n'), line => line.Contains("@LAUNCHER@", StringComparison.Ordinal));
+        Assert.Contains("\nLAUNCHER=@LAUNCHER@\n", wrapper);
     }
 
     /// <summary>Formats what pen tools prints for <paramref name="catalog"/>, without color.</summary>

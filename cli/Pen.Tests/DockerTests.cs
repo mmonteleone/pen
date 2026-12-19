@@ -424,8 +424,10 @@ public class DockerTests
     [Fact]
     public void TheJavaToolExemptsEachDirsDindHostFromTheProxy()
     {
-        var install = Embedded.ReadText("tools/java/install.sh");
-        Assert.Contains("http.nonProxyHosts=localhost|127.*|[::1]|proxy|dind|dind-*\n", install,
+        var properties = Embedded.ReadText("tools/java/net.properties");
+        Assert.Contains("http.nonProxyHosts=localhost|127.*|[::1]|proxy|dind|dind-*\n", properties,
+            StringComparison.Ordinal);
+        Assert.Contains("cat /pen-recipe/net.properties >>\"$props\"\n", Embedded.ReadText("tools/java/install.sh"),
             StringComparison.Ordinal);
     }
 

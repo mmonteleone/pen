@@ -106,12 +106,21 @@ internal static class ToolsImage
                 Add("version", version);
             Add(RecipeCatalog.SettingsFile, recipe.Settings);
             Add(RecipeCatalog.InstallFile, recipe.Script);
+            foreach (var (file, text) in recipe.Files)
+            {
+                Add("file", file);
+                Add("content", text);
+            }
         }
         Add("Dockerfile", GenerateDockerfile(plan));
         return $"{Repository}:{Convert.ToHexStringLower(hash.GetHashAndReset())[..16]}";
     }
 
-    /// <summary>Writes the tar build context: the Dockerfile and each recipe's script.</summary>
+    /// <summary>Writes the tar build context: the Dockerfile and each recipe's script and other files.</summary>
+    /// <remarks>
+    /// The other files are 0644: install.sh reads them from the mount and installs what it needs with the mode it
+    /// needs, so none has to be executable where it is.
+    /// </remarks>
     internal static void WriteContext(Stream output, IEnumerable<ToolSpec> tools, RecipeCatalog catalog)
     {
         var plan = PlanInstalls(tools, catalog);
@@ -125,7 +134,11 @@ internal static class ToolsImage
             });
         Write("Dockerfile", GenerateDockerfile(plan), (UnixFileMode)0b110_100_100);
         foreach (var (recipe, _) in plan)
+        {
             Write(recipe.InstallPath, recipe.Script, (UnixFileMode)0b111_101_101);
+            foreach (var (file, text) in recipe.Files)
+                Write(recipe.PathOf(file), text, (UnixFileMode)0b110_100_100);
+        }
     }
 
     /// <summary>Reads the image ID of the current pen:latest.</summary>

@@ -117,7 +117,7 @@ Run the suite on the host as well, especially for changes to networking, ports, 
 | `image/` | Base image and entrypoint |
 | `proxy/` | The default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
 | `templates/` | Initial user and project config, the paths `pen init` suggests protecting (`project/protect.txt`), and the agent home seed |
-| `tools/` | Tool and agent recipes: `tools/<name>/tool.toml` and `install.sh` |
+| `tools/` | Tool and agent recipes: `tools/<name>/tool.toml`, `install.sh` and any files it installs |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
 | `docs/` | User guides and references, linked from the README |
 
@@ -132,10 +132,12 @@ Keep code AOT/trim-safe: use source-generated serialization rather than reflecti
 
 ### Add a tool or agent
 
-Create `tools/<name>/` with two files:
+Create `tools/<name>/` with `tool.toml` and `install.sh`:
 
 - `tool.toml` defines the default and accepted versions, allowed domains, and environment variables.
 - `install.sh` receives versions as separate arguments and runs as root during the image build. Recipes must work independently.
+
+A recipe may also carry other flat files beside `install.sh`, such as a config file or a wrapper script to install. Name them with lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit, and keep them out of subdirectories. During the install, `install.sh` finds each at `/pen-recipe/<file>`, read-only, and installs what it needs with the owner and mode it needs. Each file's name and content are part of the tools image's tag, so editing, adding or removing one rebuilds the image on next use.
 
 Rebuild the CLI and try `pen --tool <name>`. Set `kind = "agent"` for an agent: `pen tools` lists it separately, and `pen <name>` selects it automatically. Set `hidden = true` for test-only recipes such as `pen-test` and `pen-test-b`.
 
