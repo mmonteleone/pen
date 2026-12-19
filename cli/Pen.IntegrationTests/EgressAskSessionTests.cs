@@ -189,8 +189,9 @@ public sealed class EgressAskSessionTests(EgressAskSessionTests.Fixture fixture)
             using (var request = Curl(WithoutWatchHost, TimeSpan.FromSeconds(30)))
                 WithoutWatch = Request.Parse(request.WaitForExit());
 
+            // The ask puts the request and the session it's from on lines of their own, and takes a single key.
             var pty = new Pty { LogFile = _watchLog, PidFile = watchPid, TimeoutSeconds = 300 }
-                .SendOn($@"CONNECT {Regex.Escape(GrantedHost)}:443 from the session", @"s\n", AnswerDelay);
+                .SendOn($@"CONNECT {Regex.Escape(GrantedHost)}:443\s+from the session", "s", AnswerDelay);
             // The terminal's kind decides the notification's form, so pin it whatever terminal runs the tests.
             var watchCli = Cli.WithEnvironment("TERM", "xterm-256color")
                 .WithEnvironment("TERM_PROGRAM", null)
