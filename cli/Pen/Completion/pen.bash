@@ -48,7 +48,10 @@ _pen_complete() {
     if [[ ${words[count]} == *"$2" ]]; then
         head=${words[count]%"$2"}
     fi
-    out=$(command pen completion query -- "${words[@]:1}" 2>/dev/null </dev/null) || out=''
+    # Bash 3.2 joins a slice like "${words[@]:1}" into one word when IFS doesn't start with a space, so pen's own
+    # name goes by unset rather than a slice.
+    unset 'words[0]'
+    out=$(command pen completion query -- "${words[@]}" 2>/dev/null </dev/null) || out=''
     while IFS= read -r line; do
         candidate=${line%%"$tab"*}
         if [[ -z $fallback ]]; then
