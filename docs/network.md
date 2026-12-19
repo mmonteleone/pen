@@ -33,7 +33,7 @@ pen watch --no-notify # no bell or desktop notification
 pen watch --verbose   # also show requests a rule lets through
 ```
 
-While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** for up to 45 seconds instead of refusing it. Denied hosts, IP addresses, other ports, and malformed requests are still refused at once. `pen watch` shows held requests one at a time, rings the terminal's bell, and sends a desktop notification. Type a letter and press Enter:
+While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** for up to 45 seconds instead of refusing it. Denied hosts, IP addresses, other ports, and malformed requests are still refused at once. `pen watch` shows held requests one at a time, rings the terminal's bell, and sends a desktop notification. Press a key to answer, with no Enter needed:
 
 | Answer | Effect | Lasts |
 |---|---|---|
@@ -46,7 +46,7 @@ While `pen watch` runs in a terminal, the proxy **holds a request no rule allows
 
 **Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows internationalized names in their `xn--` form.
 
-- An answer applies to the request on screen. If it ends first, it stays on screen until your next line, and `s`, `p`, `g`, and `d` still save their rule for the agent's next try.
+- An answer applies to the request on screen. If it ends first, it stays on screen until your next key press, and `s`, `p`, `g`, and `d` still save their rule for the agent's next try. A key pressed within a second of a request appearing is dropped, so a key meant for the one before never answers it.
 - `pen allow` and `pen deny` decide held requests too. **Deny rules still win**, including over `s`.
 - Quitting `pen watch` refuses held requests, unless another `pen watch` is asking.
 - `pen allow` and `pen deny` list `s` and `d` answers under their session.

@@ -425,7 +425,7 @@ public class WatchCommandTests
 
         Emit(t, s, Asked(1, "api.example.com", clock.GetUtcNow()));
         watching.WaitForErr("CONNECT api.example.com:443\n from the session");
-        const string Dropped = "dropped a line typed before or as CONNECT api.example.com:443 was shown: answer again";
+        const string Dropped = "dropped a key pressed before or as CONNECT api.example.com:443 was shown: press it again";
         watching.Type("o");
         watching.WaitForErr(Dropped);
 
@@ -1105,7 +1105,7 @@ public class WatchCommandTests
         Assert.DoesNotContain('\u0007', watching.Stderr);
         Assert.DoesNotContain("\n  s  ", watching.Stderr);
         watching.Type("s");
-        watching.WaitForErr("answer o, or an empty line to refuse");
+        watching.WaitForErr("press o, or Enter to refuse");
         Assert.False(File.Exists(s.EgressGrantsFile));
         watching.Type("");
         watching.WaitUntil(() => Answers(t, s).Length > 0, "the answer");

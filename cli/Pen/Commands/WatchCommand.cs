@@ -18,11 +18,12 @@ namespace Pen.Commands;
 /// with a broken config file. It looks for the sessions again every <see cref="ScanInterval"/>: it subscribes to each
 /// new one once its proxy has started, drops the ones that ended, and subscribes again to one whose stream ended
 /// while it runs (its proxy restarted), saying its asks ended.</para>
-/// <para>It shows one ask at a time, oldest first, and an answer is always for the ask the user saw when they typed
-/// it: the ask on screen changes only as the result of a line the user typed. An ask that ends, however it ends,
-/// stays on screen, saying how it ended, until the next line read, which applies to it (the answers that save a rule
-/// still save it); a new ask waits behind it. A line read before an ask was shown, or within
-/// <see cref="AnswerGuard"/> after, is dropped, never applied to it.</para>
+/// <para>It shows one ask at a time, oldest first, and an answer is always for the ask the user saw when they gave
+/// it: the ask on screen changes only as the result of a key the user pressed (each a line of its own, read from
+/// <see cref="KeyPresses"/>, so a one-letter answer needs no Enter). An ask that ends, however it ends, stays on
+/// screen, saying how it ended, until the next key read, which applies to it (the answers that save a rule still save
+/// it); a new ask waits behind it. A key read before an ask was shown, or within <see cref="AnswerGuard"/> after, is
+/// dropped, never applied to it.</para>
 /// <para>Everything stays on this thread, polling each stream and the input with short waits; the input has a reader
 /// thread of its own (<see cref="InputLines"/>). Closing a stream ends this watcher's asks at the proxy.</para>
 /// </remarks>
@@ -593,8 +594,8 @@ internal sealed class WatchCommand(
         // Typed for something shown before, before anything was, or as this ask appeared: never this ask's answer.
         if (clock.GetElapsedTime(_shownAt, line.ReadAt) <= AnswerGuard)
         {
-            Out.Note($"dropped a line typed before or as {WatchLines.FormatRequest(ask.Asked)} was shown: " +
-                "answer again");
+            Out.Note($"dropped a key pressed before or as {WatchLines.FormatRequest(ask.Asked)} was shown: " +
+                "press it again");
             return;
         }
         if (ParseAnswer(text, ask) is not { } answer)
@@ -673,10 +674,10 @@ internal sealed class WatchCommand(
     {
         var choices = DescribeChoicesToSave(ask);
         if (ask.HasEnded)
-            return choices.Length > 0 ? $"answer {choices}, or an empty line to move on" : "an empty line moves on";
+            return choices.Length > 0 ? $"press {choices}, or Enter to move on" : "Enter moves on";
         return choices.Length > 0
-            ? $"answer o, {choices}, or an empty line to refuse"
-            : "answer o, or an empty line to refuse";
+            ? $"press o, {choices}, or Enter to refuse"
+            : "press o, or Enter to refuse";
     }
 
     /// <summary>Lists the keys that answer <paramref name="ask"/>, for the reminder: o while it's open, those
@@ -722,7 +723,8 @@ internal sealed class WatchCommand(
         return letters;
     }
 
-    /// <summary>Reads an answer: o, s, p, g, d or an empty line, among those <paramref name="ask"/> offers.</summary>
+    /// <summary>Reads an answer: o, s, p, g, d or an empty line (Enter), among those <paramref name="ask"/> offers.
+    /// </summary>
     /// <returns>The answer, or null when the line isn't one of them.</returns>
     private static WatchAnswer? ParseAnswer(string text, WatchedAsk ask)
     {
@@ -895,7 +897,7 @@ internal sealed class WatchCommand(
         /// <summary>o: let its requests through, changing nothing.</summary>
         Once,
 
-        /// <summary>An empty line: refuse its requests.</summary>
+        /// <summary>An empty line (Enter): refuse its requests.</summary>
         Refuse,
 
         /// <summary>s: allow the host in the session until it ends.</summary>

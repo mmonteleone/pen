@@ -846,14 +846,14 @@ internal sealed class CommandTree
         request no rule allows waits up to 45 s for your answer instead of being
         refused, so the agent doesn't fail first. pen watch shows one at a time, rings
         the terminal's bell and sends a desktop notification (--no-notify turns both
-        off). Type a letter and press Enter:
+        off). Press a key to answer, with no Enter:
 
           o  let this request through, changing nothing
           s  allow the host in this session until it ends
           p  add the host to allow in the session's .pen/config.toml and approve it
           g  add the host to allow in ~/.config/pen/config.toml
           d  deny the host in this session until it ends
-          ⏎  (an empty line) refuse this request
+          ⏎  (Enter) refuse this request
 
         The agent chooses the names it asks for, so read each in full before you allow
         it. Nobody answering in time, or quitting pen watch, refuses the request.
