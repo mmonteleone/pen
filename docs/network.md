@@ -23,16 +23,17 @@ If a live update fails, **run the command again**. `pen ps` can show the saved p
 
 ## Decide while the agent waits
 
-Run `pen watch` on the host to approve blocked requests on demand. The proxy holds each one while you decide, so the agent doesn't fail first. `pen watch` also shows every request the proxy decides. It covers sessions started in the current checkout, including ones that start later.
+Run `pen watch` on the host to approve blocked requests on demand. The proxy holds each one while you decide, so the agent doesn't fail first. `pen watch` also shows each request the proxy refuses, can't reach, or held for an answer; `--verbose` adds every request a rule lets through. It covers sessions started in the current checkout, including ones that start later.
 
 ```sh
 pen watch             # this checkout's sessions
 pen watch --all       # every project's sessions, from any directory
 pen watch --no-ask    # only show decisions, never ask
 pen watch --no-notify # no bell or desktop notification
+pen watch --verbose   # also show requests a rule lets through
 ```
 
-While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** for up to 45 seconds instead of refusing it. Denied hosts, IP addresses, other ports, and malformed requests are still refused at once. `pen watch` shows held requests one at a time, rings the terminal's bell, and sends a desktop notification. Type a letter and press Enter:
+While `pen watch` runs in a terminal, the proxy **holds a request no rule allows** for up to 45 seconds instead of refusing it. Denied hosts, IP addresses, other ports, and malformed requests are still refused at once. `pen watch` shows held requests one at a time, rings the terminal's bell, and sends a desktop notification. Press a key to answer, with no Enter needed:
 
 | Answer | Effect | Lasts |
 |---|---|---|
@@ -45,7 +46,7 @@ While `pen watch` runs in a terminal, the proxy **holds a request no rule allows
 
 **Read each host name in full before you allow it.** The agent chooses the names it requests, so a name can be made to look like one you trust. `pen watch` shows internationalized names in their `xn--` form.
 
-- An answer applies to the request on screen. If it ends first, it stays on screen until your next line, and `s`, `p`, `g`, and `d` still save their rule for the agent's next try.
+- An answer applies to the request on screen. If it ends first, it stays on screen until your next key press, and `s`, `p`, `g`, and `d` still save their rule for the agent's next try. A key pressed within a second of a request appearing is dropped, so a key meant for the one before never answers it.
 - `pen allow` and `pen deny` decide held requests too. **Deny rules still win**, including over `s`.
 - Quitting `pen watch` refuses held requests, unless another `pen watch` is asking.
 - `pen allow` and `pen deny` list `s` and `d` answers under their session.

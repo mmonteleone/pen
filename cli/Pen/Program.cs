@@ -120,7 +120,7 @@ internal static class Program
             case AttachInvocation attach:
                 return new AttachCommand(host, startDir, catalog, clock).Run(attach);
             case WatchInvocation watch:
-                return new WatchCommand(host, startDir, ReadAnswersFromStdin(), catalog, clock).Run(watch);
+                return new WatchCommand(host, startDir, ReadKeysFromStdin(), catalog, clock).Run(watch);
         }
 
         UserConfigInitializer.EnsureExists(host, GitIdentity.ReadFromHost);
@@ -156,4 +156,11 @@ internal static class Program
 
     /// <summary>Gets this process's stdin, and whether it's a terminal.</summary>
     private static Answers ReadAnswersFromStdin() => new(Console.In, Native.IsATty(0));
+
+    /// <summary>Gets this process's stdin for one-key answers: on a terminal, each key press as a line of its own, read
+    /// without echo; otherwise its lines.</summary>
+    private static Answers ReadKeysFromStdin() =>
+        Native.IsATty(0)
+            ? new(new KeyPresses(() => Console.ReadKey(intercept: true)), IsTerminal: true)
+            : ReadAnswersFromStdin();
 }
