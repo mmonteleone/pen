@@ -5,8 +5,8 @@ namespace Pen.Tests;
 
 /// <summary>
 /// What each command sets up before it runs, through the built pen in a child process: help, version and the
-/// listings need no host, pen ps, pen home, pen worktree list and pen worktree add no user config, and pen sign and
-/// pen clean never read .pen/config.toml.
+/// listings need no host, nor does pen completion, pen ps, pen home, pen worktree list and pen worktree add no user
+/// config, and pen sign and pen clean never read .pen/config.toml.
 /// </summary>
 public class DispatchTierTests
 {
@@ -26,6 +26,12 @@ public class DispatchTierTests
     [InlineData("allow", "--help")]
     [InlineData("tools")]
     [InlineData("allow", "--defaults")]
+    [InlineData("completion", "bash")]
+    [InlineData("completion", "zsh")]
+    [InlineData("completion", "fish")]
+    [InlineData("completion", "query", "--", "")]
+    [InlineData("completion", "query", "--", "attach", "--session", "")]
+    [InlineData("completion", "query", "--", "worktree", "remove", "")]
     public void HelpVersionAndListingsTouchNothingInHome_AndNeedNoHome(params string[] args)
     {
         using var t = new TempDir();
@@ -38,6 +44,41 @@ public class DispatchTierTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(home));
         Assert.True(withoutHome.ExitCode == 0, withoutHome.Stderr);
         Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
+    /// <summary>
+    /// pen completion query runs no git and no docker, reads no config, creates nothing, and answers from a directory
+    /// that's gone.
+    /// </summary>
+    [Fact]
+    public void CompletionQueryStartsNothing_AndReadsNoConfig()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        Git.Run(project, "worktree", "add", "-q", "-b", "x", "../proj-x");
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var gitCalls = AddFakeGit(t);
+
+        var worktrees = RunPen(t, home, project, "completion", "query", "--", "worktree", "remove", "");
+        var sessions = RunPen(t, home, project, "completion", "query", "--", "attach", "--session", "");
+
+        Assert.Equal(new PenResult(0, "files\n../proj-x\tx\n", ""), worktrees);
+        Assert.Equal(new PenResult(0, "none\n", ""), sessions);
+        Assert.False(Directory.Exists(Path.Combine(home, ".local")));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+
+        var startInfo = Proc.CreateStartInfo("/bin/sh",
+            ["-c", "mkdir gone && cd gone && rmdir ../gone && exec \"$0\" completion query -- worktree remove ''",
+                PenPath]);
+        startInfo.WorkingDirectory = t.Path;
+        startInfo.Environment["HOME"] = home;
+        var gone = Proc.CaptureBytes(startInfo, timeout: TimeSpan.FromSeconds(60));
+        Assert.Equal((0, "files\n", ""),
+            (gone.ExitCode, Encoding.UTF8.GetString(gone.Stdout), Encoding.UTF8.GetString(gone.Stderr)));
     }
 
     [Theory]

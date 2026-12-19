@@ -78,7 +78,7 @@ internal sealed partial class RecipeCatalog
     internal static bool IsName(string name) => NameRegex().IsMatch(name);
 
     /// <summary>Gets the recipes that listings and messages offer: the ones that aren't hidden.</summary>
-    private IEnumerable<Recipe> Offered => Recipes.Where(r => !r.Hidden);
+    public IEnumerable<Recipe> Offered => Recipes.Where(r => !r.Hidden);
 
     /// <summary>Describes what can be asked for, for a message.</summary>
     public string DescribeAvailable() => Offered.Any()

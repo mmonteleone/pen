@@ -193,6 +193,52 @@ public class CliTests
         Assert.Equal(message, Refused(args).Message);
 
     [Fact]
+    public void CompletionPrintsAShellsScript_AndNeedsTheShell()
+    {
+        Assert.Equal(new CompletionScriptInvocation(CompletionShell.Bash), P("completion", "bash"));
+        Assert.Equal(new CompletionScriptInvocation(CompletionShell.Zsh), P("completion", "zsh"));
+        Assert.Equal(new CompletionScriptInvocation(CompletionShell.Fish), P("completion", "fish"));
+        Assert.Equal(("missing the shell (bash, zsh or fish)", "Run 'pen completion --help' for usage."),
+            Usage("completion"));
+        Assert.Equal(("unexpected argument \"powershell\"", "Run 'pen completion --help' for usage."),
+            Usage("completion", "powershell"));
+        Assert.Equal(("unexpected argument \"x\"", "Run 'pen completion bash --help' for usage."),
+            Usage("completion", "bash", "x"));
+        Assert.Equal("--docker goes only with a command to run, not pen completion bash",
+            Refused("-d", "completion", "bash").Message);
+        Assert.Equal(["completion", "bash"], R("run", "completion", "bash").Command);
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData("")]
+    [InlineData("claude", "")]
+    [InlineData("--")]
+    [InlineData("--", "--", "")]
+    [InlineData("--help")]
+    [InlineData("--help", "")]
+    [InlineData("--version")]
+    [InlineData("--version", "x")]
+    [InlineData("--help=x")]
+    [InlineData("-h:x", "--version=")]
+    [InlineData("--docker=false", "--port=", "--tool")]
+    [InlineData("allow", "--nope", "@file", "[suggest]")]
+    [InlineData("pen", "completion", "query", "--", "x")]
+    [InlineData("a b", "$(id)", "é\n\tb")]
+    public void CompletionQueryTakesEveryWordAfterTheDashExactly(params string[] words) =>
+        Assert.Equal(words, Assert.IsType<CompletionQueryInvocation>(P(["completion", "query", "--", .. words])).Words);
+
+    [Fact]
+    public void CompletionsHelpHasTheLineForEachShell_AndNotTheQuery()
+    {
+        var help = Render("completion", "--help");
+        Assert.Contains("source /dev/stdin <<< \"$(pen completion bash)\"", help);
+        Assert.Contains("source <(pen completion zsh)", help);
+        Assert.Contains("pen completion fish | source", help);
+        Assert.DoesNotContain("query", help);
+    }
+
+    [Fact]
     public void RunAcceptsADoubleDash()
     {
         Assert.Equal(["-x"], R("run", "--", "-x").Command);
@@ -239,6 +285,8 @@ public class CliTests
     [InlineData(typeof(WorktreeRemoveInvocation), "worktree", "rm", "../wt")]
     [InlineData(typeof(ToolsInvocation), "tools")]
     [InlineData(typeof(InitInvocation), "init")]
+    [InlineData(typeof(CompletionScriptInvocation), "completion", "bash")]
+    [InlineData(typeof(CompletionQueryInvocation), "completion", "query")]
     public void SubcommandsAreRecognized(Type kind, params string[] args)
     {
         var c = P(args);
@@ -446,6 +494,8 @@ public class CliTests
     [InlineData("clean", "clean", "--stale", "--help")]
     [InlineData("trust", "trust", "--yes", "--list", "--help")]
     [InlineData("tools", "tools", "-h")]
+    [InlineData("completion", "completion", "-h")]
+    [InlineData("completion zsh", "completion", "zsh", "--help")]
     [InlineData("run", "-d", "run", "--help")]
     [InlineData("run", "run", "-d", "-p", "80", "-h")]
     public void SubcommandHelp(string topic, params string[] args) =>
@@ -617,6 +667,7 @@ public class CliTests
             ["worktree"] = "use pen run worktree",
             ["sign"] = "Re-creates the commits in <base>..HEAD",
             ["clean"] = "projects still in use are listed and left alone",
+            ["completion"] = "use pen run completion",
         };
         Assert.Contains("asks before removing any of it", Render("clean", "--help"));
         foreach (var (name, prose) in subcommands)
@@ -654,9 +705,9 @@ public class CliTests
     {
         string[] names =
             ["run", "attach", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "worktree", "sign",
-                "clean"];
+                "clean", "completion"];
         foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"])
-            .Append(["worktree", "list", "--help"]))
+            .Append(["worktree", "list", "--help"]).Append(["completion", "query", "--help"]))
         {
             foreach (var line in Render(args).Split('\n'))
                 Assert.True(line.TrimEnd().Length <= 80, line);

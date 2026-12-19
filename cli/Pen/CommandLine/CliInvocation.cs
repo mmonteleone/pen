@@ -118,6 +118,23 @@ internal sealed record ToolsInvocation : CliInvocation;
 /// <summary>pen init: writes a starting .pen/config.toml.</summary>
 internal sealed record InitInvocation : CliInvocation;
 
+/// <summary>pen completion bash, zsh or fish: prints that shell's completion script.</summary>
+internal sealed record CompletionScriptInvocation(CompletionShell Shell) : CliInvocation;
+
+/// <summary>A shell Pen has a completion script for.</summary>
+internal enum CompletionShell
+{
+    Bash,
+    Zsh,
+    Fish,
+}
+
+/// <summary>pen completion query: prints what the last word of a command line could be, for the scripts.</summary>
+/// <param name="Words">
+/// Every word after pen up to the cursor, exactly as given; the last, which may be empty, is the one to complete.
+/// </param>
+internal sealed record CompletionQueryInvocation(IReadOnlyList<string> Words) : CliInvocation;
+
 /// <summary>Help or the version: pen --help, pen &lt;subcommand&gt; --help, pen --version.</summary>
 /// <param name="ParseResult">
 /// The parse to invoke (<see cref="CommandTree.InvokeBuiltin"/>) for what it asks for.

@@ -6,8 +6,8 @@ using System.Text;
 namespace Pen.Platform;
 
 /// <summary>
-/// Reads the files embedded in the binary (compose.yaml, image/, proxy/, templates/, tools/),
-/// named by their repo-relative paths.
+/// Reads the files embedded in the binary: compose.yaml, image/, proxy/, templates/ and tools/, named by their
+/// repo-relative paths, and the completion scripts, completion/pen.&lt;shell&gt;.
 /// </summary>
 internal static class Embedded
 {

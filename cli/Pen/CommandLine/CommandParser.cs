@@ -288,6 +288,16 @@ internal static class CommandParser
             return new WorktreeRemoveInvocation(ReadTokens(result, tree.WorktreeRemovePath).Single(),
                 result.GetValue(tree.WorktreeRemoveForce));
         }
+        if (parsed == tree.Completion)
+            throw CreateUsageError("missing the shell (bash, zsh or fish)", tree.Completion);
+        if (parsed == tree.CompletionBash)
+            return new CompletionScriptInvocation(CompletionShell.Bash);
+        if (parsed == tree.CompletionZsh)
+            return new CompletionScriptInvocation(CompletionShell.Zsh);
+        if (parsed == tree.CompletionFish)
+            return new CompletionScriptInvocation(CompletionShell.Fish);
+        if (parsed == tree.CompletionQuery)
+            return new CompletionQueryInvocation(ReadTokens(result, tree.CompletionQueryWords));
         if (parsed == tree.Tools)
             return new ToolsInvocation();
         if (parsed == tree.Init)

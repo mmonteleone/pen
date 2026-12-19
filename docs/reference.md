@@ -2,7 +2,7 @@
 
 Put Pen options before the program name. In `pen --tool go claude --help`, Pen installs Go and Claude prints its help. Run `pen --help` or `pen <subcommand> --help` for usage in the terminal.
 
-[Options](#options) · [Output and exit codes](#output) · [Upgrading and cleaning up](#upgrading-and-cleaning-up)
+[Options](#options) · [Output and exit codes](#output) · [Shell completion](#shell-completion) · [Upgrading and cleaning up](#upgrading-and-cleaning-up)
 
 ## Commands
 
@@ -26,6 +26,7 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen watch [--all] [--no-ask] [--no-notify] [--verbose]` | [Approve blocked requests](network.md#decide-while-the-agent-waits) as they happen, and show each request the proxy refuses, can't reach or held |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | [Sign unpushed commits](sessions.md#commit-signing) with your host key |
+| `pen completion bash`, `zsh`, `fish` | Print a [Tab completion](#shell-completion) script for that shell |
 | `pen upgrade [--no-cache]` | Rebuild the base, agent, and tool images, pull a newer Docker-in-Docker image, and pull [Pen's proxy image](sessions.md#the-proxys-image) if it's missing |
 | `pen clean [--stale]` | [Reset the shared home and Docker data](#clean-up) for this repo or clear stale state across projects |
 
@@ -68,6 +69,28 @@ For scripts, read tables, listings, paths, and help from stdout. Pen sends promp
 Sessions and `pen attach` return the program's exit status. Pen's own commands exit 0 on success, 2 for usage errors, and 1 for other failures. `pen clean --stale` warns for each skipped project and exits 1 if it skipped any.
 
 Headings (table headers, listing titles, and help sections) are in capitals. On a terminal, Pen also colors them and message labels. It never colors output sent to a file or another program. Set `NO_COLOR` to any non-empty value, or `TERM=dumb`, to turn color off.
+
+## Shell completion
+
+`pen completion bash`, `pen completion zsh` and `pen completion fish` print a script that makes Tab complete Pen's words. Turn it on with one line in your shell's startup file, then open a new shell:
+
+| Shell | File | Line |
+|---|---|---|
+| bash | `~/.bashrc` (`~/.bash_profile` on macOS) | `source /dev/stdin <<< "$(pen completion bash)"` |
+| zsh | `~/.zshrc`, after `compinit` | `source <(pen completion zsh)` |
+| fish | `~/.config/fish/config.fish` | `pen completion fish \| source` |
+
+Pen doesn't edit your startup files. Homebrew packages aren't available yet.
+
+Tab completes subcommands, options, the agents and tools you can name, session IDs for `pen attach --session`, and the linked worktrees of this repo for `pen worktree remove`. zsh and fish show a description beside each. Options appear once you type `-`.
+
+After the name of the command to run, Tab completes file names only. Many programs' own completion runs the program, which here would be on the host, outside the sandbox, and the agent can write the files it reads. For example, completing `make` targets runs `make` against a Makefile the agent can change.
+
+Pen offers only candidates made of letters, digits and `_ . / @ % + , : = -`, since the shells insert them unquoted. A name with combining accents (decomposed form) isn't offered either. A worktree whose path needs quoting, such as one with a space, isn't offered, but file name completion still reaches it. Session IDs come from files without asking whether Pen is still running, so a session whose Pen was killed may still be offered, and `pen attach` then says it isn't running.
+
+In macOS's bash 3.2, Tab also gives file names where Pen has nothing to offer. Newer bash, zsh and fish give none.
+
+zsh's default Tab binding, `expand-or-complete`, itself expands a `$(…)` you've typed when you press Tab, for any command. Pen can't change that.
 
 ## Upgrading and cleaning up
 

@@ -216,7 +216,7 @@ public class SourceStyleTests
     }
 
     /// <summary>Finds cli/ by walking up from the test assembly (cli/Pen.Tests/bin/…).</summary>
-    private static string FindCliDir()
+    internal static string FindCliDir()
     {
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
         {

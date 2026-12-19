@@ -233,6 +233,24 @@ internal sealed class CommandTree
         CleanStale = AddFlag(Clean, "--stale", null, "instead, across every project, remove what projects you " +
             "have moved or deleted left behind (sandbox, project-layer images, approvals and logs) and tools " +
             "images built on an old base image");
+
+        Completion = AddCommand(
+            "completion", "print the tab completion script for bash, zsh or fish", CompletionDetails);
+        // Never invoked: the parser refuses pen completion without a shell, with Pen's own message.
+        Completion.SetAction(_ => 0);
+        CompletionBash = AddCommand(Completion, "bash", "print the script for bash", CompletionScriptDetails);
+        CompletionZsh = AddCommand(Completion, "zsh", "print the script for zsh", CompletionScriptDetails);
+        CompletionFish = AddCommand(Completion, "fish", "print the script for fish", CompletionScriptDetails);
+        CompletionQuery = AddCommand(Completion, "query", "print what the last word could be, for the scripts",
+            CompletionQueryDetails);
+        CompletionQuery.Hidden = true;
+        CompletionQueryWords = new Argument<string[]>("word")
+        {
+            Arity = ArgumentArity.ZeroOrMore,
+            Description = "every word after pen up to the cursor, after a --; the last, which may be empty, is the " +
+                "one to complete",
+        };
+        CompletionQuery.Arguments.Add(CompletionQueryWords);
     }
 
     /// <summary>Gets the root command: running a command or a shell, and the subcommands under it.</summary>
@@ -360,6 +378,21 @@ internal sealed class CommandTree
     public SclCommand Clean { get; }
 
     public Option<bool> CleanStale { get; }
+
+    /// <summary>Gets pen completion, which only groups its subcommands.</summary>
+    public SclCommand Completion { get; }
+
+    public SclCommand CompletionBash { get; }
+
+    public SclCommand CompletionZsh { get; }
+
+    public SclCommand CompletionFish { get; }
+
+    /// <summary>Gets pen completion query, hidden: what the scripts run on each Tab.</summary>
+    public SclCommand CompletionQuery { get; }
+
+    /// <summary>Gets pen completion query's words: the command line to complete, without pen.</summary>
+    public Argument<string[]> CompletionQueryWords { get; }
 
     /// <summary>Writes what a help or version request asks for to <paramref name="output"/>.</summary>
     /// <returns>The exit code: 0.</returns>
@@ -1028,6 +1061,45 @@ internal sealed class CommandTree
         listed with the commands to remove them by hand, never removed. A project with
         an open session is skipped. What it would remove is listed on stderr, and it
         asks before removing any of it.
+
+        """;
+
+    private const string CompletionDetails = """
+        pen completion bash
+        pen completion zsh
+        pen completion fish
+
+        Prints a script that makes Tab complete pen's subcommands, options, agents,
+        tools, session IDs and worktree paths. Turn it on with one line in your shell's
+        startup file, then open a new shell:
+
+          bash  in ~/.bashrc (~/.bash_profile on macOS):
+                source /dev/stdin <<< "$(pen completion bash)"
+          zsh   in ~/.zshrc, after compinit:
+                source <(pen completion zsh)
+          fish  in ~/.config/fish/config.fish:
+                pen completion fish | source
+
+        After the name of the command to run, Tab completes file names only: many
+        programs' own completion runs the program, which would be here on the host,
+        outside the sandbox. In bash 3.2, macOS's own, Tab also completes file names
+        where pen has nothing to offer.
+
+        To run a program named completion in the sandbox, use pen run completion.
+
+        """;
+
+    private const string CompletionScriptDetails = """
+        pen completion --help says how to turn completion on with it.
+
+        """;
+
+    private const string CompletionQueryDetails = """
+        pen completion query -- <word…>
+
+        Prints files or none, what the shell should offer when no candidate follows,
+        then a line for each candidate: the whole word, then a tab and its description.
+        The scripts run it on each Tab. It changes nothing and starts no process.
 
         """;
 }

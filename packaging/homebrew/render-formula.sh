@@ -56,6 +56,7 @@ class Pen < Formula
 
   def install
     bin.install "pen"
+    generate_completions_from_executable(bin/"pen", "completion")
   end
 
   def caveats
