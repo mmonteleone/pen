@@ -74,7 +74,7 @@ cd pen
 cli/install.sh
 ```
 
-The installer writes `~/.local/bin/pen`. Make sure `~/.local/bin` is on your `PATH`, then run `pen --version`. For prebuilt binaries, see [Releases](https://github.com/mmonteleone/pen/releases). Homebrew packages aren't available yet.
+The installer writes `~/.local/bin/pen`. Make sure `~/.local/bin` is on your `PATH`, then run `pen --version`. For prebuilt binaries, see [Releases](https://github.com/mmonteleone/pen/releases). Homebrew packages aren't available yet. To turn on Tab completion, see [Shell completion](docs/reference.md#shell-completion).
 
 ### Start a session
 

@@ -122,3 +122,4 @@ case ":$PATH:" in
   *":$DEST:"*) ;;
   *) echo "note: $DEST isn't on your PATH" ;;
 esac
+echo "note: for tab completion, see pen completion --help"
