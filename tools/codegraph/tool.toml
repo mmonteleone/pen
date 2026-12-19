@@ -1,5 +1,6 @@
 # CodeGraph, the code index for agents, by major version (codegraph:1 is the newest 1.x,
-# refreshed when pen upgrade rebuilds the base). /etc/pen/gitignore ignores .codegraph/.
+# refreshed when pen upgrade rebuilds the base). /etc/pen/gitignore ignores .codegraph/ and
+# what the wrapper's background build leaves beside it.
 default = "1"
 # Major versions that install on Linux from npm. A new major version needs this recipe updated.
 version = '^1$'

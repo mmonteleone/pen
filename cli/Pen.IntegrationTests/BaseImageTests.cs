@@ -49,7 +49,8 @@ public sealed class BaseImageTests(BaseImageTests.Fixture fixture) : IClassFixtu
     [Fact(DisplayName = "system gitconfig: core.excludesfile=/etc/pen/gitignore")]
     public void SystemGitConfigHasPensExcludesFile() => AssertSystemGitConfig("core.excludesfile=/etc/pen/gitignore");
 
-    [Fact(DisplayName = "system gitignore lists .codegraph/")]
+    [Fact(DisplayName =
+        "system gitignore lists .codegraph/ and its build's .codegraph-building.*/ and .codegraph-old.*/")]
     public void SystemGitIgnoreListsCodeGraph() => AssertPassed("gitignore_codegraph");
 
     [Fact(DisplayName = "signing off via GIT_CONFIG_* (commit.gpgsign, tag.gpgsign = false)")]
@@ -146,7 +147,7 @@ public sealed class BaseImageTests(BaseImageTests.Fixture fixture) : IClassFixtu
                 ! test -e /home/agent
                 """);
             probe.Add("gitignore_codegraph", """
-                grep -qx '.codegraph/' /etc/pen/gitignore
+                for name in .codegraph/ '.codegraph-building.*/' '.codegraph-old.*/'; do grep -qxF "$name" /etc/pen/gitignore || exit 1; done
                 """);
             probe.Add("signing_off", """
                 [ "$(git config commit.gpgsign)" = false ] && [ "$(git config tag.gpgsign)" = false ]

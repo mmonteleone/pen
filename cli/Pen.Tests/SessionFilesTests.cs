@@ -187,6 +187,26 @@ public class SessionFilesTests
         Assert.Equal("65534:65534", SessionFiles.ChooseDindAnchor("0", "0"));
     }
 
+    /// <summary>
+    /// PEN_ENCLOSED is 1 in the env of a session another project's open session encloses (one started in the folder
+    /// holding the repo).
+    /// </summary>
+    [Fact]
+    public void ASessionAnotherProjectsOpenSessionEnclosesIsMarkedEnclosed()
+    {
+        using var t = new TempDir();
+        var outer = new SessionDir("pen-ws-11111111",
+            Path.Combine(t.Host().GetRuntimeDir("pen-ws-11111111"), "sessions", "bbbb0001"));
+        Directory.CreateDirectory(outer.Path);
+        File.WriteAllText(outer.EnvFile, $"PROJECT_DIR={t.Path}\n");
+        File.WriteAllText(outer.ComposeFile, "");
+        string[] env = [];
+
+        Run(t, docker: false, atStarted: session => env = File.ReadAllLines(session.EnvFile));
+
+        Assert.Contains("PEN_ENCLOSED=1", env);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -235,7 +255,7 @@ public class SessionFilesTests
         Assert.Equal(
             ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
                 "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES",
-                "PEN_DIND_ANCHOR"],
+                "PEN_DIND_ANCHOR", "PEN_ENCLOSED"],
             env.Select(line => line[..line.IndexOf('=')]));
         Assert.Equal([
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
@@ -253,7 +273,9 @@ public class SessionFilesTests
                 : null);
         Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
         var gitDir = Path.Combine(t.Path, "repo", ".git");
-        Assert.Equal(["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", "PEN_DIND_ANCHOR=501:20"], env[12..]);
+        Assert.Equal(
+            ["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", "PEN_DIND_ANCHOR=501:20", "PEN_ENCLOSED=0"],
+            env[12..]);
         // The agent's .git is an empty tmpfs, read-only, until the git filter is mounted over it, and nothing of
         // the .git mounts is inside it; so is dind's, where proxy-dind mounts the filter.
         Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());

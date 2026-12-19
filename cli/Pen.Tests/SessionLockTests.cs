@@ -715,6 +715,73 @@ public sealed class SessionLockTests : IDisposable
     }
 
     /// <summary>
+    /// Only other projects' open sessions started in a folder holding the project, or in the project's dir itself,
+    /// enclose it: not one inside it, or in a folder whose name only starts with the project's, or the project's own,
+    /// or one that has ended.
+    /// </summary>
+    [Fact]
+    public void FindEnclosing_FindsOnlyOtherProjectsOpenSessionsAtOrHoldingTheProject()
+    {
+        Assert.Empty(SessionRegistry.FindEnclosing(_host, Key, _main.Dir));
+
+        using var inside = OpenElsewhere("pen-sub-11111111", "bbbb0001", _t.Sub("repo", "sub"));
+        using var prefix = OpenElsewhere("pen-re-33333333", "dddd0001", Path.Combine(_t.Path, "re"));
+        using var own = OpenSession("aaaa0001", new Project(_t.Path, Key, _main.CommonGitDir, _main.RepoDir));
+        OpenElsewhere("pen-ended-44444444", "ffff0001", _t.Path, owned: false);
+        File.Delete(new SessionDir("pen-ended-44444444",
+            Path.Combine(_host.GetRuntimeDir("pen-ended-44444444"), "sessions", "ffff0001")).ComposeFile);
+
+        Assert.Empty(SessionRegistry.FindEnclosing(_host, Key, _main.Dir));
+
+        using var same = OpenElsewhere("pen-same-22222222", "cccc0001", _main.Dir);
+        using var outer = OpenElsewhere("pen-ws-55555555", "eeee0001", _t.Path);
+
+        Assert.Equal(["cccc0001", "eeee0001"],
+            SessionRegistry.FindEnclosing(_host, Key, _main.Dir).Select(s => s.Id));
+    }
+
+    /// <summary>
+    /// A session whose folder was renamed while it ran still encloses the projects in it, by the folder it pinned,
+    /// whether its Pen runs or has exited.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FindEnclosing_FindsASessionWhoseFolderWasRenamed_ByThePinnedFolder(bool owned)
+    {
+        var old = _t.Sub("old");
+        Git.Repo(_t.Sub("old", "repo-01"));
+        using var session = OpenPinned("pen-old-11111111", "bbbb0001", old);
+        if (!owned)
+            session.Dispose();
+        var moved = Path.Combine(_t.Path, "new");
+        Directory.Move(old, moved);
+        var repo = Project.Resolve(Path.Combine(moved, "repo-01"), _host);
+
+        Assert.Equal(["bbbb0001"], SessionRegistry.FindEnclosing(_host, repo.Key, repo.Dir).Select(s => s.Id));
+    }
+
+    /// <summary>
+    /// A session whose env or trusted-roots file is gone by the time it's read (here, left as a dangling symlink,
+    /// which File.Exists counts) doesn't enclose the project, and doesn't fail the look.
+    /// </summary>
+    [Theory]
+    [InlineData("env")]
+    [InlineData("trusted-roots")]
+    public void FindEnclosing_SkipsASessionWhoseRecordsGoWhileItReads(string record)
+    {
+        using var gone = OpenElsewhere("pen-ws-55555555", "eeee0001", Path.Combine(_t.Path, "elsewhere"));
+        var s = new SessionDir("pen-ws-55555555",
+            Path.Combine(_host.GetRuntimeDir("pen-ws-55555555"), "sessions", "eeee0001"));
+        var file = record == "env" ? s.EnvFile : s.TrustedRootsFile;
+        File.Delete(file);
+        File.CreateSymbolicLink(file, Path.Combine(_t.Path, "missing", "file"));
+        using var outer = OpenElsewhere("pen-out-66666666", "aaaa0001", _t.Path);
+
+        Assert.Equal(["aaaa0001"], SessionRegistry.FindEnclosing(_host, Key, _main.Dir).Select(s => s.Id));
+    }
+
+    /// <summary>
     /// Runs a --docker session in <paramref name="first"/> whose compose run waits, calls
     /// <paramref name="whileRunning"/> with the number of docker calls so far, then lets the first end normally.
     /// </summary>

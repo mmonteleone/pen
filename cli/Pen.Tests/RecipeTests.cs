@@ -318,9 +318,12 @@ public class RecipeTests
         Assert.Contains("\nCOPY --chmod=0755 npm-agent.sh /opt/pen/lib/npm-agent.sh\n", Embedded.ReadText("image/Dockerfile"));
     }
 
-    [Fact]
-    public void TheCodegraphIndexIsIgnoredInEverySession() =>
-        Assert.Contains(".codegraph/", Embedded.ReadText("image/gitignore").Split('\n'));
+    [Theory]
+    [InlineData(".codegraph/")]
+    [InlineData(".codegraph-building.*/")]
+    [InlineData(".codegraph-old.*/")]
+    public void TheCodegraphIndexIsIgnoredInEverySession(string name) =>
+        Assert.Contains(name, Embedded.ReadText("image/gitignore").Split('\n'));
 
     [Fact]
     public void AllSettingsAreRead()

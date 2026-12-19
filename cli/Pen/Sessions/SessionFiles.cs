@@ -267,6 +267,9 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
             ["PEN_PROXY_IMAGE"] = prepared.ProxyImage,
             ["PEN_PROXY_FEATURES"] = string.Join(',', CreateProxyConfig(prepared).Features),
             ["PEN_DIND_ANCHOR"] = ChooseDindAnchor(uid, gid),
+            // Whether another project's open session encloses this one, whose agent could race what the agent's
+            // container runs by path in the project (the codegraph tool doesn't index then).
+            ["PEN_ENCLOSED"] = SessionRegistry.FindEnclosing(host, project.Key, project.Dir).Count > 0 ? "1" : "0",
         };
     }
 

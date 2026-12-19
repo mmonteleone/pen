@@ -18,6 +18,7 @@ See [configuration](configuration.md) for the settings mentioned here. The bound
 - [Project files host tools act on](#project-files-host-tools-act-on)
 - [The sandbox home](#the-sandbox-home)
 - [Shared caches](#shared-caches)
+- [Nested projects](#nested-projects)
 - [Network and credentials](#network-and-credentials)
 - [Hidden and replaced files](#hidden-and-replaced-files)
 - [Protected files](#protected-files)
@@ -115,6 +116,10 @@ At session end and when you run `pen home`, Pen warns about repos at the home's 
 All sandboxes share `~/.cache/pen/nuget/`. An agent can replace package assemblies that later run in another sandbox, or hold NuGet locks and interrupt other restores.
 
 Inside the sandbox, Pen mounts this cache at the same path your host uses for NuGet. Your host's own cache stays separate. Keep host tools out of `~/.cache/pen`. To reset the shared cache, delete `~/.cache/pen/nuget` while no sessions are running.
+
+## Nested projects
+
+When one session's project is inside another's, such as a session in `/ws/clone` while another runs in `/ws`, the outer session's agent can write in the inner project. A tool in the inner session that reads and writes project files by path, following symlinks, can be raced into reading or writing the inner sandbox home. [CodeGraph](tools.md#codegraph) is such a tool, so Pen doesn't index a project when another project's session is already running in a directory that holds it. Pen can't tell when the outer session starts after the inner one, and it doesn't stop the inner agent from running CodeGraph itself.
 
 ## Network and credentials
 
