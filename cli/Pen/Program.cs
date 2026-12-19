@@ -69,7 +69,8 @@ internal static class Program
     /// pen upgrade, pen allow &lt;domain…&gt; and pen deny &lt;domain…&gt; the user config, the rest the project.
     /// Of the project commands, only a session, the pen allow and pen deny listings and pen trust load the project
     /// config; pen upgrade, pen allow &lt;domain…&gt; and pen deny &lt;domain…&gt; read it tolerantly or only to
-    /// apply to running sessions.
+    /// apply to running sessions. pen completion runs first too: it has to work without HOME, so its query reads the
+    /// host only where it needs it, and it never leaves the start directory, which would create Pen's state dir.
     /// </remarks>
     private static int Run(string[] args)
     {
@@ -90,6 +91,12 @@ internal static class Program
             case ListDefaultDomainsInvocation:
                 Out.WriteStdout(AllowCommand.FormatDefaults());
                 return 0;
+            case CompletionScriptInvocation script:
+                return new CompletionScriptCommand(script.Shell).Run();
+            case CompletionQueryInvocation query:
+                return new CompletionQueryCommand(
+                    HostEnv.FromProcess, HostEnv.TryReadWorkingDirectory, new CommandTree(() => null, catalog))
+                    .Run(query.Words);
         }
 
         var host = HostEnv.FromProcess();

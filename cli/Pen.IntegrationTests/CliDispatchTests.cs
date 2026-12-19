@@ -2,8 +2,8 @@ using System.Text.RegularExpressions;
 
 namespace Pen.IntegrationTests;
 
-/// <summary>The installed pen's command line: version, help, usage errors, pen init, pen tools, pen ls, pen home
-/// and where --port and --tool go.</summary>
+/// <summary>The installed pen's command line: version, help, usage errors, pen init, pen tools, pen ls, pen home,
+/// pen completion and where --port and --tool go.</summary>
 public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture<IntegrationFixture>
 {
     private PenCli Cli => fixture.Cli;
@@ -230,6 +230,56 @@ public sealed class CliDispatchTests(IntegrationFixture fixture) : IClassFixture
                     + "creates it\n",
             result.Describe());
         Assert.False(Directory.Exists(runtimeDir), $"pen home created {runtimeDir}");
+    }
+
+    [Theory(DisplayName = "pen completion prints a script that its shell parses")]
+    [InlineData("bash", "complete -o default -F _pen_complete pen")]
+    [InlineData("zsh", "#compdef pen")]
+    [InlineData("fish", "complete -c pen ")]
+    public void CompletionPrintsAScriptItsShellParses(string shell, string registration)
+    {
+        var script = Cli.Run("completion", shell);
+
+        Assert.True(
+            script.ExitCode == 0 && script.Stderr.Length == 0
+                && script.Stdout.Contains(registration, StringComparison.Ordinal),
+            script.Describe());
+
+        var path = IntegrationEnvironment.FindOnPath(shell);
+        Assert.SkipWhen(path == null, $"{shell} not installed: skipped the check of its script");
+        var file = Path.Combine(fixture.Scratch, "completion." + shell);
+        File.WriteAllText(file, script.Stdout);
+        var parsed = Cli.Wrap(path, "-n", file).Run();
+
+        Assert.True(parsed.ExitCode == 0 && parsed.Output.Length == 0, parsed.Describe());
+    }
+
+    [Fact(DisplayName = "pen completion query offers a linked worktree, and with no HOME no sessions, quietly")]
+    public void CompletionQueryOffersAWorktree_AndNeedsNoHome()
+    {
+        var project = fixture.CreateProject();
+        var worktree = Path.Combine(fixture.Scratch, "completed-worktree");
+        project.RunGit("worktree", "add", "-q", "-b", "completed", worktree);
+        var cli = Cli.WithWorkingDirectory(project.Dir);
+        var homeless = cli.WithEnvironment("HOME", null);
+
+        var relative = cli.Run("completion", "query", "--", "worktree", "remove", "");
+        var absolute = homeless.Run("completion", "query", "--", "worktree", "remove", "/");
+        var sessions = homeless.Run("completion", "query", "--", "attach", "--session", "");
+
+        var fromProject = Path.GetRelativePath(project.Dir, worktree);
+        Assert.Multiple(
+            () => Assert.True(
+                relative.ExitCode == 0 && relative.Stdout == $"files\n{fromProject}\tcompleted\n"
+                    && relative.Stderr.Length == 0,
+                relative.Describe()),
+            () => Assert.True(
+                absolute.ExitCode == 0 && absolute.Stdout == $"files\n{worktree}\tcompleted\n"
+                    && absolute.Stderr.Length == 0,
+                absolute.Describe()),
+            () => Assert.True(
+                sessions.ExitCode == 0 && sessions.Stdout == "none\n" && sessions.Stderr.Length == 0,
+                sessions.Describe()));
     }
 
     [Fact(DisplayName = "an LD_PRELOAD in the user's [env] is refused before any session")]
