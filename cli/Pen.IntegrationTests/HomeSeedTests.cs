@@ -81,6 +81,12 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
             !fixture.OtherProject.Stdout.Contains("local edit", StringComparison.Ordinal),
             fixture.OtherProject.Describe());
 
+    [Fact(DisplayName = "a setting Claude saved in the sandbox outlives the next start, and the seed's keys still win")]
+    public void ClaudeSettingsAreMerged() => AssertLine(fixture.Second, "theme=sandbox-theme mode=bypassPermissions");
+
+    [Fact(DisplayName = "...and Codex's")]
+    public void CodexSettingsAreMerged() => AssertLine(fixture.Second, "codex-merged");
+
     [Fact(DisplayName = "with no .claude.json in the seed, Claude's MCP servers are the sandbox's own")]
     public void McpServersAreTheSandboxsOwn() => AssertLine(fixture.Second, "mcp=[\"from-sandbox\"]");
 
@@ -202,6 +208,8 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
             RunFirstSession();
             Second = RunSeeded("""
                 tail -1 ~/.claude/CLAUDE.md; echo "mcp=$(jq -c ".mcpServers | keys" ~/.claude.json)"; cat ~/.codex/auth.json; echo; cat ~/.claude/.credentials.json; echo
+                echo "theme=$(jq -r .theme ~/.claude/settings.json) mode=$(jq -r .permissions.defaultMode ~/.claude/settings.json)"
+                grep -q "^approval_policy = \"never\"" ~/.codex/config.toml && grep -q "^model = \"sandbox-model\"" ~/.codex/config.toml && echo codex-merged
                 """).RequireSuccess();
             SeedClaudeMdAfterEdit = File.ReadAllText(SeedClaudeMd);
             OtherProject = Cli.Run("run", "tail", "-1", "/home/agent/.claude/CLAUDE.md");
@@ -249,6 +257,8 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 git commit -q --allow-empty -m "sandbox commit" && echo committed
                 mkdir -p .codegraph && touch .codegraph/db && echo "status=[$(git status --porcelain)]"
                 echo "local edit" >>~/.claude/CLAUDE.md
+                jq ".theme = \"sandbox-theme\" | .permissions.defaultMode = \"default\"" ~/.claude/settings.json >~/.claude/edit.json && mv ~/.claude/edit.json ~/.claude/settings.json
+                sed -i "s/^approval_policy = .*/approval_policy = \"on-request\"/" ~/.codex/config.toml && echo "model = \"sandbox-model\"" >>~/.codex/config.toml
                 touch -d "next year" ~/.claude/CLAUDE.md
                 printf "%s" "project login" >~/.codex/auth.json
                 printf "%s" "claude login" >~/.claude/.credentials.json

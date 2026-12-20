@@ -79,7 +79,7 @@ Put settings you want in every sandbox under `~/.config/pen/home/`, using their 
 
 Pen creates a starter seed on first run, including a `.gitconfig` with your Git name and email when it can read them. Edit that file to choose the identity for sandbox commits. Your host signing keys and credential helpers aren't copied.
 
-Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. Known credential files, Docker settings, and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
+Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. The agents' settings files (`.claude/settings.json`, `.codex/config.toml`, `.config/opencode/opencode.json`, `.pi/agent/settings.json`) are merged instead: the seed's keys win, and settings the agent saved for itself stay. Known credential files, Docker settings, and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
 
 You can link individual skills or settings directories into the seed. Pen copies their contents, so sandbox edits don't change the originals. See [Home seed](home-seed.md) for examples, link restrictions, and Claude project memory.
 

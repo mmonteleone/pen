@@ -101,6 +101,7 @@ ENV NODE_USE_ENV_PROXY=1 \
 
 COPY --chmod=0755 entrypoint.sh /usr/local/bin/pen-entrypoint
 COPY --chmod=0755 sync-seed.sh docker-proxy.sh /usr/local/lib/pen/
+COPY --chmod=0644 merge-settings.py /usr/local/lib/pen/
 # The install helper for agent recipes from npm (claude, codex, opencode, pi). It's off
 # PATH, in /opt/pen where the agents go, and root's like the rest of /opt/pen. Changing it
 # gives the base a new ID and so every tools image a new tag (ToolsImage.Tag covers that ID),
