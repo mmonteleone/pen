@@ -137,6 +137,7 @@ internal sealed class EgressAsks
                 _metrics.EgressHoldLimited.Add(1);
                 return null;
             }
+            var opened = false;
             if (!_open.TryGetValue((host, port), out var ask))
             {
                 if (_open.Count >= _settings.MaxAsks)
@@ -145,11 +146,15 @@ internal sealed class EgressAsks
                     return null;
                 }
                 ask = Open(client, method, host, port);
+                opened = true;
             }
             var hold = new EgressHold(this, ask);
             ask.Add(hold);
             Volatile.Write(ref _held, _held + 1);
             _metrics.EgressHeld.Add(1);
+            // Only once its request counts, so whoever sees the ask finds it in Held.
+            if (opened)
+                _events.Publish(ask.Asked);
             return hold;
         }
     }
@@ -237,7 +242,8 @@ internal sealed class EgressAsks
         }
     }
 
-    /// <summary>Opens an ask for <paramref name="host"/> and <paramref name="port"/> and publishes it.</summary>
+    /// <summary>Opens an ask for <paramref name="host"/> and <paramref name="port"/>, which the caller publishes once
+    /// it holds its first request.</summary>
     private EgressAsk Open(string client, string method, string host, int port)
     {
         var now = _time.GetUtcNow();
@@ -253,8 +259,6 @@ internal sealed class EgressAsks
             null,
             _settings.HoldTimeout,
             Timeout.InfiniteTimeSpan);
-        // Once its deadline runs, from when it opened.
-        _events.Publish(ask.Asked);
         return ask;
     }
 
