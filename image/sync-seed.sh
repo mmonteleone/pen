@@ -46,7 +46,10 @@ replace_file() {
 merge_file() {
   local from=$1 to=$2 rel=$3 status=0 label=${4/json/JSON}
   label=${label/toml/TOML}
-  "$python" -I "$merger" "$4" "$from" "$to" ${5:+"$5"} || status=$?
+  # The session's env is the user's [env], which can name files the agent
+  # made: a TZ naming a FIFO would hold the start in Python's tzset. The merger
+  # needs none of it (PATH is kept only for a PEN_SEED_PYTHON without a /).
+  /usr/bin/env -i PATH="$PATH" "$python" -I "$merger" "$4" "$from" "$to" ${5:+"$5"} || status=$?
   case $status in
     0) return 0 ;;
     10) warn "couldn't merge $rel from the home seed, whose copy isn't $label settings: replacing it" ;;
