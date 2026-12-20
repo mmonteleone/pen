@@ -137,13 +137,13 @@ Create `tools/<name>/` with `tool.toml` and `install.sh`:
 - `tool.toml` defines the default and accepted versions, allowed domains, and environment variables.
 - `install.sh` receives versions as separate arguments and runs as root during the image build. Recipes must work independently.
 
-A recipe may also carry other flat files beside `install.sh`, such as a config file or a wrapper script to install. Name them with lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit, and keep them out of subdirectories. During the install, `install.sh` finds each at `/pen-recipe/<file>`, read-only, and installs what it needs with the owner and mode it needs. Each file's name and content are part of the tools image's tag, so editing, adding or removing one rebuilds the image on next use.
+A recipe may also carry other flat files beside `install.sh`, such as a config file or a wrapper script to install. Name them with lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit, and keep them out of subdirectories. They must be UTF-8 text files, since Pen loads them as text and doesn't support binary files. During the install, `install.sh` finds each at `/pen-recipe/<file>`, read-only, and installs what it needs with the owner and mode it needs. Each file's name and content are part of the tools image's tag, so editing, adding or removing one rebuilds the image on next use.
 
 Rebuild the CLI and try `pen --tool <name>`. Set `kind = "agent"` for an agent: `pen tools` lists it separately, and `pen <name>` selects it automatically. Set `hidden = true` for test-only recipes such as `pen-test` and `pen-test-b`.
 
 For npm-distributed agents, use `/opt/pen/lib/npm-agent.sh`. It installs with the base image's Node into `/opt/pen/<command>`, then links a native binary or wraps a JavaScript entry in `/usr/local/bin`. It also enforces the oldest supported release and verifies pinned versions. See the [helper's header](image/npm-agent.sh) for flags and the existing agent recipes for examples.
 
-Keep agent-specific setup, including auto-update switches and managed config, in the recipe's `install.sh`. Changing the shared helper rebuilds the base and reinstalls all agents on next use.
+Keep agent-specific setup, including auto-update switches and managed config, in the recipe (its `install.sh` or a file it installs). Changing the shared helper rebuilds the base and reinstalls all agents on next use.
 
 Update the [tools reference](docs/tools.md) and run the relevant integration classes under rootful and rootless Docker.
 

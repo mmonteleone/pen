@@ -67,7 +67,7 @@
     <!-- Only the proxy files the CLI reads: the rest of proxy/ builds Pen's proxy image. -->
     <EmbeddedResource Include="$(RepoRoot)proxy/allowlist.txt" LogicalName="proxy/%(Filename)%(Extension)" />
     <EmbeddedResource Include="$(RepoRoot)templates/**/*" LogicalName="templates/%(RecursiveDir)%(Filename)%(Extension)" />
-    <!-- Dot files such as .DS_Store would be errors: a recipe is exactly its two files. -->
+    <!-- Dot files such as .DS_Store would be errors: a recipe's files are never dot files. -->
     <EmbeddedResource Include="$(RepoRoot)tools/**/*" Exclude="$(RepoRoot)tools/**/.*" LogicalName="tools/%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- The shells' completion scripts, which pen completion prints. -->
     <EmbeddedResource Include="Completion/pen.*" LogicalName="completion/%(Filename)%(Extension)" />

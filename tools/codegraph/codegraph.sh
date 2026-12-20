@@ -42,8 +42,8 @@ index_project() {
   if [ -L "$index" ] || { [ -e "$index" ] && [ ! -d "$index" ]; }; then return 0; fi
   if [ ! -e "$index" ]; then
     new=$(build "$root") || return 0
-    # mv -T fails, rather than put it inside, where a .codegraph/ appeared meanwhile (the
-    # host's, say).
+    # mv -T fails, rather than put it inside, where a non-empty .codegraph/ appeared meanwhile
+    # (the host's, say); an empty one that appeared meanwhile is replaced.
     mv -T "$new" "$index" 2>/dev/null || rm -rf "$new"
     return 0
   fi

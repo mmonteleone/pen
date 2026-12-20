@@ -119,7 +119,9 @@ Inside the sandbox, Pen mounts this cache at the same path your host uses for Nu
 
 ## Nested projects
 
-When one session's project is inside another's, such as a session in `/ws/clone` while another runs in `/ws`, the outer session's agent can write in the inner project. A tool in the inner session that reads and writes project files by path, following symlinks, can be raced into reading or writing the inner sandbox home. [CodeGraph](tools.md#codegraph) is such a tool, so Pen doesn't index a project when another project's session is already running in a directory that holds it. Pen can't tell when the outer session starts after the inner one, and it doesn't stop the inner agent from running CodeGraph itself.
+When one session's project is inside another's, such as a session in `/ws/clone` while another runs in `/ws`, the outer session's agent can write in the inner project. A tool in the inner session that reads and writes project files by path, following symlinks, can be raced into reading or writing the inner sandbox home. [CodeGraph](tools.md#codegraph) is such a tool, so Pen doesn't index a project when another project's session is already running in a directory that holds it. Pen can't tell when the outer session starts after the inner one.
+
+Even where Pen builds no index, the inner session's CodeGraph MCP server, if registered, still runs `codegraph serve`, which uses an index that appears in its project later. The outer session's agent can create one itself with `codegraph init` in the inner project and plant a symlink there that points at a file in the inner session's sandbox home. The inner server's watcher then indexes that file into `.codegraph/`, where the outer agent can read it. For a project that runs inside another session's project, leave out `--tool codegraph` (and its MCP registration) in the inner session.
 
 ## Network and credentials
 
