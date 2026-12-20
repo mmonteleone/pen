@@ -57,6 +57,20 @@ public class ComposeHardeningTests
     }
 
     [Fact]
+    public void OnlyTheAgentGetsPenEnclosed_CountingUnsetAsEnclosed()
+    {
+        Assert.Contains("\nPEN_ENCLOSED: ${PEN_ENCLOSED:-1}\n", Agent["environment"] + "\n", StringComparison.Ordinal);
+        Assert.Equal(["agent"], Services
+            .Where(service => service.Value.Values.Any(value =>
+                value.Contains("PEN_ENCLOSED", StringComparison.Ordinal)))
+            .Select(service => service.Key));
+        // The anchors above the services (x-proxy-env) merge into more than the agent, so the name stays out of them.
+        Assert.Equal(1, Embedded.ReadText("compose.yaml").Split('\n')
+            .Where(line => !line.TrimStart().StartsWith('#'))
+            .Count(line => line.Contains("PEN_ENCLOSED", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public void TheProxyBindsTheProject_AtTheSamePathAsTheAgent()
     {
         const string Bind = "\n- type: bind\nsource: ${PROJECT_DIR}\ntarget: ${PROJECT_DIR}\n";

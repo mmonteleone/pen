@@ -2,10 +2,11 @@
 # Installs Ubuntu's headless JDK of each version given (8 11 17 21 25), from the signed
 # Ubuntu archive. java, javac and the rest point at the newest. Any failure fails the build.
 #
-# Java ignores the HTTP(S)_PROXY variables, so each JDK's net.properties names the
-# session's proxy, which sessions always reach as proxy:3128. That also applies to a
-# .pen/Dockerfile's RUN steps, which have no proxy: a step that downloads with Java
-# needs JAVA_TOOL_OPTIONS="-Dhttp.proxyHost= -Dhttps.proxyHost=" to connect directly.
+# Java ignores the HTTP(S)_PROXY variables, so each JDK's net.properties gets the lines of
+# net.properties, beside this script, naming the session's proxy, which sessions always
+# reach as proxy:3128. That also applies to a .pen/Dockerfile's RUN steps, which have no
+# proxy: a step that downloads with Java needs
+# JAVA_TOOL_OPTIONS="-Dhttp.proxyHost= -Dhttps.proxyHost=" to connect directly.
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
@@ -24,16 +25,7 @@ for v in "$@"; do
   home=/usr/lib/jvm/java-$v-openjdk-$arch
   props=/etc/java-$v-openjdk/net.properties
   [ -f "$props" ] || { echo "java: no $props for JDK $v" >&2; exit 1; }
-  cat >>"$props" <<'PROPS'
-
-# pen: sessions reach the network only through their proxy. Java ignores NO_PROXY;
-# dind-* is each dir's Docker daemon host, which has to be exempt.
-http.proxyHost=proxy
-http.proxyPort=3128
-https.proxyHost=proxy
-https.proxyPort=3128
-http.nonProxyHosts=localhost|127.*|[::1]|proxy|dind|dind-*
-PROPS
+  cat /pen-recipe/net.properties >>"$props"
   "$home/bin/javac" -version
   "$home/bin/java" -version 2>&1 | grep -qE "^openjdk version \"(1\.)?$v[.\"]" ||
     { echo "java: JDK $v didn't install" >&2; exit 1; }

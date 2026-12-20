@@ -25,6 +25,8 @@
 #                   the features pen-proxy runs, as the session's proxy.json lists them
 #   PEN_DIND_ANCHOR the user of dind's anchor, uid:gid (see dind): PEN_UID:PEN_GID,
 #                   or 65534:65534 where that's root (as under rootless Docker)
+#   PEN_ENCLOSED    1 when another project's open session encloses the project, else 0;
+#                   the agent's only, and unset counts as enclosed
 #
 # The CLI sets PEN_PROJECT too, the project key (pen-<dir>-<hash>), which
 # nothing here uses.
@@ -67,6 +69,9 @@ services:
       PEN_UID: ${PEN_UID:?PEN_UID is required}
       PEN_GID: ${PEN_GID:?PEN_GID is required}
       PROJECT_DIR: ${PROJECT_DIR}
+      # 1 when another project's open session encloses this one's dir, else 0
+      # (SessionRegistry.FindEnclosing); unset counts as enclosed.
+      PEN_ENCLOSED: ${PEN_ENCLOSED:-1}
       NUGET_PACKAGES: ${NUGET_PACKAGES:?NUGET_PACKAGES is required}
       # NuGet keeps the lock files that coordinate restores into a package
       # folder under NUGET_SCRATCH. Without it, older SDKs use the container's

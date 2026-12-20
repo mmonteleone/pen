@@ -128,7 +128,7 @@ Java ignores `HTTPS_PROXY`. Pen configures each JDK to use `proxy:3128` and sets
 
 ## CodeGraph
 
-[CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) installs from npm into `/opt/pen/codegraph` and runs on its bundled Node. Git ignores `.codegraph/` in every session.
+[CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) installs from npm into `/opt/pen/codegraph` and runs on its bundled Node. Git ignores `.codegraph/` and the build files beside it in every session.
 
 To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server in the [home seed](configuration.md#agent-config-the-home-seed). For Claude, use `.claude.json`:
 
@@ -136,10 +136,23 @@ To use it from an agent, add `tools = ["codegraph"]` to your user config and reg
 { "mcpServers": { "codegraph": { "type": "stdio", "command": "codegraph", "args": ["serve", "--mcp"] } } }
 ```
 
-For Codex, use `.codex/config.toml`:
+For Codex, use `.codex/config.toml`. Codex starts MCP servers with only a few environment variables, so `env_vars` passes on `PROJECT_DIR` and `PEN_ENCLOSED`, which tell Pen's `codegraph` wrapper which project to index and whether it may, and the tool's `CODEGRAPH_TELEMETRY` and `CODEGRAPH_NO_UPDATE_CHECK`, which turn off usage statistics and the update check:
 
 ```toml
 [mcp_servers.codegraph]
 command = "codegraph"
 args = ["serve", "--mcp"]
+env_vars = ["PROJECT_DIR", "PEN_ENCLOSED", "CODEGRAPH_TELEMETRY", "CODEGRAPH_NO_UPDATE_CHECK"]
 ```
+
+### Indexing
+
+When an agent starts `codegraph serve` in a session's project, Pen indexes the project dir in the background if it has no index yet, or only an empty or half-built `.codegraph/`. This includes a new linked worktree and a workspace folder of clones, which gets one index at its root. A clone in a workspace that has its own `.codegraph/` keeps it as it is: when the agent starts `codegraph serve` inside that clone, Pen neither rebuilds the clone's index nor builds one at the workspace's root. Pen also rebuilds an index that CodeGraph says is out of date, such as one an older CodeGraph built before `pen upgrade`. An index from a newer CodeGraph is left as it is.
+
+Pen doesn't index a project inside another running session's project, such as a clone in a workspace folder where another session runs. See [nested projects](limitations.md#nested-projects).
+
+A build takes a few seconds for a few hundred files and about a minute for several thousand. Until the first build finishes, CodeGraph answers "No CodeGraph project is loaded", and the agent's next call after that gets results without restarting anything. During a rebuild, the agent keeps getting results from the old index, with CodeGraph's warning that it's out of date. The build goes on if the agent restarts its MCP server, and stops when the session ends. One build runs at a time per project, across sessions.
+
+If a build fails, Pen keeps its output in a file in `/tmp/pen-codegraph/` in the session's container, where the agent can read it, and doesn't try again in that session. The next session tries again. Pen writes nothing about the failure in the project.
+
+On the host, Git ignores none of these unless your own gitignore does, so `git status` shows `.codegraph/` and the build files beside it. To hide them, add `.codegraph*` to your global gitignore (such as `~/.config/git/ignore`).

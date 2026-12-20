@@ -9,8 +9,12 @@ public class ToolsImageTests
 {
     private const string BaseId = "sha256:aaaa";
 
-    private static RecipeCatalog Catalog(string script = "#!/bin/sh\n", string settings = "default = \"1\"\nversion = '^\\d+$'\nmultiple = true\n") =>
-        RecipeCatalog.FromFiles(new Dictionary<string, string>
+    private static RecipeCatalog Catalog(
+        string script = "#!/bin/sh\n",
+        string settings = "default = \"1\"\nversion = '^\\d+$'\nmultiple = true\n",
+        params (string Name, string Text)[] files) =>
+        RecipeCatalog.FromFiles(
+            new Dictionary<string, string>(files.Select(f => KeyValuePair.Create($"tools/a/{f.Name}", f.Text)))
         {
             ["tools/a/tool.toml"] = settings,
             ["tools/a/install.sh"] = script,
@@ -124,6 +128,38 @@ public class ToolsImageTests
         Assert.Equal("#!/bin/sh\necho b\n", entries["tools/b/install.sh"].Text);
         Assert.True(entries["tools/b/install.sh"].Mode.HasFlag(UnixFileMode.UserExecute));
         Assert.False(entries["Dockerfile"].Mode.HasFlag(UnixFileMode.UserExecute));
+    }
+
+    [Fact]
+    public void ARecipesOtherFilesAreInTheContextBesideItsScript()
+    {
+        using var tar = new MemoryStream();
+        var catalog = Catalog(files: [("wrapper.sh", "#!/bin/bash\necho wrapped\n"), ("a.conf", "key = 1\n")]);
+        ToolsImage.WriteContext(tar, [new("a", "1")], catalog);
+        var entries = ReadTar(tar);
+        Assert.Equal(["Dockerfile", "tools/a/a.conf", "tools/a/install.sh", "tools/a/wrapper.sh"], entries.Keys);
+        Assert.Equal("#!/bin/bash\necho wrapped\n", entries["tools/a/wrapper.sh"].Text);
+        Assert.Equal("key = 1\n", entries["tools/a/a.conf"].Text);
+        Assert.Equal((UnixFileMode)0b110_100_100, entries["tools/a/wrapper.sh"].Mode);
+    }
+
+    [Fact]
+    public void ARecipesOtherFilesAreInTheTag()
+    {
+        var want = ToolsImage.ComputeTag(BaseId, Tools, Catalog(files: [("wrapper.sh", "one\n")]));
+        Assert.NotEqual(want, ToolsImage.ComputeTag(BaseId, Tools, Catalog()));
+        Assert.NotEqual(want, ToolsImage.ComputeTag(BaseId, Tools, Catalog(files: [("wrapper.sh", "two\n")])));
+        Assert.NotEqual(want, ToolsImage.ComputeTag(BaseId, Tools, Catalog(files: [("wrapper2.sh", "one\n")])));
+        Assert.NotEqual(want, ToolsImage.ComputeTag(BaseId, Tools,
+            Catalog(files: [("wrapper.sh", "one\n"), ("more.sh", "")])));
+        // A name and its content can't run together into another split.
+        Assert.NotEqual(
+            ToolsImage.ComputeTag(BaseId, Tools, Catalog(files: [("ab", "c")])),
+            ToolsImage.ComputeTag(BaseId, Tools, Catalog(files: [("a", "bc")])));
+        // A file of a recipe not in use doesn't count.
+        Assert.Equal(
+            ToolsImage.ComputeTag(BaseId, [new("b", "3")], Catalog()),
+            ToolsImage.ComputeTag(BaseId, [new("b", "3")], Catalog(files: [("wrapper.sh", "one\n")])));
     }
 
     private static SortedDictionary<string, (string Text, UnixFileMode Mode)> ReadTar(Stream stream)

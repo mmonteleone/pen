@@ -128,6 +128,28 @@ internal static class SessionRegistry
     }
 
     /// <summary>
+    /// Finds other projects' open sessions started in <paramref name="dir"/> or a directory holding it (by their
+    /// PROJECT_DIR, or the project dir they pinned, <see cref="Holds"/>): their agents can write in
+    /// <paramref name="dir"/>'s tree, so what a session there runs by path can be raced by them.
+    /// </summary>
+    /// <param name="host">The host, whose state root holds every project's runtime dir.</param>
+    /// <param name="projectKey">The project's key, whose own sessions don't count.</param>
+    /// <param name="dir">The project dir, a real path.</param>
+    /// <returns>The sessions, by project key, then by ID.</returns>
+    /// <remarks>
+    /// A session at <paramref name="dir"/> itself counts: another project's key means another home, whose agent writes
+    /// here too. One whose folder, or a folder above it, was renamed while it ran is still found by the folder it
+    /// pinned. A session whose records go while this reads them is past its end's removal of its containers (only
+    /// then are its files deleted), so it doesn't count. One that starts after this has looked isn't found.
+    /// </remarks>
+    public static IReadOnlyList<SessionDir> FindEnclosing(HostEnv host, string projectKey, string dir)
+    {
+        var lineage = new DirLineage(dir);
+        return [.. FindOpenEverywhere(host).Where(session => session.ProjectKey != projectKey
+            && HoldsUnlessGone(session, lineage))];
+    }
+
+    /// <summary>
     /// Finds every project's open sessions (<see cref="FindOpen"/>), by project key, then by ID, for pen ps and the
     /// looks that sessions whose Pen died hold no lock against.
     /// </summary>
@@ -333,6 +355,22 @@ internal static class SessionRegistry
             return true;
         return session.ReadTrustedRoots()?.GetValueOrDefault(started) is { } pinned
             && lineage.Statuses.Any(status => pinned.IsSameRoot(status));
+    }
+
+    /// <summary>
+    /// Tells whether <paramref name="session"/> <see cref="Holds"/> <paramref name="lineage"/>'s directory, taking a
+    /// session whose env or trusted-roots file is deleted while this reads it as not holding it.
+    /// </summary>
+    private static bool HoldsUnlessGone(SessionDir session, DirLineage lineage)
+    {
+        try
+        {
+            return Holds(session, lineage);
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return false;
+        }
     }
 
     /// <summary>A directory, and what's at it and at each of its ancestors now, read once when first needed.</summary>
