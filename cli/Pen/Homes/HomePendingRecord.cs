@@ -13,7 +13,10 @@ namespace Pen.Homes;
 /// <param name="Actions">The changes to the home, in the order they're made.</param>
 /// <remarks>Of a path's actions, the last whose <see cref="HomeAction.After"/> the path holds was done, with each
 /// before it; where the path holds the first one's <see cref="HomeAction.Before"/>, none was; anything else there is
-/// the home's own. It holds no contents, so recovery never puts its bytes in place.</remarks>
+/// the home's own. A path whose directory is there but isn't a directory (one the record makes, not made yet) holds
+/// none of them, nor does a path whose name its directory lists only under another spelling, by case or Unicode
+/// normalization, which may be the home's own file; a path whose directory is gone holds nothing. It holds no
+/// contents, so recovery never puts its bytes in place.</remarks>
 internal sealed record HomePendingRecord(
     int Version,
     long BaseGeneration,

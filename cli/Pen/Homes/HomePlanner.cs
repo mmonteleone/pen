@@ -634,8 +634,8 @@ internal sealed class HomePlanner(
         {
             if (context.Parent == ParentState.Fresh)
                 return ObservedEntry.Missing;
-            if (context.Listing is { } names && !names.Contains(node.Name))
-                return ObservedEntry.Missing;
+            // A name the listing lacks is missing only where the lookup says so: under another normalization, the
+            // listing's spelling can differ from the path's without either folding to the other by case.
             return observed.GetValueOrDefault(node.Path) ?? ObservedEntry.Inaccessible;
         }
 

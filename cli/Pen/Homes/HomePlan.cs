@@ -75,7 +75,15 @@ internal sealed class HomePlan(
         if (largest.Count > HomeManifest.MaxEntries)
             return "the manifest it leaves would have more entries than Pen writes";
         // The manifest without entries, then each entry and a comma.
-        long bytes = (Base with { Generation = Base.Generation + 1, Entries = [] }).Format().Length;
+        long bytes;
+        try
+        {
+            bytes = (Base with { Generation = Base.Generation + 1, Entries = [] }).Format().Length;
+        }
+        catch (FormatException error)
+        {
+            return error.Message;
+        }
         foreach (var size in largest.Values)
             bytes += size + 1;
         return bytes <= HomeManifest.MaxBytes ? null : "the manifest it leaves would be larger than Pen writes";

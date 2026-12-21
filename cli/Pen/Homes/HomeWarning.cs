@@ -43,4 +43,9 @@ internal enum HomeWarningKind
     /// <summary>A layer couldn't be read in full at the path: nothing from it or a lower layer was installed,
     /// updated or withdrawn there or below.</summary>
     SourceUnknown,
+
+    /// <summary>A change planned at the path couldn't be made: what's there isn't what the plan found, or the file
+    /// system refused it. It and everything below it were left as they were, keeping what the manifest says of them,
+    /// and the next refresh tries again.</summary>
+    ChangeFailed,
 }

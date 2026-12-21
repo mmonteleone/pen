@@ -136,6 +136,28 @@ public class HomeRecordTests
     public void AManifestEntryNamingAKindLayerOrStateByNumber_IsRefused(string entry) =>
         Assert.Throws<FormatException>(() => ParseManifest(ManifestJson(entry)));
 
+    [Theory]
+    [InlineData("\"defaults, inherited\"")]
+    [InlineData("\"defaults,seed\"")]
+    [InlineData("\" seed\"")]
+    [InlineData("\"seed \"")]
+    [InlineData("\"Seed\"")]
+    [InlineData("\"SEED\"")]
+    [InlineData("\"Defaults\"")]
+    [InlineData("\"\"")]
+    [InlineData("null")]
+    public void AManifestEntryNamingItsLayerAnyWayButExactly_IsRefused(string layer) =>
+        Assert.Throws<FormatException>(() => ParseManifest(ManifestJson(EntryJson("\"a\"", layer: layer))));
+
+    [Theory]
+    [InlineData("\"file, directory\"", "\"following\"")]
+    [InlineData("\"File\"", "\"following\"")]
+    [InlineData("\"file\"", "\" following\"")]
+    [InlineData("\"file\"", "\"local,deleted\"")]
+    public void AManifestEntryNamingItsKindOrStateAnyWayButExactly_IsRefused(string kind, string state) =>
+        Assert.Throws<FormatException>(() => ParseManifest(ManifestJson(
+            $$"""{"path":"a","kind":{{kind}},"layer":"seed","state":{{state}},"digest":null,"executable":false}""")));
+
     [Fact]
     public void AManifestEntryMissingAMember_IsRefused() =>
         Assert.Throws<FormatException>(() => ParseManifest(ManifestJson(
@@ -178,6 +200,23 @@ public class HomeRecordTests
     [Fact]
     public void AManifestNamingNoHome_IsNeverWritten() =>
         Assert.Throws<FormatException>(() => (Manifest() with { Home = null! }).Format());
+
+    [Theory]
+    [InlineData(1UL, 2UL, 3L, true)]
+    [InlineData(9UL, 2UL, 3L, true)]
+    [InlineData(9UL, 2UL, null, true)]
+    [InlineData(1UL, 8UL, 3L, false)]
+    [InlineData(9UL, 8UL, null, false)]
+    [InlineData(1UL, 2UL, 4L, false)]
+    public void AHomeIdentity_NamesTheHomeByItsInodeAndBirthTime_WhateverItsDeviceIsNumberedNow(
+        ulong device, ulong inode, long? birthTime, bool names) =>
+        Assert.Equal(names, new HomeIdentity(1, 2, 3).Names(new(device, inode, birthTime)));
+
+    [Theory]
+    [InlineData(9UL, 2UL, true)]
+    [InlineData(1UL, 8UL, false)]
+    public void AHomeIdentity_WithNoBirthTime_NamesTheHomeByItsInode(ulong device, ulong inode, bool names) =>
+        Assert.Equal(names, new HomeIdentity(1, 2, null).Names(new(device, inode, null)));
 
     // ---- the pending record ----
 
@@ -371,6 +410,16 @@ public class HomeRecordTests
         Assert.Equal("its generation can't go any higher", plan.FindWhyNotCommittable());
         Assert.Throws<FormatException>(() => last.Format());
         Assert.Throws<OverflowException>(() => plan.Manifest);
+    }
+
+    [Fact]
+    public void APlanThatWouldCommitTheLastGeneration_CantBeCommitted_AndSaysWhy()
+    {
+        var nextToLast = Manifest() with { Generation = long.MaxValue - 1 };
+
+        var plan = new HomePlan(nextToLast, [], [Install("a")], []);
+
+        Assert.Equal("its generation can't go any higher", plan.FindWhyNotCommittable());
     }
 
     [Fact]

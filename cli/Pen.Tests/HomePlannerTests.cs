@@ -744,6 +744,26 @@ public class HomePlannerTests
     }
 
     [Fact]
+    public void AManagedNameItsDirectoryListsOnlyUnderAnotherNormalization_WithNoLookup_IsSkipped_NotTakenAsDeleted()
+    {
+        var home = new HomeScenario();
+        home.Refresh(Seed().File("caf\u00e9.md", "one"));
+        // The listing has the decomposed spelling, and nothing reports a lookup of the composed one.
+        var observed = new Dictionary<string, ObservedEntry>(StringComparer.Ordinal)
+        {
+            [HomePath.Root] = ObservedEntry.OfDirectory(new HashSet<string>(StringComparer.Ordinal) { "cafe\u0301.md" }),
+        };
+
+        var plan = new HomePlanner(home.Manifest, Sources(Seed().File("caf\u00e9.md", "two")), observed)
+            .PlanRefresh();
+
+        Assert.Empty(plan.Actions);
+        Assert.Empty(plan.Updates);
+        var warning = Assert.Single(plan.Warnings);
+        Assert.Equal((HomeWarningKind.Inaccessible, "caf\u00e9.md"), (warning.Kind, warning.Path));
+    }
+
+    [Fact]
     public void WhatALookupFindsInTheHomeWhoseNamesCantBeListed_IsSkipped_WhileWhatsMissingIsInstalled()
     {
         var home = new HomeScenario();

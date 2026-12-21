@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Unicode;
 using Microsoft.Win32.SafeHandles;
@@ -790,6 +791,9 @@ internal static partial class Native
         int mode;
         uint owner;
         long? birthTime;
+        ulong? size;
+        long? modifiedTime;
+        long? changedTime;
         if (OperatingSystem.IsMacOS())
         {
             var result = (RuntimeInformation.ProcessArchitecture, path) switch
@@ -803,8 +807,8 @@ internal static partial class Native
             if (result != 0)
                 return null;
             // st_dev (int32) at 0, st_mode (uint16) at 4, st_nlink (uint16) at 6, st_ino (uint64) at 8, st_uid
-            // (uint32) at 16, and st_birthtimespec's tv_sec and tv_nsec (int64 each) at 80, which a file system without
-            // birth times leaves 0.
+            // (uint32) at 16, st_mtimespec, st_ctimespec and st_birthtimespec (tv_sec and tv_nsec, int64 each) at 48,
+            // 64 and 80, a file system without birth times leaving that 0, and st_size (int64) at 96.
             device = MemoryMarshal.Read<uint>(bytes);
             mode = MemoryMarshal.Read<ushort>(bytes[4..]);
             links = MemoryMarshal.Read<ushort>(bytes[6..]);
@@ -813,20 +817,25 @@ internal static partial class Native
             birthTime = ToNanoseconds(MemoryMarshal.Read<long>(bytes[80..]), MemoryMarshal.Read<long>(bytes[88..]));
             if (birthTime == 0)
                 birthTime = null;
+            modifiedTime = ToNanoseconds(MemoryMarshal.Read<long>(bytes[48..]), MemoryMarshal.Read<long>(bytes[56..]));
+            changedTime = ToNanoseconds(MemoryMarshal.Read<long>(bytes[64..]), MemoryMarshal.Read<long>(bytes[72..]));
+            size = MemoryMarshal.Read<ulong>(bytes[96..]);
         }
         else if (OperatingSystem.IsLinux())
         {
-            const uint STATX_TYPE = 0x1, STATX_MODE = 0x2, STATX_NLINK = 0x4, STATX_UID = 0x8, STATX_INO = 0x100,
-                STATX_BTIME = 0x800;
+            const uint STATX_TYPE = 0x1, STATX_MODE = 0x2, STATX_NLINK = 0x4, STATX_UID = 0x8, STATX_MTIME = 0x40,
+                STATX_CTIME = 0x80, STATX_INO = 0x100, STATX_SIZE = 0x200, STATX_BTIME = 0x800;
             const int AT_EMPTY_PATH = 0x1000;
             if (path is null)
                 flags |= AT_EMPTY_PATH;
-            const uint mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_INO | STATX_BTIME;
+            const uint mask = STATX_TYPE | STATX_MODE | STATX_NLINK | STATX_UID | STATX_MTIME | STATX_CTIME | STATX_INO
+                | STATX_SIZE | STATX_BTIME;
             if (StatxNative(fd, path ?? "", flags, mask, buffer) != 0)
                 return null;
             // stx_mask (uint32) at 0, stx_nlink (uint32) at 16, stx_uid (uint32) at 20, stx_mode (uint16) at 28,
-            // stx_ino (uint64) at 32, stx_btime's tv_sec (int64) and tv_nsec (uint32) at 80, stx_dev_major and
-            // stx_dev_minor (uint32) at 136. The mask says whether the file system gave a birth time.
+            // stx_ino (uint64) at 32, stx_size (uint64) at 40, stx_btime, stx_ctime and stx_mtime (tv_sec, int64, and
+            // tv_nsec, uint32, each) at 80, 96 and 112, stx_dev_major and stx_dev_minor (uint32) at 136. The mask
+            // says which the file system gave.
             links = MemoryMarshal.Read<uint>(bytes[16..]);
             owner = MemoryMarshal.Read<uint>(bytes[20..]);
             mode = MemoryMarshal.Read<ushort>(bytes[28..]);
@@ -835,6 +844,14 @@ internal static partial class Native
             birthTime = (MemoryMarshal.Read<uint>(bytes) & STATX_BTIME) != 0
                 ? ToNanoseconds(MemoryMarshal.Read<long>(bytes[80..]), MemoryMarshal.Read<uint>(bytes[88..]))
                 : null;
+            var given = MemoryMarshal.Read<uint>(bytes);
+            size = (given & STATX_SIZE) != 0 ? MemoryMarshal.Read<ulong>(bytes[40..]) : null;
+            changedTime = (given & STATX_CTIME) != 0
+                ? ToNanoseconds(MemoryMarshal.Read<long>(bytes[96..]), MemoryMarshal.Read<uint>(bytes[104..]))
+                : null;
+            modifiedTime = (given & STATX_MTIME) != 0
+                ? ToNanoseconds(MemoryMarshal.Read<long>(bytes[112..]), MemoryMarshal.Read<uint>(bytes[120..]))
+                : null;
         }
         else
         {
@@ -842,7 +859,7 @@ internal static partial class Native
         }
         var type = mode & ModeTypeMask;
         return new(device, inode, type == ModeDirectory, type == ModeSymlink, links, type == ModeRegular, birthTime,
-            owner, (UnixFileMode)(mode & PermissionMask));
+            owner, (UnixFileMode)(mode & PermissionMask), size, modifiedTime, changedTime);
     }
 
     /// <summary>Gets a time as nanoseconds since the Unix epoch, from its seconds and nanoseconds.</summary>
@@ -1048,8 +1065,8 @@ internal static partial class Native
             throw RenameException(Marshal.GetLastPInvokeError());
     }
 
-    /// <summary>The exception for a rename that failed with <paramref name="errno"/>: strerror's message, and the
-    /// errno as the HResult, as .NET gives its own I/O exceptions on Unix.</summary>
+    /// <summary>The exception for a rename, or another call on a file, that failed with <paramref name="errno"/>:
+    /// strerror's message, and the errno as the HResult, as .NET gives its own I/O exceptions on Unix.</summary>
     private static IOException RenameException(int errno) => new(Marshal.GetPInvokeErrorMessage(errno), errno);
 
     /// <summary>
@@ -1160,6 +1177,181 @@ internal static partial class Native
         if (errno == EEXIST)
             return false;
         throw ErrnoException(name, errno, "can't be made");
+    }
+
+    [LibraryImport(Libc, EntryPoint = "fdopendir", SetLastError = true)]
+    private static partial nint FdOpenDirNative(int fd);
+
+    // As with opendir, macOS x64's plain fdopendir gives the old dirent; readdir$INODE64 reads the new one.
+    [LibraryImport(Libc, EntryPoint = "fdopendir$INODE64", SetLastError = true)]
+    private static partial nint FdOpenDirMacX64(int fd);
+
+    [LibraryImport(Libc, EntryPoint = "fsync", SetLastError = true)]
+    private static partial int FsyncNative(SafeHandle fd);
+
+    /// <summary>unlinkat's AT_REMOVEDIR: remove an empty directory, and nothing else.</summary>
+    private static int AT_REMOVEDIR => OperatingSystem.IsMacOS() ? 0x80 : 0x200;
+
+    /// <summary>
+    /// Lists the names in the directory open as <paramref name="directory"/> with readdir(3), without looking at any
+    /// entry, as <see cref="ListNames"/> does by path.
+    /// </summary>
+    /// <param name="directory">The directory, open only to search it or to read it.</param>
+    /// <param name="maxEntries">The most names it lists.</param>
+    /// <returns>
+    /// The names but "." and "..", with U+FFFD in place of bytes that aren't valid UTF-8; or null if it can't be
+    /// listed in full (read permission is denied, say), holds more than <paramref name="maxEntries"/> names, or the
+    /// platform's dirent layout isn't known.
+    /// </returns>
+    /// <remarks>It's reopened as "." from its descriptor, so it's the directory the handle holds, wherever its path
+    /// leads now.</remarks>
+    public static IReadOnlyList<string>? ListNamesIn(SafeHandle directory, int maxEntries)
+    {
+        var macX64 = OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+        if ((macX64 ? new DirentOffsets(Type: 20, Name: 21) : GetDirentLayout()) is not { } layout)
+            return null;
+        var fd = WithDescriptor(directory, held => OpenAtNative(held, ".", ReadAccess | O_CLOEXEC));
+        if (fd < 0)
+            return null;
+        // fdopendir takes the descriptor over: closedir closes it.
+        var handle = macX64 ? FdOpenDirMacX64(fd) : FdOpenDirNative(fd);
+        if (handle == 0)
+        {
+            CloseNative(fd);
+            return null;
+        }
+        try
+        {
+            List<string> names = [];
+            while (true)
+            {
+                var entry = macX64 ? ReadDirMacX64(handle) : ReadDirNative(handle);
+                if (entry == 0)
+                    return Marshal.GetLastPInvokeError() == 0 ? names : null;
+                // d_name is NUL-terminated, and entry isn't null, so neither is the name.
+                var name = Marshal.PtrToStringUTF8(entry + layout.Name)!;
+                if (name is "." or "..")
+                    continue;
+                if (names.Count == maxEntries)
+                    return null;
+                names.Add(name);
+            }
+        }
+        finally
+        {
+            CloseDirNative(handle);
+        }
+    }
+
+    /// <summary>
+    /// Creates a regular file under a free name that starts with <paramref name="prefix"/> in the directory open as
+    /// <paramref name="directory"/>, mode 600, exclusively: never through a symlink there and never in place of
+    /// anything.
+    /// </summary>
+    /// <param name="directory">The directory.</param>
+    /// <param name="prefix">The start of its name.</param>
+    /// <param name="name">The name it was made under.</param>
+    /// <returns>The new file's handle, open for writing, which the caller disposes.</returns>
+    /// <exception cref="UnauthorizedAccessException">Permission is denied.</exception>
+    /// <exception cref="IOException">Anything else stopped it, or the platform can't do it.</exception>
+    /// <remarks>Linux opens it with O_CREAT, O_EXCL and O_NOFOLLOW under a random name, macOS with mkostempsat_np
+    /// (see <see cref="CreateNewIn"/>).</remarks>
+    public static SafeFileHandle CreateTemporaryIn(SafeHandle directory, string prefix, out string name)
+    {
+        if (OperatingSystem.IsLinux() && CanWalkDescriptors)
+        {
+            var flags = O_WRONLY | LinuxOCreate | LinuxOExclusive | O_NOFOLLOW | O_CLOEXEC;
+            for (var attempt = 0; attempt < 100; attempt++)
+            {
+                var candidate = prefix + RandomNumberGenerator.GetHexString(16, lowercase: true);
+                var fd = WithDescriptor(directory,
+                    parent => OpenAtCreateNative(parent, candidate, flags, 0b110_000_000));
+                if (fd >= 0)
+                {
+                    name = candidate;
+                    return new(fd, ownsHandle: true);
+                }
+                var errno = Marshal.GetLastPInvokeError();
+                if (errno != EEXIST)
+                    throw CreateException(candidate, errno);
+            }
+            throw new IOException($"no free name for a file starting {prefix}");
+        }
+        if (!OperatingSystem.IsMacOS())
+            throw new IOException("pen can't create a file safely on this platform");
+        var template = Encoding.UTF8.GetBytes(prefix + "XXXXXXXX\0");
+        var made = WithDescriptor(directory, parent => MkostempsatNpNative(parent, template, 0, O_CLOEXEC));
+        if (made < 0)
+            throw CreateException(prefix, Marshal.GetLastPInvokeError());
+        name = Encoding.UTF8.GetString(template, 0, template.Length - 1);
+        return new(made, ownsHandle: true);
+    }
+
+    /// <summary>
+    /// Removes <paramref name="name"/> from the directory open as <paramref name="directory"/> with unlinkat(2): a
+    /// file, symlink or special file, never followed, or with <paramref name="isDirectory"/> an empty directory.
+    /// </summary>
+    /// <exception cref="IOException">
+    /// unlinkat failed (a directory that isn't empty, or a directory without <paramref name="isDirectory"/>, say);
+    /// the message is strerror's and the HResult the errno (<see cref="IsPermissionDenied"/>).
+    /// </exception>
+    public static void RemoveIn(SafeHandle directory, string name, bool isDirectory)
+    {
+        var flags = isDirectory ? AT_REMOVEDIR : 0;
+        if (WithDescriptor(directory, parent => UnlinkAtNative(parent, name, flags)) != 0)
+            throw RenameException(Marshal.GetLastPInvokeError());
+    }
+
+    // fcntl(2) is variadic: F_BARRIERFSYNC reads no third argument, so none is passed.
+    [LibraryImport(Libc, EntryPoint = "fcntl", SetLastError = true)]
+    private static partial int FcntlNative(SafeHandle fd, int command);
+
+    /// <summary>macOS's F_BARRIERFSYNC: fsync, then a barrier that keeps later writes from reaching the disk first.
+    /// </summary>
+    private const int MacBarrierFsync = 85;
+
+    /// <summary>Writes what's been written to the file open as <paramref name="file"/> to its disk, ahead of anything
+    /// written after.</summary>
+    /// <exception cref="IOException">The sync failed; the HResult is the errno.</exception>
+    /// <remarks>
+    /// Linux's fsync(2) makes the writes durable before it returns, so they come before any later one. macOS's
+    /// doesn't: the drive may keep them in its cache and write later ones first, so there it's F_BARRIERFSYNC,
+    /// which a power loss can still take the writes from, but only with every write after them. A file system
+    /// that can't (ENOTSUP or EINVAL) gets plain fsync, and with it no ordering across a power loss.
+    /// </remarks>
+    public static void Sync(SafeHandle file)
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            if (FcntlNative(file, MacBarrierFsync) == 0)
+                return;
+            var errno = Marshal.GetLastPInvokeError();
+            if (errno != ENOTSUP && errno != EINVAL)
+                throw RenameException(errno);
+        }
+        if (FsyncNative(file) != 0)
+            throw RenameException(Marshal.GetLastPInvokeError());
+    }
+
+    /// <summary>Reopens the directory open as <paramref name="directory"/> to read it, as Linux needs to fsync it
+    /// (a descriptor opened only to search can't be).</summary>
+    /// <returns>The directory open to read, which the caller disposes; or null where it can't be read (its read
+    /// permission is denied, say).</returns>
+    public static SafeFileHandle? ReopenDirectoryToRead(SafeHandle directory)
+    {
+        var fd = WithDescriptor(directory, held => OpenAtNative(held, ".", ReadAccess | O_CLOEXEC));
+        return fd < 0 ? null : new(fd, ownsHandle: true);
+    }
+
+    /// <summary>Writes the directory open as <paramref name="directory"/> to its disk, so the renames made in it come
+    /// before anything written after (<see cref="Sync"/>), reopening it to read.</summary>
+    /// <exception cref="IOException">It couldn't be reopened, or the sync failed; the HResult is the errno.
+    /// </exception>
+    public static void SyncDirectory(SafeHandle directory)
+    {
+        using var reopened = ReopenDirectoryToRead(directory)
+            ?? throw RenameException(Marshal.GetLastPInvokeError());
+        Sync(reopened);
     }
 
     /// <summary>
