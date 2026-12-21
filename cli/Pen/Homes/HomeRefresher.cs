@@ -42,7 +42,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
     public const string PendingName = "home-pending.json";
 
     /// <summary>The start of the name a record is written under before it's renamed into place.</summary>
-    private const string TemporaryPrefix = ".home-record.";
+    internal const string TemporaryPrefix = ".home-record.";
 
     /// <summary>Why a record about another directory than the home is refused, naming the likely causes.</summary>
     private const string NotTheHome = "the home isn't the directory it was written for, as when the home is " +
@@ -283,7 +283,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
             {
                 var shown = Out.Field(host.Display(Path.Combine(home.Path, path)));
                 throw new PenException(
-                    $"{refusal}: pen couldn't write its changes in the sandbox home's directory {shown} to disk: " +
+                    $"{refusal}: Pen couldn't write its changes in the sandbox home's directory {shown} to disk: " +
                         failure,
                     hint: "fix its permissions, then try again");
             }
@@ -319,8 +319,8 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
             HomeRootProblem.NotOwned => new PenException($"{refusal}: the sandbox home {path} isn't yours",
                 hint: "make your user its owner again, then try again"),
             HomeRootProblem.Unsupported => new PenException(
-                $"{refusal}: pen can't update the sandbox home safely on this platform"),
-            _ => new PenException($"{refusal}: pen couldn't open the sandbox home {path}",
+                $"{refusal}: Pen can't update the sandbox home safely on this platform"),
+            _ => new PenException($"{refusal}: Pen couldn't open the sandbox home {path}",
                 hint: "fix its permissions and those of the directory holding it, then try again"),
         };
     }
@@ -341,7 +341,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            throw new PenException($"{refusal}: pen couldn't read {Describe(home, name)}: {Out.Describe(exception)}",
+            throw new PenException($"{refusal}: Pen couldn't read {Describe(home, name)}: {Out.Describe(exception)}",
                 hint: "fix its permissions, then try again");
         }
         if (file is null)
@@ -355,7 +355,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
             catch (IOException exception)
             {
                 throw new PenException(
-                    $"{refusal}: pen couldn't read {Describe(home, name)}: {Out.Describe(exception)}",
+                    $"{refusal}: Pen couldn't read {Describe(home, name)}: {Out.Describe(exception)}",
                     hint: "try again");
             }
         }
@@ -381,7 +381,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         {
             if (temporaryName is not null)
                 RemoveQuietly(home, temporaryName);
-            throw new PenException($"{refusal}: pen couldn't save {Describe(home, name)}: {Out.Describe(exception)}",
+            throw new PenException($"{refusal}: Pen couldn't save {Describe(home, name)}: {Out.Describe(exception)}",
                 hint: "make room on its disk or fix the permissions of the directory holding it, then try again");
         }
     }
@@ -399,7 +399,7 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         catch (IOException exception)
         {
             throw new PenException(
-                $"{refusal}: pen couldn't delete {Describe(home, name)}: {Out.Describe(exception)}",
+                $"{refusal}: Pen couldn't delete {Describe(home, name)}: {Out.Describe(exception)}",
                 hint: "fix the permissions of the directory holding it, then try again");
         }
     }
@@ -418,10 +418,10 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
 
     /// <summary>Makes the error for a record Pen can't trust, which it leaves as it is.</summary>
     private PenException Untrusted(PinnedHome home, string name, string reason, string refusal) =>
-        new($"{refusal}: pen can't use {Describe(home, name)}, its record of the sandbox home: {reason}",
+        new($"{refusal}: Pen can't use {Describe(home, name)}, its record of the sandbox home: {reason}",
             hint: name == ManifestName
                 ? "move it aside, and the next session takes the home as it is, forgetting what it deleted and " +
-                    "changed of pen's: what it deleted comes back, and what matches pen's sources follows them again"
+                    "changed of Pen's: what it deleted comes back, and what matches Pen's sources follows them again"
                 : "move it aside, and the next session goes on from the manifest beside it: what the interrupted " +
                     "update changed may be kept as the home's own until it's reset");
 

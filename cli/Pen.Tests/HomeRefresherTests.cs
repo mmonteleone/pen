@@ -387,7 +387,7 @@ public class HomeRefresherTests
 
         var error = Assert.Throws<PenException>(() => disk.Refresh(seed));
 
-        Assert.StartsWith("not starting: pen can't use", error.Message);
+        Assert.StartsWith("not starting: Pen can't use", error.Message);
         Assert.Contains(name, error.Message);
         Assert.Contains("move it aside", error.Text());
         Assert.Equal(home, disk.Snapshot());

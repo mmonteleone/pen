@@ -615,7 +615,11 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             Out.Error($"couldn't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
-        if (!TryRemoveRuntimeDir(host, runtimeDir))
+        // The home goes first, so a home that couldn't be removed in full keeps Pen's records of it.
+        var home = host.GetSandboxHomeDir(entry.Key);
+        if (PathChecks.ExistsOrIsLink(home) && !TryRemoveTree(host, home))
+            return false;
+        if (!TryRemoveTree(host, runtimeDir))
             return false;
         Out.WriteLine($"removed {entry.Key}");
         return true;
@@ -640,9 +644,10 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         return false;
     }
 
-    /// <summary>Removes <paramref name="runtimeDir"/> from the state root with <see cref="TreeRemover"/>.</summary>
+    /// <summary>Removes <paramref name="runtimeDir"/>, a runtime dir or the sandbox home in one, from the state root
+    /// with <see cref="TreeRemover"/>.</summary>
     /// <returns>Whether it's gone (or wasn't there); what couldn't be removed is reported.</returns>
-    private static bool TryRemoveRuntimeDir(HostEnv host, string runtimeDir)
+    private static bool TryRemoveTree(HostEnv host, string runtimeDir)
     {
         IReadOnlyList<TreeRemovalFailure> failures;
         try

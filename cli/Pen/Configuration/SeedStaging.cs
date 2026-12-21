@@ -124,14 +124,14 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
     /// <remarks>Problems with the seed are warnings and unknown paths; only creating the destination throws.
     /// </remarks>
     /// <returns>What was staged, and the warnings to show.</returns>
-    /// <exception cref="IOException">The destination can't be created.</exception>
+    /// <exception cref="IOException">The destination exists already, or can't be created.</exception>
     /// <exception cref="UnauthorizedAccessException">The destination can't be created.</exception>
     /// <exception cref="InvalidOperationException">The instance has staged a source already.</exception>
     public SeedStagingResult StageSeed(string destination)
     {
         Use();
         _layer = HomeLayer.Seed;
-        CreateDirectory(destination);
+        CreateNewDirectory(destination);
         try
         {
             CopySeed(destination);
@@ -152,14 +152,14 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
     /// <remarks>Problems with a selection are warnings and unknown paths; only creating the destination throws.
     /// </remarks>
     /// <returns>What was staged, and the warnings to show.</returns>
-    /// <exception cref="IOException">The destination can't be created.</exception>
+    /// <exception cref="IOException">The destination exists already, or can't be created.</exception>
     /// <exception cref="UnauthorizedAccessException">The destination can't be created.</exception>
     /// <exception cref="InvalidOperationException">The instance has staged a source already.</exception>
     public SeedStagingResult StageInherited(IReadOnlyList<HomeSelection> selections, string destination)
     {
         Use();
         _layer = HomeLayer.Inherited;
-        CreateDirectory(destination);
+        CreateNewDirectory(destination);
         if (selections.Count == 0)
             return ToResult(destination, secretsCaution: false);
         try
@@ -991,7 +991,20 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
         }
     }
 
-    /// <summary>Creates a staged directory, readable by the sandbox user whatever the umask.</summary>
+    /// <summary>Creates a staging destination in its existing parent, failing where anything has its name already (a
+    /// symlink included, never followed), so nothing staged lands in a tree made by someone else.</summary>
+    /// <exception cref="IOException">Something has its name, or its parent can't be opened.</exception>
+    private static void CreateNewDirectory(string destination)
+    {
+        using var parent = Native.OpenDirectoryToSearch(Paths.GetParent(destination))
+            ?? throw new IOException($"{Paths.GetParent(destination)} can't be opened");
+        if (!Native.MakeDirectoryIn(parent, Path.GetFileName(destination), Executable))
+            throw new IOException($"{destination} exists already");
+        File.SetUnixFileMode(destination, Executable);
+    }
+
+    /// <summary>Creates a staged directory, readable whatever the umask (its private parent keeps others out).
+    /// </summary>
     private static void CreateDirectory(string path)
     {
         Directory.CreateDirectory(path);

@@ -8,8 +8,6 @@
 #   NUGET_PACKAGES  the host's NuGet cache path; the shared cache mounts there, so
 #                   obj/project.assets.json records a path the host's dotnet can use
 #   PEN_IMAGE       image to run (default pen:latest; the tools image or project layer when there is one)
-#   PEN_SEED        the home seed (~/.config/pen/home) as the CLI staged it in the session's
-#                   dir, mounted read-only at /etc/pen/seed
 #   PEN_HOME        the project's sandbox home on the host (~/.local/state/pen/<key>/home),
 #                   mounted at /home/agent; the CLI creates it before `compose run`
 #   PEN_NUGET       the NuGet cache every sandbox shares (~/.cache/pen/nuget/packages),
@@ -111,10 +109,6 @@ services:
       - type: bind
         source: ${PEN_HOME:?PEN_HOME is required}
         target: /home/agent
-      - type: bind
-        source: ${PEN_SEED:?PEN_SEED is required}
-        target: /etc/pen/seed
-        read_only: true
       - type: bind
         source: ${PEN_NUGET:?PEN_NUGET is required}
         target: ${NUGET_PACKAGES}

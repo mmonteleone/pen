@@ -1317,7 +1317,8 @@ internal static partial class Native
     /// Linux's fsync(2) makes the writes durable before it returns, so they come before any later one. macOS's
     /// doesn't: the drive may keep them in its cache and write later ones first, so there it's F_BARRIERFSYNC,
     /// which a power loss can still take the writes from, but only with every write after them. A file system
-    /// that can't (ENOTSUP or EINVAL) gets plain fsync, and with it no ordering across a power loss.
+    /// that can't (<see cref="IsUnsupportedFcntl"/>: ENOTSUP, EINVAL, or what an odd file system or device answers
+    /// for an fcntl it doesn't know) gets plain fsync, and with it no ordering across a power loss.
     /// </remarks>
     public static void Sync(SafeHandle file)
     {
@@ -1326,12 +1327,21 @@ internal static partial class Native
             if (FcntlNative(file, MacBarrierFsync) == 0)
                 return;
             var errno = Marshal.GetLastPInvokeError();
-            if (errno != ENOTSUP && errno != EINVAL)
+            if (!IsUnsupportedFcntl(errno))
                 throw RenameException(errno);
         }
         if (FsyncNative(file) != 0)
             throw RenameException(Marshal.GetLastPInvokeError());
     }
+
+    /// <summary>macOS's ENOTTY: the descriptor's file system or device has no such fcntl.</summary>
+    private const int MacEnotty = 25;
+
+    /// <summary>Tells whether <paramref name="errno"/>, from macOS's F_BARRIERFSYNC, says only that the file system
+    /// can't do it: ENOTSUP, EINVAL, ENODEV, ENOTTY, EOPNOTSUPP or ENOSYS.</summary>
+    internal static bool IsUnsupportedFcntl(int errno) =>
+        errno == ENOTSUP || errno == EINVAL || errno == ENODEV || errno == MacEnotty || errno == EOPNOTSUPP
+        || errno == ENOSYS;
 
     /// <summary>Reopens the directory open as <paramref name="directory"/> to read it, as Linux needs to fsync it
     /// (a descriptor opened only to search can't be).</summary>

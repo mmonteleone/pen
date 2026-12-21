@@ -991,4 +991,25 @@ public class CleanStaleTests
         Assert.Equal(0, new CleanStaleCommand(host, new Answers(new StringReader("y\n"), IsTerminal: false)).Run());
         Assert.Equal($"image rm {OldTools}", Assert.Single(Removed()));
     }
+
+    /// <summary>A stale key whose home can't be removed in full keeps the rest of its runtime dir, Pen's records of the
+    /// home among them: the home goes first.</summary>
+    [Fact]
+    public void AStaleHomeThatCantBeRemovedInFull_KeepsItsRecords()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (_, key) = RecordMissing(t, host, "gone");
+        var manifest = Path.Combine(host.GetRuntimeDir(key), Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        using var stuck = new CleanCommandTests.StuckEntry(host.GetSandboxHomeDir(key));
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var e = Only(CleanStaleCommand.Find(host, [], []), key);
+
+        var removed = true;
+        CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
+
+        Assert.False(removed);
+        Assert.True(File.Exists(manifest));
+    }
 }

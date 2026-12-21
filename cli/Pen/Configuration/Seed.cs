@@ -4,10 +4,11 @@ namespace Pen.Configuration;
 
 /// <summary>Creates the home seed, ~/.config/pen/home/: sandbox-wide agent config laid out like $HOME.</summary>
 /// <remarks>
-/// Each session stages a copy of it in its own dir (<see cref="SeedStaging"/>), mounted read-only at /etc/pen/seed
-/// and copied into the project's home by sync-seed.sh. Seed files replace their copies there at each start (only
-/// mcpServers, for .claude.json); everything else in the home is the agent's. A new seed is empty: what Pen supplies
-/// itself is in <see cref="HomeDefaults"/>, and anything the user puts in the seed takes precedence over it.
+/// It's the highest of a sandbox home's layers. A session that starts while its repo's home is idle stages a private
+/// copy of it (<see cref="SeedStaging"/>) and refreshes the home from the host (<see cref="Homes.HomeRefresher"/>):
+/// a file that still matches what Pen last installed follows the seed, and one the sandbox changed or deleted stays
+/// as the sandbox left it. A new seed is empty: what Pen supplies itself is in <see cref="HomeDefaults"/>, and
+/// anything the user puts in the seed takes precedence over it and over the files [home].inherit selects.
 /// </remarks>
 internal static class Seed
 {

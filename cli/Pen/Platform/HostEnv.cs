@@ -50,8 +50,10 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// Gets a project's sandbox home on the host, &lt;runtime dir&gt;/home, which sessions mount at /home/agent.
     /// </summary>
     /// <remarks>
-    /// The agent writes everything in it, and other sessions of the project may be using it, so Pen only ever creates
-    /// it empty, scans it read-only and removes it with <see cref="TreeRemover"/>; it never writes into it.
+    /// The agent writes everything in it, and other sessions of the project may be using it. Pen creates it empty,
+    /// scans it read-only, removes it with <see cref="TreeRemover"/>, and writes into it from the host only at a
+    /// refresh while it's idle (no session of the repo open and none of its containers left), through descriptors
+    /// that follow no symlink (<see cref="Homes.HomeRefresher"/>).
     /// </remarks>
     public string GetSandboxHomeDir(string projectKey) => System.IO.Path.Combine(GetRuntimeDir(projectKey), "home");
 

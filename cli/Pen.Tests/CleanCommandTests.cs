@@ -385,4 +385,108 @@ public class CleanCommandTests
         Assert.StartsWith("docker ps failed", error.Message, StringComparison.Ordinal);
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
     }
+
+    /// <summary>Pen's records of the home (its manifest, a pending record, leftover staging) go with it, after it;
+    /// the seed and the user's own files are left.</summary>
+    [Fact]
+    public void Yes_RemovesTheHomesRecordsWithIt_AndNeverTheSeed()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        var runtime = host.GetRuntimeDir(project.Key);
+        File.WriteAllText(Path.Combine(MakeDir(host.GetSandboxHomeDir(project.Key)), ".bashrc"), "home\n");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName), "{}");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.PendingName), "{}");
+        File.WriteAllText(Path.Combine(MakeDir(Path.Combine(runtime, HomeAdmission.StagingPrefix + "x")), "f"), "");
+        File.WriteAllText(Path.Combine(MakeDir(host.SeedDir), ".bashrc"), "seed\n");
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        var code = -1;
+        CapturingStderr(() => code = Clean(host, project, "y\n"));
+
+        Assert.Equal(0, code);
+        Assert.Empty(HomeAdmission.ListRecords(runtime));
+        Assert.False(Directory.Exists(host.GetSandboxHomeDir(project.Key)));
+        Assert.Equal("seed\n", File.ReadAllText(Path.Combine(host.SeedDir, ".bashrc")));
+    }
+
+    /// <summary>Records left without a home (removed by hand) are cleaned too: they're of a home that's gone, and
+    /// the next session's refresh would refuse them.</summary>
+    [Fact]
+    public void Yes_RemovesRecordsLeftWithoutAHome_AndNo_KeepsThem()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var manifest = Path.Combine(host.GetRuntimeDir(project.Key), Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        var declined = CapturingStderr(() => Clean(host, project, "n\n"));
+
+        Assert.Contains($"pen: this removes ~/.local/state/pen/{project.Key}/home-manifest.json:", declined);
+        Assert.True(File.Exists(manifest));
+
+        var code = -1;
+        CapturingStderr(() => code = Clean(host, project, "y\n"));
+
+        Assert.Equal(0, code);
+        Assert.False(File.Exists(manifest));
+    }
+
+    /// <summary>Puts something in <paramref name="home"/> that the tree removal can't remove, so removing the home
+    /// fails part way: on macOS a file this user can't unlink (chflags uchg), elsewhere a directory whose name isn't
+    /// valid UTF-8, which .NET can only name decoded. Dispose it to undo that.</summary>
+    internal sealed class StuckEntry : IDisposable
+    {
+        private readonly string _home;
+
+        public StuckEntry(string home)
+        {
+            _home = home;
+            Directory.CreateDirectory(home);
+            if (OperatingSystem.IsMacOS())
+            {
+                File.WriteAllText(Path.Combine(home, "stuck"), "stuck");
+                Sh("chflags uchg stuck");
+            }
+            else
+            {
+                Sh("mkdir \"$(printf 'bad\\377')\"");
+            }
+        }
+
+        public void Dispose()
+        {
+            if (OperatingSystem.IsMacOS())
+                Sh("chflags nouchg stuck");
+            else
+                Sh("rmdir \"$(printf 'bad\\377')\" 2>/dev/null || true");
+        }
+
+        private void Sh(string script)
+        {
+            var result = Proc.Capture("sh", ["-c", "cd \"$1\" && " + script, "sh", _home]);
+            Assert.True(result.ExitStatus.ExitCode == 0, result.StandardError);
+        }
+    }
+
+    /// <summary>A home that can't be removed in full keeps Pen's records of it: they go only after the home.</summary>
+    [Fact]
+    public void AHomeThatCantBeRemovedInFull_KeepsItsRecords()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var manifest = Path.Combine(host.GetRuntimeDir(project.Key), Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        using var stuck = new StuckEntry(host.GetSandboxHomeDir(project.Key));
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        Exception? error = null;
+        CapturingStderr(() => error = Record.Exception(() => Clean(host, project, "y\n")));
+
+        Assert.StartsWith("couldn't remove all of the sandbox home", Assert.IsType<PenException>(error).Message);
+        Assert.True(File.Exists(manifest));
+    }
 }
