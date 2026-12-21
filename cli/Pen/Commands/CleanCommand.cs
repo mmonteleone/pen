@@ -37,8 +37,9 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
 
         var home = host.GetSandboxHomeDir(project.Key);
         var hasHome = PathChecks.ExistsOrIsLink(home);
-        // What Pen keeps about the home beside it goes with it, after it, so a home that couldn't be removed in full
-        // keeps its records. Records left without a home go too: they're of a home that's gone.
+        // What Pen keeps about the home beside it goes after it, even when the home couldn't be removed in full: a
+        // manifest of a home missing some of its paths would mask them at the next refresh, while with none the next
+        // start adopts what's left. Records left without a home go too: they're of a home that's gone.
         var records = HomeAdmission.ListRecords(host.GetRuntimeDir(project.Key));
         var volumes = FindVolumes();
         if (!hasHome && records.Count == 0 && volumes.Count == 0)
@@ -64,9 +65,10 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
             return 1;
         }
 
-        if (hasHome)
-            RemoveHome(home);
-        RemoveRecords(records);
+        var homeFailures = hasHome ? RemoveHome(home) : [];
+        var recordFailures = HomeAdmission.RemoveRecords(host, records);
+        if (homeFailures.Count > 0 || recordFailures.Count > 0)
+            throw DescribeFailures(home, records.Count > 0, volumes.Count > 0, homeFailures, recordFailures);
         if (volumes.Count > 0)
         {
             var result = Proc.Capture("docker", ["volume", "rm", .. volumes]);
@@ -191,42 +193,49 @@ internal sealed partial class CleanCommand(HostEnv host, Project project, Answer
     }
 
     /// <summary>Removes the sandbox home <paramref name="home"/> with <see cref="TreeRemover"/>.</summary>
-    /// <exception cref="PenException">Some of it couldn't be removed, or the remover refused it.</exception>
+    /// <returns>What couldn't be removed, and why.</returns>
+    /// <exception cref="PenException">The remover refused it, so none of it was removed.</exception>
     /// <remarks>The home holds what the agent wrote, so a link in it is removed, never followed.</remarks>
-    private void RemoveHome(string home)
+    private IReadOnlyList<TreeRemovalFailure> RemoveHome(string home)
     {
-        IReadOnlyList<TreeRemovalFailure> failures;
         try
         {
-            failures = TreeRemover.Remove(home, host.StateRoot, host.Home);
+            return TreeRemover.Remove(home, host.StateRoot, host.Home);
         }
         catch (ArgumentException refused)
         {
             throw new PenException($"can't remove the sandbox home: {TreeRemover.DescribeRefusal(refused)}");
         }
-        if (failures.Count == 0)
-            return;
-        throw new PenException($"couldn't remove all of the sandbox home {Out.Field(host.Display(home))}; nothing " +
-            "else was removed:",
-            details:
-            [
-                .. failures.Select(failure =>
-                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
-            ]);
     }
 
-    /// <summary>Removes <paramref name="records"/>, what Pen kept about the sandbox home, once the home is gone.
+    /// <summary>
+    /// Says what of the sandbox home <paramref name="home"/> and Pen's records of it couldn't be removed, and what
+    /// that left: the records went unless <paramref name="recordFailures"/> says otherwise, and the volumes, if
+    /// <paramref name="hasVolumes"/>, weren't removed.
     /// </summary>
-    /// <exception cref="PenException">Some couldn't be removed.</exception>
-    private void RemoveRecords(IReadOnlyList<string> records)
+    private PenException DescribeFailures(
+        string home,
+        bool hasRecords,
+        bool hasVolumes,
+        IReadOnlyList<TreeRemovalFailure> homeFailures,
+        IReadOnlyList<TreeRemovalFailure> recordFailures)
     {
-        var failures = HomeAdmission.RemoveRecords(host, records);
-        if (failures.Count == 0)
-            return;
-        throw new PenException("couldn't remove all of Pen's records of the sandbox home; no volumes were removed:",
+        var whatFailed = (homeFailures.Count > 0, recordFailures.Count > 0) switch
+        {
+            (true, true) => $"the sandbox home {Out.Field(host.Display(home))} or of Pen's records of it",
+            (true, false) => $"the sandbox home {Out.Field(host.Display(home))}",
+            _ => "Pen's records of the sandbox home",
+        };
+        List<string> outcomes = [];
+        if (homeFailures.Count > 0 && hasRecords && recordFailures.Count == 0)
+            outcomes.Add("Pen's records of it were removed, so the next session fills in what's missing from it");
+        if (hasVolumes)
+            outcomes.Add("no volumes were removed");
+        var outcome = outcomes.Count == 0 ? "" : $"; {string.Join("; ", outcomes)}";
+        return new PenException($"couldn't remove all of {whatFailed}{outcome}:",
             details:
             [
-                .. failures.Select(failure =>
+                .. homeFailures.Concat(recordFailures).Select(failure =>
                     $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
             ]);
     }

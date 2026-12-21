@@ -471,22 +471,60 @@ public class CleanCommandTests
         }
     }
 
-    /// <summary>A home that can't be removed in full keeps Pen's records of it: they go only after the home.</summary>
+    /// <summary>A home that can't be removed in full loses Pen's records of it anyway, so the next start adopts
+    /// what's left rather than take what the clean removed as deleted; its volumes stay.</summary>
     [Fact]
-    public void AHomeThatCantBeRemovedInFull_KeepsItsRecords()
+    public void AHomeThatCantBeRemovedInFull_LosesItsRecords_AndKeepsTheVolumes()
     {
         using var t = new TempDir();
         var (host, project) = Repo(t);
         ProjectRuntime.EnsureRuntimeDir(host, project);
-        var manifest = Path.Combine(host.GetRuntimeDir(project.Key), Pen.Homes.HomeRefresher.ManifestName);
+        var runtime = host.GetRuntimeDir(project.Key);
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName), "{}");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.PendingName), "{}");
+        var home = host.GetSandboxHomeDir(project.Key);
+        using var stuck = new StuckEntry(home);
+        using var fake = new FakeDocker(t, DockerWith([$"{project.Key}_nuget"], []));
+
+        Exception? error = null;
+        CapturingStderr(() => error = Record.Exception(() => Clean(host, project, "y\n")));
+
+        Assert.Equal(
+            $"couldn't remove all of the sandbox home ~/.local/state/pen/{project.Key}/home; Pen's records of it " +
+                "were removed, so the next session fills in what's missing from it; no volumes were removed:",
+            Assert.IsType<PenException>(error).Message);
+        Assert.Empty(HomeAdmission.ListRecords(runtime));
+        Assert.True(Directory.Exists(home));
+        Assert.Empty(Calls(t, "volume rm"));
+    }
+
+    /// <summary>Where Pen's records of a home that can't be removed in full can't all be removed either, the
+    /// failure names both.</summary>
+    [Fact]
+    public void AHomeAndRecordsThatCantBeRemovedInFull_AreBothReported()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var runtime = host.GetRuntimeDir(project.Key);
+        var manifest = Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName);
         File.WriteAllText(manifest, "{}");
-        using var stuck = new StuckEntry(host.GetSandboxHomeDir(project.Key));
+        var staging = Path.Combine(runtime, HomeAdmission.StagingPrefix + "x");
+        using var stuckHome = new StuckEntry(host.GetSandboxHomeDir(project.Key));
+        using var stuckStaging = new StuckEntry(staging);
         using var fake = new FakeDocker(t, DockerWith([], []));
 
         Exception? error = null;
         CapturingStderr(() => error = Record.Exception(() => Clean(host, project, "y\n")));
 
-        Assert.StartsWith("couldn't remove all of the sandbox home", Assert.IsType<PenException>(error).Message);
-        Assert.True(File.Exists(manifest));
+        var failure = Assert.IsType<PenException>(error);
+        Assert.Equal(
+            $"couldn't remove all of the sandbox home ~/.local/state/pen/{project.Key}/home or of Pen's records of it:",
+            failure.Message);
+        var details = Assert.IsType<IReadOnlyList<string>>(failure.Details, exactMatch: false);
+        Assert.Contains(details, detail => detail.Contains($"{project.Key}/home/", StringComparison.Ordinal));
+        Assert.Contains(details,
+            detail => detail.Contains($"{project.Key}/{HomeAdmission.StagingPrefix}x/", StringComparison.Ordinal));
+        Assert.False(File.Exists(manifest));
     }
 }

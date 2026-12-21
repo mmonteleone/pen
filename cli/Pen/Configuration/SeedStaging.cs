@@ -140,7 +140,7 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
         {
             Unavailable($"couldn't stage all of the home seed: {Out.Describe(exception)}", SourceProblem.Unreadable);
         }
-        return ToResult(destination, secretsCaution: false);
+        return ToResult(destination);
     }
 
     /// <summary>
@@ -161,7 +161,7 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
         _layer = HomeLayer.Inherited;
         CreateNewDirectory(destination);
         if (selections.Count == 0)
-            return ToResult(destination, secretsCaution: false);
+            return ToResult(destination);
         try
         {
             CopySelections(selections, destination);
@@ -171,7 +171,7 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
             Unavailable($"couldn't stage all the files inherited from your home: {Out.Describe(exception)}",
                 SourceProblem.Unreadable);
         }
-        return ToResult(destination, secretsCaution: true);
+        return ToResult(destination);
     }
 
     /// <summary>Marks the instance used, as what it found about one source would mislead a second.</summary>
@@ -182,7 +182,7 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
         _used = true;
     }
 
-    private SeedStagingResult ToResult(string destination, bool secretsCaution)
+    private SeedStagingResult ToResult(string destination)
     {
         // The .git line comes first and isn't capped, so the count of capped warnings that follows them is about them.
         List<string> warnings = [];
@@ -203,7 +203,6 @@ internal sealed class SeedStaging(HostEnv host, SandboxTrees trees, SeedLimits l
             Warnings = warnings,
             Files = _files,
             Bytes = _bytes,
-            SecretsCaution = secretsCaution,
         };
     }
 
@@ -1122,12 +1121,6 @@ internal sealed record SeedStagingResult
 
     /// <summary>Gets how many bytes they hold.</summary>
     public long Bytes { get; init; }
-
-    /// <summary>
-    /// Gets whether to caution that files inherited from the user's home can hold secrets beyond those Pen excludes:
-    /// set whenever user config selects any.
-    /// </summary>
-    public bool SecretsCaution { get; init; }
 
     /// <summary>Reads the staged layer, each path in <see cref="Problems"/> unknown in it.</summary>
     public StagedLayer ReadLayer() => StagedLayer.Read(Layer, Directory, Problems);

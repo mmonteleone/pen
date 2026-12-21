@@ -992,10 +992,10 @@ public class CleanStaleTests
         Assert.Equal($"image rm {OldTools}", Assert.Single(Removed()));
     }
 
-    /// <summary>A stale key whose home can't be removed in full keeps the rest of its runtime dir, Pen's records of the
-    /// home among them: the home goes first.</summary>
+    /// <summary>A stale key whose home can't be removed in full keeps the rest of its runtime dir, but not Pen's
+    /// records of the home, so a later start adopts what's left.</summary>
     [Fact]
-    public void AStaleHomeThatCantBeRemovedInFull_KeepsItsRecords()
+    public void AStaleHomeThatCantBeRemovedInFull_LosesItsRecords_AndKeepsTheRuntimeDir()
     {
         using var t = new TempDir();
         var host = t.Host();
@@ -1010,6 +1010,41 @@ public class CleanStaleTests
         CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
 
         Assert.False(removed);
+        Assert.False(File.Exists(manifest));
+        Assert.True(Directory.Exists(host.GetRuntimeDir(key)));
+    }
+
+    /// <summary>A stale key whose home the remover refuses (here, a runtime dir that leads out of the state root)
+    /// keeps Pen's records of the home: nothing of it was removed.</summary>
+    [Fact]
+    public void AStaleHomeTheRemoverRefuses_KeepsItsRecords()
+    {
+        using var t = new TempDir();
+        var host = t.Host();
+        var (_, key) = RecordMissing(t, host, "gone");
+        using var fake = new FakeDocker(t, "exit 0\n");
+        var e = Only(CleanStaleCommand.Find(host, [], []), key);
+        var runtime = host.GetRuntimeDir(key);
+        var elsewhere = t.Sub("elsewhere");
+        Directory.Delete(elsewhere);
+        Directory.Move(runtime, elsewhere);
+        File.CreateSymbolicLink(runtime, elsewhere);
+        var manifest = Path.Combine(elsewhere, Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        File.WriteAllText(Path.Combine(MakeDirectory(Path.Combine(elsewhere, "home")), ".bashrc"), "home\n");
+
+        var removed = true;
+        var stderr = CapturingStderr(() => removed = CleanStaleCommand.Remove(host, e));
+
+        Assert.False(removed);
+        Assert.Contains("can't remove", stderr, StringComparison.Ordinal);
         Assert.True(File.Exists(manifest));
+        Assert.Equal("home\n", File.ReadAllText(Path.Combine(elsewhere, "home", ".bashrc")));
+    }
+
+    private static string MakeDirectory(string path)
+    {
+        Directory.CreateDirectory(path);
+        return path;
     }
 }

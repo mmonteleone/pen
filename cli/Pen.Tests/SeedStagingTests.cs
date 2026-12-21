@@ -25,7 +25,6 @@ public class SeedStagingTests
         Assert.Empty(result.Warnings);
         Assert.Empty(result.Problems);
         Assert.Equal(HomeLayer.Seed, result.Layer);
-        Assert.False(result.SecretsCaution);
         Assert.Equal("review\n", File.ReadAllText(s.Staged(".claude/skills/review/SKILL.md")));
         Assert.False(PathChecks.IsLink(s.Staged(".claude/skills")));
         Assert.True(Directory.Exists(s.Staged(".claude/skills/review")));

@@ -23,7 +23,6 @@ public class InheritedStagingTests
         Assert.Empty(result.Warnings);
         Assert.Empty(result.Problems);
         Assert.Equal(HomeLayer.Inherited, result.Layer);
-        Assert.True(result.SecretsCaution);
         var layer = result.ReadLayer().Snapshot;
         Assert.Equal([".bashrc", ".claude/skills/review/SKILL.md", ".codex/AGENTS.md"],
             layer.Files.Keys.Order(StringComparer.Ordinal));
@@ -32,7 +31,7 @@ public class InheritedStagingTests
     }
 
     [Fact]
-    public void NoSelections_StageAnEmptyLayer_WithoutTheCaution()
+    public void NoSelections_StageAnEmptyLayer()
     {
         using var s = new StagingSetup();
         s.WriteHome(".bashrc", "x");
@@ -40,7 +39,6 @@ public class InheritedStagingTests
         var result = s.Inherit();
 
         Assert.Empty(result.Warnings);
-        Assert.False(result.SecretsCaution);
         Assert.Empty(result.ReadLayer().Snapshot.Files);
     }
 
