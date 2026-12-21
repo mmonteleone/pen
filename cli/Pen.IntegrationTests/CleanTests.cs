@@ -38,13 +38,15 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
             fixture.AnsweredNo,
             $"pen: this removes ~/.local/state/pen/{fixture.Key}/home, {fixture.Key}_home, {fixture.Key}_nuget:");
 
-    [Fact(DisplayName = "answering yes removes the project's sandbox home and volumes, the leftover ones too")]
+    [Fact(DisplayName = "answering yes removes the sandbox home, its record and volumes, the leftover ones too")]
     public void YesRemovesTheHomeAndVolumes() =>
         Assert.Multiple(
             () => AssertHas(
                 fixture.AnsweredYes,
                 $"removed ~/.local/state/pen/{fixture.Key}/home, {fixture.Key}_home, {fixture.Key}_nuget"),
             () => Assert.False(fixture.HomeAfterYes, "the sandbox home is still there"),
+            () => Assert.True(fixture.ManifestBeforeYes, "no session recorded the home's manifest"),
+            () => Assert.False(fixture.ManifestAfterYes, "the home's manifest is still there"),
             () => Assert.False(fixture.LegacyVolumesAfterYes, "a leftover home or nuget volume is still there"));
 
     [Fact(DisplayName = "...so the next session starts with a fresh home")]
@@ -85,6 +87,10 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
 
         internal bool HomeAfterYes { get; private set; }
 
+        internal bool ManifestBeforeYes { get; private set; }
+
+        internal bool ManifestAfterYes { get; private set; }
+
         internal bool LegacyVolumesAfterYes { get; private set; }
 
         internal string? LinkTargetAfterYes { get; private set; }
@@ -96,6 +102,8 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
         private string SandboxHome => Path.Combine(RuntimeDir, "home");
 
         private string Marker => Path.Combine(SandboxHome, ".clean-marker");
+
+        private string Manifest => Path.Combine(RuntimeDir, "home-manifest.json");
 
         protected override void Prepare()
         {
@@ -121,8 +129,10 @@ public sealed class CleanTests(CleanTests.Fixture fixture) : IClassFixture<Clean
             AnsweredNo = Cli.WithStdin("n\n").Run("clean");
             MarkerAfterNo = File.Exists(Marker);
             LegacyVolumesAfterNo = LegacyVolumes.All(HasVolume);
+            ManifestBeforeYes = File.Exists(Manifest);
             AnsweredYes = Cli.WithStdin("y\n").Run("clean").RequireSuccess();
             HomeAfterYes = Pen.Platform.PathChecks.ExistsOrIsLink(SandboxHome);
+            ManifestAfterYes = File.Exists(Manifest);
             LegacyVolumesAfterYes = LegacyVolumes.Any(HasVolume);
             LinkTargetAfterYes = File.Exists(outside) ? File.ReadAllText(outside) : null;
             Again = Cli.WithStdin("y\n").Run("clean").RequireSuccess();

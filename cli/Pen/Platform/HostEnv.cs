@@ -38,6 +38,9 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// <summary>Gets the home seed dir, ~/.config/pen/home.</summary>
     public string SeedDir => System.IO.Path.Combine(ConfigDir, "home");
 
+    /// <summary>Gets the dir of Pen's defaults that every sandbox home starts from, ~/.config/pen/defaults.</summary>
+    public string DefaultsDir => System.IO.Path.Combine(ConfigDir, "defaults");
+
     /// <summary>Gets the dir holding every project's runtime dir, ~/.local/state/pen.</summary>
     public string StateRoot => System.IO.Path.Combine(Home, ".local", "state", "pen");
 
@@ -47,8 +50,10 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// Gets a project's sandbox home on the host, &lt;runtime dir&gt;/home, which sessions mount at /home/agent.
     /// </summary>
     /// <remarks>
-    /// The agent writes everything in it, and other sessions of the project may be using it, so Pen only ever creates
-    /// it empty, scans it read-only and removes it with <see cref="TreeRemover"/>; it never writes into it.
+    /// The agent writes everything in it, and other sessions of the project may be using it. Pen creates it empty,
+    /// scans it read-only, removes it with <see cref="TreeRemover"/>, and writes into it from the host only at a
+    /// refresh while it's idle (no session of the repo open and none of its containers left), through descriptors
+    /// that follow no symlink (<see cref="Homes.HomeRefresher"/>).
     /// </remarks>
     public string GetSandboxHomeDir(string projectKey) => System.IO.Path.Combine(GetRuntimeDir(projectKey), "home");
 
@@ -68,6 +73,17 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// NUGET_SCRATCH so concurrent restores into <see cref="NuGetCacheDir"/> share NuGet's lock files.
     /// </summary>
     public string NuGetScratchDir => System.IO.Path.Combine(CacheRoot, "nuget", "scratch");
+
+    /// <summary>Gets the dir for files Pen removes before it exits: TMPDIR where that's an absolute path, otherwise
+    /// /tmp.</summary>
+    /// <remarks>It may be shared with other users (/tmp), so what Pen makes there is private to the user. TMPDIR is
+    /// normalized (no empty, . or .. component, no trailing slash), as <see cref="TreeRemover"/> needs the paths it
+    /// removes written.</remarks>
+    public string TempDir =>
+        GetVariable("TMPDIR") is ['/', ..] dir
+            && System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(dir)) is { Length: > 1 } normal
+            ? normal
+            : "/tmp";
 
     /// <summary>Gets an environment variable Pen was started with, or null if it isn't set.</summary>
     public string? GetVariable(string name) => Variables.GetValueOrDefault(name);

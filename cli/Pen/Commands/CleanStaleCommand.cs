@@ -615,7 +615,17 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
             Out.Error($"couldn't remove {host.Display(runtimeDir)}: {Out.Describe(error)}");
             return false;
         }
-        if (!TryRemoveRuntimeDir(host, runtimeDir))
+        // The home goes first. Pen's records of it go even when it couldn't be removed in full, since a manifest of a
+        // home missing some of its paths would mask them at the next refresh, while with none the next start adopts
+        // what's left; the rest of the runtime dir stays. A home the remover refused is untouched, so they stay.
+        var home = host.GetSandboxHomeDir(entry.Key);
+        if (PathChecks.ExistsOrIsLink(home) && !TryRemoveTree(host, home, out var refused))
+        {
+            if (!refused)
+                TryRemoveRecords(host, entry.Key, runtimeDir);
+            return false;
+        }
+        if (!TryRemoveTree(host, runtimeDir, out _))
             return false;
         Out.WriteLine($"removed {entry.Key}");
         return true;
@@ -640,19 +650,49 @@ internal sealed partial class CleanStaleCommand(HostEnv host, Answers answers)
         return false;
     }
 
-    /// <summary>Removes <paramref name="runtimeDir"/> from the state root with <see cref="TreeRemover"/>.</summary>
-    /// <returns>Whether it's gone (or wasn't there); what couldn't be removed is reported.</returns>
-    private static bool TryRemoveRuntimeDir(HostEnv host, string runtimeDir)
+    /// <summary>Removes Pen's records of <paramref name="key"/>'s sandbox home from <paramref name="runtimeDir"/>.
+    /// </summary>
+    /// <returns>Whether they're gone (or there were none); what couldn't be removed is reported.</returns>
+    private static bool TryRemoveRecords(HostEnv host, string key, string runtimeDir)
     {
+        IReadOnlyList<string> records;
+        try
+        {
+            records = HomeAdmission.ListRecords(runtimeDir);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Out.Error($"couldn't list Pen's records of {key}'s sandbox home: {Out.Describe(error)}");
+            return false;
+        }
+        var failures = HomeAdmission.RemoveRecords(host, records);
+        if (failures.Count == 0)
+            return true;
+        Out.Error($"couldn't remove all of Pen's records of {key}'s sandbox home:",
+            [
+                .. failures.Select(failure =>
+                    $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}"),
+            ]);
+        return false;
+    }
+
+    /// <summary>Removes <paramref name="runtimeDir"/>, a runtime dir or the sandbox home in one, from the state root
+    /// with <see cref="TreeRemover"/>.</summary>
+    /// <returns>Whether it's gone (or wasn't there); what couldn't be removed is reported. <c>refused</c> is set when
+    /// the remover refused it, so nothing of it was removed.</returns>
+    private static bool TryRemoveTree(HostEnv host, string runtimeDir, out bool refused)
+    {
+        refused = false;
         IReadOnlyList<TreeRemovalFailure> failures;
         try
         {
             failures = TreeRemover.Remove(runtimeDir, host.StateRoot, host.Home);
         }
-        catch (ArgumentException refused)
+        catch (ArgumentException refusal)
         {
             Out.Error(
-                $"can't remove {Out.Field(host.Display(runtimeDir))}: {TreeRemover.DescribeRefusal(refused)}");
+                $"can't remove {Out.Field(host.Display(runtimeDir))}: {TreeRemover.DescribeRefusal(refusal)}");
+            refused = true;
             return false;
         }
         if (failures.Count == 0)

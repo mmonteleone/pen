@@ -7,7 +7,8 @@ namespace Pen.Sessions;
 
 /// <summary>Handles the signals Pen gets while a session runs, from creation until disposed.</summary>
 /// <remarks>
-/// SIGINT and SIGQUIT are ignored (the terminal delivers them to the agent). SIGHUP and SIGTERM don't stop Pen
+/// SIGINT and SIGQUIT are ignored (the terminal delivers them to the agent), though SIGINTs are counted, for a wait
+/// before the agent runs. SIGHUP and SIGTERM don't stop Pen
 /// either: the child is stopped, and Pen then runs the normal end path. While a pen attach holds the session's gate,
 /// the first of them stops only the agent, and the session runs on until the attached processes exit; a second
 /// removes the container. SIGHUPs that come together count as one stop: closing a terminal on Linux hangs up Pen's
@@ -41,6 +42,7 @@ internal sealed class SessionSignals : IDisposable
     private string? _adminLockDir;
     private string? _proxyPausedMarker;
     private int _stopping;
+    private int _interrupts;
     private int _requested;
     private int _handled;
     private bool _agentStopped;
@@ -127,12 +129,27 @@ internal sealed class SessionSignals : IDisposable
         _clock = clock;
         _registrations =
         [
-            PosixSignalRegistration.Create(PosixSignal.SIGINT, c => c.Cancel = true),
+            PosixSignalRegistration.Create(PosixSignal.SIGINT, Interrupt),
             PosixSignalRegistration.Create(PosixSignal.SIGQUIT, c => c.Cancel = true),
             PosixSignalRegistration.Create(PosixSignal.SIGHUP, HangUp),
             PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop),
         ];
     }
+
+    /// <summary>Gets how many SIGINTs Pen has had since the signals were held. They stop nothing: the terminal sends
+    /// them to the agent too. Only a wait before the agent runs (<see cref="HomeAdmission.Take"/>) goes by them.
+    /// </summary>
+    public int Interrupts => Volatile.Read(ref _interrupts);
+
+    /// <summary>Handles SIGINT: keeps Pen running, and counts it.</summary>
+    private void Interrupt(PosixSignalContext context)
+    {
+        context.Cancel = true;
+        RequestInterrupt();
+    }
+
+    /// <summary>Counts a SIGINT (<see cref="Interrupts"/>).</summary>
+    internal void RequestInterrupt() => Interlocked.Increment(ref _interrupts);
 
     /// <summary>Handles SIGTERM: keeps Pen running and stops the session.</summary>
     private void Stop(PosixSignalContext context)

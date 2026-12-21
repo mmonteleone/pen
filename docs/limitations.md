@@ -109,7 +109,17 @@ Each repo's sandbox home is an ordinary host directory, `~/.local/state/pen/<key
 
 At session end and when you run `pen home`, Pen warns about repos at the home's top level and a few levels into `.claude`, `.codex`, `.config`, `.local/share/opencode`, and `.pi`. The scan is partial and the agent can create repos afterwards. Pen leaves them in place because other sessions may be using the home.
 
-`pen clean` removes the home. Pen copies the [home seed](home-seed.md) into it from inside the sandbox, without writing to it from the host.
+Pen writes into the home from the host, too: at a start that finds the repo idle, it installs and updates the files [your defaults, selected files and seed](configuration.md#agent-config-the-home-seed) supply, through descriptors pinned to the home, never following a link the agent made in it. What the agent plants there is still the agent's: a hook it installs runs in later sessions with whatever access they have. Nothing in the home gives the sandbox a writable path back to a source file.
+
+- **Selected files are readable everywhere.** Every process in every repo that follows `[home].inherit` can read what you select, and a selected directory shares files added to it later. Pen leaves out known credentials, `.git` entries, and its own data, but other files can hold secrets, and a copied live database can be inconsistent. Select narrow paths. Selecting `.claude/` shares every Claude project's memory with all repos.
+- **Sandbox edits count at the next idle refresh.** Pen records a changed or deleted file as the home's own only then, and `pen home --explain` shows it under the next refresh. Pen never puts a source's version back over it, but a start while a session runs refreshes nothing, so source changes can wait as long as some worktree always has a session open.
+- **An agent can change a settings file at its first launch,** after which the whole file is the home's own, Pen's default settings included.
+- **A preview that doesn't check Docker.** `pen home --explain` never asks Docker, so its preview can say the next start refreshes where a leftover container makes that start skip it.
+- **Reset discards without asking.** `pen home reset` replaces the home's version of a path without a prompt. It ends the repo's abandoned sessions first, as `pen clean` does, and refuses while any session runs.
+- **An older Pen can overlap a refresh.** A Pen without the admission lock that starts in the same repo at the same moment as a newer one can write the home while the newer one refreshes it. Use one Pen version per repo.
+- **Locks.** `pen clean` and `pen home reset` take the project lock exclusive, so each refuses while the other, `pen sign`, `pen worktree add` or `remove`, or a session runs in the repo, and those refuse while it runs.
+
+`pen clean` removes the home and Pen's records of it.
 
 ## Shared caches
 

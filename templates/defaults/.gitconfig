@@ -1,0 +1,8 @@
+# Git identity for commits made in Pen sandboxes, filled in from your host's
+# global git identity when Pen first ran. Pen never rewrites this file. To
+# change it (e.g. to "Your Name (agent)", so sandbox commits stand out in
+# history), copy it to ~/.config/pen/home/.gitconfig and edit the copy there,
+# which sandboxes use in place of this one.
+[user]
+	name = @NAME@
+	email = @EMAIL@

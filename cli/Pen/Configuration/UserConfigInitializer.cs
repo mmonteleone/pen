@@ -6,20 +6,42 @@ namespace Pen.Configuration;
 internal static class UserConfigInitializer
 {
     /// <summary>
-    /// Creates ~/.config/pen/ and, each only when missing, its config.toml (600) from the template and the home seed
-    /// (see <see cref="Seed"/>), and says so in one line.
+    /// Creates ~/.config/pen/ and, each only when missing, its config.toml (600) from the template, the home seed
+    /// (see <see cref="Seed"/>) and the defaults dir (see <see cref="HomeDefaults"/>), and says so in one line.
     /// </summary>
     /// <remarks>
-    /// <paramref name="identity"/> gives the git user.name and user.email for the seed's .gitconfig and is called only
-    /// when the seed is created; Pen passes <see cref="GitIdentity.ReadFromHost"/>. Never rewrites an existing file,
-    /// and adds no config.toml next to a legacy config (<see cref="ConfigLoader"/> reports that).
+    /// <paramref name="identity"/> gives the git user.name and user.email for the defaults' .gitconfig and is called
+    /// only when the defaults dir is created; Pen passes <see cref="GitIdentity.ReadFromHost"/>. Never rewrites an
+    /// existing file, and adds no config.toml next to a legacy config (<see cref="ConfigLoader"/> reports that). The
+    /// defaults dir is created quietly, beside a seed an older Pen created too, and only warned of where it can't be.
     /// </remarks>
     public static void EnsureExists(HostEnv host, Func<GitIdentity> identity)
     {
         var createdDir = EnsureConfigDir(host);
         var createdConfig = EnsureUserConfigFile(host);
-        var createdSeed = EnsureSeed(host, identity);
+        var createdSeed = Seed.EnsureExists(host);
+        EnsureDefaults(host, identity);
         ReportCreated(host, createdDir, createdConfig, createdSeed);
+    }
+
+    /// <summary>Creates the defaults dir if it can, or warns: it's optional, and sandbox homes go without its Git
+    /// identity while it's missing, so a config dir Pen can't write (one a dotfiles manager keeps read-only, say)
+    /// doesn't stop the command.</summary>
+    private static void EnsureDefaults(HostEnv host, Func<GitIdentity> identity)
+    {
+        try
+        {
+            HomeDefaults.EnsureExists(host, identity);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            var defaults = Out.Field(host.Display(host.DefaultsDir));
+            Out.Warning(
+                $"couldn't create {defaults}/, so sandbox homes get no default Git identity",
+                [Out.Describe(exception)],
+                $"make {Out.Field(host.Display(host.ConfigDir))}/ writable, or add {defaults}/" +
+                $"{HomeDefaults.GitConfigName} yourself");
+        }
     }
 
     private static bool EnsureConfigDir(HostEnv host)
@@ -39,13 +61,6 @@ internal static class UserConfigInitializer
         CreateFromTemplate(host.UserConfigPath, "templates/" + ConfigLoader.FileName,
             UnixFileMode.UserRead | UnixFileMode.UserWrite);
         return true;
-    }
-
-    private static bool EnsureSeed(HostEnv host, Func<GitIdentity> identity)
-    {
-        if (Path.Exists(host.SeedDir) || PathChecks.IsLink(host.SeedDir))
-            return false;
-        return Seed.EnsureExists(host, identity());
     }
 
     /// <summary>Says what was created: only the outermost of the dir, config.toml and seed.</summary>

@@ -112,7 +112,7 @@ public class SessionFilesTests
     private static string[] Records(bool docker) =>
     [
         "command", .. docker ? ["docker", "modules"] : Array.Empty<string>(), "ports",
-        .. docker ? ["protected"] : Array.Empty<string>(), "seed", "session.env", "session.lock",
+        .. docker ? ["protected"] : Array.Empty<string>(), "session.env", "session.lock",
         .. docker ? ["started-with-git"] : Array.Empty<string>(), "tool-domains", "tools",
     ];
 
@@ -242,7 +242,7 @@ public class SessionFilesTests
             .. docker ? ["docker"] : Array.Empty<string>(),
             "events", .. hide ? ["masks"] : Array.Empty<string>(),
             .. docker ? ["modules"] : Array.Empty<string>(), "ports", .. docker ? ["protected"] : Array.Empty<string>(),
-            "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(), "seed",
+            "proxy", .. docker ? ["proxy-dind", "proxy-dind-started"] : Array.Empty<string>(),
             .. docker ? ["served-hooks"] : Array.Empty<string>(), "served-repos", "served-worktrees", "session.env",
             "session.lock", "session.yaml", "started", "started-with-git",
             "tool-domains", "tools", "trusted-roots",
@@ -253,7 +253,7 @@ public class SessionFilesTests
         var host = t.Host();
         var env = File.ReadAllLines(Path.Combine(seen, "env"));
         Assert.Equal(
-            ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_SEED", "PEN_HOME",
+            ["PROJECT_DIR", "PEN_PROJECT", "PEN_UID", "PEN_GID", "NUGET_PACKAGES", "PEN_IMAGE", "PEN_HOME",
                 "PEN_NUGET", "PEN_NUGET_SCRATCH", "PEN_DIND_VOLUME", "PEN_PROXY_IMAGE", "PEN_PROXY_FEATURES",
                 "PEN_DIND_ANCHOR", "PEN_ENCLOSED"],
             env.Select(line => line[..line.IndexOf('=')]));
@@ -261,21 +261,20 @@ public class SessionFilesTests
             $"PROJECT_DIR={Path.Combine(t.Path, "repo")}", $"PEN_PROJECT={started.Session.ProjectKey}", "PEN_UID=501",
             "PEN_GID=20", $"NUGET_PACKAGES={host.NuGetPackages}",
         ], env[..5]);
-        Assert.Equal($"PEN_SEED={started.Session.SeedDir}", env[6]);
-        Assert.Equal($"PEN_HOME={host.GetSandboxHomeDir(started.Session.ProjectKey)}", env[7]);
-        Assert.Equal([$"PEN_NUGET={host.NuGetCacheDir}", $"PEN_NUGET_SCRATCH={host.NuGetScratchDir}"], env[8..10]);
-        Assert.Equal($"PEN_DIND_VOLUME={started.Session.ProjectKey}_dind", env[10]);
+        Assert.Equal($"PEN_HOME={host.GetSandboxHomeDir(started.Session.ProjectKey)}", env[6]);
+        Assert.Equal([$"PEN_NUGET={host.NuGetCacheDir}", $"PEN_NUGET_SCRATCH={host.NuGetScratchDir}"], env[7..9]);
+        Assert.Equal($"PEN_DIND_VOLUME={started.Session.ProjectKey}_dind", env[9]);
         var agent = JsonDocument.Parse(File.ReadAllText(Path.Combine(seen, "override"))).RootElement
             .GetProperty("services").GetProperty("agent");
         Assert.Equal(docker ? $"tcp://dind-{Project.HashPath(Path.Combine(t.Path, "repo"))}:2375" : null,
             agent.GetProperty("environment").TryGetProperty("DOCKER_HOST", out var dockerHost)
                 ? dockerHost.GetString()
                 : null);
-        Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[11]);
+        Assert.Equal($"PEN_PROXY_IMAGE={ProxyImage.Resolve(host)}", env[10]);
         var gitDir = Path.Combine(t.Path, "repo", ".git");
         Assert.Equal(
             ["PEN_PROXY_FEATURES=control,egress,watcher,git-filter", "PEN_DIND_ANCHOR=501:20", "PEN_ENCLOSED=0"],
-            env[12..]);
+            env[11..]);
         // The agent's .git is an empty tmpfs, read-only, until the git filter is mounted over it, and nothing of
         // the .git mounts is inside it; so is dind's, where proxy-dind mounts the filter.
         Assert.Equal(gitDir, agent.GetProperty("environment").GetProperty("PEN_GIT_FILTER").GetString());

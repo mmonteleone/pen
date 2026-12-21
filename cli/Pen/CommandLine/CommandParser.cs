@@ -271,7 +271,13 @@ internal static class CommandParser
         if (parsed == tree.Ps)
             return new PsInvocation(ShowHeader: !result.GetValue(tree.PsNoHeader));
         if (parsed == tree.Home)
-            return new HomeInvocation();
+            return new HomeInvocation(Explain: result.GetValue(tree.HomeExplain));
+        if (parsed == tree.HomeReset)
+        {
+            if (result.GetValue(tree.HomeExplain))
+                throw CreateUsageError("--explain doesn't go with reset", tree.HomeReset);
+            return new HomeResetInvocation(ReadTokens(result, tree.HomeResetPath).Single());
+        }
         if (parsed == tree.Worktree)
             throw CreateUsageError("missing the subcommand (list, add or remove)", tree.Worktree);
         if (parsed == tree.WorktreeList)

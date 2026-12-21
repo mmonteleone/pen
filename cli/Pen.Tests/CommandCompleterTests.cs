@@ -129,6 +129,9 @@ public class CommandCompleterTests
     [InlineData("worktree", "nope", "")]
     [InlineData("worktree", "--", "")]
     [InlineData("sign", "")]
+    [InlineData("home", "reset", "")]
+    [InlineData("home", "reset", ".cl")]
+    [InlineData("home", "reset", "x", "")]
     [InlineData("allow", "")]
     [InlineData("allow", "x.com", "")]
     [InlineData("deny", "")]
@@ -185,7 +188,16 @@ public class CommandCompleterTests
     {
         AssertOffers(["list", "add", "remove"], false, "worktree", "");
         AssertOffers(["bash", "zsh", "fish"], false, "completion", "");
+        AssertOffers(["reset"], false, "home", "");
+        AssertOffers(["reset"], false, "home", "--explain", "");
         AssertOffers([], false, "completion", "q");
+    }
+
+    [Fact]
+    public void HomeOffersExplain_AndResetItsHelp()
+    {
+        AssertOffers(["--explain", "--help"], false, "home", "--");
+        AssertOffers(["--help"], false, "home", "reset", "--");
     }
 
     [Fact]

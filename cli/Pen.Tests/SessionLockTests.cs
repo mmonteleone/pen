@@ -96,7 +96,7 @@ public sealed class SessionLockTests : IDisposable
 
         Assert.Contains("another pen sign is running in this directory", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         using (SessionRegistry.TakeForSign(_host, _wt)) { }
-        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+        Assert.Contains("a pen sign, pen clean, pen home reset, or pen worktree add or remove is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 
     [Fact]
@@ -122,7 +122,7 @@ public sealed class SessionLockTests : IDisposable
         Assert.Equal(2, remove.Held.Count);
         Assert.Contains("or pen worktree remove is removing it", Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
         using (SessionRegistry.TakeForSession(_runtime, _main)) { }
-        Assert.Contains("a pen sign, pen worktree add or remove, or another pen clean is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
+        Assert.Contains("a pen sign, pen clean, pen home reset, or pen worktree add or remove is running", Refused(() => SessionRegistry.TakeForClean(_host, _main)));
     }
 
     [Fact]
@@ -138,9 +138,9 @@ public sealed class SessionLockTests : IDisposable
     public void WhileCleanRuns_SessionsAndSignAreRefused()
     {
         using var clean = SessionRegistry.TakeForClean(_host, _main);
-        Assert.Equal("pen: error: a pen clean is running in this project\n  hint: try again once it's done",
+        Assert.Equal("pen: error: a pen clean or pen home reset is running in this project\n  hint: try again once it's done",
             Refused(() => SessionRegistry.TakeForSession(_runtime, _wt)));
-        Assert.Contains("refusing to sign: a pen clean is running", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
+        Assert.Contains("refusing to sign: a pen clean or pen home reset is running", Refused(() => SessionRegistry.TakeForSign(_host, _main)));
         // The refused sign released nothing it didn't take, and took nothing: the worktree lock is free.
         using var w = FileLock.TryTake(SessionRegistry.GetWorktreeLockFile(_runtime, _main.Dir), exclusive: true);
         Assert.NotNull(w);
@@ -324,7 +324,7 @@ public sealed class SessionLockTests : IDisposable
         Assert.Equal($"""
             pen: error: refusing to clean while a session hasn't ended in another project that holds or serves this one:
               pen-clones-11111111-bbbb0001-agent in {folder} (its pen has exited): run pen true in {folder} to end it
-              something else holds this project too: a pen sign, pen worktree add or remove, or another pen clean is running in it, or a session of it, or of another project that serves it, is starting or ending
+              something else holds this project too: a pen sign, pen clean, pen home reset, or pen worktree add or remove is running in it, or a session of it, or of another project that serves it, is starting or ending
               hint: end them first, as each line says; then try again once the rest is done
             """, Refused(() => SessionRegistry.TakeForClean(_host, main)));
         File.Delete(new SessionDir("pen-clones-11111111",
@@ -518,7 +518,7 @@ public sealed class SessionLockTests : IDisposable
             using (SessionRegistry.TakeForClean(_host, clone))
             {
                 Assert.Equal($"""
-                    pen: error: not starting: a pen clean is running in the repo of {clone.Dir}, which this session would serve
+                    pen: error: not starting: a pen clean or pen home reset is running in the repo of {clone.Dir}, which this session would serve
                       hint: try again once it's done
                     """, Assert.Throws<PenException>(() => DockerRunner(folder).Run(new(["true"]))).Text());
             }

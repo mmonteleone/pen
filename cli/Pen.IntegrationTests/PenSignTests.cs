@@ -45,15 +45,17 @@ public sealed class PenSignTests(PenSignTests.Fixture fixture) : IClassFixture<P
     [Fact(DisplayName = "...and pen clean (sign holds project.lock shared)")]
     public void CleanRefusedWhileSigning() =>
         IntegrationAssert.StderrContains(fixture.CleanWhileSigning,
-            "a pen sign, pen worktree add or remove, or another pen clean is running");
+            "a pen sign, pen clean, pen home reset, or pen worktree add or remove is running");
 
     [Fact(DisplayName = "a session started while pen clean runs is refused")]
     public void SessionRefusedWhileCleaning() =>
-        IntegrationAssert.StderrContains(fixture.RunWhileCleaning, "a pen clean is running in this project");
+        IntegrationAssert.StderrContains(fixture.RunWhileCleaning,
+            "a pen clean or pen home reset is running in this project");
 
     [Fact(DisplayName = "...as is pen sign")]
     public void SignRefusedWhileCleaning() =>
-        IntegrationAssert.StderrContains(fixture.SignWhileCleaning, "refusing to sign: a pen clean is running");
+        IntegrationAssert.StderrContains(fixture.SignWhileCleaning,
+            "refusing to sign: a pen clean or pen home reset is running");
 
     [Fact(DisplayName = "pen sign lists the commits it rewrites")]
     public void ListsTheCommits() =>

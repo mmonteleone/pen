@@ -9,8 +9,7 @@
 #      Under rootless Docker (PEN_UID=0), the host user *is* container root:
 #      no user is created, and the agent stays UID 0 with every capability
 #      cleared and the securebits locked so UID 0 never regains any;
-#   2. as agent: copy the home seed into $HOME, merge the seed's mcpServers
-#      into ~/.claude.json, wait for the session's proxy to protect each path
+#   2. as agent: wait for the session's proxy to protect each path
 #      PEN_PROTECT lists, to mount its git filter at each path PEN_GIT_FILTER
 #      lists and to accept a connection, in
 #      docker sessions point ~/.docker/config.json's proxies at it, write
@@ -387,9 +386,9 @@ wait_for_git_filter() {
 }
 
 # Waits up to ready_wait seconds for the agent phase to write ready, which
-# proves the user exists and the seed was synced. The agent phase writes it
-# only after its wait for the proxy, so this always waits longer than that,
-# with 30 seconds more for setting up the user and syncing the seed.
+# proves the user exists. The agent phase writes it only after its wait for
+# the proxy, so this always waits longer than that, with 30 seconds more for
+# setting up the user.
 ready_wait=$((proxy_wait + 30))
 wait_until_ready() {
   local deadline=$((SECONDS + ready_wait))
@@ -582,8 +581,6 @@ agent_phase() {
   # process it orphans is PID 1's child too. The agent gains nothing by it:
   # it can write ending itself, and it could run its own command anyway.
   [ "$PPID" = 1 ] || die "$usage"
-  # Seed policy and Docker runtime settings have separate ownership.
-  /usr/local/lib/pen/sync-seed.sh /etc/pen/seed "$HOME" "$PROJECT_DIR"
   # Before docker-proxy.sh looks the proxy up, and before ready.
   local deadline=$((SECONDS + proxy_wait))
   wait_for_protection "$deadline"

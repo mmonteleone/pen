@@ -145,7 +145,6 @@ internal sealed class UpgradeCommand(
             ["PEN_UID"] = "1",
             ["PEN_GID"] = "1",
             ["NUGET_PACKAGES"] = "/nonexistent",
-            ["PEN_SEED"] = "/nonexistent",
             ["PEN_HOME"] = "/nonexistent",
             ["PEN_NUGET"] = "/nonexistent",
             ["PEN_NUGET_SCRATCH"] = "/nonexistent",

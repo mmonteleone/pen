@@ -26,15 +26,12 @@ public sealed class ConfigFileTests(ConfigFileTests.Fixture fixture) : IClassFix
                 line => line.Contains("created ~/.config/pen/", StringComparison.Ordinal)) == 1,
             fixture.FirstRun.Describe());
 
-    [Fact(DisplayName = "...and creates home/ (the seed)")]
-    public void CreatesTheSeed() =>
-        Assert.Equal(
-            [".claude/CLAUDE.md", ".claude/settings.json", ".codex/AGENTS.md", ".codex/config.toml", ".gitconfig"],
-            fixture.SeedFiles);
+    [Fact(DisplayName = "...and creates home/ (the seed), empty")]
+    public void CreatesTheSeed() => Assert.Empty(fixture.SeedFiles);
 
-    [Fact(DisplayName = "...whose .gitconfig has the host's user.name/user.email")]
-    public void SeedHasTheHostsIdentity() =>
-        Assert.Equal($"{FakeHome.GitName} <{FakeHome.GitEmail}>", fixture.SeedIdentity);
+    [Fact(DisplayName = "...and defaults/, whose .gitconfig has the host's user.name/user.email")]
+    public void DefaultsHaveTheHostsIdentity() =>
+        Assert.Equal($"{FakeHome.GitName} <{FakeHome.GitEmail}>", fixture.DefaultsIdentity);
 
     [Fact(DisplayName = "a second run says nothing about config")]
     public void SecondRunSaysNothing() => AssertLacks(fixture.SecondRun, "created");
@@ -90,8 +87,8 @@ public sealed class ConfigFileTests(ConfigFileTests.Fixture fixture) : IClassFix
         /// <summary>Gets the seed's files, relative to it, sorted.</summary>
         internal IReadOnlyList<string> SeedFiles { get; private set; } = [];
 
-        /// <summary>Gets "name &lt;email&gt;" from the seed's .gitconfig.</summary>
-        internal string SeedIdentity { get; private set; } = null!;
+        /// <summary>Gets "name &lt;email&gt;" from ~/.config/pen/defaults/.gitconfig.</summary>
+        internal string DefaultsIdentity { get; private set; } = null!;
 
         internal CommandResult SecondRun { get; private set; } = null!;
 
@@ -143,8 +140,8 @@ public sealed class ConfigFileTests(ConfigFileTests.Fixture fixture) : IClassFix
                 .. Directory.EnumerateFiles(Home.SeedDir, "*", SearchOption.AllDirectories)
                     .Select(file => Path.GetRelativePath(Home.SeedDir, file)).Order(StringComparer.Ordinal),
             ];
-            var gitconfig = Path.Combine(Home.SeedDir, ".gitconfig");
-            SeedIdentity = $"{ReadGitConfig(gitconfig, "user.name")} <{ReadGitConfig(gitconfig, "user.email")}>";
+            var gitconfig = Path.Combine(Home.DefaultsDir, ".gitconfig");
+            DefaultsIdentity = $"{ReadGitConfig(gitconfig, "user.name")} <{ReadGitConfig(gitconfig, "user.email")}>";
 
             ConfigSumBefore = HashFile(Home.ConfigPath);
             SeedSumsBefore = HashSeed();
@@ -192,10 +189,12 @@ public sealed class ConfigFileTests(ConfigFileTests.Fixture fixture) : IClassFix
             return Cli.Run("run", "true");
         }
 
+        /// <summary>Hashes every file in the seed and the defaults.</summary>
         private IReadOnlyList<string> HashSeed() =>
         [
-            .. Directory.EnumerateFiles(Home.SeedDir, "*", SearchOption.AllDirectories)
-                .Select(file => $"{Path.GetRelativePath(Home.SeedDir, file)} {HashFile(file)}")
+            .. new[] { Home.SeedDir, Home.DefaultsDir }
+                .SelectMany(dir => Directory.EnumerateFiles(dir, "*", SearchOption.AllDirectories))
+                .Select(file => $"{Path.GetRelativePath(Home.ConfigDir, file)} {HashFile(file)}")
                 .Order(StringComparer.Ordinal),
         ];
 

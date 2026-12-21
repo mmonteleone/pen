@@ -15,6 +15,11 @@ namespace Pen.Platform;
 /// </param>
 /// <param name="Owner">The user ID that owns it, or null where stat didn't say.</param>
 /// <param name="Permissions">Its permission bits, or null where stat didn't say.</param>
+/// <param name="Size">Its size in bytes, or null where stat didn't say.</param>
+/// <param name="ModifiedTime">When its content last changed, in nanoseconds since the Unix epoch, or null where stat
+/// didn't say.</param>
+/// <param name="ChangedTime">When its content or status last changed (ctime), in nanoseconds since the Unix epoch, or
+/// null where stat didn't say.</param>
 /// <remarks>
 /// Device and inode name one file however the path to it was spelled: through a symlink, "..", or a macOS firmlink
 /// (/System/Volumes/Data/Users is /Users), which realpath(3) leaves as written. They name it only while it exists:
@@ -22,4 +27,5 @@ namespace Pen.Platform;
 /// one later is also told apart by its birth time.
 /// </remarks>
 internal readonly record struct FileStatus(ulong Device, ulong Inode, bool IsDirectory, bool IsSymlink, ulong Links,
-    bool IsRegularFile, long? BirthTime = null, uint? Owner = null, UnixFileMode? Permissions = null);
+    bool IsRegularFile, long? BirthTime = null, uint? Owner = null, UnixFileMode? Permissions = null,
+    ulong? Size = null, long? ModifiedTime = null, long? ChangedTime = null);

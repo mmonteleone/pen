@@ -2,8 +2,8 @@ namespace Pen.IntegrationTests.Harness;
 
 /// <summary>A throwaway HOME, so config checks never touch the real ~/.config/pen.</summary>
 /// <remarks>
-/// It starts with only a .gitconfig, whose identity pen's first run copies into the seed; that run creates
-/// ~/.config/pen from the templates, whose config has every value commented out, so sessions are tool-free.
+/// It starts with only a .gitconfig, whose identity pen's first run copies into ~/.config/pen/defaults; that run
+/// creates ~/.config/pen from the templates, whose config has every value commented out, so sessions are tool-free.
 /// </remarks>
 internal sealed class FakeHome
 {
@@ -35,6 +35,9 @@ internal sealed class FakeHome
 
     /// <summary>Gets the home seed, ~/.config/pen/home.</summary>
     public string SeedDir => System.IO.Path.Combine(ConfigDir, "home");
+
+    /// <summary>Gets ~/.config/pen/defaults, which holds the Git identity sandbox homes start with.</summary>
+    public string DefaultsDir => System.IO.Path.Combine(ConfigDir, "defaults");
 
     /// <summary>Gets ~/.local/state/pen, which holds the projects' runtime dirs.</summary>
     public string StateRoot => System.IO.Path.Combine(Path, ".local", "state", "pen");

@@ -406,7 +406,7 @@ public sealed class WorktreeAddTests : IDisposable
         ProjectRuntime.EnsureRuntimeDir(_host, Project.Resolve(_repo, _host));
         using var clean = FileLock.TryTake(SessionRegistry.GetProjectLockFile(RuntimeDir), exclusive: true);
 
-        Assert.Contains("a pen clean is running", Refused("../wt", branch: "wt"));
+        Assert.Contains("a pen clean or pen home reset is running", Refused("../wt", branch: "wt"));
         Assert.False(Directory.Exists(At("wt")));
     }
 

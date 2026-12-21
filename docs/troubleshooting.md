@@ -103,6 +103,18 @@ See [Git in the sandbox](sessions.md#git-in-the-sandbox) for the operations Pen 
 
 Pen pauses the agent while the session's proxy isn't ready, as after a large `npm install`, and says why if it lasts more than about 3 seconds. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
 
+### Pen can't use its record of the sandbox home
+
+Pen keeps `home-manifest.json` and, during an update, `home-pending.json` beside each repo's sandbox home in `~/.local/state/pen/<key>/`. If one is unreadable, damaged, or not what Pen wrote, the start stops and says which, rather than guess and risk your files. Move that file aside and start again. Without the manifest, the next start takes the home as it is: what the home deleted of Pen's comes back, and files that match a source follow it again. Without the pending record, Pen goes on from the manifest, and files the interrupted update changed may stay the home's own until you [reset](configuration.md#follow-sources-again) them. A home that is missing, a link, or owned by someone else stops the start the same way, with a hint.
+
+### A start waits for another session of the repo
+
+Starts in one repo take turns while each publishes its session. Pen prints `waiting for another session of this repo to finish starting`. Press Ctrl-C to stop waiting, or wait: it gives up after ten minutes. If the first start is stuck, end it.
+
+### A file in the sandbox home doesn't follow my seed or selected files
+
+Once the sandbox or an agent changes or deletes a file, the repo keeps its version. Run `pen home --explain` to see it, and `pen home reset <path>` to follow the source again. Updates also wait until no session of the repo is running or open, so close them all and start again. See [how updates reach a sandbox home](configuration.md#how-updates-reach-a-sandbox-home).
+
 ### The agent asks for a login in every repo
 
 Each repo has a separate sandbox home and login. If you want every project to receive the same token, add it to `[env]` in your user config. For Claude, use `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`. See [logins and API keys](configuration.md#logins-and-api-keys).

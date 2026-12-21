@@ -18,6 +18,9 @@ public class ConfigEditTests
         [env]
         X = "1"
         Y = "2"
+
+        [home]
+        inherit = [".bashrc", ".claude/skills/"]
         """;
 
     private const string ProjectBase = """
@@ -47,6 +50,9 @@ public class ConfigEditTests
         ("GitHubTokens", ConfigKind.User, UserBase.Replace("acme = \"t\"", "other = \"t\"")),
         ("Env", ConfigKind.User, UserBase.Replace("X = \"1\"", "X = \"9\"")),
         ("Env", ConfigKind.User, UserBase.Replace("X = \"1\"\nY = \"2\"", "Y = \"2\"\nX = \"1\"")),
+        ("HomeInherit", ConfigKind.User, UserBase.Replace("\".claude/skills/\"]", "\".claude/skills\"]")),
+        ("HomeInherit", ConfigKind.User,
+            UserBase.Replace("[\".bashrc\", \".claude/skills/\"]", "[\".claude/skills/\", \".bashrc\"]")),
         ("Allow", ConfigKind.Project, ProjectBase.Replace("allow = [\"a.io\"]", "allow = [\"b.io\"]")),
         ("Deny", ConfigKind.Project, ProjectBase.Replace("deny = [\"d.io\"]", "deny = [\"e.io\"]")),
         ("GitHubOwner", ConfigKind.Project, ProjectBase.Replace("github_owner = \"acme\"", "github_owner = \"other\"")),

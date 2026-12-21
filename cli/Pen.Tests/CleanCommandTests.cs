@@ -385,4 +385,150 @@ public class CleanCommandTests
         Assert.StartsWith("docker ps failed", error.Message, StringComparison.Ordinal);
         Assert.Equal("ls\n", File.ReadAllText(Path.Combine(home, ".bash_history")));
     }
+
+    /// <summary>Pen's records of the home (its manifest, a pending record, leftover staging) go with it, after it;
+    /// the seed and the user's own files are left.</summary>
+    [Fact]
+    public void Yes_RemovesTheHomesRecordsWithIt_AndNeverTheSeed()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        var runtime = host.GetRuntimeDir(project.Key);
+        File.WriteAllText(Path.Combine(MakeDir(host.GetSandboxHomeDir(project.Key)), ".bashrc"), "home\n");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName), "{}");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.PendingName), "{}");
+        File.WriteAllText(Path.Combine(MakeDir(Path.Combine(runtime, HomeAdmission.StagingPrefix + "x")), "f"), "");
+        File.WriteAllText(Path.Combine(MakeDir(host.SeedDir), ".bashrc"), "seed\n");
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        var code = -1;
+        CapturingStderr(() => code = Clean(host, project, "y\n"));
+
+        Assert.Equal(0, code);
+        Assert.Empty(HomeAdmission.ListRecords(runtime));
+        Assert.False(Directory.Exists(host.GetSandboxHomeDir(project.Key)));
+        Assert.Equal("seed\n", File.ReadAllText(Path.Combine(host.SeedDir, ".bashrc")));
+    }
+
+    /// <summary>Records left without a home (removed by hand) are cleaned too: they're of a home that's gone, and
+    /// the next session's refresh would refuse them.</summary>
+    [Fact]
+    public void Yes_RemovesRecordsLeftWithoutAHome_AndNo_KeepsThem()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var manifest = Path.Combine(host.GetRuntimeDir(project.Key), Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        var declined = CapturingStderr(() => Clean(host, project, "n\n"));
+
+        Assert.Contains($"pen: this removes ~/.local/state/pen/{project.Key}/home-manifest.json:", declined);
+        Assert.True(File.Exists(manifest));
+
+        var code = -1;
+        CapturingStderr(() => code = Clean(host, project, "y\n"));
+
+        Assert.Equal(0, code);
+        Assert.False(File.Exists(manifest));
+    }
+
+    /// <summary>Puts something in <paramref name="home"/> that the tree removal can't remove, so removing the home
+    /// fails part way: on macOS a file this user can't unlink (chflags uchg), elsewhere a directory whose name isn't
+    /// valid UTF-8, which .NET can only name decoded. Dispose it to undo that.</summary>
+    internal sealed class StuckEntry : IDisposable
+    {
+        private readonly string _home;
+
+        public StuckEntry(string home)
+        {
+            _home = home;
+            Directory.CreateDirectory(home);
+            if (OperatingSystem.IsMacOS())
+            {
+                File.WriteAllText(Path.Combine(home, "stuck"), "stuck");
+                Sh("chflags uchg stuck");
+            }
+            else
+            {
+                Sh("mkdir \"$(printf 'bad\\377')\"");
+            }
+        }
+
+        public void Dispose()
+        {
+            if (OperatingSystem.IsMacOS())
+                Sh("chflags nouchg stuck");
+            else
+                Sh("rmdir \"$(printf 'bad\\377')\" 2>/dev/null || true");
+        }
+
+        private void Sh(string script)
+        {
+            var result = Proc.Capture("sh", ["-c", "cd \"$1\" && " + script, "sh", _home]);
+            Assert.True(result.ExitStatus.ExitCode == 0, result.StandardError);
+        }
+    }
+
+    /// <summary>A home that can't be removed in full loses Pen's records of it anyway, so the next start adopts
+    /// what's left rather than take what the clean removed as deleted; its volumes stay.</summary>
+    [Fact]
+    public void AHomeThatCantBeRemovedInFull_LosesItsRecords_AndKeepsTheVolumes()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var runtime = host.GetRuntimeDir(project.Key);
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName), "{}");
+        File.WriteAllText(Path.Combine(runtime, Pen.Homes.HomeRefresher.PendingName), "{}");
+        var home = host.GetSandboxHomeDir(project.Key);
+        using var stuck = new StuckEntry(home);
+        using var fake = new FakeDocker(t, DockerWith([$"{project.Key}_nuget"], []));
+
+        Exception? error = null;
+        CapturingStderr(() => error = Record.Exception(() => Clean(host, project, "y\n")));
+
+        Assert.Equal(
+            $"couldn't remove all of the sandbox home ~/.local/state/pen/{project.Key}/home; Pen's records of it " +
+                "were removed, so the next session fills in what's missing from it; no volumes were removed:",
+            Assert.IsType<PenException>(error).Message);
+        Assert.Empty(HomeAdmission.ListRecords(runtime));
+        Assert.True(Directory.Exists(home));
+        Assert.Empty(Calls(t, "volume rm"));
+    }
+
+    /// <summary>Where Pen's records of a home that can't be removed in full can't all be removed either, the
+    /// failure names both.</summary>
+    [Fact]
+    public void AHomeAndRecordsThatCantBeRemovedInFull_AreBothReported()
+    {
+        using var t = new TempDir();
+        var (host, project) = Repo(t);
+        ProjectRuntime.EnsureRuntimeDir(host, project);
+        var runtime = host.GetRuntimeDir(project.Key);
+        var manifest = Path.Combine(runtime, Pen.Homes.HomeRefresher.ManifestName);
+        File.WriteAllText(manifest, "{}");
+        var staging = Path.Combine(runtime, HomeAdmission.StagingPrefix + "x");
+        using var stuckHome = new StuckEntry(host.GetSandboxHomeDir(project.Key));
+        using var stuckStaging = new StuckEntry(staging);
+        using var fake = new FakeDocker(t, DockerWith([], []));
+
+        Exception? error = null;
+        CapturingStderr(() => error = Record.Exception(() => Clean(host, project, "y\n")));
+
+        var failure = Assert.IsType<PenException>(error);
+        Assert.Equal(
+            $"couldn't remove all of the sandbox home ~/.local/state/pen/{project.Key}/home or of Pen's records of it:",
+            failure.Message);
+        var details = Assert.IsType<IReadOnlyList<string>>(failure.Details, exactMatch: false);
+        Assert.Contains(details, detail => NamesInside(detail, $"{project.Key}/home"));
+        Assert.Contains(details, detail => NamesInside(detail, $"{project.Key}/{HomeAdmission.StagingPrefix}x"));
+        Assert.False(File.Exists(manifest));
+    }
+
+    /// <summary>Whether <paramref name="detail"/> names <paramref name="dir"/> or an entry in it: on macOS the stuck
+    /// file inside fails, on Linux the directory holding the name that isn't UTF-8.</summary>
+    private static bool NamesInside(string detail, string dir) =>
+        detail.Contains(dir + "/", StringComparison.Ordinal) || detail.Contains(dir + ":", StringComparison.Ordinal);
 }

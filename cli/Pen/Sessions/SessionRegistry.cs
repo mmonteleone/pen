@@ -205,7 +205,8 @@ internal static class SessionRegistry
         try
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-                ?? throw new PenException("a pen clean is running in this project", hint: "try again once it's done"));
+                ?? throw new PenException("a pen clean or pen home reset is running in this project",
+                    hint: "try again once it's done"));
             locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, dir), exclusive: false)
                 ?? throw new PenException("a pen sign is running in this directory, or pen worktree remove is " +
                     "removing it", hint: "try again once it's done"));
@@ -248,8 +249,8 @@ internal static class SessionRegistry
                 var runtimeDir = host.GetRuntimeDir(repo.Key);
                 var dir = Out.Field(host.Display(repo.Dir));
                 locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-                    ?? throw new PenException($"not starting: a pen clean is running in the repo of {dir}, which " +
-                        "this session would serve", hint: "try again once it's done"));
+                    ?? throw new PenException($"not starting: a pen clean or pen home reset is running in the repo " +
+                        $"of {dir}, which this session would serve", hint: "try again once it's done"));
                 locks.Add(FileLock.TryTake(GetWorktreeLockFile(runtimeDir, repo.Dir), exclusive: false)
                     ?? throw new PenException($"not starting: a pen sign is running in {dir}, which this session " +
                         "would serve, or pen worktree remove is removing it", hint: "try again once it's done"));
@@ -419,7 +420,7 @@ internal static class SessionRegistry
         try
         {
             locks.Add(FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
-                ?? throw new PenException($"refusing to {refusal.What}: a pen clean " +
+                ?? throw new PenException($"refusing to {refusal.What}: a pen clean or pen home reset " +
                     "is running in this project", hint: "try again once it's done"));
             var worktreeLock = FileLock.TryTake(GetWorktreeLockFile(runtimeDir, dir), exclusive: true);
             if (worktreeLock is null)
@@ -462,9 +463,13 @@ internal static class SessionRegistry
     public static FileLock TakeForWorktreeAdmin(string runtimeDir, string refusal) =>
         FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: false)
             ?? throw new PenException(
-                $"{refusal}: a pen clean is running in this project", hint: "try again once it's done");
+                $"{refusal}: a pen clean or pen home reset is running in this project",
+                hint: "try again once it's done");
 
-    /// <summary>Takes project.lock exclusive, for the whole of pen clean.</summary>
+    /// <summary>Takes project.lock exclusive, for the whole of pen clean or pen home reset.</summary>
+    /// <param name="host">The host.</param>
+    /// <param name="project">The project.</param>
+    /// <param name="what">The command's verb, for its refusals: "clean", or "reset" for pen home reset.</param>
     /// <remarks>
     /// <para>
     /// It refuses while any session (or pen sign, or pen worktree add or remove) runs in any of the project's dirs, or
@@ -478,7 +483,7 @@ internal static class SessionRegistry
     /// out by project.lock. This project's own sessions whose Pen died are the caller's to end, under the lock.
     /// </para>
     /// </remarks>
-    public static FileLock TakeForClean(HostEnv host, Project project)
+    public static FileLock TakeForClean(HostEnv host, Project project, string what = "clean")
     {
         var runtimeDir = host.GetRuntimeDir(project.Key);
         var projectLock = FileLock.TryTake(GetProjectLockFile(runtimeDir), exclusive: true);
@@ -486,11 +491,11 @@ internal static class SessionRegistry
         {
             var running = FindRunning(project.Key, runtimeDir);
             if (running.Count > 0)
-                throw CreateRefusal("clean", running, "this project");
+                throw CreateRefusal(what, running, "this project");
             var holders = FindOtherProjectsServing(host, project);
             if (holders.Count == 0)
             {
-                throw new PenException($"refusing to clean: {OtherCleanHolders} is running in this project, or a " +
+                throw new PenException($"refusing to {what}: {OtherCleanHolders} is running in this project, or a " +
                     "session of another project serves it", hint: "try again once it's done");
             }
             // An owned session usually holds project.lock shared (not one in a superproject whose submodule checkout
@@ -500,7 +505,7 @@ internal static class SessionRegistry
                 ? null
                 : $"something else holds this project too: {OtherCleanHolders} is running in it, or a session of it, " +
                     "or of another project that serves it, is starting or ending";
-            throw CreateHoldingRefusal(host, "refusing to clean", holders, CleanHoldingWhere, alsoHeld);
+            throw CreateHoldingRefusal(host, $"refusing to {what}", holders, CleanHoldingWhere, alsoHeld);
         }
 
         IReadOnlyList<SessionDir> serving;
@@ -517,14 +522,15 @@ internal static class SessionRegistry
         if (serving.Count == 0)
             return projectLock;
         projectLock.Dispose();
-        throw CreateHoldingRefusal(host, "refusing to clean", serving, CleanHoldingWhere);
+        throw CreateHoldingRefusal(host, $"refusing to {what}", serving, CleanHoldingWhere);
     }
 
     /// <summary>Where pen clean's refusal says other projects' open sessions started, after "ended".</summary>
     private const string CleanHoldingWhere = "in another project that holds or serves this one";
 
-    /// <summary>What other than a session holds project.lock, which pen clean takes exclusive.</summary>
-    private const string OtherCleanHolders = "a pen sign, pen worktree add or remove, or another pen clean";
+    /// <summary>What other than a session holds project.lock, which pen clean and pen home reset take exclusive.
+    /// </summary>
+    private const string OtherCleanHolders = "a pen sign, pen clean, pen home reset, or pen worktree add or remove";
 
     /// <summary>
     /// Finds other projects' open sessions that hold or serve <paramref name="project"/>'s dirs: those started in its

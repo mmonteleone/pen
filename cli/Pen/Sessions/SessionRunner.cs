@@ -28,6 +28,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// </summary>
     internal Action<string> CopyUp { get; init; } = Native.CopyUpDirectory;
 
+    /// <summary>Gets what's called with the session's signal handling once it's held: for tests that deliver a
+    /// signal through it, since a real SIGINT would also reach the test host.</summary>
+    internal Action<SessionSignals>? SignalsHeld { get; init; }
+
     private string RuntimeDir => context.Host.GetRuntimeDir(Project.Key);
 
     /// <summary>Runs <paramref name="request"/>'s command in the project's sandbox, then ends the session.</summary>
@@ -36,8 +40,9 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// The steps, in this order: ensure the runtime dir; take the project and worktree locks; end abandoned sessions;
     /// refuse while a check of the working tree here, or in a project overlapping this one, isn't over; prepare and
     /// approve; take the dind lock; take the locks of the repos it serves that are projects of their own; choose the
-    /// ports, create the dind volume, the sandbox home and the shared NuGet dirs; hold the signals; warn and claim the
-    /// init hint; create and lock the session dir; write its files; run the agent; end.
+    /// ports, create the dind volume, the sandbox home and the shared NuGet dirs; hold the signals; take the repo's
+    /// admission lock and refresh the sandbox home if it's idle (<see cref="HomeAdmission"/>); warn and claim the init
+    /// hint; create and lock the session dir; write its files; release the admission lock; run the agent; end.
     /// The project and worktree locks, the dind lock, the served repos' locks, the signal handling and the session's
     /// lock are all held until the end (teardown and the Git check) has finished, and released in reverse order.
     /// </remarks>
@@ -90,11 +95,20 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
             CreateDindVolume();
         EnsureSandboxHome(context.Host, Project.Key);
         EnsureNuGetCache(context.Host);
-        // Before the seed is staged, so this session's dirs are among those its links mustn't lead into.
+        // Before the home's sources are staged, so this session's dirs are among those their links mustn't lead into.
         ProjectRuntime.RecordSandboxDirs(RuntimeDir, Project, clock);
 
         // From here on Ctrl-C belongs to the agent, and a hangup still ends the session cleanly.
         using var signals = new SessionSignals(clock);
+        SignalsHeld?.Invoke(signals);
+
+        // One start of the repo at a time is admitted to its sandbox home, which its worktrees share, until its
+        // session is published, so a start that finds the home idle is the only one that could write it. With the
+        // signals held, Ctrl-C can't stop a refresh halfway; it stops only the wait for another start.
+        var interrupts = signals.Interrupts;
+        using var admission = HomeAdmission.Take(RuntimeDir, clock,
+            () => signals.Stopping || signals.Interrupts != interrupts);
+        _ = new HomeAdmission(context.Host, Project.Key, context.User.HomeInherit).RefreshIfIdle();
 
         // Past the refusals, so a session that won't start doesn't warn, and with signals held, so Ctrl-C can't end Pen
         // between the probe's create and delete.
@@ -131,6 +145,8 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
         var session = files.CreateDir();
         using var sessionLock = SessionFiles.TakeLock(session);
         var env = files.Write(session, request, prepared, forwarded);
+        // compose.yaml is written, so the next start finds this session running: it needn't wait for the agent.
+        admission.Dispose();
         // An empty command is still recorded as such (pen ps shows "(shell)"); the sandbox runs a login shell
         // matching the host's (InteractiveShell.For).
         var command = request.Command.Count > 0
@@ -341,9 +357,10 @@ internal sealed class SessionRunner(ProjectContext context, Answers answers, Rec
     /// <exception cref="PenException">What's there is a symlink, or isn't a directory.</exception>
     /// <remarks>
     /// Compose binds it at /home/agent, and a bind follows a symlink at its source, so a link there would hand the
-    /// agent whatever host dir it leads to. An existing home is left as it is: it's the agent's, and other sessions
-    /// may be using it, so Pen writes nothing into it. Only the host user writes the runtime dir that holds it, and
-    /// the caller holds project.lock, so pen clean can't remove it meanwhile.
+    /// agent whatever host dir it leads to. An existing home is left as it is here: it's the agent's, and other
+    /// sessions may be using it, so Pen writes into it only at a refresh once the start finds it idle
+    /// (<see cref="HomeAdmission"/>). Only the host user writes the runtime dir that holds it, and the caller holds
+    /// project.lock, so pen clean can't remove it meanwhile.
     /// </remarks>
     internal static void EnsureSandboxHome(HostEnv host, string projectKey)
     {
