@@ -414,10 +414,7 @@ public class SeedSyncTests
         Assert.Equal("malformed login state", File.ReadAllText(Path.Combine(home, ".claude.json")));
     }
 
-    /// <summary>
-    /// The staged seed holds only this project's .claude/projects dir (SeedStaging filters it on the host), so the
-    /// script copies whatever is there.
-    /// </summary>
+    /// <summary>The script copies whatever .claude/projects dirs a staged seed holds.</summary>
     [Fact]
     public void EveryStagedProjectsDirIsCopied()
     {

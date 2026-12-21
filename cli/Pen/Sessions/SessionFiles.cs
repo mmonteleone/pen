@@ -241,8 +241,8 @@ internal sealed class SessionFiles(HostEnv host, Project project, TimeProvider c
     /// </remarks>
     private void StageSeed(SessionDir session)
     {
-        var staging = new SeedStaging(host, SandboxTrees.Find(host), SeedLimits.Default, project.Dir, project.RepoDir);
-        foreach (var warning in staging.Stage(session.SeedDir).Warnings)
+        var staging = new SeedStaging(host, SandboxTrees.Find(host), SeedLimits.Default);
+        foreach (var warning in staging.StageSeed(session.SeedDir).Warnings)
             Out.Warning(warning);
     }
 

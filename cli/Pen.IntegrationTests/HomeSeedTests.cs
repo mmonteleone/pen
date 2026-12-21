@@ -30,11 +30,13 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
     [Fact(DisplayName = "...and Codex runs without approvals")]
     public void CodexRunsWithoutApprovals() => AssertLine(fixture.First, "codex-never");
 
-    [Fact(DisplayName = "only this project's .claude/projects/<slug>/ is copied")]
-    public void OnlyThisProjectsMemoryIsCopied() => AssertLine(fixture.First, $"projects={fixture.Slug} ");
+    [Fact(DisplayName = "the seed's .claude/projects/ isn't copied, not even this project's memory")]
+    public void TheSeedsMemoryIsntCopied() => AssertLine(fixture.First, "projects=");
 
-    [Fact(DisplayName = "...with its memory")]
-    public void MemoryIsCopied() => AssertLine(fixture.First, "memory=seeded memory");
+    [Fact(DisplayName = "...and the session warns that it's skipped")]
+    public void TheSkippedMemoryIsWarnedAbout() =>
+        Assert.Contains("skipping .claude/projects from the home seed: copying it would share every project's memory",
+            fixture.First.Output, StringComparison.Ordinal);
 
     [Fact(DisplayName = "a seed symlink to a skills dir elsewhere reaches ~/.claude/skills")]
     public void LinkedSkillsReachTheHome() => AssertLine(fixture.First, "skill=shared skill");
@@ -102,8 +104,13 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
     [Fact(DisplayName = "editing a seed file replaces the project's copy")]
     public void EditedFileReplacesTheCopy() => AssertLine(fixture.Third, "seed v2");
 
-    [Fact(DisplayName = "a .claude.json added to the seed owns an existing project's whole MCP map")]
-    public void SeededClaudeJsonOwnsTheMcpMap() => AssertLine(fixture.Third, "mcp=[\"seeded-later\"]");
+    [Fact(DisplayName = "a .claude.json added to the seed isn't applied: the sandbox keeps its own MCP servers")]
+    public void SeededClaudeJsonIsntApplied() => AssertLine(fixture.Third, "mcp=[\"from-sandbox\"]");
+
+    [Fact(DisplayName = "...and the session warns that it's skipped")]
+    public void TheSkippedClaudeJsonIsWarnedAbout() =>
+        Assert.Contains("skipping .claude.json from the home seed: Pen no longer applies its MCP server map",
+            fixture.Third.Output, StringComparison.Ordinal);
 
     [Fact(DisplayName = "...and the project stays logged in (the rest of .claude.json is kept)")]
     public void ProjectStaysLoggedIn() => AssertLine(fixture.Third, "login={\"integration\":true}");
@@ -154,15 +161,11 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
     internal sealed record ClaudeResult(
         CommandResult Prompt, bool WroteFile, string CommitAuthor, CommandResult BlockedFetch);
 
-    /// <summary>Seeds a project's Claude memory, runs a new project's first session that edits its copies, then
-    /// sessions after that and after the seed changes, and, with credentials, Claude and Codex.</summary>
+    /// <summary>Puts Claude memory in the seed, which isn't copied, runs a new project's first session that edits its
+    /// copies, then sessions after that and after the seed changes, and, with credentials, Claude and Codex.</summary>
     public sealed class Fixture : IntegrationFixture
     {
         internal IntegrationProject Seeded { get; private set; } = null!;
-
-        /// <summary>Gets the seeded project's path with each character other than a letter or digit as a dash, as
-        /// Claude names its project dirs.</summary>
-        internal string Slug { get; private set; } = null!;
 
         internal CommandResult First { get; private set; } = null!;
 
@@ -200,8 +203,8 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 "-c", "user.name=x", "-c", "user.email=x@example.invalid", "-c", "commit.gpgsign=false",
                 "commit", "-q", "--allow-empty", "-m", "init");
             Home.MakeToolFree();
-            Slug = Regex.Replace(Seeded.Dir, "[^A-Za-z0-9]", "-");
-            WriteSeedFile($".claude/projects/{Slug}/memory/MEMORY.md", "seeded memory\n");
+            var slug = Regex.Replace(Seeded.Dir, "[^A-Za-z0-9]", "-");
+            WriteSeedFile($".claude/projects/{slug}/memory/MEMORY.md", "seeded memory\n");
             WriteSeedFile(".claude/projects/-elsewhere/memory/MEMORY.md", "not yours\n");
             LinkSkillsAndPlantALink();
 
@@ -247,8 +250,7 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 echo "attribution=$(jq -c .attribution ~/.claude/settings.json)"
                 grep -q "^approval_policy = \"never\"" ~/.codex/config.toml && echo codex-never
                 grep -q "mcp_servers" ~/.codex/config.toml || echo codex-no-mcp
-                echo "projects=$(ls ~/.claude/projects | tr "\n" " ")"
-                echo "memory=$(cat ~/.claude/projects/*/memory/MEMORY.md)"
+                echo "projects=$(ls ~/.claude/projects 2>/dev/null | tr "\n" " ")"
                 echo "skill=$(cat ~/.claude/skills/review/SKILL.md)"
                 [ -d ~/.claude/skills ] && [ ! -L ~/.claude/skills ] && echo skills=copied
                 echo "sandbox edit" >>~/.claude/skills/review/SKILL.md
