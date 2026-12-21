@@ -522,9 +522,13 @@ public class CleanCommandTests
             $"couldn't remove all of the sandbox home ~/.local/state/pen/{project.Key}/home or of Pen's records of it:",
             failure.Message);
         var details = Assert.IsType<IReadOnlyList<string>>(failure.Details, exactMatch: false);
-        Assert.Contains(details, detail => detail.Contains($"{project.Key}/home/", StringComparison.Ordinal));
-        Assert.Contains(details,
-            detail => detail.Contains($"{project.Key}/{HomeAdmission.StagingPrefix}x/", StringComparison.Ordinal));
+        Assert.Contains(details, detail => NamesInside(detail, $"{project.Key}/home"));
+        Assert.Contains(details, detail => NamesInside(detail, $"{project.Key}/{HomeAdmission.StagingPrefix}x"));
         Assert.False(File.Exists(manifest));
     }
+
+    /// <summary>Whether <paramref name="detail"/> names <paramref name="dir"/> or an entry in it: on macOS the stuck
+    /// file inside fails, on Linux the directory holding the name that isn't UTF-8.</summary>
+    private static bool NamesInside(string detail, string dir) =>
+        detail.Contains(dir + "/", StringComparison.Ordinal) || detail.Contains(dir + ":", StringComparison.Ordinal);
 }
