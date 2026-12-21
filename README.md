@@ -44,7 +44,7 @@ Node, Python, Git, and C build tools come with every session. For example, `pen 
 | Task | How Pen helps |
 |---|---|
 | [Choose a toolchain](docs/tools.md#adding-tools) | Run `pen tools` to see the default versions of Go, .NET, Rust, and Java. Use `--tool` for one session or save versions in [project config](#configuration). |
-| [Keep logins and settings](docs/home-seed.md) | Log in once per repo, even across rebuilds and worktrees. Share instructions, skills, and MCP settings across projects. |
+| [Keep logins and settings](docs/home-seed.md) | Log in once per repo, even across rebuilds and worktrees. Share instructions, skills, and settings across projects. |
 | [Update network access](docs/network.md) | Block a domain with `pen deny <domain>`, even if a tool added it. Use `--global` to apply the rule across projects. |
 | [Hide or replace files](docs/configuration.md#hiding-files-from-the-agent) | Give the agent an `.env` with test values while your host keeps the real file. Check the [filesystem limits](docs/limitations.md#hidden-and-replaced-files). |
 | [Protect files host tools run](docs/configuration.md#protecting-files-host-tools-act-on) | Make `.vscode/`, `.mcp.json`, `.envrc`, and similar files read-only in the sandbox, so the agent can't edit what your tools run. Check the [limits](docs/limitations.md#protected-files). |
@@ -140,7 +140,7 @@ hide = [".env", "secrets/", "**/*.pem"]
 replace = { ".env" = ".pen/agent.env" }  # or even provide the agent its own .env
 ```
 
-Pen asks before using [project settings that expand access](docs/configuration.md#approving-project-settings), including new tools and allowed domains. Keep personal tokens and defaults in `~/.config/pen/config.toml`. Put shared agent instructions and skills in [`~/.config/pen/home/`](docs/home-seed.md).
+Pen asks before using [project settings that expand access](docs/configuration.md#approving-project-settings), including new tools and allowed domains. Keep personal tokens and defaults in `~/.config/pen/config.toml`. Put shared agent instructions and skills in [`~/.config/pen/home/`](docs/home-seed.md), or select the ones you already keep in your home with [`[home].inherit`](docs/configuration.md#agent-config-the-home-seed).
 
 ## When to take extra care
 

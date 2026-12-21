@@ -11,9 +11,10 @@ Run `pen init` to create a `.pen/config.toml` you can share with your team. Keep
 
 | Location | What goes there |
 |---|---|
-| `~/.config/pen/config.toml` | Personal tools, network rules, hide and protect lists, GitHub tokens, and environment variables |
-| `~/.config/pen/home/` | Shared agent settings, instructions, and shell config |
-| `~/.local/state/pen/<key>/home/` | Each repo's [sandbox home](#sandbox-home), written by the agent: logins, transcripts, history, and caches |
+| `~/.config/pen/config.toml` | Personal tools, network rules, hide and protect lists, GitHub tokens, environment variables, and `[home].inherit`, the list of files in your home to [share with sandboxes](#agent-config-the-home-seed) |
+| Files you select under `~/` | Instructions, skills, and dotfiles you already keep on the host, which `[home].inherit` copies into each sandbox home |
+| `~/.config/pen/home/` | The seed: files for the sandbox only, laid out like a home, shared by every repo |
+| `~/.local/state/pen/<key>/home/` | Each repo's complete [sandbox home](#sandbox-home), written by the agent and by Pen's refresh: logins, transcripts, history, caches, and local edits and deletions that win over the sources |
 | `~/.cache/pen/` | Caches every repo's sandbox shares, such as the NuGet cache (`nuget/`). Safe to delete while no session runs |
 | `.pen/config.toml` | Project tools, network rules, hide, replace and protect rules, ports, Docker, and GitHub owner |
 | `.pen/Dockerfile` | Extra software the project needs |
@@ -68,28 +69,111 @@ Pen passes the token's permissions through unchanged, so a write-capable token l
 
 ## Agent config (the home seed)
 
-Put settings you want in every sandbox under `~/.config/pen/home/`, using their usual home-relative paths. For example, `~/.config/pen/home/.codex/AGENTS.md` becomes `~/.codex/AGENTS.md` in the sandbox.
+Each repo's [sandbox home](#sandbox-home) is one ordinary directory, mounted at `/home/agent`. Pen fills it from up to three sources and then leaves it to the agent. From lowest to highest precedence for a given path:
 
-| Agent | Instructions | MCP server settings |
+| Layer | Source | Scope |
 |---|---|---|
-| Claude Code | `.claude/CLAUDE.md` | `mcpServers` in `.claude.json` |
+| 1. Defaults | Pen's own files (below) and a `~/.config/pen/defaults/.gitconfig` with your host's Git name and email, rendered once | Every repo |
+| 2. Inherited | Files in your home that `[home].inherit` in `~/.config/pen/config.toml` selects | Every repo |
+| 3. Seed | `~/.config/pen/home/`, laid out like a home | Every repo |
+| 4. Sandbox home | What the agent and you write there: logins, state, local edits and remembered deletions | One repo and its worktrees |
+
+A higher layer's file wins whole, with its comments and formatting. Directories combine by child name. Pen never merges keys, appends instructions, or treats an MCP server map specially. Each tool reads its own project, home, and system configuration. Project instructions stay in the checkout.
+
+Pen's defaults are the same in every repo: `.claude/CLAUDE.md`, `.codex/AGENTS.md`, and the settings that turn off each agent's own approval prompts or sandbox, since the container is the boundary (`.claude/settings.json`, `.codex/config.toml`). A seed file at one of those paths replaces it whole, so a seed `.codex/config.toml` must keep `approval_policy = "never"` and `sandbox_mode = "danger-full-access"` if you want them, and a seed `.claude/settings.json` must keep `permissions.defaultMode`. Pen doesn't add missing keys.
+
+A new seed is empty. Pen creates it on first run and never rewrites an existing one. To use another Git identity in sandbox commits, put a `.gitconfig` in the seed: it wins over the rendered default. Your host `.gitconfig`, signing keys, and credential helpers aren't copied.
+
+### Share files from your home
+
+Select paths in `~/.config/pen/config.toml`. Project config can't set this, and a tool recipe can't opt you in.
+
+```toml
+[home]
+inherit = [
+    ".codex/AGENTS.md",
+    ".claude/skills/",
+    ".pi/agent/skills/",
+    ".bashrc",
+]
+```
+
+Each entry is a file or directory under your home, written relative to it, with a trailing `/` for a directory. Pen copies it to the same path in each sandbox home. The list is empty by default, so nothing from your home is shared until you choose. Pen rejects absolute paths, empty, `.` and `..` components, duplicates, and entries inside another entry. Every process in every participating repo can read what you select, shells and `pen run` included.
+
+**Select narrow paths.** A selected directory shares everything in it, including files added later, with every repo. A whole application directory can hold credentials, private history, and conversations from unrelated projects. Selecting `.claude/` also shares all Claude Code projects' memory and transcripts with every repo, and `.claude.json` can hold sensitive data. Copying a live database can produce a copy that doesn't work, and Pen can't guarantee that files copied separately form a usable snapshot.
+
+Pen leaves out credentials and its own data, wherever a selection or the seed reaches them: `.docker/`, every `.git` entry, `.claude/.credentials.json`, `.codex/auth.json`, `.local/share/opencode/auth.json`, `.pi/agent/auth.json`, `.config/gh/`, `.ssh/`, `.gnupg/`, `.aws/`, `.netrc`, and Pen's config, state, caches, and sandbox homes. It checks each file by path, by what a link resolves to, and by device and inode, so another spelling of one doesn't get through. Selecting an excluded path is an error. Selecting a directory that holds one, such as `.config/`, copies it without that part. Other files can still contain secrets that Pen doesn't recognize.
+
+Suppose your home has `.codex/AGENTS.md`. Every repo follows it. If you also put `.codex/AGENTS.md` in the seed, the seed's copy wins in every repo. Edit the file inside repo A's sandbox and A keeps its edit while B goes on following the source. Delete the file in A and it stays absent there, even if the source changes. [Reset it](#follow-sources-again) and A follows the source again.
+
+### How updates reach a sandbox home
+
+Pen compares the layers with each repo's home on the host, at a start that finds the repo idle: no session of the repo is running or open, and Docker shows no container of it. Starts while a session runs, and `pen attach`, use the home as it stands, so a refresh waits until every session of the repo, in any worktree, has ended. Close them all and start again. `pen home --explain` says when one is waiting.
+
+For each file a source supplies:
+
+| Situation | What Pen does |
+|---|---|
+| New source file, nothing in the home | Installs it and records it |
+| The home's file still matches what Pen installed | Follows the highest source. If every source has dropped it, removes the unchanged copy |
+| An existing file Pen hasn't met | If it matches the winning source, follows it without rewriting it. Otherwise keeps it as the home's own |
+| A followed file the home has changed | Keeps it as the home's own override |
+| A file the home deleted | Stays deleted, even if a source drops it and brings it back |
+| A file the home created at a path a source has | Stays the home's own |
+| Anything no source supplies | Left alone |
+
+Pen compares bytes and the owner's executable bit, not timestamps. A save by rename that writes the same bytes still follows. Removing a path from `[home].inherit` or the seed stops further updates, but can't take back what a sandbox already read. A directory the home deleted hides everything a source adds below it until you reset it. A path that is something else in the home, such as a link or a file where a source has a directory, is kept as the home's own, with a warning once, and Pen never follows or opens it.
+
+**An agent can change a settings file at its first launch** without you doing anything, adding its own startup details. From then on the whole file is the home's own, Pen's default settings included. Instructions and skills follow their sources best. Treat settings files as starting copies, and don't expect later host edits to reach them.
+
+An edit made in a sandbox counts as the home's own at the next idle refresh, not when it's made. `pen home --explain` shows it under that refresh.
+
+Ordinary problems with one path, such as an unreadable file, a broken link, a file that changed while Pen copied it, or an unwritable directory, show a warning and leave that path as it was, and the start goes on. A source Pen can't read in full counts as unknown, so Pen neither falls back to a lower layer nor withdraws files that source had. Pen refuses to start a session when it can't use the home or its records safely, for example a home that is a link, or a record it can't trust, and says how to recover: usually to move the record aside.
+
+Concurrent starts in one repo take turns. A second start waits while the first publishes its session, and Ctrl-C stops the wait.
+
+### Follow sources again
+
+`pen home --explain` lists each path Pen manages, the layer it follows, what the home changed or deleted, and a preview of the next refresh. It shows paths only, never contents, and works while sessions run, even with broken config, though then it can show only what Pen last applied. It also warns about what `[home].inherit` can expose.
+
+`pen home reset <path>` takes one path relative to the home (`.codex/AGENTS.md`, not `~/.codex/AGENTS.md`) and puts back what the sources supply: the source's file in place of the home's version, or the deleted file again. If no source has the path any more, it removes the home's copy and forgets it. For a directory the home deleted or replaced, it brings back what's missing and keeps files the home made again or changed, and it says so for each path it keeps. It discards the home's version without asking.
+
+It ends the repo's sessions whose Pen has exited first, as `pen clean` does, and refuses while a session runs or can't be ended, or a container of the repo is left. It takes the project lock exclusive, as `pen clean` does, so it refuses while `pen clean`, `pen sign`, or `pen worktree add` or `remove` runs, and they refuse while it does, as does a new session.
+
+### Existing homes
+
+The first idle start after an upgrade adopts a home that already has files. Files that match a source by bytes and the owner's executable bit follow it from then on, and later changes and withdrawals reach them. Files that differ stay the home's own. Files a source supplies that the home lacks are installed, since Pen can't know what you deleted before. Logins, history, and volumes survive, and Pen doesn't ask for `pen clean`.
+
+Starter files an older Pen copied into your seed still win over files `[home].inherit` selects. If you don't want them, delete them from `~/.config/pen/home/`, then reset the repos' overrides with `pen home reset <path>`, since a copy a repo already holds stays until then.
+
+### What changed from earlier builds
+
+Seed files no longer replace the sandbox's at each start, and Pen no longer merges settings files key by key or owns an MCP server map. Pen no longer applies `.claude.json`'s `mcpServers` from the seed, so the seed skips `.claude.json` and says so. Copy the servers into each sandbox home's `.claude.json` (`pen home` shows where) or add them from inside the sandbox. The seed also skips `.claude/projects/`, since copying it would share every project's memory with every repo. Existing memory in a sandbox home stays where it is.
+
+### Memory and history
+
+Pen imports no memory or history from the host by default, and whatever the agent saves in a sandbox home persists for that repo across sessions. To carry some over once, find the destination with `pen home`, and with no session of the repo running, copy the files you want into it by hand. Pick files the sandbox's version of the tool can read. Pen neither converts them nor keeps them in sync, and the home stays untrusted. Don't select `.claude/` in `[home].inherit` for this: it shares every project's memory with every repo.
+
+### Where each agent looks
+
+See [Home seed](home-seed.md) for how to lay out the seed, link skills and settings you keep elsewhere, the files Pen skips, and the limits on copying. Each agent reads these paths:
+
+| Agent | Instructions | Where its MCP servers go |
+|---|---|---|
+| Claude Code | `.claude/CLAUDE.md` | `mcpServers` in `.claude.json`, in the sandbox home only |
 | Codex | `.codex/AGENTS.md` | `[mcp_servers.<name>]` in `.codex/config.toml` |
 | OpenCode | `.config/opencode/AGENTS.md` | `mcp` in `.config/opencode/opencode.json` |
 | Pi | `.pi/agent/AGENTS.md` | `.pi/agent/mcp.json` |
 
-Pen creates a starter seed on first run, including a `.gitconfig` with your Git name and email when it can read them. Edit that file to choose the identity for sandbox commits. Your host signing keys and credential helpers aren't copied.
-
-Seed files replace matching sandbox files on each start. If you remove a seed file, its last sandbox copy stays. The agents' settings files (`.claude/settings.json`, `.codex/config.toml`, `.config/opencode/opencode.json`, `.pi/agent/settings.json`) are merged instead: the seed's keys win, and settings the agent saved for itself stay. Known credential files, Docker settings, and `.git` entries are skipped. For Claude's `.claude.json`, only the `mcpServers` map is applied, preserving login state.
-
-You can link individual skills or settings directories into the seed. Pen copies their contents, so sandbox edits don't change the originals. See [Home seed](home-seed.md) for examples, link restrictions, and Claude project memory.
+Servers in a seed or selected file, such as Codex's `config.toml`, come with the file. Pen doesn't treat them differently from other settings.
 
 ## Sandbox home
 
-Run `pen home` in the repo to find its sandbox home on the host. Inside the sandbox, it's `/home/agent`. Linked worktrees and concurrent sessions share logins, transcripts, memory, shell history, and caches such as Go modules and `~/.cargo`. They survive image rebuilds until you run [`pen clean`](reference.md#clean-up).
+Run `pen home` in the repo to find its sandbox home on the host. Inside the sandbox, it's `/home/agent`. Linked worktrees and concurrent sessions share logins, transcripts, memory, shell history, and caches such as Go modules and `~/.cargo`. They survive image rebuilds until you run [`pen clean`](reference.md#clean-up), which also removes Pen's records of the home.
 
-`pen home` prints the full path to `~/.local/state/pen/<key>/home/`, where `<key>` is `pen-<directory name>-<hash>`. It works even if your config has errors or the first session hasn't created the directory yet. The command leaves the directory untouched and sends notes and warnings to stderr so scripts can read the path from stdout.
+`pen home` prints the full path to `~/.local/state/pen/<key>/home/`, where `<key>` is `pen-<directory name>-<hash>`. It works even if your config has errors or the first session hasn't created the directory yet. The command leaves the directory untouched and sends notes and warnings to stderr so scripts can read the path from stdout. Use `pen home --explain` to see which [source each file follows](#agent-config-the-home-seed).
 
-You can read and copy files from the home on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs, and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories. Use the [home seed](#agent-config-the-home-seed) to change settings across repos.
+Pen writes into the home from the host, at a start that finds the repo idle, to follow the [home seed and your selected files](#agent-config-the-home-seed). The home is still untrusted. Read or copy files from it on the host, but [treat them as untrusted](limitations.md#the-sandbox-home) because the agent wrote them. Keep host Git, IDEs, and Git-aware shell prompts out of the directory. At session end, and when you run `pen home`, Pen warns about Git repos found by its limited scan of the home and agent config directories.
 
 To run a program named `home` in the sandbox, use `pen run home`.
 

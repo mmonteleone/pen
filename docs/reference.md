@@ -13,6 +13,8 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](sessions.md#attaching-to-a-running-session) |
 | `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools, and egress across projects. Show pauses, attached shells, exited host processes, and pending checks |
 | `pen home` | Print the path of this repo's [sandbox home](configuration.md#sandbox-home) on the host and warn about Git repos in it |
+| `pen home --explain` | Show which source each path Pen manages in the sandbox home [follows](configuration.md#follow-sources-again), what the home changed or deleted, and what the next refresh would do. It changes nothing and shows paths only |
+| `pen home reset <path>` | [Put back](configuration.md#follow-sources-again) one path Pen manages in the home, relative to it, discarding the home's own version or deletion. Refuses while a session of the repo runs |
 | `pen worktree list`, `pen worktree ls` | Show the branch and session state of [each checkout](worktrees.md#list-worktrees) |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | [Create a linked worktree](worktrees.md#create-a-worktree) while agents run |
 | `pen worktree remove <path> [--force]`, `pen worktree rm` | [Delete a linked checkout](worktrees.md#remove-a-worktree), including ignored files, its Docker volume, and its approvals |
@@ -96,7 +98,7 @@ The next session rebuilds the base image if its bundled files changed and pulls 
 <details>
 <summary>Upgrading from builds that stored homes in Docker volumes</summary>
 
-Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_home` and `<key>_nuget`). Pen now creates [host directories](configuration.md) and doesn't migrate those volumes. You'll need to log in again, but the home seed still supplies your shared settings. Preserve any old transcripts or settings you need before `pen clean`, which removes the old volumes along with current sandbox data.
+Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_home` and `<key>_nuget`). Pen now creates [host directories](configuration.md) and doesn't migrate those volumes. You'll need to log in again, but your [home seed](home-seed.md) and files selected by `[home].inherit` still supply your shared settings. Preserve any old transcripts or settings you need before `pen clean`, which removes the old volumes along with current sandbox data.
 
 </details>
 
@@ -112,7 +114,7 @@ Pen rebuilds the base image, tools and agents from your config, and the current 
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's [sandbox home](configuration.md#sandbox-home), including agent logins and shell history, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
+| `pen clean` | This repo's [sandbox home](configuration.md#sandbox-home), including agent logins and shell history, and Pen's records of it, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
 | `pen clean --stale` | Sandbox homes, volumes, approvals, logs, and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 

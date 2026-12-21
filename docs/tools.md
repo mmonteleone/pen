@@ -54,7 +54,7 @@ pen --tool claude                    # open a shell with Claude installed
 
 You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](reference.md#upgrading-and-cleaning-up) to refresh it.
 
-Log in once per repo or [configure an API key](configuration.md#logins-and-api-keys). Use the [home seed](home-seed.md) to share settings.
+Log in once per repo or [configure an API key](configuration.md#logins-and-api-keys). Use the [home seed](home-seed.md) or files you select with `[home].inherit` to share settings.
 
 OpenCode and Pi can reach Anthropic and OpenAI by default. Use `pen allow` for another provider's API domain.
 
@@ -130,13 +130,13 @@ Java ignores `HTTPS_PROXY`. Pen configures each JDK to use `proxy:3128` and sets
 
 [CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) installs from npm into `/opt/pen/codegraph` and runs on its bundled Node. Git ignores `.codegraph/` and the build files beside it in every session.
 
-To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server in the [home seed](configuration.md#agent-config-the-home-seed). For Claude, use `.claude.json`:
+To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server where the agent reads it. For Claude, add it to `.claude.json` in the repo's [sandbox home](configuration.md#sandbox-home) (`pen home` prints where), since the seed doesn't carry that file:
 
 ```json
 { "mcpServers": { "codegraph": { "type": "stdio", "command": "codegraph", "args": ["serve", "--mcp"] } } }
 ```
 
-For Codex, use `.codex/config.toml`. Codex starts MCP servers with only a few environment variables, so `env_vars` passes on `PROJECT_DIR` and `PEN_ENCLOSED`, which tell Pen's `codegraph` wrapper which project to index and whether it may, and the tool's `CODEGRAPH_TELEMETRY` and `CODEGRAPH_NO_UPDATE_CHECK`, which turn off usage statistics and the update check:
+For Codex, use `.codex/config.toml` in the [home seed](configuration.md#agent-config-the-home-seed), keeping the `approval_policy` and `sandbox_mode` lines Pen's default has, since your file replaces it whole. Codex starts MCP servers with only a few environment variables, so `env_vars` passes on `PROJECT_DIR` and `PEN_ENCLOSED`, which tell Pen's `codegraph` wrapper which project to index and whether it may, and the tool's `CODEGRAPH_TELEMETRY` and `CODEGRAPH_NO_UPDATE_CHECK`, which turn off usage statistics and the update check:
 
 ```toml
 [mcp_servers.codegraph]

@@ -65,3 +65,13 @@ allow = [
 # Skip Claude's per-project login: run `claude setup-token` once, anywhere, and
 # paste the token here. It's long-lived, so treat it like an API key.
 # CLAUDE_CODE_OAUTH_TOKEN = "…"
+
+# --- Sandbox home ------------------------------------------------------------------
+# Files in your home to copy into every repo's sandbox home, by path relative to it
+# (a trailing / selects a directory). Every sandbox can read them: keep the list
+# narrow, and don't select whole application directories, which can hold
+# credentials, history and other projects' memory. Pen leaves out known credential
+# files. Only user config can set this.
+
+[home]
+# inherit = [".codex/AGENTS.md", ".claude/skills/"]
