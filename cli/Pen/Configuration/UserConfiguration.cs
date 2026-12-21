@@ -1,3 +1,4 @@
+using Pen.Homes;
 using Pen.Masking;
 using Pen.Tools;
 
@@ -47,4 +48,9 @@ internal sealed class UserConfiguration
     public IReadOnlyDictionary<string, string> GitHubTokens { get; }
     /// <summary>Gets the [env] values for the agent service, in file order.</summary>
     public IReadOnlyList<KeyValuePair<string, string>> Env { get; }
+
+    /// <summary>Gets [home].inherit: the paths under the user's home that every sandbox home inherits, in file order,
+    /// none the same as another or inside another's.</summary>
+    /// <remarks>Only user config holds them: a project's config that names [home] is refused.</remarks>
+    public IReadOnlyList<HomeSelection> HomeInherit { get; init => field = [.. value]; } = [];
 }

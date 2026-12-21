@@ -38,6 +38,9 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// <summary>Gets the home seed dir, ~/.config/pen/home.</summary>
     public string SeedDir => System.IO.Path.Combine(ConfigDir, "home");
 
+    /// <summary>Gets the dir of Pen's defaults that every sandbox home starts from, ~/.config/pen/defaults.</summary>
+    public string DefaultsDir => System.IO.Path.Combine(ConfigDir, "defaults");
+
     /// <summary>Gets the dir holding every project's runtime dir, ~/.local/state/pen.</summary>
     public string StateRoot => System.IO.Path.Combine(Home, ".local", "state", "pen");
 

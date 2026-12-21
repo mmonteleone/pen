@@ -1,3 +1,4 @@
+using Pen.Homes;
 using Pen.Masking;
 using Pen.Platform;
 using Pen.Sessions;
@@ -11,7 +12,8 @@ namespace Pen.Configuration;
 /// <remarks>
 /// The TOML syntax is validated first (<see cref="TomlReader.ParseToml"/>), and TOML errors name the file and
 /// line; Pen's own checks name the file and key. Each key belongs in the user or the project file, except allow,
-/// deny, tools, hide and protect, which both may hold.
+/// deny, tools, hide and protect, which both may hold. [home] is the user's alone, whatever approvals a project has:
+/// a project's config never chooses files from the user's home.
 /// </remarks>
 internal static class ConfigParser
 {
@@ -23,7 +25,10 @@ internal static class ConfigParser
     {
         var settings = Parse(text, displayPath, ConfigKind.User, catalog);
         return new(settings.Allow, settings.Deny, settings.Tools, settings.Hide, settings.Protect,
-            settings.GitHubTokens, settings.Env);
+            settings.GitHubTokens, settings.Env)
+        {
+            HomeInherit = settings.HomeInherit,
+        };
     }
 
     /// <summary>
@@ -56,6 +61,7 @@ internal static class ConfigParser
         var belongsIn = (key, kind) switch
         {
             ("github" or "env", ConfigKind.Project) => $"{UserFile}, not {ProjectFile} (which is usually committed)",
+            ("home", ConfigKind.Project) => $"{UserFile}: only your own config picks files from your home",
             ("github_owner", ConfigKind.User) => ProjectFile,
             ("docker", ConfigKind.User) => $"{ProjectFile} (or use pen --docker)",
             ("ports", ConfigKind.User) => $"{ProjectFile} (or use pen --port)",
@@ -104,6 +110,9 @@ internal static class ConfigParser
                 break;
             case "replace":
                 ReadReplace(config, value, error);
+                break;
+            case "home":
+                ReadHome(config, value, error);
                 break;
             default:
                 throw error($"unknown key \"{key}\"");
@@ -253,6 +262,55 @@ internal static class ConfigParser
         }
     }
 
+    /// <summary>Reads [home], whose only key is inherit.</summary>
+    private static void ReadHome(Settings config, object value, Func<string, PenException> error)
+    {
+        foreach (var (key, setting) in TomlReader.RequireTable(value, "home", error))
+        {
+            if (key != "inherit")
+                throw error($"unknown key \"home.{key}\"");
+            ReadInherit(config, setting, error);
+        }
+    }
+
+    /// <summary>Reads [home].inherit, refusing an entry that names a path another names too or is inside another's.
+    /// </summary>
+    /// <remarks>
+    /// Paths are compared ignoring case (<see cref="HomeSelection.FoldCase"/>), since a home on a file system that
+    /// folds names has one file for both: a selection that would copy one path twice, or a path inside another's
+    /// tree, is refused rather than resolved.
+    /// </remarks>
+    private static void ReadInherit(Settings config, object value, Func<string, PenException> error)
+    {
+        if (value is not TomlArray paths)
+            throw error("home.inherit must be a list of paths, e.g. inherit = [\".bashrc\", \".claude/skills/\"]");
+        foreach (var item in paths)
+        {
+            if (item is not string text)
+                throw error($"home.inherit: {DescribeItem(item)} isn't a path (put it in quotes)");
+            if (!HomeSelection.TryParse(text, out var selection, out var problem))
+                throw error($"home.inherit: \"{text}\": {problem}");
+            foreach (var earlier in config.HomeInherit)
+            {
+                if (earlier.Text == text)
+                    throw error($"home.inherit: \"{text}\" is listed twice");
+                if (earlier.Path == selection.Path)
+                    throw error($"home.inherit: \"{earlier.Text}\" and \"{text}\" name the same path");
+                if (HomeSelection.IsSameOrInside(selection.Path, earlier.Path)
+                    && HomeSelection.IsSameOrInside(earlier.Path, selection.Path))
+                {
+                    throw error($"home.inherit: \"{earlier.Text}\" and \"{text}\" " +
+                        "are the same path where the file system ignores case");
+                }
+                if (HomeSelection.IsSameOrInside(selection.Path, earlier.Path))
+                    throw error($"home.inherit: \"{text}\" is inside \"{earlier.Text}\", which selects it already");
+                if (HomeSelection.IsSameOrInside(earlier.Path, selection.Path))
+                    throw error($"home.inherit: \"{earlier.Text}\" is inside \"{text}\", which selects it already");
+            }
+            config.HomeInherit.Add(selection);
+        }
+    }
+
     private static void ReadReplace(Settings config, object value, Func<string, PenException> error)
     {
         var targets = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -336,5 +394,6 @@ internal static class ConfigParser
         public string? GitHubOwner { get; set; }
         public bool? Docker { get; set; }
         public List<int> Ports { get; } = [];
+        public List<HomeSelection> HomeInherit { get; } = [];
     }
 }

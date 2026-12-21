@@ -153,6 +153,7 @@ internal static class ConfigEdit
             && IsSameHide(before.Hide, after.Hide)
             && IsSameProtect(before.Protect, after.Protect)
             && after.Env.SequenceEqual(before.Env)
+            && after.HomeInherit.SequenceEqual(before.HomeInherit)
             && after.GitHubTokens.Count == before.GitHubTokens.Count
             && before.GitHubTokens.All(token =>
                 after.GitHubTokens.TryGetValue(token.Key, out var value) && value == token.Value);
