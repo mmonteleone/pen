@@ -62,7 +62,8 @@ internal static class Program
     /// <summary>Runs the command <paramref name="args"/> ask for.</summary>
     /// <remarks>
     /// Each step needs more than the one before, and each command runs as soon as it has what it needs: help and
-    /// listings need only the embedded recipes (no host, config or project), pen ps, pen home and pen worktree list,
+    /// listings need only the embedded recipes (no host, config or project), pen ps, pen home (--explain reads the user
+    /// config tolerantly, for its [home].inherit alone) and pen worktree list,
     /// add and remove (which resolve the project's directory but read no config), pen clean --stale, pen attach
     /// (which reads the user config tolerantly, for its [env] alone) and pen watch (which reads config only for an
     /// answer that applies a policy, so it shows and lets requests through or refuses them with a broken one) the host,
@@ -105,8 +106,10 @@ internal static class Program
         {
             case PsInvocation ps:
                 return new PsCommand(host, clock).Run(ps.ShowHeader);
-            case HomeInvocation:
+            case HomeInvocation { Explain: false }:
                 return new HomeCommand(host, Project.Resolve(startDir.Get(), host)).Run();
+            case HomeInvocation { Explain: true }:
+                return new HomeExplainCommand(host, Project.Resolve(startDir.Get(), host), catalog).Run();
             case WorktreeListInvocation list:
                 return new WorktreeListCommand(host, Project.Resolve(startDir.Get(), host)).Run(list.ShowHeader);
             case WorktreeAddInvocation add:
@@ -150,6 +153,7 @@ internal static class Program
             InitInvocation => new InitCommand(host, project, catalog).Run(),
             SignInvocation sign => new SignCommand(host, project, clock).Run(sign.Base),
             CleanInvocation => new CleanCommand(host, project, ReadAnswersFromStdin(), clock).Run(),
+            HomeResetInvocation reset => new HomeResetCommand(host, project, user.HomeInherit, clock).Run(reset.Path),
             _ => throw new InvalidOperationException($"unhandled invocation {invocation}"),
         };
     }

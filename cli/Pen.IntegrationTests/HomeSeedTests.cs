@@ -131,6 +131,34 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
     [Fact(DisplayName = "...a file added to the seed reaches the home")]
     public void AddedFileReachesTheProject() => AssertLine(fixture.Second, "added later");
 
+    [Fact(DisplayName = "pen home --explain names the default a session edited as the home's own")]
+    public void ExplainNamesTheEditedDefault() =>
+        Assert.True(Regex.IsMatch(fixture.Explain.CapturedStdout,
+                @"\n  \.claude/CLAUDE\.md +changed in the home, kept until reset \(from Pen's defaults\)\n"),
+            fixture.Explain.Describe());
+
+    [Fact(DisplayName = "...shows no file's contents, and says the next start refreshes the home")]
+    public void ExplainShowsNoContents() =>
+        Assert.True(fixture.Explain.ExitCode == 0
+                && !fixture.Explain.Output.Contains("local edit", StringComparison.Ordinal)
+                && fixture.Explain.Output.Contains("the next session to start here refreshes the home",
+                    StringComparison.Ordinal),
+            fixture.Explain.Describe());
+
+    [Fact(DisplayName = "pen home reset puts Pen's default back in place of the sandbox's edit")]
+    public void ResetPutsTheDefaultBack() =>
+        Assert.True(fixture.Reset.ExitCode == 0
+                && fixture.Reset.Output.Contains(".claude/CLAUDE.md replaced with the one from Pen's defaults",
+                    StringComparison.Ordinal),
+            fixture.Reset.Describe());
+
+    [Fact(DisplayName = "...and the next session sees the default, which it follows again")]
+    public void TheNextSessionSeesTheDefault()
+    {
+        AssertLine(fixture.AfterReset, "edit=absent");
+        AssertLine(fixture.AfterReset, "claude-note");
+    }
+
     [Fact(DisplayName = "a seed change waits while a shell is attached to a session of the repo")]
     public void ARefreshWaitsWhileAttached() => AssertLine(fixture.WhileAttached, "deferred=absent");
 
@@ -208,6 +236,12 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
 
         internal CommandResult OtherProject { get; private set; } = null!;
 
+        internal CommandResult Explain { get; private set; } = null!;
+
+        internal CommandResult Reset { get; private set; } = null!;
+
+        internal CommandResult AfterReset { get; private set; } = null!;
+
         internal CommandResult WhileAttached { get; private set; } = null!;
 
         internal CommandResult FromWorktree { get; private set; } = null!;
@@ -259,6 +293,7 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
                 grep -q "^approval_policy = \"on-request\"" ~/.codex/config.toml && grep -q "^model = \"sandbox-model\"" ~/.codex/config.toml && echo codex-local
                 """).RequireSuccess();
             OtherProject = Cli.Run("run", "tail", "-1", "/home/agent/.claude/CLAUDE.md");
+            ExplainAndReset();
             RunWhileAttached();
             RunSeeded("rm ~/.codex/auth.json ~/.claude/.credentials.json").RequireSuccess();
 
@@ -328,6 +363,19 @@ public sealed class HomeSeedTests(HomeSeedTests.Fixture fixture) : IClassFixture
             SharedLintAfterFirst = File.ReadAllText(Path.Combine(SharedSkills, "lint", "SKILL.md"));
             CommitAuthor = Seeded.RunGit("log", "-1", "--format=%an <%ae>").TrimEnd('\n');
             CommitMessage = Seeded.RunGit("log", "-1", "--format=%B");
+        }
+
+        /// <summary>Explains the home once its sessions have ended, resets the default the first session edited, and
+        /// starts a session that looks at it.</summary>
+        private void ExplainAndReset()
+        {
+            var cli = Cli.WithWorkingDirectory(Seeded.Dir);
+            Explain = cli.Run("home", "--explain");
+            Reset = cli.Run("home", "reset", ".claude/CLAUDE.md");
+            AfterReset = RunSeeded("""
+                grep -q "local edit" ~/.claude/CLAUDE.md || echo edit=absent
+                grep -q "running in a pen sandbox" ~/.claude/CLAUDE.md && echo claude-note
+                """).RequireSuccess();
         }
 
         /// <summary>Runs a session whose Pen is then killed while a shell stays attached to it, so it runs on, and

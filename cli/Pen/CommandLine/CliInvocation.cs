@@ -92,8 +92,13 @@ internal sealed record UpgradeInvocation(bool NoCache) : CliInvocation;
 /// <param name="ShowHeader">Whether the table starts with its header row: false for --no-header.</param>
 internal sealed record PsInvocation(bool ShowHeader = true) : CliInvocation;
 
-/// <summary>pen home: prints this repo's sandbox home on the host.</summary>
-internal sealed record HomeInvocation : CliInvocation;
+/// <summary>pen home: prints this repo's sandbox home on the host, or explains what Pen manages there.</summary>
+/// <param name="Explain">Whether --explain was given.</param>
+internal sealed record HomeInvocation(bool Explain = false) : CliInvocation;
+
+/// <summary>pen home reset: puts back one path Pen manages in this repo's sandbox home.</summary>
+/// <param name="Path">The path, exactly as given.</param>
+internal sealed record HomeResetInvocation(string Path) : CliInvocation;
 
 /// <summary>pen worktree list: lists this repo's main checkout and linked worktrees.</summary>
 /// <param name="ShowHeader">Whether the table starts with its header row: false for --no-header.</param>

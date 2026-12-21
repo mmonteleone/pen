@@ -744,7 +744,8 @@ public sealed class HomeAdmissionTests : IDisposable
         using (FileLock.TryTake(SessionRegistry.GetProjectLockFile(_runtime), exclusive: true))
         {
             var (error, _, _) = RunSession();
-            Assert.StartsWith("a pen clean is running in this project", Assert.IsType<PenException>(error).Message);
+            Assert.StartsWith("a pen clean or pen home reset is running in this project",
+                Assert.IsType<PenException>(error).Message);
         }
         Assert.Null(ReadHome(".bashrc"));
 

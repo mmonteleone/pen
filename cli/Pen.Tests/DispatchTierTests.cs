@@ -183,6 +183,58 @@ public class DispatchTierTests
         Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
     }
 
+    /// <summary>pen home --explain runs at the host tier: with broken user and project configs it says the user
+    /// config can't be used, creates nothing, and runs neither Git nor Docker.</summary>
+    [Fact]
+    public void HomeExplainRunsWithBrokenUserAndProjectConfigs_AndCreatesNothing()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        Directory.CreateDirectory(Path.Combine(project, ".pen"));
+        File.WriteAllText(Path.Combine(project, ".pen", "config.toml"), "docker = \"yes\"\n");
+        var key = Project.ComputeKey(project);
+        var gitCalls = AddFakeGit(t);
+
+        var result = RunPen(t, home, project, "home", "--explain");
+
+        Assert.True(result.ExitCode == 0, result.Stderr);
+        Assert.Equal($"SANDBOX HOME\n  ~/.local/state/pen/{key}/home\n", result.Stdout);
+        Assert.Contains("pen: warning: not previewing the next refresh: ~/.config/pen/config.toml can't be used\n",
+            result.Stderr);
+        Assert.Contains($"pen: ~/.local/state/pen/{key}/home doesn't exist yet", result.Stderr);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(Path.Combine(home, ".local", "state", "pen")));
+        Assert.Equal(["config.toml"], Directory.EnumerateFileSystemEntries(Path.Combine(home, ".config", "pen"))
+            .Select(Path.GetFileName));
+        Assert.False(File.Exists(gitCalls));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
+    /// <summary>pen home reset reads the user config, and refuses while it can't be used, changing nothing.
+    /// </summary>
+    [Fact]
+    public void HomeResetRefusesWithBrokenUserConfig()
+    {
+        using var t = new TempDir();
+        var home = t.Sub("home");
+        File.WriteAllText(Path.Combine(t.Sub("home", ".config", "pen"), "config.toml"), "allow = [\n");
+        var project = Git.Repo(t.Sub("proj"));
+        var sandboxHome = Path.Combine(home, ".local", "state", "pen", Project.ComputeKey(project), "home");
+        Directory.CreateDirectory(sandboxHome);
+        File.WriteAllText(Path.Combine(sandboxHome, ".profile"), "mine\n");
+
+        var result = RunPen(t, home, project, "home", "reset", ".profile");
+
+        Assert.Equal(1, result.ExitCode);
+        Assert.Contains("pen: error: ~/.config/pen/config.toml", result.Stderr);
+        Assert.Equal("mine\n", File.ReadAllText(Path.Combine(sandboxHome, ".profile")));
+        Assert.Equal([".profile"], Directory.EnumerateFileSystemEntries(sandboxHome).Select(Path.GetFileName));
+        Assert.Equal(["home"], Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(sandboxHome)!)
+            .Select(Path.GetFileName));
+        Assert.False(File.Exists(Path.Combine(t.Path, "bin", "calls")));
+    }
+
     [Fact]
     public void HomeWarnsOfAGitRepoInTheSandboxHome_WithoutRunningGit()
     {

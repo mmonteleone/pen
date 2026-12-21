@@ -74,6 +74,17 @@ internal sealed record HostEnv(string Home, uint Uid, uint Gid, string NuGetPack
     /// </summary>
     public string NuGetScratchDir => System.IO.Path.Combine(CacheRoot, "nuget", "scratch");
 
+    /// <summary>Gets the dir for files Pen removes before it exits: TMPDIR where that's an absolute path, otherwise
+    /// /tmp.</summary>
+    /// <remarks>It may be shared with other users (/tmp), so what Pen makes there is private to the user. TMPDIR is
+    /// normalized (no empty, . or .. component, no trailing slash), as <see cref="TreeRemover"/> needs the paths it
+    /// removes written.</remarks>
+    public string TempDir =>
+        GetVariable("TMPDIR") is ['/', ..] dir
+            && System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(dir)) is { Length: > 1 } normal
+            ? normal
+            : "/tmp";
+
     /// <summary>Gets an environment variable Pen was started with, or null if it isn't set.</summary>
     public string? GetVariable(string name) => Variables.GetValueOrDefault(name);
 

@@ -113,6 +113,8 @@ public class CliTests
         Assert.Equal(["home"], R("run", "home").Command);
         Assert.Equal(["home", "--help"], R("run", "home", "--help").Command);
         Assert.Equal(["home"], R("--docker", "run", "home").Command);
+        Assert.Equal(["home", "reset", ".bashrc"], R("run", "home", "reset", ".bashrc").Command);
+        Assert.Equal(["home", "--explain"], R("run", "home", "--explain").Command);
         Assert.Equal(["HOME"], R("HOME").Command);
         Assert.IsType<WorktreeListInvocation>(P("worktree", "list"));
         Assert.Equal(["worktree", "list"], R("run", "worktree", "list").Command);
@@ -278,6 +280,8 @@ public class CliTests
     [InlineData(typeof(PsInvocation), "ls")]
     [InlineData(typeof(PsInvocation), "list")]
     [InlineData(typeof(HomeInvocation), "home")]
+    [InlineData(typeof(HomeInvocation), "home", "--explain")]
+    [InlineData(typeof(HomeResetInvocation), "home", "reset", ".bashrc")]
     [InlineData(typeof(WorktreeListInvocation), "worktree", "list")]
     [InlineData(typeof(WorktreeListInvocation), "worktree", "ls")]
     [InlineData(typeof(WorktreeAddInvocation), "worktree", "add", "../wt")]
@@ -571,6 +575,24 @@ public class CliTests
     }
 
     [Fact]
+    public void HomeTakesExplain_OrResetWithOnePath()
+    {
+        Assert.Equal(new HomeInvocation(Explain: false), P("home"));
+        Assert.Equal(new HomeInvocation(Explain: true), P("home", "--explain"));
+        Assert.Equal(new HomeResetInvocation(".claude/settings.json"), P("home", "reset", ".claude/settings.json"));
+        Assert.Equal(new HomeResetInvocation("skills/"), P("home", "reset", "skills/"));
+        Assert.Equal(("missing the path", "Run 'pen home reset --help' for usage."), Usage("home", "reset"));
+        Assert.StartsWith("unknown option \"-x\"", Refused("home", "reset", "-x").Message);
+        Assert.StartsWith("unexpected argument \"b\"", Refused("home", "reset", "a", "b").Message);
+        Assert.StartsWith("--explain doesn't go with reset", Refused("home", "--explain", "reset", "a").Message);
+        Assert.StartsWith("unexpected argument \"--explain\"", Refused("home", "reset", "a", "--explain").Message);
+        Assert.StartsWith("unexpected argument \"x\"", Refused("home", "--explain", "x").Message);
+        Assert.Contains("Puts back one path Pen manages", Render("home", "reset", "--help"));
+        Assert.Contains("--explain", Render("home", "--help"));
+        Assert.Contains("pen home reset <path>", Render("home", "--help"));
+    }
+
+    [Fact]
     public void NoHeaderGoesWithPsAndWorktreeListOnly()
     {
         Assert.Equal(new PsInvocation(ShowHeader: true), P("ps"));
@@ -707,7 +729,8 @@ public class CliTests
             ["run", "attach", "tools", "upgrade", "allow", "deny", "init", "trust", "ps", "home", "worktree", "sign",
                 "clean", "completion"];
         foreach (var args in names.Select(name => new[] { name, "--help" }).Append(["--help"])
-            .Append(["worktree", "list", "--help"]).Append(["completion", "query", "--help"]))
+            .Append(["worktree", "list", "--help"]).Append(["completion", "query", "--help"])
+            .Append(["home", "reset", "--help"]))
         {
             foreach (var line in Render(args).Split('\n'))
                 Assert.True(line.TrimEnd().Length <= 80, line);

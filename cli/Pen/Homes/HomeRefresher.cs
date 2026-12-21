@@ -49,7 +49,8 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         "removed and made again, or restored from a backup";
 
     private const string Starting = "not starting";
-    private const string Resetting = "not resetting";
+    private const string Resetting = "refusing to reset";
+    private const string Explaining = "can't explain the sandbox home";
 
     /// <summary>Gets what's called with each action just before it's made (<see cref="HomeApplier.Looked"/>): for
     /// tests that change the home then, or stop the refresh there.</summary>
@@ -71,6 +72,25 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
     /// <exception cref="PenException">The home or its records can't be used safely.</exception>
     public HomeUpdateResult Reset(IReadOnlyList<StagedLayer> layers, string path) =>
         Update(layers, path, Resetting);
+
+    /// <summary>Looks at the home and its records, and plans the refresh <paramref name="layers"/> would make,
+    /// changing nothing: an interrupted refresh or reset is reported and what recovering it would commit planned from,
+    /// but it isn't recovered.</summary>
+    /// <param name="layers">One for each layer; or null to read the records alone.</param>
+    /// <returns>The manifest as the next refresh would plan from it, and that plan.</returns>
+    /// <exception cref="PenException">The home or its records can't be used safely, which would stop a start too.
+    /// </exception>
+    public HomePreview Preview(IReadOnlyList<StagedLayer>? layers)
+    {
+        using var home = Pin(Explaining);
+        var records = ReadRecords(home, Explaining);
+        if (layers is null)
+            return new(records.Manifest, records.Pending, null);
+        var sources = new HomeSources(layers.Select(layer => layer.Snapshot));
+        var observed = HomeScanner.Observe(home, HomePlanner.ListIncomingPaths(records.Manifest, sources));
+        var plan = new HomePlanner(records.Manifest, sources, observed).PlanRefresh();
+        return new(records.Manifest, records.Pending, plan);
+    }
 
     /// <summary>Opens the home, recovers any interrupted refresh or reset, and plans and makes one.</summary>
     /// <param name="layers">One for each layer.</param>
@@ -105,18 +125,27 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
             return new() { Warnings = plan.Warnings, Recovered = recovered, Complete = true };
         if (plan.FindWhyNotCommittable() is { } reason)
             return new() { Warnings = plan.Warnings, Recovered = recovered, Skipped = reason };
-        var applied = Commit(home, plan, layers, refusal);
+        var finishing = resetPath is null ? refusal : $"couldn't finish resetting {Out.Field(resetPath)}";
+        var applied = Commit(home, plan, layers, refusal, finishing);
         return new()
         {
             Warnings = [.. plan.Warnings, .. applied.Warnings],
             Recovered = recovered,
+            Done = [.. plan.Actions.Where(applied.Done.Contains)],
             Complete = applied.Done.Count == plan.Actions.Count,
         };
     }
 
     /// <summary>Saves the plan's pending record, makes its actions, commits what was done and deletes the record.
     /// </summary>
-    private HomeApplyResult Commit(PinnedHome home, HomePlan plan, IReadOnlyList<StagedLayer> layers, string refusal)
+    /// <param name="home">The home.</param>
+    /// <param name="plan">The plan.</param>
+    /// <param name="layers">The staged layers the actions copy from.</param>
+    /// <param name="refusal">How a message stopping it before the home is changed starts.</param>
+    /// <param name="finishing">How a message stopping it once the home may have been changed starts: the pending
+    /// record is left, and the next refresh or reset finishes recording what was done.</param>
+    private HomeApplyResult Commit(
+        PinnedHome home, HomePlan plan, IReadOnlyList<StagedLayer> layers, string refusal, string finishing)
     {
         if (plan.Actions.Count == 0)
         {
@@ -125,9 +154,9 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         }
         Save(home, PendingName, HomePendingRecord.For(plan).Format(), refusal);
         var applied = new HomeApplier(home, layers) { Looked = Looked }.Apply(plan.Actions);
-        SyncChanged(home, applied.Done, refusal);
-        Save(home, ManifestName, plan.ComposeManifest(applied.Done.Contains).Format(), refusal);
-        Delete(home, PendingName, refusal);
+        SyncChanged(home, applied.Done, finishing);
+        Save(home, ManifestName, plan.ComposeManifest(applied.Done.Contains).Format(), finishing);
+        Delete(home, PendingName, finishing);
         return applied;
     }
 
@@ -138,10 +167,32 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
     /// <returns>The manifest to plan from: an empty one where there's none yet.</returns>
     private HomeManifest Recover(PinnedHome home, string refusal, out bool recovered)
     {
-        recovered = false;
+        var records = ReadRecords(home, refusal);
+        recovered = records.Done is not null;
+        if (records.Done is { } done)
+        {
+            SyncChanged(home, done, refusal);
+            Save(home, ManifestName, records.Manifest.Format(), refusal);
+        }
+        else
+        {
+            SaveRenumbered(home, records.Saved, records.Renumbered, refusal);
+        }
+        if (records.Pending)
+            Delete(home, PendingName, refusal);
+        return records.Manifest;
+    }
+
+    /// <summary>Reads the manifest and any pending record, and works out what recovering an interrupted refresh or
+    /// reset would commit, changing nothing.</summary>
+    /// <param name="home">The home.</param>
+    /// <param name="refusal">How a message stopping it starts.</param>
+    /// <exception cref="PenException">A record can't be read or trusted.</exception>
+    private HomeRecords ReadRecords(PinnedHome home, string refusal)
+    {
         var manifest = ReadManifest(home, refusal, out var renumbered);
         if (Read(home, PendingName, HomePendingRecord.MaxBytes, refusal) is not { } bytes)
-            return SaveRenumbered(home, manifest, renumbered, refusal);
+            return new(manifest, manifest, renumbered, Pending: false, Done: null);
         HomePendingRecord record;
         try
         {
@@ -157,30 +208,21 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         record = record with { Home = home.Identity };
         // Committed already: only its deletion was cut short.
         if (manifest.Generation > record.BaseGeneration)
-        {
-            SaveRenumbered(home, manifest, renumbered, refusal);
-            Delete(home, PendingName, refusal);
-            return manifest;
-        }
+            return new(manifest, manifest, renumbered, Pending: true, Done: null);
         if (!record.AppliesTo(manifest))
             throw Untrusted(home, PendingName, "it's about a later manifest than the one beside the home", refusal);
         var done = FindDone(home, record);
         HomeManifest composed;
-        byte[] formatted;
         try
         {
             composed = record.ComposeManifest(manifest, done.Contains);
-            formatted = composed.Format();
+            composed.Format();
         }
         catch (FormatException error)
         {
             throw Untrusted(home, PendingName, error.Message, refusal);
         }
-        SyncChanged(home, done, refusal);
-        Save(home, ManifestName, formatted, refusal);
-        Delete(home, PendingName, refusal);
-        recovered = true;
-        return composed;
+        return new(composed, manifest, renumbered, Pending: true, Done: done);
     }
 
     /// <summary>Reads the manifest, under the home's identity as it is now.</summary>
@@ -429,6 +471,31 @@ internal sealed class HomeRefresher(HostEnv host, string projectKey)
         Out.Field(host.Display(Path.Combine(home.RuntimeDir, name)));
 }
 
+/// <summary>A home's records as <see cref="HomeRefresher"/> read them, and what recovering them would commit.
+/// </summary>
+/// <param name="Manifest">The manifest to plan from: what's beside the home, with what an interrupted refresh or reset
+/// did composed into it.</param>
+/// <param name="Saved">The manifest as it's beside the home, under the home's identity as it is now.</param>
+/// <param name="Renumbered">Whether <paramref name="Saved"/> was written under the home's device as it was
+/// before.</param>
+/// <param name="Pending">Whether a pending record is there, to be deleted once what it did is committed.</param>
+/// <param name="Done">The interrupted one's actions that were done, which <paramref name="Manifest"/> commits; null
+/// where there's nothing to recover.</param>
+internal sealed record HomeRecords(
+    HomeManifest Manifest,
+    HomeManifest Saved,
+    bool Renumbered,
+    bool Pending,
+    IReadOnlySet<HomeAction>? Done);
+
+/// <summary>What a home's records hold and what its next refresh would do (<see cref="HomeRefresher.Preview"/>).
+/// </summary>
+/// <param name="Manifest">What Pen manages in it, with what an interrupted refresh or reset did.</param>
+/// <param name="Pending">Whether an interrupted refresh or reset is waiting for the next one to finish recording it.
+/// </param>
+/// <param name="Plan">What the next refresh would do; null where no layers were given.</param>
+internal sealed record HomePreview(HomeManifest Manifest, bool Pending, HomePlan? Plan);
+
 /// <summary>What a refresh or reset of a home did (<see cref="HomeRefresher"/>).</summary>
 internal sealed record HomeUpdateResult
 {
@@ -444,6 +511,9 @@ internal sealed record HomeUpdateResult
 
     /// <summary>Gets whether every change planned was made and committed.</summary>
     public bool Complete { get; init; }
+
+    /// <summary>Gets the changes made in the home and committed, in the order they were made.</summary>
+    public IReadOnlyList<HomeAction> Done { get; init; } = [];
 
     /// <summary>Gets why a reset was refused, where it was: nothing was changed but what recovery committed.
     /// </summary>

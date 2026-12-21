@@ -142,7 +142,7 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
             return true;
         var removed = true;
         foreach (var leftover in Directory.EnumerateFileSystemEntries(runtimeDir, StagingPrefix + "*"))
-            removed &= RemoveStaging(host, leftover);
+            removed &= RemoveStaging(host, leftover, host.StateRoot);
         return removed;
     }
 
@@ -194,7 +194,7 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
         string staging;
         try
         {
-            staging = MakeStagingDir();
+            staging = MakeStagingDir(RuntimeDir);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
@@ -207,7 +207,7 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
             IReadOnlyList<StagedLayer> layers;
             try
             {
-                layers = Stage(staging);
+                layers = Stage(host, inherit, staging);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -221,28 +221,36 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
         }
         finally
         {
-            RemoveStaging(host, staging);
+            RemoveStaging(host, staging, host.StateRoot);
         }
     }
 
-    /// <summary>Makes a new directory to stage the layers in, private to the user, in the runtime dir.</summary>
+    /// <summary>Makes a new directory to stage the layers in, private to the user, in <paramref name="parent"/>.
+    /// </summary>
+    /// <param name="parent">The directory to make it in, which exists: the runtime dir, which no sandbox mounts, or
+    /// one of Pen's own private to the user.</param>
+    /// <returns>Its path, named <see cref="StagingPrefix"/> and random hex.</returns>
     /// <exception cref="IOException">It couldn't be made.</exception>
-    private string MakeStagingDir()
+    internal static string MakeStagingDir(string parent)
     {
-        using var runtime = Native.OpenDirectoryToSearch(RuntimeDir)
-            ?? throw new IOException($"{RuntimeDir} can't be opened");
+        using var opened = Native.OpenDirectoryToSearch(parent)
+            ?? throw new IOException($"{parent} can't be opened");
         for (var tries = 0; tries < 8; tries++)
         {
             var name = StagingPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(6));
-            if (Native.MakeDirectoryIn(runtime, name, PrivateDirectory))
-                return Path.Combine(RuntimeDir, name);
+            if (Native.MakeDirectoryIn(opened, name, PrivateDirectory))
+                return Path.Combine(parent, name);
         }
-        throw new IOException($"no new name for a staging directory in {RuntimeDir}");
+        throw new IOException($"no new name for a staging directory in {parent}");
     }
 
-    /// <summary>Stages the defaults, the selected personal files and the seed, each into a new directory under
-    /// <paramref name="staging"/>, and shows staging's warnings.</summary>
-    private IReadOnlyList<StagedLayer> Stage(string staging)
+    /// <summary>Stages the defaults, the personal files <paramref name="inherit"/> selects and the seed, each into a
+    /// new directory under <paramref name="staging"/> (<see cref="MakeStagingDir"/>), and shows staging's warnings.
+    /// </summary>
+    /// <exception cref="IOException">A layer's directory couldn't be made.</exception>
+    /// <exception cref="UnauthorizedAccessException">A layer's directory couldn't be made.</exception>
+    /// <returns>One layer for each, lowest first.</returns>
+    internal static IReadOnlyList<StagedLayer> Stage(HostEnv host, IReadOnlyList<HomeSelection> inherit, string staging)
     {
         var defaults = DefaultsStaging.Stage(host, Path.Combine(staging, "defaults"));
         var trees = SandboxTrees.Find(host);
@@ -255,13 +263,19 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
     }
 
     /// <summary>Removes a staging directory, warning of what couldn't be removed.</summary>
+    /// <param name="host">The host.</param>
+    /// <param name="staging">The directory, from <see cref="MakeStagingDir"/>.</param>
+    /// <param name="within">A directory of Pen's that holds it
+    /// (<see cref="TreeRemover.Remove(string, string, string)"/>).</param>
+    /// <param name="leftoverHint">What removes what's left, for the warning.</param>
     /// <returns>Whether it's gone.</returns>
-    private static bool RemoveStaging(HostEnv host, string staging)
+    internal static bool RemoveStaging(HostEnv host, string staging, string within,
+        string leftoverHint = "the next refresh or pen clean removes it")
     {
         IReadOnlyList<TreeRemovalFailure> failures;
         try
         {
-            failures = TreeRemover.Remove(staging, host.StateRoot, host.Home);
+            failures = TreeRemover.Remove(staging, within, host.Home);
         }
         catch (ArgumentException refused)
         {
@@ -273,7 +287,7 @@ internal sealed class HomeAdmission(HostEnv host, string projectKey, IReadOnlyLi
         Out.Warning($"couldn't remove all of {Out.Field(host.Display(staging))}, where Pen staged the sandbox " +
             "home's sources:",
             [.. failures.Select(failure => $"{Out.Field(host.Display(failure.Path))}: {Out.Describe(failure.Error)}")],
-            hint: "the next refresh or pen clean removes it");
+            hint: leftoverHint);
         return false;
     }
 

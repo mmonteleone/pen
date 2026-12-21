@@ -166,7 +166,27 @@ internal sealed class CommandTree
         Ps.Aliases.Add("list");
         PsNoHeader = AddFlag(Ps, "--no-header", null, "leave out the table's header row");
 
-        Home = AddCommand("home", "print this repo's sandbox home directory", HomeDetails);
+        Home = AddCommand("home", "print this repo's sandbox home directory; --explain shows what Pen keeps in it",
+            HomeDetails);
+        // Never invoked: Pen runs pen home itself, but a command with subcommands needs an action to parse alone.
+        Home.SetAction(_ => 0);
+        HomeExplain = AddFlag(Home, "--explain", null, "instead, show what each path Pen manages there follows, " +
+            "what the home changed or deleted, and what the next refresh would do, changing nothing");
+        HomeReset = AddCommand(Home, "reset",
+            "put back one path Pen manages in the home, discarding the home's own version", HomeResetDetails);
+        HomeResetPath = new Argument<string?>("path")
+        {
+            Arity = ArgumentArity.ZeroOrOne,
+            Description = "the path (required), relative to the sandbox home, as pen home --explain shows it",
+        };
+        HomeReset.Arguments.Add(HomeResetPath);
+        HomeReset.Validators.Add(result =>
+        {
+            if (result.GetResult(HomeResetPath) is not { Tokens: [{ Value: var path }] })
+                result.AddError("missing the path");
+            else if (path.StartsWith('-'))
+                result.AddError($"unknown option \"{path}\"");
+        });
 
         Worktree = AddCommand("worktree",
             "manage this repo's worktrees from the host: pen worktree list, add or remove", WorktreeDetails);
@@ -339,6 +359,15 @@ internal sealed class CommandTree
 
     /// <summary>Gets pen home: printing this repo's sandbox home on the host.</summary>
     public SclCommand Home { get; }
+
+    /// <summary>Gets pen home --explain: showing what Pen manages in the home, changing nothing.</summary>
+    public Option<bool> HomeExplain { get; }
+
+    /// <summary>Gets pen home reset: putting back one path Pen manages in the home.</summary>
+    public SclCommand HomeReset { get; }
+
+    /// <summary>Gets pen home reset's path: required, though the parser takes none so Pen can say so.</summary>
+    public Argument<string?> HomeResetPath { get; }
 
     /// <summary>Gets pen worktree, which only groups its subcommands.</summary>
     public SclCommand Worktree { get; }
@@ -947,15 +976,42 @@ internal sealed class CommandTree
         """;
 
     private const string HomeDetails = """
+        pen home
+        pen home --explain
+        pen home reset <path>
+
         Prints the host path of this repo's sandbox home, ~ in the sandbox:
         ~/.local/state/pen/<key>/home. A repo's linked worktrees and sessions share it.
         If no session has made it yet, pen says so and prints the path anyway. It
         warns about Git repos in the home and its agent config directories, and never
         creates or changes the home.
 
+        With --explain, it shows what Pen manages in the home: which source each path
+        follows (Pen's defaults, files [home].inherit selects from your home, or your
+        seed in ~/.config/pen/home), what the home changed or deleted, which Pen keeps
+        until pen home reset, and what the next refresh would do, staging the sources
+        privately and removing them afterwards. It shows paths only, never what's in
+        a file. It changes nothing, even with sessions running, and says when the
+        refresh waits for them to end.
+
         The agent wrote everything there, so treat it as untrusted: keep host git, IDEs
         and Git-aware shell prompts out of it. To run a program named home in the
         sandbox, use pen run home.
+
+        """;
+
+    private const string HomeResetDetails = """
+        Puts back one path Pen manages in this repo's sandbox home, as pen home
+        --explain names it: the source's file in place of the home's own version or
+        deletion, or, where no source has it any more, the home's copy removed and
+        forgotten. For a directory the home deleted or replaced, what's missing below
+        it comes back, and files the home made again there, or changed, are kept.
+
+        As pen clean does, it first ends the repo's sessions whose Pen has exited. It
+        refuses while a session of the repo still runs or can't be ended, or any of its
+        containers is left, and where it can't read the path's sources in full, keeping
+        the home's version. It never removes a directory with something in it, nor
+        anything Pen doesn't manage.
 
         """;
 
