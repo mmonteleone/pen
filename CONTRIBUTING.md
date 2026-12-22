@@ -119,14 +119,14 @@ Run the suite on the host as well, especially for changes to networking, ports, 
 | `templates/` | Initial user and project config, the paths `pen init` suggests protecting (`project/protect.txt`), the agent files every sandbox home starts with (`home-defaults/`), and the template of the default Git identity (`defaults/.gitconfig`) |
 | `tools/` | Tool and agent recipes: `tools/<name>/tool.toml`, `install.sh` and any files it installs |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
-| `docs/` | User guides and references, linked from the README |
+| `docs/` | User guides and references, linked from the README, and notes for people and agents working on Pen (`internals/`) |
 
 Rebuild with `cli/install.sh` when you change the CLI or either set of inputs below. The installed binary doesn't read this checkout.
 
 - **Embedded in the CLI** — `compose.yaml`, `image/`, `proxy/allowlist.txt`, `templates/`, and `tools/`. Changing `image/` triggers a base image rebuild on the next session.
 - **Built into the proxy image** — the rest of `proxy/`, `cli/Pen.Proxy/`, and `cli/Pen.Shared/`. See [build options](#build-and-update-options).
 
-See [Entry points in AGENTS.md](AGENTS.md#entry-points) for command dispatch, configuration approval, session locking, and host Git safeguards.
+See [Entry points](docs/internals/entry-points.md) for command dispatch, configuration approval, session locking, and host Git safeguards.
 
 Keep code AOT/trim-safe: use source-generated serialization rather than reflection-based APIs. Native calls belong in `Native.cs`. Tests access internals through `InternalsVisibleTo` and share the `TempDir` and `Git` helpers in `Pen.TestSupport`.
 
@@ -159,7 +159,7 @@ Docs-only edits outside the embedded folders don't need a CLI rebuild.
 
 ## Code style
 
-Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](AGENTS.md#pen-proxy). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/`, `cli/Pen.Shared/`, and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
+Use the C# conventions in [AGENTS.md](AGENTS.md#c-engineering-guidelines), and for `pen-proxy` also [its own](docs/internals/pen-proxy.md). The rules below apply to `cli/Pen/`, `cli/Pen.IntegrationTests/`, `cli/Pen.TestSupport/`, `cli/Pen.Shared/`, and the `cli/Pen.Proxy*` projects. Unit tests in `cli/Pen.Tests/` have looser formatting rules.
 
 The build enforces formatting and style through [`.editorconfig`](.editorconfig) and treats warnings as errors. `SourceStyleTests` also checks line length, restricts native imports to `Platform/Native.cs`, and keeps `RepoGuard` from calling `HostGit` or `Proc`.
 
