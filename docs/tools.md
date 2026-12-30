@@ -138,7 +138,7 @@ pen claude mcp add --scope user codegraph -- codegraph serve --mcp
 
 Claude saves the server in `.claude.json` in the repo's [sandbox home](sandbox-home.md), so the repo's worktrees share it. Pen doesn't copy that file between repos.
 
-**Codex.** Create `~/.config/pen/home/.codex/config.toml`, which [every repo follows](sandbox-home.md#how-updates-reach-a-repo):
+**Codex.** Create `~/.config/pen/seed/.codex/config.toml`, which [every repo follows](sandbox-home.md#how-updates-reach-a-repo):
 
 ```toml
 approval_policy = "never"

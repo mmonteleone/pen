@@ -2,7 +2,7 @@ using Pen.Platform;
 
 namespace Pen.Configuration;
 
-/// <summary>Creates the home seed, ~/.config/pen/home/: sandbox-wide agent config laid out like $HOME.</summary>
+/// <summary>Creates the home seed, ~/.config/pen/seed/: sandbox-wide agent config laid out like $HOME.</summary>
 /// <remarks>
 /// It's the highest of a sandbox home's layers. A session that starts while its repo's home is idle stages a private
 /// copy of it (<see cref="SeedStaging"/>) and refreshes the home from the host (<see cref="Homes.HomeRefresher"/>):

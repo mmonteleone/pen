@@ -14,7 +14,7 @@ You edit these:
 | Location | Applies to | What goes there |
 |---|---|---|
 | `~/.config/pen/config.toml` | Every project | Personal tools, network rules, hide and protect lists, GitHub tokens, environment variables, and the list of [files to share from your home](#agent-settings-and-the-sandbox-home) |
-| `~/.config/pen/home/` | Every project | The home seed: [files only sandboxes should see](sandbox-home.md#the-home-seed) |
+| `~/.config/pen/seed/` | Every project | The home seed: [files only sandboxes should see](sandbox-home.md#the-home-seed) |
 | `.pen/config.toml` | One project | Tools, network rules, hide, replace, and protect rules, ports, Docker, and GitHub owner |
 | `.pen/Dockerfile` | One project | Extra software the project needs |
 
@@ -88,7 +88,7 @@ Each repo has its own [sandbox home](sandbox-home.md), which keeps logins, histo
 inherit = [".codex/AGENTS.md", ".claude/skills/", ".bashrc"]
 ```
 
-Pen copies these files from your home directory, so nothing a sandbox does changes the originals. For files that only sandboxes should see, use `~/.config/pen/home/`, laid out like a home directory. If the same file is in both, sandboxes get the one from `~/.config/pen/home/`.
+Pen copies these files from your home directory, so nothing a sandbox does changes the originals. For files that only sandboxes should see, use `~/.config/pen/seed/`, laid out like a home directory. If the same file is in both, sandboxes get the one from `~/.config/pen/seed/`.
 
 - **Share only what every repo may read.** Whole directories such as `.claude/` can hold credentials and other projects' conversations.
 - **Your settings files replace Pen's.** Keep the [settings that turn off permission prompts](sandbox-home.md#pens-defaults) if you share one.

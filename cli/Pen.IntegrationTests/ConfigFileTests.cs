@@ -26,7 +26,7 @@ public sealed class ConfigFileTests(ConfigFileTests.Fixture fixture) : IClassFix
                 line => line.Contains("created ~/.config/pen/", StringComparison.Ordinal)) == 1,
             fixture.FirstRun.Describe());
 
-    [Fact(DisplayName = "...and creates home/ (the seed), empty")]
+    [Fact(DisplayName = "...and creates seed/ (the home seed), empty")]
     public void CreatesTheSeed() => Assert.Empty(fixture.SeedFiles);
 
     [Fact(DisplayName = "...and defaults/, whose .gitconfig has the host's user.name/user.email")]

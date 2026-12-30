@@ -77,7 +77,7 @@ public class ProjectTests
         Directory.CreateDirectory(host.StateRoot);
         Assert.Contains("~/.config/pen", Refusal(Path.Combine(home, ".config"), host));
         Assert.Contains("~/.config/pen", Refusal(host.ConfigDir, host));
-        Assert.Contains("~/.config/pen", Refusal(t.Sub("home", ".config", "pen", "home"), host));
+        Assert.Contains("~/.config/pen", Refusal(t.Sub("home", ".config", "pen", "seed"), host));
         Assert.Contains("~/.local/state/pen", Refusal(Path.Combine(home, ".local"), host));
     }
 

@@ -1032,7 +1032,7 @@ public class SeedStagingTests
     {
         using var s = new StagingSetup();
         StagingSetup.MkFifo(Path.Combine(s.RuntimeDir, ProjectRuntime.SandboxDirsFile));
-        s.Write("dotfiles/pen/home/.gitconfig", "[user]\n");
+        s.Write("dotfiles/pen/seed/.gitconfig", "[user]\n");
         Directory.Delete(s.Host.ConfigDir, recursive: true);
         s.Link(s.Host.ConfigDir, Path.Combine(s.Temp.Path, "dotfiles", "pen"));
 
@@ -1048,7 +1048,7 @@ public class SeedStagingTests
     public void ALinkedConfigDir_IsFollowedWhenEveryRecordIsRead()
     {
         using var s = new StagingSetup();
-        s.Write("dotfiles/pen/home/.gitconfig", "[user]\n");
+        s.Write("dotfiles/pen/seed/.gitconfig", "[user]\n");
         Directory.Delete(s.Host.ConfigDir, recursive: true);
         s.Link(s.Host.ConfigDir, Path.Combine(s.Temp.Path, "dotfiles", "pen"));
 

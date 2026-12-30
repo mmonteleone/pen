@@ -7,7 +7,7 @@ using Pen.Shared.Text;
 namespace Pen.Configuration;
 
 /// <summary>
-/// Copies one source of a sandbox home into a directory of its own: the home seed (~/.config/pen/home), or the files
+/// Copies one source of a sandbox home into a directory of its own: the home seed (~/.config/pen/seed), or the files
 /// and directories user config selects from the user's home (<c>[home].inherit</c>), following their symlinks but
 /// never into a directory a sandbox writes, and leaving out what no sandbox home inherits.
 /// </summary>

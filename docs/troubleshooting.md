@@ -121,7 +121,7 @@ Pen pauses the agent while the session's proxy isn't ready, as after a large `np
 Run `pen home --explain` in the repo. It shows which files the sandbox changed or deleted, and whether an update is waiting.
 
 - **The sandbox has its own version.** Run `pen home reset <path>` to go back to yours. Agents often save to their settings files, which has this effect.
-- **The home seed has the same file.** A file in `~/.config/pen/home/` wins over the one you list in `[home].inherit`.
+- **The home seed has the same file.** A file in `~/.config/pen/seed/` wins over the one you list in `[home].inherit`.
 - **An update is waiting.** Exit every session of the repo, in all its worktrees, then start again.
 - **Pen skipped the file.** Read the startup warnings, then check [what Pen leaves out](sandbox-home.md#what-pen-leaves-out) and [which links it follows](sandbox-home.md#links-and-limits).
 

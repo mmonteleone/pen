@@ -218,7 +218,7 @@ public class HomeInheritConfigTests
         Assert.Contains(Path.GetRelativePath(host.Home, host.ConfigDir), paths);
         Assert.Contains(Path.GetRelativePath(host.Home, host.StateRoot), paths);
         Assert.Contains(Path.GetRelativePath(host.Home, host.CacheRoot), paths);
-        Assert.Equal(host.SeedDir, Under(".config/pen/home"));
+        Assert.Equal(host.SeedDir, Under(".config/pen/seed"));
         Assert.NotNull(HomeExclusions.Find(Path.GetRelativePath(host.Home, host.GetSandboxHomeDir("key"))));
         Assert.NotNull(HomeExclusions.Find(Path.GetRelativePath(host.Home, host.NuGetCacheDir)));
         Assert.NotNull(HomeExclusions.Find(Path.GetRelativePath(host.Home, host.DefaultsDir)));

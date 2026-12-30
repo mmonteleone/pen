@@ -76,8 +76,8 @@
 # --- Docker ------------------------------------------------------------------------
 # A Docker daemon for every session, as with --docker, for Testcontainers, compose
 # or image builds. It runs privileged and the agent controls it, which weakens
-# isolation and lets the agent undo Pen's git protections; hide and replace aren't
-# enforced. It needs approval.
+# isolation and lets the agent undo Pen's git protections; hide, replace, and
+# protect aren't enforced. It needs approval.
 
 {{docker-note}}
 # docker = true
