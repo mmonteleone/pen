@@ -54,7 +54,7 @@ pen --tool claude                    # open a shell with Claude installed
 
 You can also pin an agent in `tools` in either config file. With the default version, `latest`, Pen installs the newest release available when it builds the image. Run [`pen upgrade`](reference.md#upgrading-and-cleaning-up) to refresh it.
 
-Log in once per repo or [configure an API key](configuration.md#logins-and-api-keys). Use the [home seed](home-seed.md) or files you select with `[home].inherit` to share settings.
+Log in once per repo or [configure an API key](configuration.md#logins-and-api-keys). To share instructions, skills, and settings across repos, see [Sandbox home](sandbox-home.md#where-its-files-come-from).
 
 OpenCode and Pi can reach Anthropic and OpenAI by default. Use `pen allow` for another provider's API domain.
 
@@ -128,31 +128,39 @@ Java ignores `HTTPS_PROXY`. Pen configures each JDK to use `proxy:3128` and sets
 
 ## CodeGraph
 
-[CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) installs from npm into `/opt/pen/codegraph` and runs on its bundled Node. Git ignores `.codegraph/` and the build files beside it in every session.
+[CodeGraph](https://www.npmjs.com/package/@colbymchenry/codegraph) indexes a project's code and gives agents access to the index through an MCP server. To use it, add `tools = ["codegraph"]` to your user config, then register the server with your agent. Pen doesn't register it for you, and nothing is indexed until an agent starts the server.
 
-To use it from an agent, add `tools = ["codegraph"]` to your user config and register its MCP server where the agent reads it. For Claude, add it to `.claude.json` in the repo's [sandbox home](configuration.md#sandbox-home) (`pen home` prints where), since the seed doesn't carry that file:
+**Claude Code.** Run this once in each repo:
 
-```json
-{ "mcpServers": { "codegraph": { "type": "stdio", "command": "codegraph", "args": ["serve", "--mcp"] } } }
+```sh
+pen claude mcp add --scope user codegraph -- codegraph serve --mcp
 ```
 
-For Codex, use `.codex/config.toml` in the [home seed](configuration.md#agent-config-the-home-seed), keeping the `approval_policy` and `sandbox_mode` lines Pen's default has, since your file replaces it whole. Codex starts MCP servers with only a few environment variables, so `env_vars` passes on `PROJECT_DIR` and `PEN_ENCLOSED`, which tell Pen's `codegraph` wrapper which project to index and whether it may, and the tool's `CODEGRAPH_TELEMETRY` and `CODEGRAPH_NO_UPDATE_CHECK`, which turn off usage statistics and the update check:
+Claude saves the server in `.claude.json` in the repo's [sandbox home](sandbox-home.md), so the repo's worktrees share it. Pen doesn't copy that file between repos.
+
+**Codex.** Create `~/.config/pen/home/.codex/config.toml`, which [every repo follows](sandbox-home.md#how-updates-reach-a-repo):
 
 ```toml
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
 [mcp_servers.codegraph]
 command = "codegraph"
 args = ["serve", "--mcp"]
 env_vars = ["PROJECT_DIR", "PEN_ENCLOSED", "CODEGRAPH_TELEMETRY", "CODEGRAPH_NO_UPDATE_CHECK"]
 ```
 
+This file replaces Pen's default, so it repeats the two settings at the top. Codex passes MCP servers only a few environment variables. The first two in `env_vars` tell Pen which project to index and whether it's safe to. The other two turn off CodeGraph's usage statistics and update check. If Codex has already changed its config in a repo, run `pen home reset .codex/config.toml` there to pick up yours.
+
 ### Indexing
 
-When an agent starts `codegraph serve` in a session's project, Pen indexes the project dir in the background if it has no index yet, or only an empty or half-built `.codegraph/`. This includes a new linked worktree and a workspace folder of clones, which gets one index at its root. A clone in a workspace that has its own `.codegraph/` keeps it as it is: when the agent starts `codegraph serve` inside that clone, Pen neither rebuilds the clone's index nor builds one at the workspace's root. Pen also rebuilds an index that CodeGraph says is out of date, such as one an older CodeGraph built before `pen upgrade`. An index from a newer CodeGraph is left as it is.
+The first time an agent starts the server in a project, Pen builds the index in the background. That takes a few seconds for a few hundred files and about a minute for several thousand. Until it's ready, CodeGraph answers "No CodeGraph project is loaded". The agent's next call after that gets results without a restart.
 
-Pen doesn't index a project inside another running session's project, such as a clone in a workspace folder where another session runs. See [nested projects](limitations.md#nested-projects).
+Pen also rebuilds an index that CodeGraph reports as out of date, for example after `pen upgrade` installs a newer version. The agent keeps getting results from the old index until the new one is ready.
 
-A build takes a few seconds for a few hundred files and about a minute for several thousand. Until the first build finishes, CodeGraph answers "No CodeGraph project is loaded", and the agent's next call after that gets results without restarting anything. During a rebuild, the agent keeps getting results from the old index, with CodeGraph's warning that it's out of date. The build goes on if the agent restarts its MCP server, and stops when the session ends. One build runs at a time per project, across sessions.
+- **Worktrees** each get their own index.
+- **A folder of clones** gets one index at its root. If a clone has its own `.codegraph/` and the agent starts the server inside that clone, Pen leaves the clone's index alone and builds nothing at the root.
+- **A project inside another session's project** isn't indexed. Leave CodeGraph out of the inner session, as [nested projects](limitations.md#nested-projects) explains.
+- **A failed build** leaves its output in `/tmp/pen-codegraph/` in the container, where the agent can read it. Pen tries again in the next session.
 
-If a build fails, Pen keeps its output in a file in `/tmp/pen-codegraph/` in the session's container, where the agent can read it, and doesn't try again in that session. The next session tries again. Pen writes nothing about the failure in the project.
-
-On the host, Git ignores none of these unless your own gitignore does, so `git status` shows `.codegraph/` and the build files beside it. To hide them, add `.codegraph*` to your global gitignore (such as `~/.config/git/ignore`).
+Git in the sandbox ignores `.codegraph/` and the temporary build directories beside it. On the host, add `.codegraph*` to your global gitignore, such as `~/.config/git/ignore`, to keep them out of `git status`.

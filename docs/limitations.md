@@ -8,7 +8,7 @@ Pen limits an agent's access to your machine and network. It doesn't make the ag
 - **Check which sessions are running.** You can generally use host Git during ordinary sessions. With [Docker-in-Docker](#docker-in-docker-and-the-git-protections), containers can bypass Git protections, file hiding, and protected paths. Keep host Git, IDE integrations, and Git-aware prompts out of the repo and all worktrees until every `--docker` session ends.
 - **Give the sandbox only the credentials it needs.** Tokens and logins retain their usual permissions. Allowed domains can receive uploads.
 - **Use file hiding with care.** It has filesystem gaps and doesn't remove secrets from Git history.
-- **Review changes before using host tools.** Build scripts, agent settings, and editor config can run commands with your host credentials. Include ignored files in that review. [`protect`](configuration.md#protecting-files-host-tools-act-on) makes the common ones read-only in the sandbox.
+- **Review changes before using host tools.** Build scripts, agent settings, and editor config can run commands with your host credentials. Include ignored files in that review. [`protect`](configuration.md#protecting-files-host-tools-act-on) can make the ones you name read-only in the sandbox.
 - **Treat the sandbox home as untrusted.** It's a host directory the agent writes. Keep host Git, IDEs, and Git-aware shell prompts out of it.
 
 See [configuration](configuration.md) for the settings mentioned here. The boundaries below apply even when a session finishes without warnings.
@@ -66,7 +66,7 @@ Wait until sessions end to rename a directory containing a repo.
 <details>
 <summary>Docker Desktop's <code>deny delete</code> ACLs</summary>
 
-Docker Desktop can leave a `deny delete` ACL on a host directory that once contained a mount. This can happen after sessions started by older versions of Pen. Use `ls -le` to see the entry. If it prevents Pen from moving a `.git` aside during cleanup, Pen removes exactly `user:<you> deny delete`, reports the change, and retries the move.
+Docker Desktop can leave a `deny delete` ACL on a host directory that once contained a mount. Use `ls -le` to see the entry. If it prevents Pen from moving a `.git` aside during cleanup, Pen removes exactly `user:<you> deny delete`, reports the change, and retries the move.
 
 </details>
 
@@ -82,7 +82,7 @@ The proxy's container is limited to 1 GiB of memory, which is far more than it t
 
 ## Project files host tools act on
 
-The agent can edit project files that your host tools later act on. [`protect`](configuration.md#protecting-files-host-tools-act-on) makes the ones you list read-only in the sandbox, within [its limits](#protected-files). Review build scripts, `package.json` scripts, and tests, along with these, protected or not:
+The agent can edit project files that your host tools later act on. [`protect`](configuration.md#protecting-files-host-tools-act-on) makes the ones you list read-only in the sandbox, within [its limits](#protected-files). Review everything else before you use it on the host, including build scripts, `package.json` scripts, tests, `.envrc`, and the following:
 
 - **Claude settings:** `.claude/settings.json` and `.claude/settings.local.json` can set hooks, `env`, and helpers such as `apiKeyHelper`. Host Claude Code uses them once you've trusted the folder or a parent. `claude -p` and the SDK use them without asking, even in an untrusted folder.
 - **MCP servers:** `.mcp.json` names commands to run. Claude Code asks before connecting, but a trusted project's settings can approve them and skip the question. `claude -p` and the SDK connect without asking.
@@ -109,17 +109,11 @@ Each repo's sandbox home is an ordinary host directory, `~/.local/state/pen/<key
 
 At session end and when you run `pen home`, Pen warns about repos at the home's top level and a few levels into `.claude`, `.codex`, `.config`, `.local/share/opencode`, and `.pi`. The scan is partial and the agent can create repos afterwards. Pen leaves them in place because other sessions may be using the home.
 
-Pen writes into the home from the host, too: at a start that finds the repo idle, it installs and updates the files [your defaults, selected files and seed](configuration.md#agent-config-the-home-seed) supply, through descriptors pinned to the home, never following a link the agent made in it. What the agent plants there is still the agent's: a hook it installs runs in later sessions with whatever access they have. Nothing in the home gives the sandbox a writable path back to a source file.
+Pen updates the home from the host when a session starts with no others open in the repo. It never follows a link the agent made there. The sandbox only gets copies, so nothing in it can write back to your originals.
 
-- **Selected files are readable everywhere.** Every process in every repo that follows `[home].inherit` can read what you select, and a selected directory shares files added to it later. Pen leaves out known credentials, `.git` entries, and its own data, but other files can hold secrets, and a copied live database can be inconsistent. Select narrow paths. Selecting `.claude/` shares every Claude project's memory with all repos.
-- **Sandbox edits count at the next idle refresh.** Pen records a changed or deleted file as the home's own only then, and `pen home --explain` shows it under the next refresh. Pen never puts a source's version back over it, but a start while a session runs refreshes nothing, so source changes can wait as long as some worktree always has a session open.
-- **An agent can change a settings file at its first launch,** after which the whole file is the home's own, Pen's default settings included.
-- **A preview that doesn't check Docker.** `pen home --explain` never asks Docker, so its preview can say the next start refreshes where a leftover container makes that start skip it.
-- **Reset discards without asking.** `pen home reset` replaces the home's version of a path without a prompt. It ends the repo's abandoned sessions first, as `pen clean` does, and refuses while any session runs.
-- **An older Pen can overlap a refresh.** A Pen without the admission lock that starts in the same repo at the same moment as a newer one can write the home while the newer one refreshes it. Use one Pen version per repo.
-- **Locks.** `pen clean` and `pen home reset` take the project lock exclusive, so each refuses while the other, `pen sign`, `pen worktree add` or `remove`, or a session runs in the repo, and those refuse while it runs.
-
-`pen clean` removes the home and Pen's records of it.
+- **What the agent leaves behind runs again.** A hook or shell config it plants in the home runs in the repo's later sessions, with whatever access they have. [`pen clean`](reference.md#clean-up) removes the home.
+- **Every repo can read what you share.** Pen leaves out known credentials, but [other files can hold secrets](sandbox-home.md#where-its-files-come-from) too. A shared directory includes files you add to it later.
+- **Your changes can wait.** A repo that always has a session open in some worktree never picks up updates to shared files. Nor does one whose sandbox changed its own copy, until you [reset it](sandbox-home.md#go-back-to-the-shared-version).
 
 ## Shared caches
 
@@ -129,9 +123,9 @@ Inside the sandbox, Pen mounts this cache at the same path your host uses for Nu
 
 ## Nested projects
 
-When one session's project is inside another's, such as a session in `/ws/clone` while another runs in `/ws`, the outer session's agent can write in the inner project. A tool in the inner session that reads and writes project files by path, following symlinks, can be raced into reading or writing the inner sandbox home. [CodeGraph](tools.md#codegraph) is such a tool, so Pen doesn't index a project when another project's session is already running in a directory that holds it. Pen can't tell when the outer session starts after the inner one.
+If you run one session in `/ws` and another in `/ws/clone`, the outer agent can write in the inner project. It can plant symlinks there that trick a tool in the inner session into reading or writing that session's sandbox home, including its logins.
 
-Even where Pen builds no index, the inner session's CodeGraph MCP server, if registered, still runs `codegraph serve`, which uses an index that appears in its project later. The outer session's agent can create one itself with `codegraph init` in the inner project and plant a symlink there that points at a file in the inner session's sandbox home. The inner server's watcher then indexes that file into `.codegraph/`, where the outer agent can read it. For a project that runs inside another session's project, leave out `--tool codegraph` (and its MCP registration) in the inner session.
+[CodeGraph](tools.md#codegraph) is open to this, since it reads and writes project files by path. Its server can copy a linked file into `.codegraph/`, where the outer agent can read it. Pen doesn't index the inner project if the outer session was already running, but it can't tell when the outer one starts later, and the server still uses an index the outer agent creates. **Leave out `--tool codegraph` and its MCP registration in the inner session.**
 
 ## Network and credentials
 
@@ -147,7 +141,7 @@ The proxy matches the hostname in an HTTPS `CONNECT` or plain-HTTP request. It d
 
 ### Held requests
 
-While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy holds a request no rule allows for up to 45 seconds. Some clients give up sooner:
+While [`pen watch`](network.md#decide-while-the-agent-waits) runs, the proxy holds a request no rule allows for up to 45 seconds. Some clients give up sooner:
 
 | Client | Waits for the proxy |
 |---|---|
@@ -155,12 +149,11 @@ While [`pen watch`](network.md#decide-while-the-agent-waits) asks, the proxy hol
 | pip | 15 seconds per try, retrying 5 times |
 | uv | 10 seconds per try, retrying 3 times |
 
-Other clients, including Cargo and the agents themselves, weren't measured. A retry joins the request already waiting. If the client has given up by the time you answer, `s`, `p`, `g`, and `d` still decide its next try.
+We haven't measured other clients, including Cargo and the agents themselves. A retry joins the request already waiting. If the client has given up by the time you answer, `s`, `p`, `g`, and `d` still decide its next try.
 
-- **An agent can flood `pen watch`.** At most 32 host-and-port pairs and 128 connections wait in each session; past that, requests are refused at once. The agent can fill these with names it makes up.
+- **An agent can flood `pen watch`.** Each session can hold requests for 32 host-and-port pairs, on 128 connections. The proxy refuses any more at once, and the agent can use up the limit with names it makes up.
 - **`o` and `s` allow by name.** As with any name in `allow`, the host can resolve to a private address and reach it. See [open egress](#open-egress).
 - **Held requests are refused** when the session's proxy restarts or stops. They can also time out while `pen watch` saves a rule, if another `pen allow` or `pen deny` is updating the same session.
-- **A proxy started by an older Pen can't hold requests.** `pen watch` only shows that session's decisions.
 
 ### Open egress
 
@@ -205,15 +198,15 @@ Avoid changing the project tree while Pen starts. Pen checks hidden and replaced
 
 ## Protected files
 
-[`protect`](configuration.md#protecting-files-host-tools-act-on) uses read-only mounts. It covers only the paths you list, and Pen reports what may have got past them when the session ends. It doesn't restore anything.
+[`protect`](configuration.md#protecting-files-host-tools-act-on) covers only the paths you list, using read-only mounts. When the session ends, Pen reports what may have got past them. It doesn't restore anything.
 
-- **A missing file can be created.** Pen warns at startup and reports the file at the end. Create it, even empty, to protect it.
-- **Another name can reach a protected file.** On case-insensitive filesystems, including the macOS default, `.ENVRC` can write the real `.envrc`. So can another Unicode spelling, or a hard link elsewhere in the project. Pen warns at startup and reports a changed file at the end. Protect the directory instead to block other spellings. Hard links into a protected directory aren't checked.
-- **Directories above a nested path stay put.** The agent can't rename or remove `.claude/` while Pen protects `.claude/settings.json`. Renames and hard links across it fail with a cross-device error, and `mv` copies instead.
-- **A path the host replaces is briefly unprotected.** An editor's atomic save, `git pull`, or a branch switch drops the path's mount. Pen protects it again about a second later, but anything the agent opened meanwhile stays writable until the session ends. The end lists these paths.
-- **Many host changes can end a session.** Each one restarts the session's proxy. After 20 in a session, each restart counts as a [proxy stop](#when-the-proxy-stops).
-- **Older Linux kernels report more.** Before Linux 6.8, any proxy restart makes the end list every protected path as unconfirmed.
-- **Docker-in-Docker doesn't get the mounts.** Pen warns at startup if you combine `protect` with `--docker`.
+- **The agent can create a missing file.** Pen warns at startup and reports the file at the end. Create it first, even empty, to protect it.
+- **Another name can reach a protected file.** On case-insensitive filesystems, including the macOS default, writing to `.ENVRC` changes the real `.envrc`. Another Unicode spelling or a hard link elsewhere in the project works too. Pen warns at startup and reports a changed file at the end. Protecting the directory blocks other spellings, though Pen doesn't check for hard links into it.
+- **Replacing a path on the host leaves it unprotected for about a second.** An editor's atomic save, `git pull`, or a branch switch can do this. Anything the agent opened in that time stays writable until the session ends. Pen lists these paths at the end.
+- **Replacing paths often can end the session.** Each time, the session's proxy restarts to protect the path again. After 20 restarts in a session, each one counts as a [proxy stop](#when-the-proxy-stops).
+- **Directories above a protected path can't move.** While Pen protects `.claude/settings.json`, the agent can't rename or remove `.claude/`. Renames and hard links across it fail with a cross-device error, and `mv` copies instead.
+- **Docker-in-Docker containers can write to protected paths.** Pen warns at startup if you combine `protect` with `--docker`.
+- **Before Linux 6.8, reports are less precise.** After any proxy restart, Pen lists every protected path as unconfirmed at the end.
 
 ## Docker-in-Docker and the Git protections
 

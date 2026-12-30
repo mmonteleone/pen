@@ -12,9 +12,9 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen run [options] [--] <command…>` | Run a program explicitly, including one named like a Pen subcommand |
 | `pen attach [--session <id>] [<command…>]` | Open a shell or run a program in a [running session](sessions.md#attaching-to-a-running-session) |
 | `pen ps`, `pen ls`, `pen list` | List sessions, ports, tools, and egress across projects. Show pauses, attached shells, exited host processes, and pending checks |
-| `pen home` | Print the path of this repo's [sandbox home](configuration.md#sandbox-home) on the host and warn about Git repos in it |
-| `pen home --explain` | Show which source each path Pen manages in the sandbox home [follows](configuration.md#follow-sources-again), what the home changed or deleted, and what the next refresh would do. It changes nothing and shows paths only |
-| `pen home reset <path>` | [Put back](configuration.md#follow-sources-again) one path Pen manages in the home, relative to it, discarding the home's own version or deletion. Refuses while a session of the repo runs |
+| `pen home` | Print the path of this repo's [sandbox home](sandbox-home.md) on the host and warn about Git repos in it. Works even if your config has errors |
+| `pen home --explain` | Show [where each shared file comes from](sandbox-home.md#see-what-a-repo-uses), which ones the sandbox changed, and what the next update would do. Changes nothing |
+| `pen home reset <path>` | [Go back to the shared version](sandbox-home.md#go-back-to-the-shared-version) of a file or directory, discarding the sandbox's. Refuses while a session runs in the repo |
 | `pen worktree list`, `pen worktree ls` | Show the branch and session state of [each checkout](worktrees.md#list-worktrees) |
 | `pen worktree add <path> [-b <branch> \| --detach] [<commit-ish>]` | [Create a linked worktree](worktrees.md#create-a-worktree) while agents run |
 | `pen worktree remove <path> [--force]`, `pen worktree rm` | [Delete a linked checkout](worktrees.md#remove-a-worktree), including ignored files, its Docker volume, and its approvals |
@@ -25,7 +25,7 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `pen allow <domain…> [--global]` | Save and apply allow rules |
 | `pen deny` | List denied domains and affected allow rules |
 | `pen deny <domain…> [--global]` | Save and apply deny rules |
-| `pen watch [--all] [--no-ask] [--no-notify] [--verbose]` | [Approve blocked requests](network.md#decide-while-the-agent-waits) as they happen, and show each request the proxy refuses, can't reach or held |
+| `pen watch [--all] [--no-ask] [--no-notify] [--verbose]` | [Approve blocked requests](network.md#decide-while-the-agent-waits) as they happen, and show each request the proxy refused, held, or couldn't reach |
 | `pen trust`, `pen trust --list`, `pen trust --yes` | Review or approve requested project settings |
 | `pen sign [<base>]` | [Sign unpushed commits](sessions.md#commit-signing) with your host key |
 | `pen completion bash`, `zsh`, `fish` | Print a [Tab completion](#shell-completion) script for that shell |
@@ -42,10 +42,10 @@ Put Pen options before the program name. In `pen --tool go claude --help`, Pen i
 | `--port <port>` | `-p` | Forward a port to localhost for the session. Repeat for more ports |
 | `--tool <name[:version]>` | `-t` | Add a tool or agent for the session. Repeat for more tools |
 | `--global` | `-g` | Apply `allow` or `deny` across projects |
-| `--all` | | Watch every project's running sessions with `watch` |
-| `--no-ask` | | Only show decisions with `watch`, without asking |
+| `--all` | | Watch every project's sessions with `watch` |
+| `--no-ask` | | Only show decisions with `watch`, without holding requests |
 | `--no-notify` | | Don't ring the bell or notify when `watch` asks |
-| `--verbose` | | Also show each request a rule lets through with `watch` |
+| `--verbose` | | Also show requests a rule lets through with `watch` |
 | `--yes` | `-y` | Approve all pending `trust` requests without prompting |
 | `--no-header` | | Omit the header from `ps` or `worktree list` |
 | `--session <id>` | | Choose a session for `attach` by its `pen ps` ID |
@@ -64,7 +64,7 @@ For scripts, read tables, listings, paths, and help from stdout. Pen sends promp
 |---|---|
 | `pen: error:` | The command failed |
 | `pen: warning:` | The command encountered a risk or skipped something |
-| `pen: ask:` | A question to answer with a line, from `pen watch` |
+| `pen: ask:` | A held request to answer with a key, from `pen watch` |
 | `pen:` | Informational note |
 | Indented `hint:` | Suggested next step |
 
@@ -74,7 +74,7 @@ Headings (table headers, listing titles, and help sections) are in capitals. On 
 
 ## Shell completion
 
-`pen completion bash`, `pen completion zsh` and `pen completion fish` print a script that makes Tab complete Pen's words. Turn it on with one line in your shell's startup file, then open a new shell:
+To complete Pen's commands with Tab, add one line to your shell's startup file, then open a new shell:
 
 | Shell | File | Line |
 |---|---|---|
@@ -82,25 +82,18 @@ Headings (table headers, listing titles, and help sections) are in capitals. On 
 | zsh | `~/.zshrc`, after `compinit` | `source <(pen completion zsh)` |
 | fish | `~/.config/fish/config.fish` | `pen completion fish \| source` |
 
-Tab completes subcommands, options, the agents and tools you can name, session IDs for `pen attach --session`, and the linked worktrees of this repo for `pen worktree remove`. zsh and fish show a description beside each. Options appear once you type `-`.
+Tab completes subcommands, options, agents, tools, session IDs for `pen attach --session`, and this repo's linked worktrees for `pen worktree remove`. zsh and fish show a description beside each. Options appear once you type `-`.
 
 ## Upgrading and cleaning up
 
 ### Update Pen itself
 
-End sessions before updating. The new CLI may be unable to update older sessions' network rules. In that case, `pen allow` and `pen deny` report `its proxy.json is missing or damaged`.
+End sessions before updating.
 
 - **Source install** — Run `git pull` and `cli/install.sh` from the Pen checkout.
 - **Release binary** — Download the new archive from [Releases](https://github.com/mmonteleone/pen/releases) and replace `pen`.
 
 The next session rebuilds the base image if its bundled files changed and pulls any missing release proxy image.
-
-<details>
-<summary>Upgrading from builds that stored homes in Docker volumes</summary>
-
-Older builds stored sandbox homes and NuGet caches in Docker volumes (`<key>_home` and `<key>_nuget`). Pen now creates [host directories](configuration.md) and doesn't migrate those volumes. You'll need to log in again, but your [home seed](home-seed.md) and files selected by `[home].inherit` still supply your shared settings. Preserve any old transcripts or settings you need before `pen clean`, which removes the old volumes along with current sandbox data.
-
-</details>
 
 ### Update agents and tools
 
@@ -114,7 +107,7 @@ Pen rebuilds the base image, tools and agents from your config, and the current 
 
 | Command | Removes |
 |---|---|
-| `pen clean` | This repo's [sandbox home](configuration.md#sandbox-home), including agent logins and shell history, and Pen's records of it, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
+| `pen clean` | This repo's [sandbox home](sandbox-home.md), including agent logins, memory, and shell history, plus the Docker-in-Docker data of its main checkout and every worktree, and any temp volumes left by earlier `--docker` sessions |
 | `pen clean --stale` | Sandbox homes, volumes, approvals, logs, and project images left by moved or deleted projects, plus tool images built on an older base |
 | Delete `~/.cache/pen/nuget` by hand | The NuGet cache every repo's sandbox shares, to reset it. Do it while no session runs |
 
