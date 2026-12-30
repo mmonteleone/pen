@@ -22,7 +22,7 @@ Please also report bugs in the host CLI, including unsafe file operations, race 
 
 ## Known limits and upstream bugs
 
-The [documented limitations](docs/limitations.md) cover uploads to allowed domains, host Git during a session, file hiding on case-insensitive filesystems, agent-written sandbox homes, shared caches, and Docker-in-Docker. Please report anything that makes these risks worse than documented.
+The [documented limitations](docs/limitations.md) cover uploads to allowed domains, host Git during a session, file hiding and protected paths on case-insensitive filesystems, agent-written sandbox homes, shared caches, and Docker-in-Docker. Please report anything that makes these risks worse than documented.
 
 Report container escapes caused by Docker, kernel, or runtime bugs upstream. If Pen's settings contribute to the problem, report that here too.
 

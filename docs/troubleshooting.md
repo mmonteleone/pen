@@ -5,9 +5,9 @@ Look for the `pen:` message and any indented `hint:` line. If a session disappea
 | When | Common problems |
 |---|---|
 | [Starting a session](#starting-a-session) | [Directory refused](#pen-refuses-to-run-in-this-directory) · [Approvals](#pen-asks-to-approve-project-settings-or-wont-start-without-a-terminal) · [Proxy startup](#the-sessions-proxy-doesnt-start) |
-| [During a session](#during-a-session) | [Failed requests](#a-download-or-api-call-fails) · [`pen watch` notifications](#pen-watch-doesnt-notify) · [Git errors](#git-in-the-sandbox-says-permission-denied-or-stale-file-handle) · [Dev servers](#i-cant-reach-the-dev-server-from-the-host) |
+| [During a session](#during-a-session) | [Failed requests](#a-download-or-api-call-fails) · [`pen watch` notifications](#pen-watch-doesnt-notify) · [Shared settings](#a-repo-doesnt-pick-up-my-shared-settings) · [Git errors](#git-in-the-sandbox-says-permission-denied-or-stale-file-handle) · [Dev servers](#i-cant-reach-the-dev-server-from-the-host) |
 | [Docker-in-Docker](#docker-in-docker) | Bind mounts, networking, concurrent sessions |
-| [After a session](#after-a-session) | [Closed terminal](#pen-was-killed-or-its-terminal-or-pane-closed) · [Recovery commands](#pen-printed-a-recovery-command) · [Quarantine](#pen-quarantine-files-appeared) |
+| [After a session](#after-a-session) | [Closed terminal](#pen-was-killed-or-its-terminal-or-pane-closed) · [Recovery commands](#pen-printed-a-recovery-command) · [Protected paths](#pen-warned-about-a-path-i-protect) · [Quarantine](#pen-quarantine-files-appeared) |
 
 ## Starting a session
 
@@ -46,6 +46,19 @@ Pen can't start until [checks](git-safety.md#at-session-end) finish in the proje
 ### A session won't start because of a repo it would serve
 
 A session in a folder of clones or linked worktrees refuses to start while `pen sign`, `pen clean`, or `pen worktree remove` runs in one of the repos it would serve. A `--docker` session also waits for `pen worktree add` or `remove` there, for up to 10 minutes. Let the command finish, then start the session again.
+
+### Pen can't use its record of the sandbox home
+
+Pen keeps `home-manifest.json` beside each repo's [sandbox home](sandbox-home.md) and, during an update, `home-pending.json`. If one is damaged or unreadable, Pen refuses to start rather than risk overwriting your files. Move the file it names aside and start again.
+
+- **Without `home-manifest.json`,** Pen treats the home as one it hasn't seen. Shared files the sandbox deleted come back, and files identical to a shared one follow it again.
+- **Without `home-pending.json`,** files from the interrupted update may stay the repo's own until you [reset them](sandbox-home.md#go-back-to-the-shared-version).
+
+Pen also refuses if the home has gone missing, is a link, or belongs to another user. The message says how to fix it.
+
+### A start waits for another session of the repo
+
+Sessions in one repo start one at a time. If Pen prints `waiting for another session of this repo to finish starting`, let the first one finish or press Ctrl-C to stop waiting. Pen gives up after ten minutes. If the first start is stuck, end it.
 
 ### Pen can't get its proxy image
 
@@ -86,7 +99,7 @@ End the session and start another to restore network access. If the host `pen` p
 
 ### `pen watch` doesn't notify
 
-`pen watch` rings the bell and sends a desktop notification only while it asks on a terminal, at most once every 5 seconds.
+`pen watch` notifies you only when it asks for an answer, and at most once every 5 seconds.
 
 - **macOS:** allow notifications for your terminal in System Settings. Ghostty shows none while its tab is focused.
 - **tmux:** the bell gets through, but the notification needs `set -g allow-passthrough on` (tmux 3.3+), or `all` to notify from a pane that isn't visible (3.4+).
@@ -103,17 +116,18 @@ See [Git in the sandbox](sessions.md#git-in-the-sandbox) for the operations Pen 
 
 Pen pauses the agent while the session's proxy isn't ready, as after a large `npm install`, and says why if it lasts more than about 3 seconds. See [when Pen pauses the agent](sessions.md#when-pen-pauses-the-agent).
 
-### Pen can't use its record of the sandbox home
+### A repo doesn't pick up my shared settings
 
-Pen keeps `home-manifest.json` and, during an update, `home-pending.json` beside each repo's sandbox home in `~/.local/state/pen/<key>/`. If one is unreadable, damaged, or not what Pen wrote, the start stops and says which, rather than guess and risk your files. Move that file aside and start again. Without the manifest, the next start takes the home as it is: what the home deleted of Pen's comes back, and files that match a source follow it again. Without the pending record, Pen goes on from the manifest, and files the interrupted update changed may stay the home's own until you [reset](configuration.md#follow-sources-again) them. A home that is missing, a link, or owned by someone else stops the start the same way, with a hint.
+Run `pen home --explain` in the repo. It shows which files the sandbox changed or deleted, and whether an update is waiting.
 
-### A start waits for another session of the repo
+- **The sandbox has its own version.** Run `pen home reset <path>` to go back to yours. Agents often save to their settings files, which has this effect.
+- **The home seed has the same file.** A file in `~/.config/pen/home/` wins over the one you list in `[home].inherit`.
+- **An update is waiting.** Exit every session of the repo, in all its worktrees, then start again.
+- **Pen skipped the file.** Read the startup warnings, then check [what Pen leaves out](sandbox-home.md#what-pen-leaves-out) and [which links it follows](sandbox-home.md#links-and-limits).
 
-Starts in one repo take turns while each publishes its session. Pen prints `waiting for another session of this repo to finish starting`. Press Ctrl-C to stop waiting, or wait: it gives up after ten minutes. If the first start is stuck, end it.
+### The agent asks for permission before running commands
 
-### A file in the sandbox home doesn't follow my seed or selected files
-
-Once the sandbox or an agent changes or deletes a file, the repo keeps its version. Run `pen home --explain` to see it, and `pen home reset <path>` to follow the source again. Updates also wait until no session of the repo is running or open, so close them all and start again. See [how updates reach a sandbox home](configuration.md#how-updates-reach-a-sandbox-home).
+Your own `.claude/settings.json` or `.codex/config.toml` probably replaced Pen's, which turn those prompts off. Add [Pen's settings](sandbox-home.md#pens-defaults) to your version.
 
 ### The agent asks for a login in every repo
 
@@ -182,6 +196,10 @@ A `--docker` session's Git check couldn't finish. Inspect the repo by hand befor
 ### Pen printed a recovery command
 
 Run it exactly as printed, on one line. Running parts of it separately could let a Git-aware shell prompt run planted code. Keep the session files until it succeeds, because they may hold the only good copies of protected Git files.
+
+### Pen warned about a path I protect
+
+The path may have changed while the agent could write to it. Your own edits cause this too: an editor that saves by replacing the file, `git pull`, or a branch switch lifts the protection for about a second. Review the file before your tools use it. `git diff` doesn't show ignored files, so open those yourself. See [protected files](limitations.md#protected-files).
 
 ### `….pen-quarantine` files appeared
 

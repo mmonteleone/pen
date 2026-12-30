@@ -43,7 +43,7 @@ Plain `git worktree` commands work when no `--docker` session is running in the 
 |---|---|
 | Files being edited | Separate checkout per worktree |
 | Git objects, refs, and history | Shared across the repo |
-| Agent logins, settings, and home caches | One [sandbox home](configuration.md#sandbox-home) for the repo |
+| Agent logins, settings, and home caches | One [sandbox home](sandbox-home.md) for the repo |
 | Tool images | Reused across projects selecting the same tools |
 | `.pen/` settings | Each checkout has its own files |
 | Project approvals | Stored per checkout, with [matching approvals reused](configuration.md#approving-project-settings) automatically |

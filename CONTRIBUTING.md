@@ -116,8 +116,8 @@ Run the suite on the host as well, especially for changes to networking, ports, 
 | `compose.yaml` | Agent, proxy, and optional Docker-in-Docker services |
 | `image/` | Base image and entrypoint |
 | `proxy/` | The default domain allowlist (embedded in the CLI), and Pen's proxy image (`Dockerfile`, `start.sh`) |
-| `templates/` | Initial user and project config, the paths `pen init` suggests protecting (`project/protect.txt`), the agent files every sandbox home starts with (`home-defaults/`), and the template of the default Git identity (`defaults/.gitconfig`) |
-| `tools/` | Tool and agent recipes: `tools/<name>/tool.toml`, `install.sh` and any files it installs |
+| `templates/` | Initial user and project config, the paths `pen init` suggests protecting (`project/protect.txt`), and what every [sandbox home](docs/sandbox-home.md#pens-defaults) starts with: agent files (`home-defaults/`) and a Git identity (`defaults/.gitconfig`) |
+| `tools/` | Tool and agent recipes: `tools/<name>/tool.toml`, `install.sh`, and any files it installs |
 | `tests/` | Helpers for the integration tests (`pty-run.py`) |
 | `docs/` | User guides and references, linked from the README |
 
@@ -137,7 +137,7 @@ Create `tools/<name>/` with `tool.toml` and `install.sh`:
 - `tool.toml` defines the default and accepted versions, allowed domains, and environment variables.
 - `install.sh` receives versions as separate arguments and runs as root during the image build. Recipes must work independently.
 
-A recipe may also carry other flat files beside `install.sh`, such as a config file or a wrapper script to install. Name them with lowercase letters, digits, dots, dashes and underscores, starting with a letter or digit, and keep them out of subdirectories. They must be UTF-8 text files, since Pen loads them as text and doesn't support binary files. During the install, `install.sh` finds each at `/pen-recipe/<file>`, read-only, and installs what it needs with the owner and mode it needs. Each file's name and content are part of the tools image's tag, so editing, adding or removing one rebuilds the image on next use.
+You can put other files beside `install.sh`, such as a config file or a wrapper script. The script finds each one, read-only, at `/pen-recipe/<file>` and sets the owner and mode when it installs it. Use UTF-8 text files, without subdirectories. Names start with a lowercase letter or digit and can also contain dots, dashes, and underscores. Adding, editing, or removing a file rebuilds the tools image on next use.
 
 Rebuild the CLI and try `pen --tool <name>`. Set `kind = "agent"` for an agent: `pen tools` lists it separately, and `pen <name>` selects it automatically. Set `hidden = true` for test-only recipes such as `pen-test` and `pen-test-b`.
 
@@ -192,7 +192,7 @@ Everything Pen prints goes through `Out`, which sanitizes each part and then add
 
 A warning alone doesn't change the exit code. For example, `pen clean --stale` warns about each skipped item and exits 1 because a skip counts as a failure. Use the same capitalization for all warnings.
 
-`Out` adds `pen: error:`, `pen: warning:`, or `pen: `, and `Out.Ask` adds `pen: ask:` for a question the user answers with a typed line. Leave labels and command prefixes out of messages. `Program` and `AgentRunner` report caught `PenException` instances as errors.
+`Out` adds `pen: error:`, `pen: warning:`, or `pen: `, and `Out.Ask` adds `pen: ask:` for a question the user answers with a key. Leave labels and command prefixes out of messages. `Program` and `AgentRunner` report caught `PenException` instances as errors.
 
 ### Write the message
 

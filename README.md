@@ -31,20 +31,20 @@ If the container has its own checkout, your host editor and dev server see a dif
 
 **Network.** A container can normally reach the open internet. Pen's proxy allows outbound HTTP and HTTPS only to domains on the session's allowlist. GitHub, npm, and PyPI are included by default. Pen automatically adds the domains listed for each agent and toolchain you select.
 
-You can [allow or deny domains](docs/network.md) per project or across all projects. If a build needs another registry, run `pen allow` on the host to see what was blocked, then `pen allow <domain>` to grant access. Retry the build without restarting the session. Or run [`pen watch`](docs/network.md#decide-while-the-agent-waits) in another terminal to approve blocked requests on demand, while the agent waits.
+You can [allow or deny domains](docs/network.md) per project or across all projects. If a build needs another registry, run `pen allow` on the host to see what was blocked, then `pen allow <domain>` to grant access. Retry the build without restarting the session. To decide before a request fails, run [`pen watch`](docs/network.md#decide-while-the-agent-waits) in another terminal and answer with one key while the agent waits.
 
 Pen enforces these rules outside the agent. They apply to package installers, tests, and interactive shells too. You can switch between [Claude Code, Codex, OpenCode, and Pi](docs/tools.md#agents) without setting up a different sandbox for each one.
 
 ## Working with Pen
 
-Pen runs the agent as your user with a separate home for each repo. Your host home directory, SSH agent, and Docker socket stay outside the sandbox.
+Pen runs the agent as your user. Your home directory, SSH agent, and Docker socket stay outside the sandbox. Each repo gets a [separate home](docs/sandbox-home.md) instead, which `pen home` locates on your machine, and you choose which of your own files to copy into it.
 
 Node, Python, Git, and C build tools come with every session. For example, `pen --tool go:1.27 claude` builds an image with Claude Code and the latest Go 1.27 patch release. Pen configures access to Go's module proxy and checksum database automatically and reuses the image across projects with the same tools.
 
 | Task | How Pen helps |
 |---|---|
 | [Choose a toolchain](docs/tools.md#adding-tools) | Run `pen tools` to see the default versions of Go, .NET, Rust, and Java. Use `--tool` for one session or save versions in [project config](#configuration). |
-| [Keep logins and settings](docs/home-seed.md) | Log in once per repo, even across rebuilds and worktrees. Share instructions, skills, and settings across projects. |
+| [Keep logins and settings](docs/sandbox-home.md) | Log in once per repo, even across rebuilds and worktrees. Give every sandbox copies of the instructions, skills, and dotfiles you already use. |
 | [Update network access](docs/network.md) | Block a domain with `pen deny <domain>`, even if a tool added it. Use `--global` to apply the rule across projects. |
 | [Hide or replace files](docs/configuration.md#hiding-files-from-the-agent) | Give the agent an `.env` with test values while your host keeps the real file. Check the [filesystem limits](docs/limitations.md#hidden-and-replaced-files). |
 | [Protect files host tools run](docs/configuration.md#protecting-files-host-tools-act-on) | Make `.vscode/`, `.mcp.json`, `.envrc`, and similar files read-only in the sandbox, so the agent can't edit what your tools run. Check the [limits](docs/limitations.md#protected-files). |
@@ -74,7 +74,7 @@ cd pen
 cli/install.sh
 ```
 
-The installer writes `~/.local/bin/pen`. Make sure `~/.local/bin` is on your `PATH`, then run `pen --version`. For prebuilt binaries, see [Releases](https://github.com/mmonteleone/pen/releases). Homebrew packages aren't available yet. To turn on Tab completion, see [Shell completion](docs/reference.md#shell-completion).
+The installer writes `~/.local/bin/pen`. Make sure `~/.local/bin` is on your `PATH`, then run `pen --version`. For prebuilt binaries, see [Releases](https://github.com/mmonteleone/pen/releases). You can also turn on [Tab completion](docs/reference.md#shell-completion) for bash, zsh, or fish.
 
 ### Start a session
 
@@ -138,13 +138,14 @@ allow = ["api.stripe.com"]
 deny = ["gist.github.com"]    # overrides allow rules
 hide = [".env", "secrets/", "**/*.pem"]
 replace = { ".env" = ".pen/agent.env" }  # or even provide the agent its own .env
+protect = [".vscode/", ".envrc"]  # read-only for the agent
 ```
 
-Pen asks before using [project settings that expand access](docs/configuration.md#approving-project-settings), including new tools and allowed domains. Keep personal tokens and defaults in `~/.config/pen/config.toml`. Put shared agent instructions and skills in [`~/.config/pen/home/`](docs/home-seed.md), or select the ones you already keep in your home with [`[home].inherit`](docs/configuration.md#agent-config-the-home-seed).
+Pen asks before using [project settings that expand access](docs/configuration.md#approving-project-settings), including new tools and allowed domains. Keep personal tokens and defaults in `~/.config/pen/config.toml`. That's also where you list the instructions, skills, and dotfiles to [copy into every sandbox](docs/sandbox-home.md#where-its-files-come-from). For every file and directory Pen uses, see [where everything lives](docs/configuration.md#where-everything-lives).
 
 ## When to take extra care
 
-- **Host tools can run edited files.** Review scripts, editor tasks, and hooks in the working tree, including ignored files. [Protect](docs/configuration.md#protecting-files-host-tools-act-on) the ones you can name. A dev server with hot reload can execute changes immediately. Avoid running Git in newly created repos while the watcher catches up.
+- **Host tools can run edited files.** Review scripts, editor tasks, and hooks in the working tree, including ignored files. Use [`protect`](docs/configuration.md#protecting-files-host-tools-act-on) for the ones the agent has no need to change. A dev server with hot reload can execute changes immediately. Avoid running Git in newly created repos while the watcher catches up.
 - **Docker-in-Docker can bypass Git protections, file hiding, and protected paths.** Keep host Git, IDE Git integrations, and Git-aware prompts out of the repo and all its worktrees until the last `--docker` session ends. Read Pen's warnings before using Git again.
 - **Hidden files can still be in Git history.** On [case-insensitive filesystems](docs/limitations.md#hidden-and-replaced-files), another spelling of a filename can also expose the original.
 
@@ -163,7 +164,7 @@ See [limitations](docs/limitations.md) for the remaining risks, including shared
 
 - [Configuration](docs/configuration.md)
 - [Tools and agents](docs/tools.md)
-- [Home seed](docs/home-seed.md)
+- [Sandbox home](docs/sandbox-home.md)
 - [Network](docs/network.md)
 
 **Safety and recovery**

@@ -23,11 +23,11 @@ pen ps                      # list sessions across projects (from the host)
 
 **Agents run with permission prompts off.** Pen mounts the current directory read-write at its host path, so changes appear immediately and paths in build output match. Save your work before you start.
 
-The first session builds the image and installs the agent. Log in inside the sandbox when prompted. Linked worktrees of the same repo share [logins, settings, and caches](configuration.md#sandbox-home). A plain `pen` starts a new sandbox with bash, zsh, or fish to match your host's `$SHELL`, falling back to bash.
+The first session builds the image and installs the agent. Log in inside the sandbox when prompted. Linked worktrees of the same repo share [logins, settings, and caches](sandbox-home.md). A plain `pen` starts a new sandbox with bash, zsh, or fish to match your host's `$SHELL`, falling back to bash.
 
 You can keep using host Git in an existing checkout under the [usual precautions](limitations.md#git-during-and-after-a-session). **With [`--docker`](#docker-in-docker), keep host Git, IDE Git integrations, and Git-aware prompts out of the repo and all its worktrees until every Docker-in-Docker session ends.**
 
-Ctrl-C goes to the program inside the sandbox. When the program and any attached commands exit, Pen lists blocked domains and reports Git warnings, including how to restore repos it moved aside. Read the `pen: warning:` lines and any recovery instructions before reviewing changes on the host.
+Ctrl-C goes to the program inside the sandbox. When the program and any attached commands exit, Pen lists blocked domains, [protected paths](configuration.md#protecting-files-host-tools-act-on) to review, and Git warnings, including how to restore repos it moved aside. Read the `pen: warning:` lines and any recovery instructions before reviewing changes on the host.
 
 ### Options and arguments
 
@@ -69,7 +69,6 @@ By default, Pen looks for a session rooted in the current directory or a parent.
 - **The session is starting or ending.** Try again in a moment. An attach made just as the session starts waits up to 90 seconds for its agent to start.
 - **The agent has exited.** Existing shells can keep running, but you can't attach a new one.
 - **The host `pen` process exited.** Exit any attached shells, then run `pen true` in the project to finish cleanup.
-- **It was started by an older Pen.** Restart the session to attach to it.
 
 ### What the attached command gets
 

@@ -54,7 +54,7 @@ The Git filter also blocks alternate spellings such as `.git/CONFIG` on case-ins
 
 ## At session end
 
-Read the warnings before using host Git. Pen checks the working tree after every session, including [protected paths](configuration.md#protecting-files-host-tools-act-on). With `--docker` it also [checks Git directories](#the-docker-in-docker-git-check).
+Read the warnings before using host Git. Pen checks the working tree and any [protected paths](configuration.md#protecting-files-host-tools-act-on) after every session. With `--docker` it also [checks Git directories](#the-docker-in-docker-git-check).
 
 ### Repos left in the working tree
 
@@ -78,7 +78,7 @@ If you renamed, moved, or replaced the project, **inspect the config and hooks i
 
 ### The Docker-in-Docker Git check
 
-Pen restores protected files, quarantines known hazards and new or changed hooks, and reports paused Git operations. For a folder of linked worktrees, it also [compares hooks and settings in the underlying repos](limitations.md#docker-in-docker-and-the-git-protections). Older sessions that started without the Git filter also get this check.
+Pen restores protected files, quarantines known hazards and new or changed hooks, and reports paused Git operations. For a folder of linked worktrees, it also [compares hooks and settings in the underlying repos](limitations.md#docker-in-docker-and-the-git-protections).
 
 ### Protected files and quarantine
 
@@ -134,7 +134,7 @@ The Git filter blocks new submodule repos. Docker-in-Docker containers can still
 
 When `--docker` sessions overlap, Pen trusts only submodule repos present at the start of **every** open Docker-in-Docker session. This avoids restoring config another agent may already have changed.
 
-A `--docker` session refuses to start if another open `--docker` session has no submodule baseline, and names the session to exit. This can happen with sessions started by an older Pen, before the directory became a repo, or with a different common Git directory.
+A `--docker` session refuses to start if another open `--docker` session has no submodule baseline, and names the session to exit. This can happen when that session started before the directory became a repo, or with a different common Git directory.
 
 New `config.worktree` files are quarantined too, including files that first appeared while another session could write them. They can contain commands, even when created by `git worktree add` with `extensions.worktreeConfig` enabled. The exception is the copy `pen worktree add` made, while it still matches what Git wrote. The warning explains how to restore them. `pen sign` has no session baseline and leaves these files alone without warning.
 
