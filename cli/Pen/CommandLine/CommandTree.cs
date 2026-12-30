@@ -988,7 +988,7 @@ internal sealed class CommandTree
 
         With --explain, it shows what Pen manages in the home: which source each path
         follows (Pen's defaults, files [home].inherit selects from your home, or your
-        seed in ~/.config/pen/home), what the home changed or deleted, which Pen keeps
+        seed in ~/.config/pen/seed), what the home changed or deleted, which Pen keeps
         until pen home reset, and what the next refresh would do, staging the sources
         privately and removing them afterwards. It shows paths only, never what's in
         a file. It changes nothing, even with sessions running, and says when the

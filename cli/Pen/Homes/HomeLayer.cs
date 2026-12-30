@@ -15,7 +15,7 @@ internal enum HomeLayer
     [JsonStringEnumMemberName("inherited")]
     Inherited = 2,
 
-    /// <summary>The home seed, ~/.config/pen/home/.</summary>
+    /// <summary>The home seed, ~/.config/pen/seed/.</summary>
     [JsonStringEnumMemberName("seed")]
     Seed = 3,
 }

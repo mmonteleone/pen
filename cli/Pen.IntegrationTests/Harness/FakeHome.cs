@@ -33,8 +33,8 @@ internal sealed class FakeHome
     /// <summary>Gets ~/.config/pen/config.toml.</summary>
     public string ConfigPath => System.IO.Path.Combine(ConfigDir, "config.toml");
 
-    /// <summary>Gets the home seed, ~/.config/pen/home.</summary>
-    public string SeedDir => System.IO.Path.Combine(ConfigDir, "home");
+    /// <summary>Gets the home seed, ~/.config/pen/seed.</summary>
+    public string SeedDir => System.IO.Path.Combine(ConfigDir, "seed");
 
     /// <summary>Gets ~/.config/pen/defaults, which holds the Git identity sandbox homes start with.</summary>
     public string DefaultsDir => System.IO.Path.Combine(ConfigDir, "defaults");

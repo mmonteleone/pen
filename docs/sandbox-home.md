@@ -21,7 +21,7 @@ Pen copies files into the home from three places. If more than one has the same 
 
 | Source | Use it for |
 |---|---|
-| 1. The home seed, `~/.config/pen/home/` | Files only sandboxes should see, or a different version of one of yours |
+| 1. The home seed, `~/.config/pen/seed/` | Files only sandboxes should see, or a different version of one of yours |
 | 2. Your own home, for the paths you list in `[home].inherit` | Instructions, skills, and dotfiles you already use on the host |
 | 3. Pen's defaults, built in | Agent instructions, permission settings, and a Git identity |
 
@@ -33,10 +33,10 @@ The first two start out empty, so you only need them once you have something to 
 
 ### The home seed
 
-Put files in `~/.config/pen/home/`, laid out as they should appear under `~` in the sandbox. Pen creates the directory empty on first run.
+Put files in `~/.config/pen/seed/`, laid out as they should appear under `~` in the sandbox. Pen creates the directory empty on first run.
 
 ```text
-~/.config/pen/home/
+~/.config/pen/seed/
   .gitconfig
   .bash_profile
   .claude/CLAUDE.md
@@ -46,8 +46,8 @@ Put files in `~/.config/pen/home/`, laid out as they should appear under `~` in 
 You can link to a directory you maintain elsewhere instead of keeping a second copy. For example, if your shared Claude skills live in `~/agent-skills`:
 
 ```sh
-mkdir -p ~/.config/pen/home/.claude
-ln -s ~/agent-skills ~/.config/pen/home/.claude/skills
+mkdir -p ~/.config/pen/seed/.claude
+ln -s ~/agent-skills ~/.config/pen/seed/.claude/skills
 ```
 
 ### Your own home

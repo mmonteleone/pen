@@ -168,7 +168,7 @@ public class ReadOnlyConfigDirTests
         Assert.DoesNotContain("Access to the path", text, StringComparison.Ordinal);
         Assert.Contains($"hint: make {host.Display(host.ConfigDir)}/ writable, or add {host.Display(host.DefaultsDir)}/.gitconfig yourself", text);
         Assert.Equal(1, text.Split('\n').Count(line => line.Contains("warning:", StringComparison.Ordinal)));
-        Assert.Equal([ConfigLoader.FileName, "home"],
+        Assert.Equal([ConfigLoader.FileName, "seed"],
             Directory.EnumerateFileSystemEntries(host.ConfigDir).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal("# mine\n", File.ReadAllText(host.UserConfigPath));
     }

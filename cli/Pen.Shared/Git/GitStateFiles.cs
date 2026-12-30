@@ -11,11 +11,12 @@ internal static class GitStateFiles
     /// an edit.</remarks>
     public static IReadOnlySet<string> Names { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
-        "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "AUTO_MERGE",
-        "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "COMMIT_EDITMSG", "TAG_EDITMSG", "SQUASH_MSG",
+        "HEAD", "ORIG_HEAD", "FETCH_HEAD", "MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "MERGE_RR", "MERGE_LABELS",
+        "AUTO_MERGE", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "COMMIT_EDITMSG", "TAG_EDITMSG", "SQUASH_MSG",
         "BISECT_LOG", "BISECT_START", "BISECT_TERMS", "BISECT_EXPECTED_REV", "BISECT_ANCESTORS_OK", "BISECT_NAMES",
-        "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_RUN", "MERGE_AUTOSTASH", "index", "packed-refs",
-        "packed-refs.new", "gc.pid", "gc.log", "shallow", "NOTES_EDITMSG", "NOTES_MERGE_PARTIAL", "NOTES_MERGE_REF",
+        "BISECT_FIRST_PARENT", "BISECT_HEAD", "BISECT_RUN", "BISECT_RESET_WHEN_FOUND", "MERGE_AUTOSTASH", "index",
+        "packed-refs", "packed-refs.new", "gc.pid", "gc.log", "shallow", "NOTES_EDITMSG", "NOTES_MERGE_PARTIAL",
+        "NOTES_MERGE_REF",
     };
 
     /// <summary>

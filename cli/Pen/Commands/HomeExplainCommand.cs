@@ -355,7 +355,7 @@ internal sealed class HomeExplainCommand(HostEnv host, Project project, RecipeCa
             items.Add(new([$"… and {manifest.Entries.Count - MaxListed} more"]));
         return new("managed paths", items,
             "What Pen last applied. Sources, lowest first: Pen's defaults, your home (the files [home].inherit\n" +
-            "selects), the seed (~/.config/pen/home). What the home changed or deleted stays until pen home reset\n" +
+            "selects), the seed (~/.config/pen/seed). What the home changed or deleted stays until pen home reset\n" +
             "<path>.");
     }
 
